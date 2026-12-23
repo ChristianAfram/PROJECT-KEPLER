@@ -1,0 +1,506 @@
+//! People: hunger, health, an hourly routine. Age, occupation and household
+//! changes belong to demography.
+//!
+//! Owns `hunger`, `health`, `place`, `activity`, `hungry`, `weak` of residents,
+//! and adds to `labour_minutes`, `farm_minutes`, `craft_minutes`. This is the
+//! hot loop, 200 people x 864,000 hours per century: no allocation per person,
+//! no event-log scans.
+//! - Each run accounts for the hour that just ended; `place` and `activity` say
+//!   what was done in it.
+//! - Routine by local hour, a household running 0 or 1 h late by its id so the
+//!   village does not move in lockstep while a family still eats together: sleep
+//!   about 21-5; meals 6, 12, 18 at home; work 7-12 and 13-18 (from November to
+//!   February 8-12 and 13-16); otherwise on the square or at home; every seventh
+//!   day no work except farmers while Sowing or Harvesting. Farmers go to
+//!   Fields, Woodcutters to Forest, Crafters to Workshop; Children play on the
+//!   square or at home; Elders rest at home or on the square. Heavy rain (over
+//!   4 mm/h) keeps people at home, except farmers in Harvesting and crafters,
+//!   whose workshop is indoors. `weak` people stay home.
+//! - An hour of work is 60 minutes x health/1000. Farmers add it to
+//!   `agriculture.labour_minutes` and `household.farm_minutes`; the others to
+//!   `craft_minutes`.
+//! - Three meals a day, a third of `daily_need(age)` each (age as of midnight),
+//!   `Pantry -> Eaten`. A household whose pantry cannot cover the rest of the
+//!   day's meals stretches it evenly over them, so that hunger follows the
+//!   day's intake and not which meal ran out. Of a short meal, children under
+//!   14 are fed first up to their full need, and within each group everyone
+//!   gets the same share of what they need.
+//! - A meal short by a share `m` moves hunger up towards `1200 x m` (at most
+//!   1000), by 40 a day x `m`: 25 days of nothing take 0 to 1000 and half
+//!   rations settle near 600. Above that level it falls by 13 % of the gap a
+//!   meal, so full meals clear it in about a week. Above 500 health falls (at
+//!   1000, about 0 after 30 more days); below 300 it recovers, +8 a day,
+//!   towards a ceiling that sinks slowly after age 50. Both change at meals.
+//! - Events with hysteresis: `WentHungry` at hunger 350, `HungerEnded` under 100,
+//!   `Weakened` at health 450, `Regained` over 600; the open one is stored in
+//!   `hungry` / `weak`. Causes: hungry from `household.short`, else
+//!   `economy.store_event`; weak from `hungry` (if none, `origin`: age); an
+//!   ending cites its opening.
+
+use crate::clock::{DAY, Date, HOUR, Tick};
+use crate::events::EventKind;
+use crate::ids::{HouseholdId, PersonId};
+use crate::ledger::Food;
+use crate::people::{Activity, MAX, Occupation, Place, daily_need};
+use crate::systems::System;
+use crate::world::{FieldStage, World};
+
+/// Local hours at which the three meals are eaten.
+const MEAL_HOURS: [i64; 3] = [6, 12, 18];
+/// Local hour at which sleep starts.
+const BEDTIME_HOUR: i64 = 21;
+/// Local hour at which sleep ends.
+const WAKE_HOUR: i64 = 5;
+/// Every this many days, the last one is a day of rest.
+const DAYS_PER_WEEK: i64 = 7;
+/// Rain above this (micrometres per hour) keeps people at home.
+const HEAVY_RAIN_UM_H: i64 = 4_000;
+/// Minutes of work in an hour at full health.
+const MINUTES_PER_HOUR: i64 = 60;
+/// Youngest age that is not fed first.
+const ADULT_AGE: i32 = 14;
+
+/// Hunger points per day of eating nothing.
+const HUNGER_PER_DAY: i64 = 40;
+/// Hunger level a permanent shortfall of everything would lead to.
+const HUNGER_TARGET_SPAN: i64 = 1_200;
+/// Share of the gap to the target that a meal closes on the way down, per mille.
+const HUNGER_RELIEF_PERMILLE: i32 = 130;
+/// Health falls above this hunger.
+const HARMFUL_HUNGER: i32 = 500;
+/// Health points lost per meal at hunger 1000.
+const HEALTH_LOSS_PER_MEAL: i32 = 9;
+/// Health recovers below this hunger.
+const RECOVERY_HUNGER: i32 = 300;
+/// Health points regained per day.
+const HEALTH_GAIN_PER_DAY: i64 = 8;
+/// Age from which the health ceiling sinks.
+const AGEING_AGE: i32 = 50;
+/// Health points the ceiling loses per year of age past `AGEING_AGE`.
+const CEILING_LOSS_PER_YEAR: i32 = 6;
+/// The ceiling never sinks below this. Must exceed `REGAINED_AT`.
+const CEILING_FLOOR: i32 = 650;
+
+const HUNGRY_AT: i32 = 350;
+const FED_BELOW: i32 = 100;
+const WEAK_AT: i32 = 450;
+const REGAINED_AT: i32 = 600;
+
+pub struct People;
+
+impl System for People {
+    const NAME: &'static str = "people";
+    const PERIOD: Tick = HOUR;
+
+    fn run(world: &mut World) {
+        let hour = Hour::ending_at(world);
+        for index in 0..world.households.len() {
+            let household = &world.households[index];
+            if !household.is_resident() {
+                continue;
+            }
+            let id = household.id;
+            let local = (hour.clock + 24 - i64::from(id.0 % 2)) % 24;
+            if let Some(meal) = MEAL_HOURS.iter().position(|h| *h == local) {
+                serve_meal(world, id, meal as i64, hour.midnight);
+            }
+            spend_hour(world, id, local, &hour);
+        }
+    }
+}
+
+/// What is the same for everybody during the hour being accounted for.
+struct Hour {
+    /// 0..=23, village time.
+    clock: i64,
+    day: i64,
+    midnight: Tick,
+    winter: bool,
+    rest_day: bool,
+    downpour: bool,
+    stage: FieldStage,
+}
+
+impl Hour {
+    fn ending_at(world: &World) -> Self {
+        let start = world.tick - HOUR;
+        let date = Date::at(start);
+        let day = start.div_euclid(DAY);
+        Self {
+            clock: i64::from(date.hour),
+            day,
+            midnight: day * DAY,
+            winter: matches!(date.month, 11 | 12 | 1 | 2),
+            rest_day: day.rem_euclid(DAYS_PER_WEEK) == DAYS_PER_WEEK - 1,
+            downpour: world.weather.rain_um_h > HEAVY_RAIN_UM_H,
+            stage: world.agriculture.stage,
+        }
+    }
+}
+
+/// The `part`th (0..3) third of a daily amount; the three add up exactly.
+fn third(daily: i64, part: i64) -> i64 {
+    daily * (part + 1) / 3 - daily * part / 3
+}
+
+/// The share of `need` not covered by `got`, per mille, rounded up.
+fn shortfall(need: i64, got: i64) -> i64 {
+    if need == 0 {
+        0
+    } else {
+        ((need - got) * 1000 + need - 1) / need
+    }
+}
+
+fn serve_meal(world: &mut World, home: HouseholdId, meal: i64, midnight: Tick) {
+    let members = world.households[home.index()].members.len();
+    // `rest` is what this and the day's later meals would take.
+    let (mut child_need, mut adult_need, mut rest) = (0, 0, 0);
+    for slot in 0..members {
+        let person = world.person(world.households[home.index()].members[slot]);
+        let age = person.age(midnight);
+        let daily = daily_need(age);
+        let need = third(daily, meal);
+        rest += daily - daily * meal / 3;
+        if age < ADULT_AGE {
+            child_need += need;
+        } else {
+            adult_need += need;
+        }
+    }
+    let need = child_need + adult_need;
+    let pantry = world.food.balance(Food::Pantry(home));
+    let served = if pantry < rest {
+        pantry * need / rest
+    } else {
+        need
+    };
+    let got = world.food.transfer(Food::Pantry(home), Food::Eaten, served);
+    let child_got = got.min(child_need);
+    let child_missed = shortfall(child_need, child_got);
+    let adult_missed = shortfall(adult_need, got - child_got);
+
+    for slot in 0..members {
+        let id = world.households[home.index()].members[slot];
+        let person = &mut world.people[id.index()];
+        let age = person.age(midnight);
+        let missed = if age < ADULT_AGE {
+            child_missed
+        } else {
+            adult_missed
+        };
+        person.hunger = next_hunger(person.hunger, missed, meal);
+        person.health = next_health(person.health, person.hunger, age, meal);
+        note_changes(world, id);
+    }
+}
+
+fn next_hunger(hunger: i32, missed_permille: i64, meal: i64) -> i32 {
+    let target = (HUNGER_TARGET_SPAN * missed_permille / 1000).min(i64::from(MAX)) as i32;
+    if hunger < target {
+        let rise = (third(HUNGER_PER_DAY, meal) * missed_permille + 999) / 1000;
+        (hunger + rise as i32).min(target)
+    } else {
+        let gap = hunger - target;
+        hunger - (gap * HUNGER_RELIEF_PERMILLE + 999) / 1000
+    }
+}
+
+fn health_ceiling(age: i32) -> i32 {
+    let lost = (age - AGEING_AGE).max(0) * CEILING_LOSS_PER_YEAR;
+    (MAX - lost).max(CEILING_FLOOR)
+}
+
+fn next_health(health: i32, hunger: i32, age: i32, meal: i64) -> i32 {
+    let ceiling = health_ceiling(age);
+    // Age wears down one point a day whatever is eaten.
+    let health = if health > ceiling && meal == 0 {
+        health - 1
+    } else {
+        health
+    };
+    if hunger > HARMFUL_HUNGER {
+        let span = MAX - HARMFUL_HUNGER;
+        let loss = ((hunger - HARMFUL_HUNGER) * HEALTH_LOSS_PER_MEAL + span / 2) / span;
+        (health - loss).max(0)
+    } else if hunger < RECOVERY_HUNGER && health < ceiling {
+        (health + third(HEALTH_GAIN_PER_DAY, meal) as i32).min(ceiling)
+    } else {
+        health
+    }
+}
+
+/// Open or close this person's `WentHungry` and `Weakened`. Hunger comes first
+/// so that a weakness in the same hour can cite it.
+fn note_changes(world: &mut World, id: PersonId) {
+    let person = world.person(id);
+    let (hunger, health) = (person.hunger, person.health);
+
+    match person.hungry {
+        None if hunger >= HUNGRY_AT => {
+            let cause = world
+                .household(person.household)
+                .short
+                .unwrap_or(world.economy.store_event);
+            let event = world.emit_person(EventKind::WentHungry, &[cause], id);
+            world.people[id.index()].hungry = Some(event);
+        }
+        Some(opened) if hunger < FED_BELOW => {
+            world.emit_person(EventKind::HungerEnded, &[opened], id);
+            world.people[id.index()].hungry = None;
+        }
+        _ => {}
+    }
+
+    let person = world.person(id);
+    match person.weak {
+        None if health <= WEAK_AT => {
+            let cause = person.hungry.unwrap_or(person.origin);
+            let event = world.emit_person(EventKind::Weakened, &[cause], id);
+            world.people[id.index()].weak = Some(event);
+        }
+        Some(opened) if health > REGAINED_AT => {
+            world.emit_person(EventKind::Regained, &[opened], id);
+            world.people[id.index()].weak = None;
+        }
+        _ => {}
+    }
+}
+
+fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
+    let (mut farm, mut craft) = (0, 0);
+    let household = &mut world.households[home.index()];
+    for id in &household.members {
+        let person = &mut world.people[id.index()];
+        let (place, activity) = routine(
+            person.occupation,
+            person.weak.is_some(),
+            local,
+            // Half the village goes out while the other half stays in.
+            (i64::from(id.0) + hour.day) % 2 == 0,
+            hour,
+        );
+        person.place = place;
+        person.activity = activity;
+        if activity == Activity::Working {
+            let minutes = MINUTES_PER_HOUR * i64::from(person.health) / i64::from(MAX);
+            if person.occupation == Occupation::Farmer {
+                farm += minutes;
+            } else {
+                craft += minutes;
+            }
+        }
+    }
+    household.farm_minutes += farm;
+    household.craft_minutes += craft;
+    world.agriculture.labour_minutes += farm;
+}
+
+fn routine(
+    occupation: Occupation,
+    weak: bool,
+    local: i64,
+    goes_out: bool,
+    hour: &Hour,
+) -> (Place, Activity) {
+    if !(WAKE_HOUR..BEDTIME_HOUR).contains(&local) {
+        return (Place::Home, Activity::Sleeping);
+    }
+    if MEAL_HOURS.contains(&local) {
+        return (Place::Home, Activity::Eating);
+    }
+    if weak || local == WAKE_HOUR {
+        return (Place::Home, Activity::Resting);
+    }
+    if let Some(workplace) = workplace(occupation, local, hour) {
+        let exposed = match occupation {
+            Occupation::Farmer => hour.stage != FieldStage::Harvesting,
+            Occupation::Woodcutter => true,
+            _ => false,
+        };
+        return if hour.downpour && exposed {
+            (Place::Home, Activity::Resting)
+        } else {
+            (workplace, Activity::Working)
+        };
+    }
+    let out = goes_out && !hour.downpour;
+    match (occupation, out) {
+        (Occupation::Child, true) => (Place::Square, Activity::Playing),
+        (Occupation::Child, false) => (Place::Home, Activity::Playing),
+        (_, true) => (Place::Square, Activity::Socialising),
+        (_, false) => (Place::Home, Activity::Resting),
+    }
+}
+
+/// Where this occupation is due to work in this hour, if anywhere.
+fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
+    let (start, end) = if hour.winter { (8, 16) } else { (7, 18) };
+    if !(start..end).contains(&local) {
+        return None;
+    }
+    let busy_fields = matches!(hour.stage, FieldStage::Sowing | FieldStage::Harvesting);
+    if hour.rest_day && !(occupation == Occupation::Farmer && busy_fields) {
+        return None;
+    }
+    match occupation {
+        Occupation::Farmer => Some(Place::Fields),
+        Occupation::Woodcutter => Some(Place::Forest),
+        Occupation::Crafter => Some(Place::Workshop),
+        Occupation::Child | Occupation::Elder => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::{MONTH, YEAR};
+    use crate::valley::Valley;
+
+    fn village() -> World {
+        World::found(5, &Valley::generate(5))
+    }
+
+    fn set_pantry(world: &mut World, home: HouseholdId, grams: i64) {
+        let pantry = Food::Pantry(home);
+        world.food.transfer(pantry, Food::Exported, i64::MAX);
+        world.food.transfer(Food::Founding, pantry, grams);
+    }
+
+    /// Live one day, each pantry holding `permille` of the household's need.
+    fn live_day(world: &mut World, permille: i64) {
+        for i in 0..world.households.len() {
+            let home = world.households[i].id;
+            let grams = world.household_need(home) * permille / 1000;
+            set_pantry(world, home, grams);
+        }
+        for _ in 0..24 {
+            world.tick += HOUR;
+            People::run(world);
+        }
+    }
+
+    fn everyone_is_thirty(world: &mut World) {
+        for person in &mut world.people {
+            person.born = -30 * YEAR;
+            person.occupation = Occupation::Crafter;
+        }
+    }
+
+    fn count(world: &World, kind: &EventKind) -> usize {
+        world.events.iter().filter(|e| e.kind == *kind).count()
+    }
+
+    #[test]
+    fn a_fed_year_keeps_everyone_well_and_eats_exactly_the_need() {
+        let mut world = village();
+        let mut needed = 0;
+        for _ in 0..YEAR / DAY {
+            needed += world.daily_need();
+            live_day(&mut world, 1000);
+        }
+        assert_eq!(world.food.volume(Food::Eaten), needed);
+        assert_eq!(world.food.error(), 0);
+        for p in &world.people {
+            assert_eq!(p.hunger, 0, "{}", p.id);
+            let ceiling = health_ceiling(p.age(world.tick));
+            assert!(p.health >= ceiling - 10, "{} health {}", p.id, p.health);
+        }
+        assert_eq!(count(&world, &EventKind::WentHungry), 0);
+    }
+
+    #[test]
+    fn starvation_runs_its_course_and_recovery_closes_what_it_opened() {
+        let mut world = village();
+        everyone_is_thirty(&mut world);
+        let (mut starving_on, mut spent_on) = (None, None);
+        for day in 1..=80 {
+            live_day(&mut world, 0);
+            let p = &world.people[0];
+            if p.hunger == MAX {
+                starving_on.get_or_insert(day);
+            }
+            if p.health == 0 {
+                spent_on.get_or_insert(day);
+            }
+        }
+        let (starving_on, spent_on) = (starving_on.unwrap(), spent_on.unwrap());
+        assert!((24..=26).contains(&starving_on), "day {starving_on}");
+        let later = spent_on - starving_on;
+        assert!((27..=33).contains(&later), "{later} days later");
+
+        let people = world.residents.len();
+        assert_eq!(count(&world, &EventKind::WentHungry), people);
+        assert_eq!(count(&world, &EventKind::Weakened), people);
+        for p in &world.people {
+            let hungry = world.events.get(p.hungry.unwrap()).unwrap();
+            assert_eq!(hungry.causes, [world.economy.store_event]);
+            let weak = world.events.get(p.weak.unwrap()).unwrap();
+            assert_eq!(weak.causes, [p.hungry.unwrap()]);
+        }
+        let opened = (world.people[0].hungry.unwrap(), world.people[0].weak);
+
+        for _ in 0..5 * MONTH / DAY {
+            live_day(&mut world, 1000);
+        }
+        assert_eq!(count(&world, &EventKind::HungerEnded), people);
+        assert_eq!(count(&world, &EventKind::Regained), people);
+        for e in world.events.iter() {
+            if e.kind == EventKind::HungerEnded && e.people == [PersonId(0)] {
+                assert_eq!(e.causes, [opened.0]);
+            }
+            if e.kind == EventKind::Regained && e.people == [PersonId(0)] {
+                assert_eq!(e.causes, [opened.1.unwrap()]);
+            }
+        }
+        assert!(world.people.iter().all(|p| p.hungry.is_none()));
+        assert_eq!(world.food.error(), 0);
+    }
+
+    #[test]
+    fn half_rations_settle_near_six_hundred() {
+        let mut world = village();
+        everyone_is_thirty(&mut world);
+        for _ in 0..90 {
+            live_day(&mut world, 500);
+        }
+        for p in &world.people {
+            assert!((570..=630).contains(&p.hunger), "{}", p.hunger);
+        }
+    }
+
+    #[test]
+    fn children_are_fed_first() {
+        let mut world = village();
+        for _ in 0..30 {
+            live_day(&mut world, 500);
+        }
+        let mixed = world.households.iter().find(|h| {
+            let ages = h.members.iter().map(|m| world.person(*m).age(0));
+            ages.clone().any(|a| a < 13) && ages.clone().any(|a| a >= ADULT_AGE)
+        });
+        for m in &mixed.unwrap().members {
+            let p = world.person(*m);
+            if p.age(world.tick) < ADULT_AGE {
+                assert!(p.hunger < FED_BELOW, "child at {}", p.hunger);
+            } else {
+                assert!(p.hunger > HUNGRY_AT, "adult at {}", p.hunger);
+            }
+        }
+    }
+
+    #[test]
+    fn a_summer_working_day_is_about_ten_hours() {
+        let mut world = village();
+        world.tick = 6 * MONTH;
+        world.agriculture.labour_minutes = 0;
+        let farmers = world.workers(Occupation::Farmer) as i64;
+        world.people.iter_mut().for_each(|p| p.health = MAX);
+        // Day 180 is not a rest day.
+        live_day(&mut world, 1000);
+        let each = world.agriculture.labour_minutes / farmers;
+        assert!((550..=600).contains(&each), "{each} minutes");
+        let by_house: i64 = world.households.iter().map(|h| h.farm_minutes).sum();
+        assert_eq!(by_house, world.agriculture.labour_minutes);
+    }
+}

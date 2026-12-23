@@ -1,0 +1,32 @@
+//! KEPLER: a headless, deterministic simulation of one valley.
+//!
+//! Everything outside this crate reads the world through [`Sim::world`] and
+//! changes it only by advancing time or issuing a [`Command`]. There is no
+//! other mutable access, which is how law V4 is enforced by the type system:
+//!
+//! ```compile_fail
+//! let mut sim = kepler_sim::Sim::new(1);
+//! sim.world().tick = 5; // cannot assign through a shared reference
+//! ```
+
+#![allow(dead_code)] // until the systems call into it; removed at integration
+
+pub mod clock;
+pub mod commands;
+pub mod dice;
+pub mod events;
+pub mod ids;
+pub mod ledger;
+pub mod narrate;
+pub mod people;
+pub mod save;
+pub mod sim;
+pub mod systems;
+pub mod valley;
+pub mod world;
+
+pub use commands::Command;
+pub use events::{Event, EventKind};
+pub use ids::{EventId, HouseholdId, PersonId};
+pub use sim::Sim;
+pub use world::{StateHash, World};
