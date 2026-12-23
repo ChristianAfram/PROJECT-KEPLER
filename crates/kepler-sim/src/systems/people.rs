@@ -22,9 +22,10 @@
 //! - Three meals a day, a third of `daily_need(age)` each (age as of midnight),
 //!   `Pantry -> Eaten`. A household whose pantry cannot cover the rest of the
 //!   day's meals stretches it evenly over them, so that hunger follows the
-//!   day's intake and not which meal ran out. Of a short meal, children under
-//!   14 are fed first up to their full need, and within each group everyone
-//!   gets the same share of what they need.
+//!   day's intake and not which meal ran out. Of a short meal everyone first
+//!   gets the same share of their need, up to 60 %, which does no lasting harm:
+//!   a family whose workers starve loses its children too. What is left feeds
+//!   the children under 14 up to their full need, and then the rest.
 //! - A meal short by a share `m` moves hunger up towards `1200 x m` (at most
 //!   1000), by 40 a day x `m`: 25 days of nothing take 0 to 1000 and half
 //!   rations settle near 600. Above that level it falls by 13 % of the gap a
@@ -59,6 +60,10 @@ const HEAVY_RAIN_UM_H: i64 = 4_000;
 const MINUTES_PER_HOUR: i64 = 60;
 /// Youngest age that is not fed first.
 const ADULT_AGE: i32 = 14;
+
+/// Share of their need everyone gets before children are preferred. Keeps
+/// hunger just under `HARMFUL_HUNGER`.
+const SUBSISTENCE_PERMILLE: i64 = 600;
 
 /// Hunger points per day of eating nothing.
 const HUNGER_PER_DAY: i64 = 40;
@@ -152,6 +157,15 @@ fn shortfall(need: i64, got: i64) -> i64 {
     }
 }
 
+/// What the children get of a meal of `got` grams.
+fn children_get(got: i64, child_need: i64, need: i64) -> i64 {
+    let base = need * SUBSISTENCE_PERMILLE / 1000;
+    if got <= base {
+        return got * child_need / need.max(1);
+    }
+    (child_need * SUBSISTENCE_PERMILLE / 1000 + got - base).min(child_need)
+}
+
 fn serve_meal(world: &mut World, home: HouseholdId, meal: i64, midnight: Tick) {
     let members = world.households[home.index()].members.len();
     // `rest` is what this and the day's later meals would take.
@@ -176,7 +190,7 @@ fn serve_meal(world: &mut World, home: HouseholdId, meal: i64, midnight: Tick) {
         need
     };
     let got = world.food.transfer(Food::Pantry(home), Food::Eaten, served);
-    let child_got = got.min(child_need);
+    let child_got = children_get(got, child_need, need);
     let child_missed = shortfall(child_need, child_got);
     let adult_missed = shortfall(adult_need, got - child_got);
 
@@ -472,8 +486,9 @@ mod tests {
     #[test]
     fn children_are_fed_first() {
         let mut world = village();
+        // Beyond the 600 that everyone gets.
         for _ in 0..30 {
-            live_day(&mut world, 500);
+            live_day(&mut world, 800);
         }
         let mixed = world.households.iter().find(|h| {
             let ages = h.members.iter().map(|m| world.person(*m).age(0));
