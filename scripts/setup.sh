@@ -18,11 +18,13 @@ if command -v apt-get >/dev/null 2>&1; then
   try $SUDO apt-get install -y --no-install-recommends \
     build-essential pkg-config git curl ca-certificates clang lld \
     libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev \
+    libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
     mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb
 elif command -v dnf >/dev/null 2>&1; then
   try $SUDO dnf install -y \
     gcc gcc-c++ make pkgconf-pkg-config git curl clang lld \
     alsa-lib-devel systemd-devel wayland-devel libxkbcommon-devel libX11-devel \
+    libxkbcommon-x11 libXcursor libXi libXrandr \
     mesa-vulkan-drivers vulkan-loader vulkan-tools xorg-x11-server-Xvfb
 else
   FAILED+=("no supported package manager (apt-get or dnf)")
