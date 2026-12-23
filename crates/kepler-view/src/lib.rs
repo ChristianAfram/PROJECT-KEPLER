@@ -9,11 +9,13 @@ pub mod bridge;
 pub mod camera;
 pub mod capture;
 pub mod crowd;
+pub mod scans;
 pub mod settlement;
 pub mod sky;
 pub mod space;
 pub mod terrain;
 pub mod ui;
+pub mod worn;
 
 /// Everything but the window, the [`bridge::Timeline`] and the [`camera::Rig`].
 pub struct ViewPlugins;
@@ -23,6 +25,7 @@ impl Plugin for ViewPlugins {
         app.add_plugins((
             bridge::BridgePlugin,
             camera::CameraPlugin,
+            scans::ScansPlugin,
             terrain::TerrainPlugin,
             settlement::SettlementPlugin,
             crowd::CrowdPlugin,

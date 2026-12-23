@@ -96,7 +96,7 @@ pub fn towards(from: [f32; 2], to: [f32; 2], metres: f32) -> [f32; 2] {
     (from + (Vec2::from(to) - from).normalize_or_zero() * metres).to_array()
 }
 
-fn off_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub fn off_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (p, a, b) = (Vec2::from(p), Vec2::from(a), Vec2::from(b));
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);

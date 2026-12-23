@@ -8,7 +8,7 @@ use kepler_sim::world::{FieldStage, World};
 
 use super::ground::{Snow, whiten};
 use super::{Builder, apart, hash, matte, smooth, srgb};
-use crate::bridge::Timeline;
+use crate::bridge::{Phase, Timeline};
 use crate::space;
 
 /// Width of one furrow and ridge, metres.
@@ -279,6 +279,11 @@ pub(super) fn follow(
             );
         }
     }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn)
+        .add_systems(Update, follow.in_set(Phase::Show));
 }
 
 #[cfg(test)]

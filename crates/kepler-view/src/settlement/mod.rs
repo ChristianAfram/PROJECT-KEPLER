@@ -15,7 +15,7 @@
 //! decoration.
 
 mod build;
-mod plan;
+pub mod plan;
 
 use std::collections::BTreeMap;
 
@@ -28,6 +28,7 @@ use kepler_sim::{HouseholdId, World};
 
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
 use crate::space;
+use crate::worn::Worn;
 
 /// Which household lives, or last lived, in this home.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +154,6 @@ fn setup(
     let square = plan::Square::new(valley);
     let bridge = plan::Bridge::new(valley);
     for mesh in [
-        build::square(valley),
         build::well(),
         build::granary(valley, &square),
         build::bridge(valley, &bridge),
@@ -275,7 +275,8 @@ fn follow_homes(
     mut kit: ResMut<Kit>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut homes: Query<(Entity, &mut Home)>,
-    mut lanes: Local<Option<(usize, Entity)>>,
+    mut worn: ResMut<Worn>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
     let mut plots = occupants(world);
@@ -331,16 +332,7 @@ fn follow_homes(
     }
 
     // The lanes reach whatever has been built.
-    if lanes.is_none_or(|(n, _)| n != built) {
-        if let Some((_, old)) = *lanes {
-            commands.entity(old).despawn();
-        }
-        let mesh = meshes.add(build::lanes(valley, built));
-        let new = commands
-            .spawn((Mesh3d(mesh), MeshMaterial3d(kit.solid.clone())))
-            .id();
-        *lanes = Some((built, new));
-    }
+    worn.follow(valley, built, &mut images);
 }
 
 fn mark(commands: &mut Commands, root: Entity, household: Option<HouseholdId>) {

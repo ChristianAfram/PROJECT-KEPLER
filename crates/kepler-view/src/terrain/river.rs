@@ -6,7 +6,7 @@ use kepler_sim::valley::Valley;
 use kepler_sim::world::RiverBand;
 
 use super::{Builder, apart, matte, noise, srgb};
-use crate::bridge::Timeline;
+use crate::bridge::{Phase, Timeline, day_passed};
 use crate::space;
 
 /// Water width at the normal level, at the source and at the mouth, metres.
@@ -182,6 +182,11 @@ pub(super) fn follow(
     if let Some(mut material) = materials.get_mut(&material.0) {
         material.base_color = tone(flood);
     }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn)
+        .add_systems(Update, follow.run_if(day_passed).in_set(Phase::Show));
 }
 
 #[cfg(test)]

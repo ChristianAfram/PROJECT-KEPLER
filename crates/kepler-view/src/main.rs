@@ -99,13 +99,18 @@ fn main() -> AppExit {
 
     let mut app = App::new();
     install(&mut app, sim, args.speed);
-    app.add_plugins(DefaultPlugins.set(window).set(render))
-        .insert_resource(Rig::at(view))
-        .insert_resource(Capture {
-            frames: args.frames,
-            shot: args.shot,
-        })
-        .insert_resource(selection)
-        .add_plugins(kepler_view::ViewPlugins)
-        .run()
+    app.add_plugins(
+        DefaultPlugins
+            .set(window)
+            .set(render)
+            .set(kepler_view::scans::asset_plugin()),
+    )
+    .insert_resource(Rig::at(view))
+    .insert_resource(Capture {
+        frames: args.frames,
+        shot: args.shot,
+    })
+    .insert_resource(selection)
+    .add_plugins(kepler_view::ViewPlugins)
+    .run()
 }
