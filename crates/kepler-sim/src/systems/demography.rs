@@ -1,34 +1,96 @@
-//! Demography: births, deaths, household formation, coming of age.
+//! Demography: deaths, coming of age, births, marriage, household care.
 //!
-//! CONTRACT. Owns `occupation`, and calls `world.birth`, `death`, `marry`,
-//! `take_in`. Runs monthly, residents in id order.
-//! - Deaths. Yearly background risk: about 6 % in the first two years, 0.8 % to 14,
-//!   0.6 % to 40, then doubling every 9 years. Multiply by up to 12 as health falls from
-//!   500 to 1; health 0 is certain death. Reason: `Starvation` if health was 0
-//!   and `hungry`; `Weakness` if hunger made the difference (the same roll would
-//!   have been survived at full health); `OldAge` over 60; else `Misfortune`.
-//!   Causes: `troubles()` first for the first two, `origin` for the last two.
+//! Owns `occupation`, and calls `world.birth`, `death`, `marry`, `take_in`.
+//! Runs monthly, in that order, people in id order.
+//! - Deaths. Yearly background risk: 6 % in the first two years, 0.8 % to 14,
+//!   0.6 % to 40, then doubling every 9 years. Multiplied by up to 12 as health
+//!   falls from 500 to 1; health 0 is certain death. Reason: `Starvation` if
+//!   health was 0 and `hungry`; `Weakness` if hunger made the difference (the
+//!   same roll would have been survived at full health); `OldAge` over 60; else
+//!   `Misfortune`. Causes: `troubles()` for the first two, `origin` for the last
+//!   two.
 //! - People away age and die by the background risk only (`Away`, approximate).
-//! - Births. Women 18-42 with a living, resident partner in the same household:
-//!   about 1 in 34 a month at best, falling with age over 32, with hunger (zero above
-//!   500) and with health under 500; none within 20 months of the last birth.
-//!   Causes: `married` or, if none, `origin`; plus `agriculture.last_harvest` if
-//!   hunger or plenty changed the odds.
 //! - At 14 `CameOfAge`: usually a parent's trade, but Farmer if the fields went
-//!   underworked last season (`sown_ha` well under `arable_ha`), and not Farmer if
-//!   there are more than 1 farmer per 2.2 ha. At 62 `Retired`. Causes: `origin`.
+//!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
+//!   Farmer if there is already more than 1 farmer per 2.2 ha. At 62 `Retired`.
+//!   Causes: `origin`, plus `agriculture.last_sowing` if underworked fields
+//!   decided the trade.
+//! - Births. Women 18-42 with a living, resident partner in the same household:
+//!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
+//!   100, zero from 500) and with health under 500; none within 20 months of the
+//!   last birth. Causes: `married` or, if none, `origin`; if hunger changed the
+//!   odds, `hungry` and `agriculture.last_harvest`; if health did, `weak`.
 //! - Marriage. Unattached residents 18-45, opposite sex, ages within 10 years, not
-//!   siblings or parent and child, not of one household; likelier in good times.
-//!   `marry` puts them in a new home; no free plot, no wedding. Causes: both
-//!   `origin`s.
-//! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed by
-//!   relatives if any live in the valley, else by the best-stocked household. Causes:
-//!   the deaths or departures that left them alone, from their own or their
-//!   parents' history; else `origin`.
+//!   siblings or parent and child, not of one household; less likely when the
+//!   store is short or either is hungry. `marry` puts them in a new home; no free
+//!   plot, no wedding. Causes: both `origin`s, plus `economy.store_event` or
+//!   `hungry` if those changed the odds.
+//! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
+//!   by the closest relatives in the valley, else by the best-stocked household.
+//!   Causes: the deaths or departures that left them alone (parents, partner,
+//!   departed children, adults who died in that home); else `origin`.
+
+use std::cmp::Reverse;
 
 use crate::clock::{MONTH, Tick};
+use crate::dice::Dice;
+use crate::events::{DeathReason, EventKind};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Food, Money};
+use crate::people::{MAX, Occupation, Person, Sex, Status};
 use crate::systems::System;
-use crate::world::World;
+use crate::world::{FieldStage, StoreBand, World};
+
+/// Yearly risk of death below `INFANT_UNTIL` years.
+const INFANT_RISK: f64 = 0.06;
+const INFANT_UNTIL: i32 = 2;
+/// Yearly risk from `INFANT_UNTIL` to `ADULT_AGE`.
+const CHILD_RISK: f64 = 0.008;
+/// Yearly risk from `ADULT_AGE` to `AGEING_FROM`.
+const ADULT_RISK: f64 = 0.006;
+const AGEING_FROM: i32 = 40;
+/// Years for the risk to double after `AGEING_FROM`.
+const RISK_DOUBLING_YEARS: f64 = 9.0;
+/// Health below which death gets likelier and births rarer (0..=1000).
+const FRAIL_HEALTH: i32 = 500;
+/// Risk multiplier at health 1.
+const FRAIL_MAX_FACTOR: f64 = 12.0;
+/// Deaths not owed to hunger are `OldAge` above this many years.
+const OLD_AGE: i32 = 60;
+
+/// Years at which a child takes up a trade.
+const ADULT_AGE: i32 = 14;
+const RETIREMENT_AGE: i32 = 62;
+/// Chance of following a parent's trade when nothing else decides.
+const PARENT_TRADE_CHANCE: f64 = 0.8;
+/// Share of arable land under which the fields count as underworked.
+const UNDERWORKED_SHARE: f64 = 0.8;
+/// Hectares each farmer needs; no more farmers beyond that.
+const HA_PER_FARMER: f64 = 2.2;
+
+/// Chance per month of a birth under the best conditions.
+const BIRTH_CHANCE: f64 = 1.0 / 50.0;
+/// Years, both inclusive.
+const MOTHER_AGES: (i32, i32) = (18, 42);
+/// Years after which the odds fall, reaching zero past `MOTHER_AGES.1`.
+const FERTILITY_DECLINES_AFTER: i32 = 32;
+/// Hunger (0..=1000) from which births get rarer, and at which they stop.
+const BIRTH_HUNGER: (i32, i32) = (100, 500);
+const BIRTH_SPACING: Tick = 20 * MONTH;
+
+/// Years, both inclusive.
+const MARRYING_AGES: (i32, i32) = (18, 45);
+const MARRIAGE_AGE_GAP: i32 = 10;
+/// Chance per month that an unattached woman with a match marries.
+const WEDDING_CHANCE: f64 = 0.08;
+/// Factors on `WEDDING_CHANCE` in bad times.
+const SHORT_STORE_FACTOR: f64 = 0.4;
+const HUNGRY_FACTOR: f64 = 0.3;
+
+/// A household of one above this many years is taken in.
+const LONE_ELDER_AGE: i32 = 70;
+/// Most causes cited for a take-in; the latest are kept.
+const MAX_TAKE_IN_CAUSES: usize = 6;
 
 pub struct Demography;
 
@@ -36,5 +98,569 @@ impl System for Demography {
     const NAME: &'static str = "demography";
     const PERIOD: Tick = MONTH;
 
-    fn run(_world: &mut World) {}
+    fn run(world: &mut World) {
+        let mut dice = world.dice(Self::NAME);
+        deaths(world, &mut dice);
+        working_life(world, &mut dice);
+        births(world, &mut dice);
+        marriages(world, &mut dice);
+        care(world);
+    }
+}
+
+// ---- deaths ----------------------------------------------------------------
+
+fn yearly_risk(age: i32) -> f64 {
+    if age < INFANT_UNTIL {
+        INFANT_RISK
+    } else if age < ADULT_AGE {
+        CHILD_RISK
+    } else {
+        let past = f64::from((age - AGEING_FROM).max(0));
+        (ADULT_RISK * (past / RISK_DOUBLING_YEARS).exp2()).min(0.999)
+    }
+}
+
+fn monthly_risk(age: i32) -> f64 {
+    1.0 - (1.0 - yearly_risk(age)).powf(1.0 / 12.0)
+}
+
+fn frailty_factor(health: i32) -> f64 {
+    let short = f64::from((FRAIL_HEALTH - health).max(0));
+    1.0 + (FRAIL_MAX_FACTOR - 1.0) * short / f64::from(FRAIL_HEALTH - 1)
+}
+
+/// Hungry now, or still weak from a spell of hunger.
+fn hunger_behind(world: &World, p: &Person) -> bool {
+    p.hungry.is_some()
+        || p.weak
+            .and_then(|weak| world.events.get(weak))
+            .is_some_and(|weak| {
+                weak.causes.iter().any(|c| {
+                    world
+                        .events
+                        .get(*c)
+                        .is_some_and(|e| e.kind == EventKind::WentHungry)
+                })
+            })
+}
+
+fn deaths(world: &mut World, dice: &mut Dice) {
+    let living: Vec<PersonId> = world
+        .people
+        .iter()
+        .filter(|p| p.is_alive())
+        .map(|p| p.id)
+        .collect();
+    for id in living {
+        if let Some((reason, causes)) = fate(world, world.person(id), dice.unit()) {
+            world.death(id, reason, &causes);
+        }
+    }
+}
+
+/// Whether `roll` kills this person this month, and why.
+fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventId>)> {
+    let age = p.age(world.tick);
+    let background = monthly_risk(age);
+    // Conditions beyond the valley are not simulated.
+    let health = if p.is_resident() { p.health } else { MAX };
+    let dies = health <= 0 || roll < background * frailty_factor(health);
+    if !dies {
+        return None;
+    }
+    let natural = if age > OLD_AGE {
+        DeathReason::OldAge
+    } else {
+        DeathReason::Misfortune
+    };
+    let reason = if health <= 0 && p.hungry.is_some() {
+        DeathReason::Starvation
+    } else if p.is_resident() && roll >= background && hunger_behind(world, p) {
+        DeathReason::Weakness
+    } else {
+        natural
+    };
+    let causes = match reason {
+        DeathReason::Starvation | DeathReason::Weakness => p.troubles(),
+        DeathReason::OldAge | DeathReason::Misfortune => vec![p.origin],
+    };
+    Some((reason, causes))
+}
+
+// ---- coming of age and retirement --------------------------------------------
+
+fn working_life(world: &mut World, dice: &mut Dice) {
+    for id in world.residents.clone() {
+        let p = world.person(id);
+        let (age, origin, occupation) = (p.age(world.tick), p.origin, p.occupation);
+        if occupation == Occupation::Child && age >= ADULT_AGE {
+            let (trade, field_cause) = choose_trade(world, id, dice);
+            world.people[id.index()].occupation = trade;
+            let mut causes = vec![origin];
+            causes.extend(field_cause);
+            let kind = EventKind::CameOfAge { occupation: trade };
+            world.emit_person(kind, &causes, id);
+        } else if occupation.works() && age >= RETIREMENT_AGE {
+            world.people[id.index()].occupation = Occupation::Elder;
+            world.emit_person(EventKind::Retired, &[origin], id);
+        }
+    }
+}
+
+/// The trade, and the sowing to cite if underworked fields decided it.
+fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Option<EventId>) {
+    let p = world.person(id);
+    let parents: Vec<Occupation> = [p.mother, p.father]
+        .into_iter()
+        .flatten()
+        .map(|q| world.person(q).occupation)
+        .filter(|o| o.works())
+        .collect();
+    let mut trade = if !parents.is_empty() && dice.chance(PARENT_TRADE_CHANCE) {
+        *dice.pick(&parents)
+    } else {
+        match dice.below(10) {
+            0..=5 => Occupation::Farmer,
+            6..=7 => Occupation::Woodcutter,
+            _ => Occupation::Crafter,
+        }
+    };
+
+    let arable = f64::from(world.land.arable_ha);
+    if world.workers(Occupation::Farmer) as f64 > arable / HA_PER_FARMER {
+        if trade == Occupation::Farmer {
+            trade = *dice.pick(&[Occupation::Woodcutter, Occupation::Crafter]);
+        }
+        return (trade, None);
+    }
+    let farming = &world.agriculture;
+    // While sowing, `sown_ha` is not yet the season's figure.
+    let underworked =
+        farming.stage != FieldStage::Sowing && farming.sown_ha < UNDERWORKED_SHARE * arable;
+    match farming.last_sowing {
+        Some(sowing) if underworked => (Occupation::Farmer, Some(sowing)),
+        _ => (trade, None),
+    }
+}
+
+// ---- births ------------------------------------------------------------------
+
+fn age_fertility(age: i32) -> f64 {
+    let (first, last) = MOTHER_AGES;
+    if age < first || age > last {
+        0.0
+    } else if age <= FERTILITY_DECLINES_AFTER {
+        1.0
+    } else {
+        f64::from(last + 1 - age) / f64::from(last + 1 - FERTILITY_DECLINES_AFTER)
+    }
+}
+
+fn hunger_fertility(hunger: i32) -> f64 {
+    let (from, stop) = BIRTH_HUNGER;
+    (f64::from(stop - hunger) / f64::from(stop - from)).clamp(0.0, 1.0)
+}
+
+fn health_fertility(health: i32) -> f64 {
+    (f64::from(health) / f64::from(FRAIL_HEALTH)).clamp(0.0, 1.0)
+}
+
+/// When each woman last gave birth, by `PersonId`, dead children included.
+fn last_births(world: &World) -> Vec<Option<Tick>> {
+    let mut last = vec![None; world.people.len()];
+    for child in &world.people {
+        if let Some(mother) = child.mother {
+            let slot: &mut Option<Tick> = &mut last[mother.index()];
+            *slot = (*slot).max(Some(child.born));
+        }
+    }
+    last
+}
+
+fn births(world: &mut World, dice: &mut Dice) {
+    let last = last_births(world);
+    for id in world.residents.clone() {
+        let mother = world.person(id);
+        if mother.sex != Sex::Female
+            || last[id.index()].is_some_and(|t| world.tick - t < BIRTH_SPACING)
+        {
+            continue;
+        }
+        let Some(father) = mother.partner.filter(|f| {
+            let f = world.person(*f);
+            f.is_resident() && f.household == mother.household
+        }) else {
+            continue;
+        };
+        let fed = hunger_fertility(mother.hunger);
+        let well = health_fertility(mother.health);
+        let chance = BIRTH_CHANCE * age_fertility(mother.age(world.tick)) * fed * well;
+        if !dice.chance(chance) {
+            continue;
+        }
+        let mut causes = vec![mother.married.unwrap_or(mother.origin)];
+        if fed < 1.0 {
+            causes.extend(mother.hungry);
+            causes.extend(world.agriculture.last_harvest);
+        }
+        if well < 1.0 {
+            causes.extend(mother.weak);
+        }
+        world.birth(id, Some(father), &causes, dice);
+    }
+}
+
+// ---- marriage ----------------------------------------------------------------
+
+fn may_marry(world: &World, p: &Person) -> bool {
+    let age = p.age(world.tick);
+    p.is_resident() && p.partner.is_none() && age >= MARRYING_AGES.0 && age <= MARRYING_AGES.1
+}
+
+fn is_parent(a: &Person, b: &Person) -> bool {
+    b.mother == Some(a.id) || b.father == Some(a.id)
+}
+
+fn are_siblings(a: &Person, b: &Person) -> bool {
+    a.id != b.id
+        && (a.mother.is_some() && a.mother == b.mother
+            || a.father.is_some() && a.father == b.father)
+}
+
+fn matches(world: &World, a: &Person, b: &Person) -> bool {
+    a.sex != b.sex
+        && a.household != b.household
+        && (a.age(world.tick) - b.age(world.tick)).abs() <= MARRIAGE_AGE_GAP
+        && !are_siblings(a, b)
+        && !is_parent(a, b)
+        && !is_parent(b, a)
+}
+
+fn marriages(world: &mut World, dice: &mut Dice) {
+    for id in world.residents.clone() {
+        if world.free_plot().is_none() {
+            return;
+        }
+        let bride = world.person(id);
+        if bride.sex != Sex::Female || !may_marry(world, bride) {
+            continue;
+        }
+        let suitors: Vec<PersonId> = world
+            .residents
+            .iter()
+            .map(|m| world.person(*m))
+            .filter(|m| may_marry(world, m) && matches(world, bride, m))
+            .map(|m| m.id)
+            .collect();
+        if suitors.is_empty() {
+            continue;
+        }
+        let groom = world.person(*dice.pick(&suitors));
+        let mut chance = WEDDING_CHANCE;
+        let mut causes = vec![bride.origin, groom.origin];
+        if world.economy.store_band != StoreBand::Ample {
+            chance *= SHORT_STORE_FACTOR;
+            causes.push(world.economy.store_event);
+        }
+        if bride.hungry.is_some() || groom.hungry.is_some() {
+            chance *= HUNGRY_FACTOR;
+            causes.extend(bride.hungry.into_iter().chain(groom.hungry));
+        }
+        let groom = groom.id;
+        if dice.chance(chance) {
+            world.marry(groom, id, &causes);
+        }
+    }
+}
+
+// ---- orphans and lone elders -------------------------------------------------
+
+fn needs_care(world: &World, home: HouseholdId) -> bool {
+    let house = world.household(home);
+    let age = |p: &PersonId| world.person(*p).age(world.tick);
+    house.is_resident()
+        && (house.members.iter().all(|p| age(p) < ADULT_AGE)
+            || matches!(&house.members[..], [only] if age(only) > LONE_ELDER_AGE))
+}
+
+fn care(world: &mut World) {
+    let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+    for home in homes {
+        // An earlier move may have emptied this home or given it company.
+        if !needs_care(world, home) {
+            continue;
+        }
+        let members = world.household(home).members.clone();
+        let Some(to) = relatives_home(world, &members).or_else(|| best_stocked(world, home)) else {
+            continue;
+        };
+        let causes = left_alone_by(world, home, &members);
+        world.take_in(&members, to, &causes);
+    }
+}
+
+/// Smaller is closer; `None` if not close kin.
+fn kinship(world: &World, a: &Person, b: &Person) -> Option<u8> {
+    let parents = |p: &Person| {
+        [p.mother, p.father]
+            .into_iter()
+            .flatten()
+            .map(|q| world.person(q))
+    };
+    if is_parent(a, b) || is_parent(b, a) {
+        Some(0)
+    } else if are_siblings(a, b) {
+        Some(1)
+    } else if parents(b).any(|q| is_parent(a, q)) || parents(a).any(|q| is_parent(b, q)) {
+        Some(2)
+    } else if parents(b).any(|q| are_siblings(a, q)) || parents(a).any(|q| are_siblings(b, q)) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// The home of the closest grown relative living elsewhere in the valley.
+fn relatives_home(world: &World, members: &[PersonId]) -> Option<HouseholdId> {
+    let home = world.person(members[0]).household;
+    world
+        .residents
+        .iter()
+        .map(|r| world.person(*r))
+        .filter(|r| r.household != home && r.age(world.tick) >= ADULT_AGE)
+        .filter_map(|r| {
+            let closest = members
+                .iter()
+                .filter_map(|m| kinship(world, r, world.person(*m)))
+                .min()?;
+            Some((closest, r.id, r.household))
+        })
+        .min()
+        .map(|(_, _, household)| household)
+}
+
+/// Most days of food in the pantry, then most money, among homes that cope.
+fn best_stocked(world: &World, except: HouseholdId) -> Option<HouseholdId> {
+    world
+        .resident_households()
+        .map(|h| h.id)
+        .filter(|h| *h != except && !needs_care(world, *h))
+        .max_by_key(|h| {
+            let days = world.food.balance(Food::Pantry(*h)) / world.household_need(*h).max(1);
+            (days, world.money.balance(Money::Purse(*h)), Reverse(*h))
+        })
+}
+
+/// The deaths and departures that left these people by themselves.
+fn left_alone_by(world: &World, home: HouseholdId, members: &[PersonId]) -> Vec<EventId> {
+    let kin = |q: &Person| {
+        members.iter().any(|m| {
+            let m = world.person(*m);
+            m.mother == Some(q.id) || m.father == Some(q.id) || m.partner == Some(q.id)
+        })
+    };
+    let child_gone = |q: &Person| {
+        q.is_alive() && !q.is_resident() && members.iter().any(|m| is_parent(world.person(*m), q))
+    };
+    // The dead keep the household they died in; widowhood clears `partner`.
+    let died_here = |q: &Person| match q.status {
+        Status::Dead { at } => q.household == home && q.age(at) >= ADULT_AGE,
+        _ => false,
+    };
+    let mut causes: Vec<EventId> = world
+        .people
+        .iter()
+        .filter(|q| !q.is_resident() && (kin(q) || child_gone(q) || died_here(q)))
+        .filter_map(|q| parting(world, q.id))
+        .collect();
+    causes.sort_unstable();
+    causes.dedup();
+    causes.drain(..causes.len().saturating_sub(MAX_TAKE_IN_CAUSES));
+    if causes.is_empty() {
+        causes.extend(members.iter().map(|m| world.person(*m).origin));
+    }
+    causes
+}
+
+/// The latest death or departure in someone's history.
+fn parting(world: &World, id: PersonId) -> Option<EventId> {
+    world.events.history(id).iter().rev().copied().find(|e| {
+        world
+            .events
+            .get(*e)
+            .is_some_and(|e| matches!(e.kind, EventKind::Died { .. } | EventKind::Left { .. }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::YEAR;
+    use crate::sim::Sim;
+
+    fn world(seed: u64) -> World {
+        Sim::new(seed).world().clone()
+    }
+
+    /// Hunger and frailty, with the events the people system would have opened.
+    fn starve(world: &mut World, hunger: i32, health: i32) {
+        for id in world.residents.clone() {
+            let p = &mut world.people[id.index()];
+            (p.hunger, p.health) = (hunger, health);
+            if p.hungry.is_none() {
+                let origin = p.origin;
+                let hungry = world.emit_person(EventKind::WentHungry, &[origin], id);
+                let weak = world.emit_person(EventKind::Weakened, &[hungry], id);
+                world.people[id.index()].hungry = Some(hungry);
+                world.people[id.index()].weak = Some(weak);
+            }
+        }
+    }
+
+    fn month(world: &mut World) {
+        world.tick += MONTH;
+        Demography::run(world);
+    }
+
+    fn assert_sound(world: &World) {
+        assert_eq!(world.audit(), Vec::<String>::new());
+        for h in world.resident_households() {
+            assert!(
+                h.members
+                    .iter()
+                    .any(|p| world.person(*p).age(world.tick) >= ADULT_AGE),
+                "{} has only children at {}",
+                h.id,
+                world.tick
+            );
+        }
+    }
+
+    fn assert_no_incest(world: &World) {
+        for p in &world.people {
+            if let Some(q) = p.partner.map(|q| world.person(q)) {
+                assert!(!are_siblings(p, q) && !is_parent(p, q) && !is_parent(q, p));
+            }
+        }
+    }
+
+    #[test]
+    fn a_fed_closed_village_grows_slowly_for_a_century() {
+        let mut growth = 0.0;
+        for seed in 0..5 {
+            let mut w = world(seed);
+            let start = w.residents.len() as f64;
+            for _ in 0..1200 {
+                month(&mut w);
+                assert_sound(&w);
+            }
+            assert_no_incest(&w);
+            let rate = (w.residents.len() as f64 / start).powf(0.01) - 1.0;
+            println!(
+                "seed {seed}: {start} -> {} people, {:.2} % a year, {} births, {} deaths",
+                w.residents.len(),
+                100.0 * rate,
+                w.census.births(),
+                w.census.deaths()
+            );
+            growth += rate / 5.0;
+        }
+        assert!((0.003..=0.012).contains(&growth), "growth {growth}");
+    }
+
+    #[test]
+    fn life_expectancy_at_twenty_is_between_sixty_and_seventy() {
+        let (mut alive, mut years) = (1.0, 20.0);
+        for age in 20..130 {
+            years += alive * (1.0 - yearly_risk(age) / 2.0);
+            alive *= 1.0 - yearly_risk(age);
+        }
+        println!("expected age at death at 20: {years:.1}");
+        assert!((60.0..=70.0).contains(&years), "{years}");
+    }
+
+    #[test]
+    fn hunger_means_fewer_births_and_deaths_that_say_why() {
+        let (mut fed, mut hungry) = (world(1), world(1));
+        for _ in 0..120 {
+            month(&mut fed);
+            starve(&mut hungry, 400, 250);
+            month(&mut hungry);
+            assert_sound(&hungry);
+        }
+        assert!(hungry.census.births() * 2 < fed.census.births());
+        assert!(hungry.census.deaths() > fed.census.deaths() * 2);
+        let weakness = hungry
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::Died {
+                        reason: DeathReason::Weakness,
+                        ..
+                    }
+                )
+            })
+            .inspect(|e| {
+                let cause = hungry.events.get(e.causes[0]).map(|c| &c.kind);
+                assert_eq!(cause, Some(&EventKind::Weakened));
+            })
+            .count();
+        assert!(weakness > 0);
+    }
+
+    #[test]
+    fn health_zero_and_hungry_is_starvation() {
+        let mut w = world(2);
+        starve(&mut w, 1000, 0);
+        month(&mut w);
+        assert!(w.residents.is_empty());
+        assert!(w.events.iter().all(|e| match e.kind {
+            EventKind::Died { reason, .. } => reason == DeathReason::Starvation,
+            _ => true,
+        }));
+        assert_eq!(w.audit(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn orphans_are_taken_in_because_of_the_deaths() {
+        let mut w = world(4);
+        let home = HouseholdId(0);
+        w.tick += MONTH;
+        let (grown, children): (Vec<_>, Vec<_>) = w
+            .household(home)
+            .members
+            .clone()
+            .into_iter()
+            .partition(|p| w.person(*p).age(w.tick) >= ADULT_AGE);
+        assert!(!children.is_empty());
+        let died: Vec<EventId> = grown
+            .iter()
+            .map(|p| {
+                let origin = w.person(*p).origin;
+                w.death(*p, DeathReason::Misfortune, &[origin])
+            })
+            .collect();
+        care(&mut w);
+        assert_sound(&w);
+        let taken = w.events.iter().find(|e| e.kind == EventKind::TakenIn);
+        assert_eq!(taken.map(|e| &e.causes), Some(&died));
+        assert_ne!(w.person(children[0]).household, home);
+    }
+
+    #[test]
+    fn a_child_of_fourteen_takes_a_trade_and_elders_retire() {
+        let mut w = world(5);
+        for _ in 0..240 {
+            month(&mut w);
+        }
+        for p in w.residents.iter().map(|p| w.person(*p)) {
+            let age = p.age(w.tick);
+            assert_eq!(p.occupation == Occupation::Child, age < ADULT_AGE);
+            assert!(age < RETIREMENT_AGE || p.occupation == Occupation::Elder);
+        }
+        assert!(w.tick > 19 * YEAR);
+    }
 }
