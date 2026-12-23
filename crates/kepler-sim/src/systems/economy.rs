@@ -22,6 +22,7 @@
 //! 7. `short_days` counts days with under 85 % of need obtainable. `HouseholdShort`
 //!    at 3, `HouseholdFed` when over. `idle_days` counts days `income` is
 //!    below the household's food cost; `WorkScarce` at 45, `WorkReturned`.
+//!
 //! Causes: price from `store_event`; store from `last_harvest` (or founding), or
 //! from `gift` if younger than 60 days and recovering; short from `store_event` if
 //! rationed, `price_event` and `workless` if too poor; work from `price_event`;
