@@ -32,6 +32,15 @@ struct Args {
     /// Camera distance in metres.
     #[arg(long)]
     distance: Option<f32>,
+    /// Look at this point instead, metres east and north of the square, like 120,-40.
+    #[arg(long, value_parser = pair, allow_hyphen_values = true)]
+    at: Option<[f32; 2]>,
+    /// Compass turn of the camera, degrees.
+    #[arg(long, allow_hyphen_values = true)]
+    turn: Option<f32>,
+    /// Height of the camera above the horizon, degrees.
+    #[arg(long)]
+    pitch: Option<f32>,
     /// Speed multiplier: 0, 1, 5, 25 or 100.
     #[arg(long, default_value_t = 1)]
     speed: u32,
@@ -56,6 +65,12 @@ enum Outlook {
     Valley,
 }
 
+fn pair(text: &str) -> Result<[f32; 2], String> {
+    let (east, north) = text.split_once(',').ok_or("two numbers with a comma")?;
+    let number = |t: &str| t.trim().parse::<f32>().map_err(|e| e.to_string());
+    Ok([number(east)?, number(north)?])
+}
+
 fn main() -> AppExit {
     let args = Args::parse();
     let day = [args.month, args.day];
@@ -65,6 +80,11 @@ fn main() -> AppExit {
         Outlook::Valley => View::VALLEY,
     };
     view.distance = args.distance.unwrap_or(view.distance);
+    if let Some([east, north]) = args.at {
+        view.focus = Vec3::new(east, 0.0, -north);
+    }
+    view.yaw = args.turn.map_or(view.yaw, f32::to_radians);
+    view.pitch = args.pitch.map_or(view.pitch, f32::to_radians);
     let selection = match args.inspect.as_deref() {
         None => Selection::None,
         Some(id) => id.parse().map_or(Selection::Village, Selection::Event),
