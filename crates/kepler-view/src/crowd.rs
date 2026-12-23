@@ -713,7 +713,7 @@ mod tests {
     use kepler_sim::Sim;
 
     fn timeline(hour: i64) -> Timeline {
-        Timeline::new(world_at(7, 0, [5, 1], hour, false))
+        Timeline::of(world_at(7, 0, [5, 1], hour, false))
     }
 
     fn spots(t: &Timeline, hour: i64) -> Vec<(PersonId, Spot)> {
@@ -784,7 +784,7 @@ mod tests {
     }
 
     fn app(speed: u32) -> App {
-        let mut timeline = Timeline::new(Sim::new(7));
+        let mut timeline = Timeline::of(Sim::new(7));
         timeline.set_speed(speed);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), CrowdPlugin))
@@ -825,11 +825,23 @@ mod tests {
             app.update();
         }
         assert_eq!(places(&mut app), before);
-        // The same people keep the same entities through a month of hours.
+        // Whoever stays keeps the same entity through a month.
+        let entities = |app: &mut App| -> std::collections::BTreeMap<PersonId, Entity> {
+            let world = app.world_mut();
+            let mut marks = world.query::<(&PersonMark, Entity)>();
+            marks.iter(world).map(|(m, e)| (m.0, e)).collect()
+        };
+        let first = entities(&mut app);
         for _ in 0..30 {
             pass(&mut app, DAY);
         }
         let residents = app.world().resource::<Timeline>().world().residents.len();
         assert_eq!(places(&mut app).len(), residents);
+        let last = entities(&mut app);
+        let stayed = first.iter().filter(|(id, _)| last.contains_key(id));
+        assert!(stayed.clone().count() > residents / 2);
+        for (id, entity) in stayed {
+            assert_eq!(last[id], *entity);
+        }
     }
 }

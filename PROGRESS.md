@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 is done (PR #2, ready for review). Milestone 1 is built on `kepler/m1` (PR #3), in review.
-**Next action:** fix the findings of the M1 review, repeat V1 to V4, mark PR #3 ready.
+**Milestone:** 0 is done (`kepler/m0`, PR #2). 1 is done (`kepler/m1`, PR #3), except for what `BLOCKERS.md` and the needs-human rows list.
+**Next action:** none for an agent. A human decides B1, runs H1 and H2 (`docs/PERFORMANCE.md`), then merges PR #2 and PR #3 in that order. Milestone 2 is not started.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -19,7 +19,8 @@
 
 | Viewer: skeleton, bridge, camera, capture | done, by the orchestrator |
 | Viewer: terrain, sky, crowd, time bar, village, feed, inspector, interventions | merged |
-| Independent review of M1 | running |
+| Independent review of M1 | done: 12 findings, no crash, no change of the world by watching |
+| Fix the 12 findings | done, by the orchestrator, each with a test or a picture |
 
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
@@ -28,6 +29,16 @@
 | G4 | 20 of 20 seeds inside 50..=800; lowest 68 (seed 2), highest 346 |
 | G5 | 100 years in under 6 s on this machine (limit 60 s); needs-human on the Ryzen |
 | Clean clone | `setup.sh`, `cargo test`, `bench`, and the seed 7 story pass |
+
+## Gates of milestone 1
+| Gate | Result |
+|---|---|
+| V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
+| V2 | pass: 600 frames on software Vulkan, exit code 0, in CI on every push |
+| V3 | pass: `docs/screens/`, looked at and corrected (night, grass, haze) |
+| V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
+| H1, H2 | needs-human |
+| `cargo deny` | red on MIT-0 only, B1 |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -55,4 +66,4 @@
 | 21 | viewer: event feed | sonnet | medium | pass |
 | 22 | viewer: inspector | sonnet | medium | pass |
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
-| 24 | review of M1 | opus | medium | running |
+| 24 | review of M1 | opus | medium | 12 findings |

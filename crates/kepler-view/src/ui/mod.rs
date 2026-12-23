@@ -7,6 +7,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::Button;
+use kepler_sim::clock::{Date, Tick};
 use kepler_sim::{EventId, HouseholdId, PersonId};
 
 use crate::bridge::Phase;
@@ -46,6 +47,28 @@ pub enum Slot {
     Bottom,
     /// Bottom left: interventions and "what if".
     Corner,
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// A day in words: "14 March, year 12".
+pub fn date_text(tick: Tick) -> String {
+    let date = Date::at(tick);
+    let month = MONTHS[usize::from(date.month.clamp(1, 12)) - 1];
+    format!("{} {month}, year {}", date.day, date.year)
 }
 
 pub mod theme {

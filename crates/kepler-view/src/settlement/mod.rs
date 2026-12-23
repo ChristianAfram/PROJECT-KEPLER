@@ -40,6 +40,8 @@ const SHED_AT: usize = 7;
 const MEAL_HOURS: [i64; 3] = [6, 12, 18];
 /// A full granary column means food for this many days.
 const FULL_DAYS: i64 = 360;
+/// What a hundred people eat in a day, grams.
+const EMPTY_NEED: i64 = 80_000;
 const PUFFS_PER_CHIMNEY: usize = 4;
 const MAX_PUFFS: usize = 240;
 /// Seconds a puff takes to rise and vanish.
@@ -446,9 +448,15 @@ fn shown(yes: bool) -> Visibility {
     }
 }
 
-/// Share of a year's need in store, 0..=1.
+/// Share of a year's need in store, 0..=1. With nobody left to feed the measure
+/// is a village of about a hundred.
 fn fill(grams: i64, daily_need: i64) -> f32 {
-    let year = daily_need.saturating_mul(FULL_DAYS).max(1);
+    let need = if daily_need > 0 {
+        daily_need
+    } else {
+        EMPTY_NEED
+    };
+    let year = need.saturating_mul(FULL_DAYS);
     (grams as f64 / year as f64).clamp(0.0, 1.0) as f32
 }
 
@@ -456,7 +464,10 @@ fn follow_store(timeline: Res<Timeline>, mut column: Single<&mut Transform, With
     let world = timeline.world();
     let fill = fill(world.food.balance(Food::Granary), world.daily_need());
     // Never quite flat, so that an empty store still shows its floor.
-    column.scale.y = (fill * build::STORE_HEIGHT).max(0.05);
+    let height = (fill * build::STORE_HEIGHT).max(0.05);
+    if column.scale.y != height {
+        column.scale.y = height;
+    }
 }
 
 fn drift(
@@ -490,7 +501,9 @@ impl Plugin for SettlementPlugin {
             .add_systems(
                 Update,
                 (
-                    (follow_homes, follow_store).run_if(day_passed),
+                    follow_homes.run_if(day_passed),
+                    // A gift shows at once, even while paused.
+                    follow_store.run_if(resource_changed::<Timeline>),
                     follow_life.run_if(hour_passed),
                     drift,
                 )
@@ -513,7 +526,7 @@ mod tests {
         assert_eq!(fill(0, 1000), 0.0);
         assert_eq!(fill(180_000, 1000), 0.5);
         assert_eq!(fill(900_000, 1000), 1.0);
-        assert_eq!(fill(5, 0), 1.0);
+        assert!(fill(20_000_000, 0) < 0.8, "20 t is no full store");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Pla
 use kepler_sim::world::{MonthRow, RiverBand, SoilBand};
 use kepler_sim::{Event, EventId, EventKind, HouseholdId, PersonId, World};
 
-use super::super::Selection;
+use super::super::{Selection, date_text};
 
 /// Rows of a history built at first, and added by "show older".
 pub const PAGE: usize = 30;
@@ -26,21 +26,6 @@ const MAX_GROUPS: usize = 8;
 const MAX_PEOPLE: usize = 10;
 /// Months of history in the village charts.
 const CHART_MONTHS: usize = (20 * YEAR / MONTH) as usize;
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -152,12 +137,6 @@ pub fn page(world: &World, index: &Index, selection: Selection, limit: usize) ->
 
 // ---- words -----------------------------------------------------------------
 
-pub fn date_text(tick: Tick) -> String {
-    let date = Date::at(tick);
-    let month = MONTHS[usize::from(date.month.clamp(1, 12)) - 1];
-    format!("{} {month}, year {}", date.day, date.year)
-}
-
 fn count(n: usize, one: &str, many: &str) -> String {
     let word = if n == 1 { one } else { many };
     format!("{n} {word}")
@@ -179,12 +158,12 @@ fn trade(occupation: Occupation) -> &'static str {
 
 fn doing(activity: Activity, place: Place) -> String {
     let what = match activity {
-        Activity::Sleeping => "Asleep",
-        Activity::Eating => "Eating",
-        Activity::Working => "Working",
-        Activity::Resting => "Resting",
-        Activity::Playing => "Playing",
-        Activity::Socialising => "Talking",
+        Activity::Sleeping => "asleep",
+        Activity::Eating => "eating",
+        Activity::Working => "working",
+        Activity::Resting => "resting",
+        Activity::Playing => "playing",
+        Activity::Socialising => "talking",
     };
     let wherever = match place {
         Place::Home => "at home",
@@ -351,7 +330,9 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
     let mut blocks = Vec::new();
     match person.status {
         Status::Resident => {
-            blocks.push(Block::Text(doing(person.activity, person.place), Tone::Ink));
+            // The sim records an hour once it is over.
+            let hour = doing(person.activity, person.place);
+            blocks.push(Block::Text(format!("In the past hour: {hour}"), Tone::Ink));
             blocks.push(condition("Hunger", person.hunger, person.hungry.is_some()));
             blocks.push(condition("Health", person.health, person.weak.is_some()));
             for id in person.troubles() {
@@ -539,8 +520,11 @@ fn village(world: &World) -> Page {
     blocks.push(Block::Heading("Food and land".into()));
     let grain = world.food.balance(Food::Granary);
     // Counted as the top bar counts it, for those living here now.
-    let days = grain / world.daily_need().max(1);
-    blocks.push(fact("Granary", format!("{}, {days} days", tonnes(grain))));
+    let store = match world.daily_need() {
+        0 => tonnes(grain),
+        need => format!("{}, {} days", tonnes(grain), grain / need),
+    };
+    blocks.push(fact("Granary", store));
     blocks.push(fact(
         "Grain price",
         format!("{} pence per kg", economy.price),

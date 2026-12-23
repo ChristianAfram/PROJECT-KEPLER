@@ -531,7 +531,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new();
-        app.insert_resource(Timeline::new(world_at(7, 27, [5, 1], 7, false)))
+        app.insert_resource(Timeline::of(world_at(7, 27, [5, 1], 7, false)))
             .init_resource::<Selection>()
             .init_resource::<Assets<Image>>()
             .add_plugins(InspectorPlugin);

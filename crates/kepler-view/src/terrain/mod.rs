@@ -30,6 +30,7 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ground::Snow>()
+            .init_resource::<ground::Look>()
             .add_systems(
                 Startup,
                 (ground::spawn, river::spawn, fields::spawn, forest::spawn),
@@ -37,11 +38,10 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 (
-                    (ground::follow, fields::follow).chain(),
-                    river::follow,
-                    forest::follow,
+                    (ground::follow, river::follow, forest::follow).run_if(day_passed),
+                    (ground::repaint, fields::follow),
                 )
-                    .run_if(day_passed)
+                    .chain()
                     .in_set(Phase::Show),
             );
     }

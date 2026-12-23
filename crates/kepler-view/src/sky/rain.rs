@@ -46,7 +46,7 @@ fn streaks(rain_um_h: f32) -> usize {
 }
 
 /// 1 when it is cold enough for snow.
-pub(super) fn snowiness(temperature_c: f64) -> f32 {
+pub fn snowiness(temperature_c: f64) -> f32 {
     1.0 - smooth(SNOW_BELOW_C - 0.5, SNOW_BELOW_C + 0.5, temperature_c as f32)
 }
 

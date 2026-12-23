@@ -17,6 +17,15 @@
 //!     timeline.world().economy.price = 1; // cannot assign through a reference
 //! }
 //! ```
+//!
+//! Nor does putting another world in its place; only [`install`] makes one, and
+//! that needs the whole `App`, which no system has:
+//!
+//! ```compile_fail
+//! fn swap(mut timeline: bevy::prelude::ResMut<kepler_view::bridge::Timeline>) {
+//!     *timeline = kepler_view::bridge::Timeline::new(kepler_sim::Sim::new(1)); // private
+//! }
+//! ```
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -53,7 +62,12 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn new(sim: Sim) -> Self {
+    #[cfg(test)]
+    pub(crate) fn of(sim: Sim) -> Self {
+        Self::new(sim)
+    }
+
+    fn new(sim: Sim) -> Self {
         let valley = Valley::generate(sim.world().seed);
         Self {
             sim,
@@ -118,6 +132,13 @@ impl Timeline {
     }
 }
 
+/// Make `sim` the world this app shows.
+pub fn install(app: &mut App, sim: Sim, speed: u32) {
+    let mut timeline = Timeline::new(sim);
+    timeline.set_speed(speed);
+    app.insert_resource(timeline);
+}
+
 fn flow(time: Res<Time<Real>>, mut timeline: ResMut<Timeline>) {
     // Marked as changed only when a sim minute actually passed.
     if timeline
@@ -148,12 +169,21 @@ fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<Tick>>) 
 /// run ahead headless. The live world is never touched.
 #[derive(Resource, Default)]
 pub struct WhatIf {
-    running: Option<(Command, i64, Task<Option<Diff>>)>,
+    running: Option<Running>,
     pub result: Option<WhatIfResult>,
+}
+
+struct Running {
+    command: Command,
+    years: i64,
+    from: Tick,
+    task: Task<Option<Diff>>,
 }
 
 pub struct WhatIfResult {
     pub command: Command,
+    /// When the copies were taken.
+    pub from: Tick,
     pub years: i64,
     /// `a` is the world left alone, `b` the one with the command.
     pub diff: Diff,
@@ -167,7 +197,19 @@ impl WhatIf {
     pub fn start(&mut self, timeline: &Timeline, command: Command, years: i64) {
         let sim = timeline.sim.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move { explore(sim, command, years) });
-        self.running = Some((command, years, task));
+        self.running = Some(Running {
+            command,
+            years,
+            from: timeline.world().tick,
+            task,
+        });
+        self.result = None;
+    }
+
+    /// Drop the comparison, finished or not. An intervention in the live world
+    /// calls for this: "as it is" would no longer be how it is.
+    pub fn clear(&mut self) {
+        self.running = None;
         self.result = None;
     }
 }
@@ -188,14 +230,15 @@ fn explore(sim: Sim, command: Command, years: i64) -> Option<Diff> {
 }
 
 fn collect(mut what_if: ResMut<WhatIf>) {
-    let Some((command, years, task)) = &mut what_if.bypass_change_detection().running else {
+    let Some(running) = &mut what_if.bypass_change_detection().running else {
         return;
     };
-    let (command, years) = (*command, *years);
-    if let Some(done) = block_on(poll_once(task)) {
+    let (command, years, from) = (running.command, running.years, running.from);
+    if let Some(done) = block_on(poll_once(&mut running.task)) {
         what_if.running = None;
         what_if.result = done.map(|diff| WhatIfResult {
             command,
+            from,
             years,
             diff,
         });
@@ -260,10 +303,10 @@ mod tests {
         );
     }
 
-    /// Watching must not change what happens: the viewer's stop-and-go clock
-    /// gives the same history as a headless run.
+    /// The viewer's stop-and-go clock gives the same history as a headless run.
+    /// `tests/watching.rs` says the same of the whole viewer.
     #[test]
-    fn being_watched_changes_nothing() {
+    fn the_clock_loses_and_adds_nothing() {
         let mut t = Timeline::new(Sim::new(3));
         t.set_speed(100);
         while t.world().tick < 5 * DAY {

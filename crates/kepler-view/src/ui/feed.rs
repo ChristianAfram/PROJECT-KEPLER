@@ -21,12 +21,12 @@ use std::collections::VecDeque;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
-use kepler_sim::clock::{DAY, Date, Tick};
+use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Event, EventId, EventKind, World};
 
-use super::{Active, Selection, Slot, button, label, panel, theme};
+use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 
 /// Rows remembered.
@@ -40,21 +40,6 @@ const ROOT_STEPS: usize = 2;
 
 const FOOD: Color = Color::srgb(0.85, 0.74, 0.40);
 const MOVING: Color = Color::srgb(0.72, 0.58, 0.88);
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -167,6 +152,8 @@ struct Row {
     class: Class,
     events: usize,
     people: usize,
+    /// Told by a coarser model; never mixed with what was simulated.
+    approximate: bool,
 }
 
 #[derive(Resource, Default)]
@@ -210,7 +197,7 @@ impl Feed {
                 .iter_mut()
                 .rev()
                 .take_while(|row| row.tick.div_euclid(DAY) == day)
-                .find(|row| row.class.group == class.group)
+                .find(|row| row.class.group == class.group && row.approximate == event.approximate)
         {
             row.events += 1;
             row.people += event.people.len();
@@ -222,8 +209,10 @@ impl Feed {
             class,
             events: 1,
             people: event.people.len(),
+            approximate: event.approximate,
         });
-        if self.rows.len() > KEEP {
+        // Nothing is dropped under the reader's eyes.
+        while self.anchor.is_none() && self.open.is_none() && self.rows.len() > KEEP {
             // What the player did is never crowded out by what followed.
             let oldest = self
                 .rows
@@ -278,22 +267,17 @@ impl Feed {
         if !self.matching().any(|row| row.first == id) {
             self.choose(Filter::All);
         }
+        let newest = self.matching().next().map(|row| row.first);
         let at = self.matching().position(|row| row.first == id);
         if let Some(at) = at {
             self.open = Some(id);
-            self.anchor = None;
+            self.anchor = newest;
             self.limit = self.limit.max(at + 1);
         }
     }
 }
 
 // ---- words -----------------------------------------------------------------
-
-fn date_text(tick: Tick) -> String {
-    let date = Date::at(tick);
-    let month = MONTHS[usize::from(date.month.clamp(1, 12)) - 1];
-    format!("{} {month}, year {}", date.day, date.year)
-}
 
 fn people(n: usize) -> String {
     if n == 1 {
@@ -317,7 +301,7 @@ fn group_text(group: Group, events: usize, heads: usize) -> String {
             DeathReason::Starvation => format!("{events} people starved"),
             DeathReason::Weakness => format!("{events} people died weakened by hunger"),
             DeathReason::OldAge => format!("{events} people died of old age"),
-            DeathReason::Misfortune => format!("{events} people died by misfortune"),
+            DeathReason::Misfortune => format!("{events} people died of misfortune"),
         },
         Group::Left(reason) => {
             let why = match reason {
@@ -350,7 +334,13 @@ fn sentence(world: &World, event: &Event) -> String {
 
 fn row_text(world: &World, row: &Row) -> Option<String> {
     match row.class.group {
-        Some(group) if row.events > 1 => Some(group_text(group, row.events, row.people)),
+        Some(group) if row.events > 1 => {
+            let mut words = group_text(group, row.events, row.people);
+            if row.approximate {
+                words += ", away from the valley (approximate)";
+            }
+            Some(words)
+        }
         _ => world.events.get(row.first).map(|e| sentence(world, e)),
     }
 }
@@ -684,7 +674,7 @@ fn spawn_why(commands: &mut Commands, parent: Entity, world: &World, row: &Row) 
 
 fn spawn_list(commands: &mut Commands, list: Entity, world: &World, built: &Built) {
     if built.rows.is_empty() {
-        spawn_note(commands, list, "Nothing of this kind yet.".into());
+        spawn_note(commands, list, "Nothing of this kind lately.".into());
     }
     let mut day = None;
     for row in &built.rows {
@@ -729,7 +719,12 @@ fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
     }
 }
 
-fn follow(timeline: Res<Timeline>, selection: Res<Selection>, mut feed: ResMut<Feed>) {
+fn follow(
+    timeline: Res<Timeline>,
+    selection: Res<Selection>,
+    mut feed: ResMut<Feed>,
+    mut lists: Query<&mut ScrollPosition, With<List>>,
+) {
     match *selection {
         Selection::Event(id) => {
             // A step of the open chain keeps that chain open.
@@ -738,6 +733,9 @@ fn follow(timeline: Res<Timeline>, selection: Res<Selection>, mut feed: ResMut<F
                 .is_some_and(|open| open == id || causes(timeline.world(), open).contains(&id));
             if !within {
                 feed.reveal(id);
+                if feed.anchor == Some(id) {
+                    scroll_to_top(&mut lists);
+                }
             }
         }
         _ => feed.open = None,
@@ -899,7 +897,8 @@ mod tests {
             assert!(classify(kind).is_some());
             if let Some(group) = row.class.group {
                 let day = row.tick.div_euclid(DAY);
-                assert!(groups.insert(format!("{day} {group:?}")), "{group:?} twice");
+                let key = format!("{day} {group:?} {}", row.approximate);
+                assert!(groups.insert(key), "{group:?} twice");
             }
         }
         assert!(classify(&EventKind::WentHungry).is_none());
@@ -948,7 +947,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .insert_resource(Timeline::new(crisis()))
+            .insert_resource(Timeline::of(crisis()))
             .init_resource::<Selection>()
             .add_plugins(FeedPlugin);
         app.world_mut().spawn(Slot::Right);
@@ -1020,5 +1019,65 @@ mod tests {
         assert!(feed.newer() > 0);
         click::<NewerButton>(&mut app, |_| true);
         assert_eq!(app.world().resource::<Feed>().newer(), 0);
+    }
+
+    #[test]
+    fn an_open_chain_survives_ten_years() {
+        for filter in [Filter::All, Filter::Food] {
+            let mut app = app();
+            click::<FilterButton>(&mut app, |b| b.0 == filter);
+            let row = app.world().resource::<Feed>().view().rows[0].first;
+            click::<RowButton>(&mut app, |b| b.0 == row);
+            for _ in 0..10 {
+                app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+                app.update();
+            }
+            let feed = app.world().resource::<Feed>();
+            assert_eq!(feed.view().rows[0].first, row);
+            assert!(feed.newer() > 0 && feed.rows.len() > KEEP);
+            assert!(count::<StepButton>(&mut app) > 0);
+            click::<NewerButton>(&mut app, |_| true);
+            app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+            app.update();
+            assert_eq!(app.world().resource::<Feed>().rows.len(), KEEP);
+        }
+    }
+
+    #[test]
+    fn a_command_shows_on_top_with_its_chain() {
+        let mut app = app();
+        let id = app
+            .world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::Drought { years: 3 });
+        *app.world_mut().resource_mut::<Selection>() = Selection::Event(id);
+        app.update();
+        let feed = app.world().resource::<Feed>();
+        assert_eq!((feed.view().rows[0].first, feed.open), (id, Some(id)));
+        assert_eq!(feed.newer(), 0);
+    }
+
+    #[test]
+    fn deaths_far_away_have_their_own_marked_row() {
+        let mut sim = Sim::new(7);
+        sim.advance(60 * YEAR);
+        let world = sim.world();
+        let mut feed = Feed::default();
+        let mut far = 0;
+        // In parts, because a feed keeps only its last rows.
+        for event in world.events.iter() {
+            feed.read(std::iter::once(event));
+            let Some(row) = feed.rows.back() else {
+                continue;
+            };
+            let first = world.events.get(row.first).expect("event");
+            assert_eq!(first.approximate, row.approximate);
+            if event.approximate && row.events > 1 && row.approximate {
+                far += 1;
+                let words = row_text(world, row).expect("words");
+                assert!(words.ends_with("(approximate)"), "{words}");
+            }
+        }
+        assert!(far > 0, "seed 7 has such days");
     }
 }

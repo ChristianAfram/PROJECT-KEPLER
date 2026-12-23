@@ -17,6 +17,8 @@ const MIDDLE_M: f32 = 14_000.0;
 const CELLS_M: [f32; 3] = [30.0, 110.0, 160.0];
 /// Cells per side of one mesh, so that what is out of view is not drawn.
 const CHUNK: usize = 64;
+/// Meshes repainted per frame when the look of the land changes.
+const PER_FRAME: usize = 8;
 /// How far the walls at the edge of the map reach down, metres.
 const SKIRT_M: f32 = 600.0;
 
@@ -31,10 +33,14 @@ struct Base {
 }
 
 #[derive(Component)]
-pub(super) struct Chunk(Vec<Base>);
+pub(super) struct Chunk {
+    bases: Vec<Base>,
+    /// The look it is painted in; month 0 is none yet.
+    shown: Look,
+}
 
 /// The snow lying now, in steps of 0..=8, for whatever else turns white.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub(super) struct Snow(pub u8);
 
 /// How white a surface is: `lies` is how well snow stays on it.
@@ -45,7 +51,7 @@ pub(super) fn whiten(colour: Vec3, snow: u8, lies: f32) -> Vec3 {
 }
 
 /// What the ground's colour depends on besides the valley.
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
 pub(super) struct Look {
     month: u8,
     /// Dryness of the soil in steps, 0..=8.
@@ -208,7 +214,10 @@ pub(super) fn spawn(
                 &ys[j..(j + CHUNK + 1).min(ys.len())],
             );
             commands.spawn((
-                Chunk(bases),
+                Chunk {
+                    bases,
+                    shown: Look::default(),
+                },
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material.clone()),
             ));
@@ -254,13 +263,7 @@ fn paint(base: Base, look: Look) -> Vec3 {
     whiten(parched, look.snow, base.snow)
 }
 
-pub(super) fn follow(
-    timeline: Res<Timeline>,
-    mut shown: Local<Look>,
-    chunks: Query<(&Chunk, &Mesh3d)>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut lying: ResMut<Snow>,
-) {
+pub(super) fn follow(timeline: Res<Timeline>, mut shown: ResMut<Look>, mut lying: ResMut<Snow>) {
     let world = timeline.world();
     let date = timeline.date();
     let wanted = snow_wanted(date, world.weather.temperature_c);
@@ -276,20 +279,37 @@ pub(super) fn follow(
         dry: (8.0 * (1.0 - smooth(130.0, 450.0, soil))).round() as u8,
         snow,
     };
-    if look == *shown {
-        return;
-    }
-    *shown = look;
-    lying.0 = snow;
-    for (chunk, mesh) in &chunks {
+    shown.set_if_neq(look);
+    lying.set_if_neq(Snow(snow));
+}
+
+/// Paint the meshes that do not have the wanted look yet, a few per frame so
+/// that a new day costs no visible pause. The first time all at once.
+pub(super) fn repaint(
+    look: Res<Look>,
+    mut chunks: Query<(&mut Chunk, &Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let mut left = PER_FRAME;
+    for (mut chunk, mesh) in &mut chunks {
+        if chunk.shown == *look {
+            continue;
+        }
+        if chunk.shown.month != 0 {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+        }
+        chunk.shown = *look;
         let Some(mut mesh) = meshes.get_mut(&mesh.0) else {
             continue;
         };
         if let Some(VertexAttributeValues::Float32x4(colours)) =
             mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
         {
-            for (colour, base) in colours.iter_mut().zip(&chunk.0) {
-                *colour = paint(*base, look).extend(1.0).to_array();
+            for (colour, base) in colours.iter_mut().zip(&chunk.bases) {
+                *colour = paint(*base, *look).extend(1.0).to_array();
             }
         }
     }
@@ -298,6 +318,7 @@ pub(super) fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_sim::clock::DAY;
 
     #[test]
     fn grid_lines_cover_the_map_and_are_fine_at_the_village() {
@@ -320,5 +341,38 @@ mod tests {
         assert!(snow_wanted(january, -3.0) > snow_wanted(january, 0.0));
         let july = Date::at(6 * kepler_sim::clock::MONTH);
         assert_eq!(snow_wanted(july, -3.0), 0);
+    }
+
+    #[test]
+    fn a_new_look_spreads_over_frames_and_reaches_every_mesh() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, crate::terrain::TerrainPlugin))
+            .insert_resource(Timeline::of(crate::bridge::world_at(
+                7,
+                0,
+                [6, 30],
+                7,
+                false,
+            )))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        app.update();
+        let stale = |app: &mut App| {
+            let look = *app.world().resource::<Look>();
+            let world = app.world_mut();
+            let mut chunks = world.query::<&Chunk>();
+            chunks.iter(world).filter(|c| c.shown != look).count()
+        };
+        assert_eq!(stale(&mut app), 0, "all painted at the start");
+        app.world_mut().resource_mut::<Timeline>().skip(DAY);
+        app.update();
+        let mut left = stale(&mut app);
+        assert!(left > PER_FRAME, "a new month repaints everything");
+        while left > 0 {
+            app.update();
+            let now = stale(&mut app);
+            assert_eq!(left - now, left.min(PER_FRAME));
+            left = now;
+        }
     }
 }

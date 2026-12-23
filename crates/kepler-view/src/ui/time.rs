@@ -12,32 +12,17 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
-use kepler_sim::clock::{DAY, Date, MONTH, Season, Tick, YEAR};
+use kepler_sim::clock::{DAY, MONTH, Season, Tick, YEAR};
 use kepler_sim::ledger::Food;
 use kepler_sim::world::{BASE_PRICE, MonthRow, Regime, StoreBand};
 use kepler_sim::{Event, EventKind, World};
 
-use super::{Active, Selection, Slot, button, label, panel, theme};
+use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
 use crate::bridge::{Phase, SPEEDS, Timeline};
+use crate::sky::{snowiness, sun_direction};
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 /// Cloud cover above which the sky reads as cloudy.
 const CLOUDY: f64 = 0.4;
-/// Hours in which a clear sky is called sun.
-const DAYLIGHT: std::ops::Range<u8> = 6..19;
 /// A price this far above normal is a problem, percent of the base price.
 const DEAR_PERCENT: i64 = 150;
 /// Losing this share of the residents in a month is a problem, percent.
@@ -109,11 +94,6 @@ struct ReportText;
 
 // ---- words -----------------------------------------------------------------
 
-fn date_text(date: Date) -> String {
-    let month = MONTHS[usize::from(date.month.clamp(1, 12)) - 1];
-    format!("{} {month}, year {}", date.day, date.year)
-}
-
 fn season_text(season: Season) -> &'static str {
     match season {
         Season::Spring => "spring",
@@ -123,15 +103,21 @@ fn season_text(season: Season) -> &'static str {
     }
 }
 
-fn sky_text(world: &World, hour: u8) -> (&'static str, Color) {
+/// The words agree with what the sky shows: sun only while it is up, and snow
+/// when what falls is drawn as snow.
+fn sky_text(world: &World) -> (&'static str, Color) {
     let weather = &world.weather;
     let raining = weather.rain_um_h > 0;
+    let snow = snowiness(weather.temperature_c) >= 0.5;
+    let sun = sun_direction(world.tick as f64).y > 0.0;
     match (weather.regime == Regime::Drought, raining) {
+        (true, true) if snow => ("snow in drought", theme::BAD),
         (true, true) => ("rain in drought", theme::BAD),
         (true, false) => ("drought", theme::BAD),
+        (false, true) if snow => ("snow", theme::RAIN),
         (false, true) => ("rain", theme::RAIN),
         _ if weather.cloud > CLOUDY => ("cloud", theme::INK),
-        _ if DAYLIGHT.contains(&hour) => ("sun", theme::INK),
+        _ if sun => ("sun", theme::INK),
         _ => ("clear", theme::INK),
     }
 }
@@ -197,6 +183,11 @@ fn sign(world: &World, vital: Vital) -> Sign {
                 then.is_some_and(|then| exodus(now, then)),
             )
         }
+        // Nobody to feed, so no number of days.
+        Vital::Granary if world.residents.is_empty() => {
+            let tons = world.food.balance(Food::Granary) as f64 / 1e6;
+            (format!("{tons:.0} t"), "of food", None, false)
+        }
         Vital::Granary => {
             let need = world.daily_need().max(1);
             let days = world.food.balance(Food::Granary) / need;
@@ -245,11 +236,11 @@ fn field(timeline: &Timeline, which: Field) -> (String, Color) {
     let date = timeline.date();
     let tone = |wrong: bool, calm: Color| if wrong { theme::BAD } else { calm };
     match which {
-        Field::Date => (date_text(date), theme::INK),
+        Field::Date => (date_text(world.tick), theme::INK),
         Field::Hour => (format!("{:02}:00", date.hour), theme::QUIET),
         Field::Season => (season_text(date.season()).into(), theme::QUIET),
         Field::Sky => {
-            let (words, color) = sky_text(world, date.hour);
+            let (words, color) = sky_text(world);
             (words.into(), color)
         }
         Field::Temperature => (
@@ -278,7 +269,8 @@ fn summary<'a>(span: &str, events: impl Iterator<Item = &'a Event>) -> String {
         let people = event.people.len();
         match event.kind {
             EventKind::Born => born += people,
-            EventKind::Died { .. } => died += people,
+            // Deaths far away are not the valley's.
+            EventKind::Died { .. } if !event.approximate => died += people,
             EventKind::Left { .. } => left += people,
             EventKind::Arrived { .. } | EventKind::Returned { .. } => came += people,
             EventKind::HarvestDone { grams, .. } => *harvest.get_or_insert(0) += grams,
@@ -586,10 +578,11 @@ impl Plugin for TimePlugin {
 mod tests {
     use super::*;
     use kepler_sim::Sim;
+    use kepler_sim::clock::HOUR;
 
     #[test]
     fn dates_read_as_words() {
-        let at = |tick| date_text(Date::at(tick));
+        let at = |tick| date_text(tick);
         assert_eq!(at(0), "1 January, year 1");
         assert_eq!(at(11 * YEAR + 2 * MONTH + 13 * DAY), "14 March, year 12");
         assert_eq!(at(YEAR - 1), "30 December, year 1");
@@ -635,7 +628,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new();
-        app.insert_resource(Timeline::new(Sim::new(7)))
+        app.insert_resource(Timeline::of(Sim::new(7)))
             .init_resource::<Selection>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Time<Real>>()
@@ -725,5 +718,66 @@ mod tests {
         let words = summary("1 year on", sim.world().events.iter());
         assert!(words.starts_with("1 year on: "), "{words}");
         assert!(words.contains("harvest"), "{words}");
+    }
+
+    #[test]
+    fn a_skip_reports_what_became_of_the_residents() {
+        let mut sim = Sim::new(7);
+        for _ in 0..40 {
+            let (seen, before) = (sim.world().events.len(), sim.world().residents.len());
+            sim.advance(YEAR);
+            let world = sim.world();
+            let words = summary("1 year on", world.events.iter().skip(seen));
+            let number = |of: &str| -> i64 {
+                let mut before = words.split([' ', ',']).filter(|w| !w.is_empty());
+                let mut last = "0";
+                before
+                    .find_map(|w| {
+                        let found = (w == of).then_some(last);
+                        last = w;
+                        found
+                    })
+                    .map_or(0, |n| n.parse().expect("a number"))
+            };
+            let change = number("born") - number("died") - number("left") + number("arrived");
+            let now = world.residents.len() as i64;
+            assert_eq!(now - before as i64, change, "{words}");
+        }
+    }
+
+    #[test]
+    fn the_words_for_the_sky_agree_with_the_picture() {
+        let mut sim = Sim::new(7);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..(YEAR / HOUR) {
+            sim.advance(HOUR);
+            let world = sim.world();
+            let (words, _) = sky_text(world);
+            seen.insert(words);
+            let up = sun_direction(world.tick as f64).y > 0.0;
+            assert!(words != "sun" || up, "{}", date_text(world.tick));
+            assert!(words != "rain" || snowiness(world.weather.temperature_c) < 0.5);
+        }
+        assert!(
+            ["sun", "clear", "rain", "snow"]
+                .iter()
+                .all(|w| seen.contains(w))
+        );
+    }
+
+    #[test]
+    fn an_empty_valley_counts_no_days() {
+        let mut sim = Sim::new(7);
+        for _ in 0..40 {
+            sim.apply(kepler_sim::Command::Drought { years: 5 });
+            sim.advance(YEAR);
+            if sim.world().residents.is_empty() {
+                break;
+            }
+        }
+        sim.apply(kepler_sim::Command::GiftGrain { tons: 20 });
+        assert!(sim.world().residents.is_empty());
+        let sign = sign(sim.world(), Vital::Granary);
+        assert_eq!((sign.value.as_str(), sign.unit), ("20 t", "of food"));
     }
 }

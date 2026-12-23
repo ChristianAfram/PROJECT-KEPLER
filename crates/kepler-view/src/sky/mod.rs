@@ -12,6 +12,9 @@
 mod rain;
 pub mod sun;
 
+pub use rain::snowiness;
+pub use sun::sun_direction;
+
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
@@ -43,7 +46,7 @@ const HAZE_CLOUD: f32 = 2.0e-6;
 const HAZE_RAIN: f32 = 6.0e-5;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
 /// land to suit a valley that is looked at from tens of kilometres away.
-const AIR_STRETCH: f32 = 6.0;
+const AIR_STRETCH: f32 = 14.0;
 /// Haze never exceeds this over the distance to what is looked at.
 const HAZE_MOST: f32 = 0.45;
 /// Radii of the sky shells, metres: beyond the valley, within the far plane.

@@ -25,14 +25,15 @@
 | Feature | State | Note |
 |---|---|---|
 | Terrain, river, fields, forest | real | From the sim's valley. River width follows its level, field colours the crop. Single trees and hills between grid points are decoration |
-| Snow on the ground | approximate | A white tint on freezing winter days. The sim has no snow |
+| Snow | approximate | The sim knows only rain and temperature. Below freezing the viewer shows and calls it snow, and whitens the ground |
 | Sun, daylight, rain | real | Follow sim time, regime and hourly rain. Moon, stars and cloud shapes are decoration |
 | Village | real | One house per home plot; empty plots are told by the sim. The granary fill is its stock. House looks, paths and lamps are decoration |
-| People | approximate | One figure per resident, at the place the sim gives for that hour. The walk between places and the exact spot are drawn by the viewer |
+| People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places and the exact spot are drawn by the viewer |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
-| Event feed with cause chains | real | Repeated events on one day are grouped |
+| Event feed with cause chains | real | Repeated events on one day are grouped. Deaths away from the valley have their own row, marked approximate |
 | Drought, rain, gift | real | Sent as logged commands |
 | What if: compare with a copy | real | Runs a real branch in the background, the valley is untouched |
+| Windows build | real | Compiles in CI. Nobody has run it there |
 | 60 fps at 1080p within budget (H1) | needs-human | `docs/PERFORMANCE.md` |
 | Feels alive for ten minutes (H2) | needs-human | `docs/PERFORMANCE.md` |

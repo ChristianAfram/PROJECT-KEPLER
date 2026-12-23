@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_ground_under_a_ray_and_the_village_around_the_square() {
-        let timeline = Timeline::new(kepler_sim::Sim::new(7));
+        let timeline = Timeline::of(kepler_sim::Sim::new(7));
         let (world, valley) = (timeline.world(), timeline.valley());
         let ray = Ray3d::new(
             Vec3::new(0.0, 500.0, 500.0),

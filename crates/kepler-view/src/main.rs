@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy::window::PresentMode;
+use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
-use kepler_view::bridge::{Timeline, world_at};
+use kepler_view::bridge::{install, world_at};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::Capture;
 use kepler_view::ui::Selection;
@@ -58,14 +58,8 @@ enum Outlook {
 
 fn main() -> AppExit {
     let args = Args::parse();
-    let mut timeline = Timeline::new(world_at(
-        args.seed,
-        args.years,
-        [args.month, args.day],
-        args.hour,
-        args.rain,
-    ));
-    timeline.set_speed(args.speed);
+    let day = [args.month, args.day];
+    let sim = world_at(args.seed, args.years, day, args.hour, args.rain);
     let mut view = match args.from {
         Outlook::Village => View::VILLAGE,
         Outlook::Valley => View::VALLEY,
@@ -77,9 +71,16 @@ fn main() -> AppExit {
     };
 
     let unattended = args.frames.is_some();
+    // Below this the panels cover each other.
+    let smallest = WindowResizeConstraints {
+        min_width: args.width.min(1280) as f32,
+        min_height: args.height.min(720) as f32,
+        ..default()
+    };
     let window = WindowPlugin {
         primary_window: Some(Window {
             title: "KEPLER".into(),
+            resize_constraints: smallest,
             resolution: (args.width, args.height).into(),
             present_mode: if unattended {
                 PresentMode::AutoNoVsync
@@ -96,9 +97,9 @@ fn main() -> AppExit {
         ..default()
     };
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(window).set(render))
-        .insert_resource(timeline)
+    let mut app = App::new();
+    install(&mut app, sim, args.speed);
+    app.add_plugins(DefaultPlugins.set(window).set(render))
         .insert_resource(Rig::at(view))
         .insert_resource(Capture {
             frames: args.frames,

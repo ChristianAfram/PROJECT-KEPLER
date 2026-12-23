@@ -207,11 +207,16 @@ fn mesh(
     mesh.build()
 }
 
+/// Fields rebuilt per frame when their look changes.
+const PER_FRAME: usize = 2;
+
 /// A field's place in the order of work, nearest the square first.
 #[derive(Component)]
 pub(super) struct Plot {
     field: Field,
     order: usize,
+    /// What its mesh shows now.
+    shown: Option<(Season, Ground)>,
 }
 
 pub(super) fn spawn(
@@ -227,7 +232,11 @@ pub(super) fn spawn(
     let material = materials.add(matte());
     for (order, field) in fields.into_iter().enumerate() {
         commands.spawn((
-            Plot { field, order },
+            Plot {
+                field,
+                order,
+                shown: None,
+            },
             Mesh3d(meshes.add(Builder::default().build())),
             MeshMaterial3d(material.clone()),
         ));
@@ -237,22 +246,29 @@ pub(super) fn spawn(
 pub(super) fn follow(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
-    mut shown: Local<Option<(Season, Ground)>>,
-    plots: Query<(&Plot, &Mesh3d)>,
+    mut plots: Query<(&mut Plot, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let world = timeline.world();
     let season = Season::of(world, timeline.date().month);
     let soil = world.hydrology.soil_permille as f32;
     let dry = (8.0 * (1.0 - smooth(130.0, 450.0, soil))).round() as u8;
-    let ground = Ground { dry, snow: snow.0 };
-    if *shown == Some((season, ground)) {
-        return;
-    }
-    *shown = Some((season, ground));
+    let look = Some((season, Ground { dry, snow: snow.0 }));
     let count = plots.iter().count();
-    for (plot, handle) in &plots {
-        if let Some(mut old) = meshes.get_mut(&handle.0) {
+    // A few per frame, as with the ground; the first time all at once.
+    let mut left = PER_FRAME;
+    for (mut plot, handle) in &mut plots {
+        if plot.shown == look {
+            continue;
+        }
+        if plot.shown.is_some() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+        }
+        plot.shown = look;
+        if let (Some(mut old), Some((season, ground))) = (meshes.get_mut(&handle.0), look) {
             *old = mesh(
                 timeline.valley(),
                 &plot.field,

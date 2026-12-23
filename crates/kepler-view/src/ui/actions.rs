@@ -18,7 +18,7 @@ use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
-use super::{Active, Selection, Slot, label, panel, theme};
+use super::{Active, Selection, Slot, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline, WhatIf, WhatIfResult};
 
 const HORIZONS: [i64; 3] = [5, 10, 20];
@@ -396,7 +396,9 @@ fn spawn_action(commands: &mut Commands, body: Entity, kind: Kind) {
             move |_: On<Activate>,
                   choices: Res<Choices>,
                   mut timeline: ResMut<Timeline>,
+                  mut what_if: ResMut<WhatIf>,
                   mut selection: ResMut<Selection>| {
+                what_if.clear();
                 let command = kind.command(choices.amounts[kind as usize]);
                 *selection = Selection::Event(timeline.command(command));
             },
@@ -667,8 +669,9 @@ fn spawn_result(
         ChildOf(head),
     ));
     let note = format!(
-        "{}, tried on a copy. Your valley is untouched.",
-        what_was_tried(result.command)
+        "{}, tried on a copy of {}. Your valley is untouched.",
+        what_was_tried(result.command),
+        date_text(result.from)
     );
     commands.spawn((label(note, theme::BODY, theme::QUIET), ChildOf(body)));
 
@@ -788,7 +791,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new();
-        let mut timeline = Timeline::new(world_at(7, 2, [1, 1], 0, false));
+        let mut timeline = Timeline::of(world_at(7, 2, [1, 1], 0, false));
         timeline.set_speed(0);
         app.add_plugins((MinimalPlugins, BridgePlugin, ActionsPlugin))
             .init_resource::<Assets<Image>>()
@@ -885,8 +888,12 @@ mod tests {
         assert_eq!(result.command, Command::Drought { years: 3 });
         assert_eq!((result.years, result.diff.rows.len()), (5, 60));
         assert_eq!(hash(&app), before);
-        click(&mut app, "Close", 1);
+        // Once the live world is changed, "as it is" is no longer true.
+        click(&mut app, "Do it", 0);
         assert!(app.world().resource::<WhatIf>().result.is_none());
+        click(&mut app, "What if?", 0);
+        click(&mut app, "Do it", 1);
+        assert!(!app.world().resource::<WhatIf>().is_running());
     }
 
     fn month(residents: i32, starved: i32, left: i32) -> MonthRow {
