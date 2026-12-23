@@ -4,12 +4,16 @@
 //!
 //! Every command does its work (saving included) before printing anything, so a
 //! reader that closes the pipe early loses output and nothing else.
+//!
+//! Commands that change a file hold `<file>.lock` while they read, work and
+//! write, so that of two at once neither undoes the other. Reading needs no
+//! lock: files are replaced whole.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::builder::PossibleValuesParser;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -29,6 +33,10 @@ const WHY_LINES: usize = 200;
 /// Wall seconds gate G5 allows per 100 simulated years.
 const BENCH_LIMIT_S_PER_CENTURY: f64 = 60.0;
 const MAX_YEARS: i64 = 100_000;
+/// How long to wait for another command to finish with the file.
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+const LOCK_POLL: Duration = Duration::from_millis(20);
+const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
 const KINDS: [&str; 30] = [
@@ -233,6 +241,20 @@ fn one_line(error: &str) -> String {
 
 fn execute(cli: &Cli) -> Result<Report, String> {
     let file = cli.file.as_path();
+    // Held until the command has written its result.
+    let _lock = match &cli.action {
+        Action::New { .. }
+        | Action::Run { .. }
+        | Action::Do { .. }
+        | Action::Branch { .. }
+        | Action::Load { .. } => Some(Lock::take(file)?),
+        Action::Save { to } => Some(Lock::take(to)?),
+        Action::Status { .. }
+        | Action::Events { .. }
+        | Action::Why { .. }
+        | Action::Diff { .. }
+        | Action::Bench { .. } => None,
+    };
     let text = match &cli.action {
         Action::New { seed, force } => found(file, *seed, *force)?,
         Action::Run {
@@ -279,6 +301,56 @@ fn execute(cli: &Cli) -> Result<Report, String> {
     Ok(Report { text, passed: true })
 }
 
+// ---- the lock --------------------------------------------------------------
+
+/// Exclusive use of a world file, as a file next to it that names the process.
+struct Lock {
+    path: PathBuf,
+    owner: String,
+}
+
+impl Lock {
+    fn take(world: &Path) -> Result<Self, String> {
+        let Some(name) = world.file_name() else {
+            return Err(format!("{} names no file", world.display()));
+        };
+        let mut name = name.to_os_string();
+        name.push(".lock");
+        let path = world.with_file_name(name);
+        let owner = std::process::id().to_string();
+        let started = Instant::now();
+        loop {
+            let created = std::fs::File::create_new(&path);
+            match created.and_then(|mut f| f.write_all(owner.as_bytes())) {
+                Ok(()) => return Ok(Self { path, owner }),
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(format!("cannot create {}: {e}", path.display()));
+                }
+                Err(_) if started.elapsed() < LOCK_WAIT => std::thread::sleep(LOCK_POLL),
+                Err(_) => {
+                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                    let (world, path) = (world.display(), path.display());
+                    return Err(format!(
+                        "{world} is in use by another kepler-cli (process {}); try again when it \
+                         has finished. If none is running, for instance after a crash, delete \
+                         {path} and try again",
+                        holder.escape_debug()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Someone may have deleted it as stale and another command taken it.
+        if std::fs::read_to_string(&self.path).is_ok_and(|holder| holder == self.owner) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 // ---- the save file ---------------------------------------------------------
 
 fn explain(error: SaveError, path: &Path) -> String {
@@ -290,7 +362,9 @@ fn explain(error: SaveError, path: &Path) -> String {
             format!("{path} has save version {found}, but this build reads version {VERSION}")
         }
         SaveError::Corrupt => format!("{path} is damaged"),
-        SaveError::NoSuchBranch(name) => format!("{path} has no branch named '{name}'"),
+        SaveError::NoSuchBranch(name) => {
+            format!("{path} has no branch named '{}'", name.escape_debug())
+        }
         SaveError::BranchExists(name) => format!("{path} already has a branch named '{name}'"),
         SaveError::BadBranchPoint { asked, head } => format!(
             "cannot branch at {}, which is outside the parent's history ending {}",
@@ -470,6 +544,7 @@ fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Resu
         Intervention::Rain => Command::Rain { mm: amount },
         Intervention::GiftGrain => Command::GiftGrain { tons: amount },
     };
+    command.check()?;
     let mut archive = read(file)?;
     let mut sim = archive.sim(branch).map_err(|e| explain(e, file))?;
     let event = sim.apply(command);
@@ -480,8 +555,13 @@ fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Resu
 }
 
 fn branch(file: &Path, from: &str, name: &str, at: Option<Tick>) -> Result<String, String> {
-    if name.is_empty() || name == ALL {
-        return Err(format!("'{name}' cannot be used as a branch name"));
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if name == ALL || !(1..=MAX_BRANCH_NAME).contains(&name.len()) || !name.chars().all(allowed) {
+        return Err(format!(
+            "'{}' cannot be a branch name; use 1 to {MAX_BRANCH_NAME} letters, digits, '-' or \
+             '_', but not '{ALL}'",
+            name.escape_debug()
+        ));
     }
     let mut archive = read(file)?;
     archive

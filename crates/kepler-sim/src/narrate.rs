@@ -5,6 +5,10 @@
 //! millimetres, permille becomes percent, and prices are in pence per kg.
 //! People are named with their age at the event. Households are named by
 //! surname. Only what the event records is said.
+//!
+//! What happened to people beyond the valley comes from a coarser model. The
+//! sentence says that they were away, and `line` marks it `(approximate)`;
+//! whoever uses `describe` alone must do so too.
 
 use crate::clock::Tick;
 use crate::commands::Command;
@@ -15,14 +19,23 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {
-    capitalise(sentence(world, event))
+    let mut words = capitalise(sentence(world, event));
+    if event.approximate && !event.people.is_empty() {
+        words += ", away from the valley";
+    }
+    words
 }
 
 /// `describe` with id and date in front: `e123 Y4 M09 D30  The harvest ...`.
 pub fn line(world: &World, id: EventId) -> String {
     let event = world.events.get(id).expect("event exists");
+    let tag = if event.approximate {
+        " (approximate)"
+    } else {
+        ""
+    };
     format!(
-        "{id} {}  {}",
+        "{id} {}  {}{tag}",
         crate::clock::Date::at(event.tick),
         describe(world, event)
     )
@@ -34,6 +47,9 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::Command(command) => command_sentence(*command),
 
         EventKind::WeatherTurned { regime } => match regime {
+            Regime::Drought if event.causes.len() > 1 => {
+                "the imposed drought was kept up".to_string()
+            }
             Regime::Drought if !event.causes.is_empty() => {
                 "Drought was imposed on the valley".to_string()
             }
@@ -69,12 +85,18 @@ fn sentence(world: &World, event: &Event) -> String {
             grams,
             lost_grams,
             per_ha_permille,
-        } => format!(
-            "the harvest brought in {} of grain at {} of a perfect season, with {} lost",
-            tonnes(*grams),
-            percent(*per_ha_permille),
-            tonnes(*lost_grams)
-        ),
+        } => {
+            let mut words = format!(
+                "the harvest brought in {} of grain at {} of a perfect season",
+                tonnes(*grams),
+                percent(*per_ha_permille)
+            );
+            let lost = tonnes(*lost_grams);
+            if lost != tonnes(0) {
+                words += &format!(", with {lost} lost");
+            }
+            words
+        }
 
         EventKind::GranaryLow { days } => {
             format!("the granary will last only {}", days_of(i64::from(*days)))
@@ -145,17 +167,25 @@ fn sentence(world: &World, event: &Event) -> String {
             ),
             _ => format!("{} married", who(world, event).trim_end_matches(',')),
         },
-        EventKind::TakenIn => match household_name(world, event.household) {
-            Some(h) => format!("{} was taken in by {h}", who(world, event)),
-            None => format!("{} was taken in by another household", who(world, event)),
-        },
+        EventKind::TakenIn => {
+            let home = household_name(world, event.household);
+            let home = home.unwrap_or_else(|| "another household".to_string());
+            match event.people.len() {
+                0 | 1 => format!("{} was taken in by {home}", who(world, event)),
+                n => format!(
+                    "{} and {} were taken in by {home}",
+                    who(world, event),
+                    plural(n as i64 - 1, "other", "others")
+                ),
+            }
+        }
         EventKind::Died { reason, .. } => {
             let who = who(world, event);
             match reason {
                 DeathReason::Starvation => format!("{who} starved"),
                 DeathReason::Weakness => format!("{who} died weakened by hunger"),
                 DeathReason::OldAge => format!("{who} died of old age"),
-                DeathReason::Misfortune => format!("{who} died by misfortune"),
+                DeathReason::Misfortune => format!("{who} died of misfortune"),
             }
         }
 
@@ -452,5 +482,37 @@ mod tests {
             None,
         );
         assert_eq!(describe(&w, &gift), "The player gave 20 t of grain");
+    }
+
+    #[test]
+    fn deaths_away_are_marked_and_no_loss_is_not_mentioned() {
+        let mut w = world();
+        let p = w.people[0].id;
+        (w.people[0].given, w.people[0].surname) = ("Kjell".into(), "Sorrel".into());
+        w.people[0].born = 0;
+        w.people[0].status = crate::people::Status::Away { since: 0 };
+        w.tick = 12 * YEAR;
+        let reason = DeathReason::Misfortune;
+        let id = w.emit_person(EventKind::Died { reason, age: 12 }, &[EventId(0)], p);
+        assert!(
+            line(&w, id).ends_with(
+                "Kjell Sorrel, 12, died of misfortune, away from the valley (approximate)"
+            )
+        );
+
+        let harvest = event(
+            0,
+            EventKind::HarvestDone {
+                grams: 12_340_000,
+                lost_grams: 0,
+                per_ha_permille: 850,
+            },
+            &[],
+            None,
+        );
+        assert_eq!(
+            describe(&w, &harvest),
+            "The harvest brought in 12.3 t of grain at 85.0% of a perfect season"
+        );
     }
 }
