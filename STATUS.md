@@ -18,5 +18,5 @@
 | Leaving, arriving, returning, resettling | real | What newcomers bring is logged as `CarriedIn` |
 | Save, load, branches, diff | real | |
 | CLI | real | |
-| Speed on the target CPU (G5) | needs-human | 5.5 s per 100 years on the build machine. Command in `docs/PERFORMANCE.md` (milestone 1) or `kepler-cli bench` |
+| Speed on the target CPU (G5) | needs-human | under 6 s per 100 years on the build machine. Command in `docs/PERFORMANCE.md` (milestone 1) or `kepler-cli bench` |
 | Viewer | planned | Milestone 1, pull request open |

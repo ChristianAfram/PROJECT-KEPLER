@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0, the headless sim. Branch `kepler/m0`.
-**Next action:** merge `task/causes` (fixes for the review), re-run every gate, put results and a `why` chain in PR #2, mark it ready. Milestone 1 runs in parallel on `kepler/m1` (PR #3).
+**Milestone:** 0 is done (branch `kepler/m0`, PR #2, ready for review). Milestone 1 is running on `kepler/m1` (PR #3).
+**Next action:** see `PROGRESS.md` on `kepler/m1`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -15,14 +15,15 @@
 | valley, narrate, save, cli | merged |
 | gates.rs, balance loop | merged |
 | Independent review | done: 10 findings, laws 1 and 5 broken, 2 to 4 held |
-| Fix the findings, strengthen G2, G6, G7 | running, `task/causes` |
+| Fix the findings, strengthen G2, G6, G7 | merged; the simulated world is byte for byte the same |
 
-## Gates (run by the orchestrator on 77766cd)
+## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
 |---|---|
-| G1, G2, G3, G4, G4b, G6, G7, G8 | pass, 12 of 12 tests in `tests/gates.rs`, 7 of 7 CLI tests |
+| G1, G2, G3, G4, G4b, G6, G7, G8 | pass: 16 of 16 in `tests/gates.rs`, 11 of 11 CLI tests, 84 unit tests |
 | G4 | 20 of 20 seeds inside 50..=800; lowest 68 (seed 2), highest 346 |
-| G5 | 100 years in 5.5 s on this machine (limit 60 s); needs-human on the Ryzen |
+| G5 | 100 years in under 6 s on this machine (limit 60 s); needs-human on the Ryzen |
+| Clean clone | `setup.sh`, `cargo test`, `bench`, and the seed 7 story pass |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -41,4 +42,4 @@
 | 12 | narrate | haiku | low | pass |
 | 13 | balance G4, G6 | opus | high | pass; extinctions 12 of 20 to 0 |
 | 14 | review of M0 | opus | medium | 10 findings |
-| 15 | fix review findings | opus | high | running |
+| 15 | fix review findings | opus | high | pass; 3 new causality gates fail on the old code |
