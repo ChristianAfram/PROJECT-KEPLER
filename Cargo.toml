@@ -31,3 +31,5 @@ debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"
+# An amount that wraps would break the ledger silently.
+overflow-checks = true

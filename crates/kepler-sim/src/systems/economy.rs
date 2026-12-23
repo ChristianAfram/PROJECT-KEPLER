@@ -36,22 +36,34 @@
 //!
 //! An empty valley is judged by the need of one adult.
 //!
-//! Causes: price from `store_event` (and, while Ample, what filled the store);
-//! store from what filled it: a `gift` younger than 60 days, else the crop now
-//! coming in (`last_sowing`, `season_causes`), else `last_harvest` (or founding);
-//! a recovery also from the farmers who died or left, since fewer eat; short
-//! from `store_event` if rationed, `price_event` and `workless` if too poor; work
-//! from `price_event`, what filled the store (it sets the price and, through
-//! sales, farm wages) and the open `weak` of the household's workers; an ending
-//! cites its opening event plus what ended it.
+//! Causes point the way of their effect, most important first.
+//! - What goes wrong (`GranaryLow`, `GranaryEmpty`, `PriceRose`, `HouseholdShort`,
+//!   `WorkScarce`) cites `stocked_by`: the last harvest, and while a crop is coming
+//!   in what went wrong with it. If the village grew by a twentieth in three
+//!   years, store and price cite the largest arrivals too, and first if the
+//!   harvest was a good one. A gift or a price fall never appears here. A
+//!   price rise also cites the open `GranaryLow` / `GranaryEmpty`. A household is
+//!   short from the open store event (it rations, and halves relief) and, if too
+//!   poor, from the rise that made grain dear (`dear_event`, kept while the price
+//!   is above normal even if it has begun to fall) and its `workless`. Work stops
+//!   paying because of `dear_event`, `weak` workers, workers lost or mouths added
+//!   at home, and the harvest that set price and wages.
+//! - What gets better (`GranaryRecovered`, `PriceFell`, `HouseholdFed`,
+//!   `WorkReturned`) cites `relieved_by`: what came in since the trouble began,
+//!   be it a harvest, gifts younger than 60 days or, if a twentieth of the
+//!   village went in the last months, the largest departures; for a household also the recovery of the
+//!   store, a price fall, work returning, a worker regained or its own fewer
+//!   mouths. Then the event that opened the trouble. If nothing identifiable
+//!   changed (the next harvest drew nearer), that one stands alone.
 
-use crate::clock::{DAY, Date, Tick};
-use crate::events::EventKind;
-use crate::ids::{EventId, HouseholdId};
+use crate::clock::{DAY, Date, Tick, YEAR};
+use crate::commands::Recent;
+use crate::events::{Event, EventKind};
+use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::daily_need;
 use crate::systems::{System, agriculture};
-use crate::world::{BASE_PRICE, FieldStage, StoreBand, World};
+use crate::world::{BASE_PRICE, FieldStage, Regime, StoreBand, World};
 
 /// The treasury pays out one part in this many of itself per day.
 const PAYOUT_DIVISOR: i64 = 45;
@@ -89,8 +101,22 @@ const PRICE_MIN: i64 = BASE_PRICE * 6 / 10;
 const PRICE_STEP_PERCENT: i64 = 5;
 /// Price change worth an event, percent of the last logged price.
 const PRICE_LOG_PERCENT: i64 = 25;
-/// How long a gift counts as what restored the store, days.
+/// How long a gift counts among what filled the store, days.
 const GIFT_MEMORY_DAYS: i64 = 60;
+/// Over this time comings and goings say whether the village has grown, days.
+const MOUTHS_MEMORY_DAYS: i64 = 3 * 360;
+/// How long those who went count as what relieved the store, days.
+const GONE_MEMORY_DAYS: i64 = 120;
+/// Share of the village by which it must have grown or shrunk for the largest
+/// comings or goings to be named, percent, and how many of them.
+const MOUTHS_PERCENT: i64 = 5;
+const MAX_MOUTHS_CAUSES: usize = 3;
+/// Yield, permille of a perfect season, from which a harvest was a good one.
+const GOOD_YIELD_PERMILLE: i32 = 900;
+/// How far back a household's own changes explain why work stopped paying.
+const HOME_MEMORY: Tick = 2 * YEAR;
+/// Most events of one kind in a household cited together.
+const MAX_HOME_CAUSES: usize = 2;
 const PANTRY_DAYS: i64 = 7;
 /// Shares of daily need, permille. People can live on the floor for long.
 const RATION_FLOOR: i64 = 600;
@@ -119,6 +145,11 @@ impl System for Economy {
     const PERIOD: Tick = DAY;
 
     fn run(world: &mut World) {
+        let now = world.tick;
+        let young = |days: i64| move |r: &Recent| now - r.tick < days * DAY;
+        world.economy.gifts.retain(young(GIFT_MEMORY_DAYS));
+        world.economy.mouths_gone.retain(young(MOUTHS_MEMORY_DAYS));
+        world.economy.mouths_come.retain(young(MOUTHS_MEMORY_DAYS));
         let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
         pay_wages(world, &homes);
         // An empty valley is judged by what a first settler would find there.
@@ -239,39 +270,38 @@ fn move_price(world: &mut World, days: i64, horizon: i64) {
     let step = (price * PRICE_STEP_PERCENT / 100).max(1);
     let price = price + (price_target(days, horizon) - price).clamp(-step, step);
     world.economy.price = price;
+    if price <= BASE_PRICE {
+        world.economy.dear_event = None;
+    }
 
     let from = world.economy.price_logged;
     if (price - from).abs() * 100 < from * PRICE_LOG_PERCENT {
         return;
     }
-    let kind = if price > from {
-        EventKind::PriceRose { from, to: price }
+    let event = if price > from {
+        let mut causes = strained_by(world);
+        if world.economy.store_band != StoreBand::Ample {
+            let store = world.economy.store_event;
+            // One from before the harvest says less than the harvest does.
+            let stale = harvesting(world) || world.agriculture.last_harvest > Some(store);
+            causes.insert(if stale { causes.len() } else { 0 }, store);
+        }
+        let event = world.emit(EventKind::PriceRose { from, to: price }, &causes);
+        if price > BASE_PRICE {
+            world.economy.dear_event = Some(event);
+        }
+        event
     } else {
-        EventKind::PriceFell { from, to: price }
+        // From a glut the price falls without having risen before.
+        let since = world.economy.dear_event.unwrap_or(FOUNDING);
+        let mut causes = store_relief(world, since);
+        if causes.is_empty() {
+            causes.push(world.agriculture.last_harvest.unwrap_or(FOUNDING));
+        }
+        world.emit(EventKind::PriceFell { from, to: price }, &causes)
     };
-    let mut causes = vec![world.economy.store_event];
-    if world.economy.store_band == StoreBand::Ample {
-        causes.extend(filled_by(world));
-    }
-    world.economy.price_event = world.emit(kind, &causes);
+    world.economy.price_event = event;
     world.economy.price_logged = price;
-}
-
-/// What last filled (or failed to fill) the store: a recent gift, else the crop
-/// now being brought in, else the latest harvest, else the founding stock.
-fn filled_by(world: &World) -> Vec<EventId> {
-    let fields = &world.agriculture;
-    if let Some((at, event)) = world.economy.gift
-        && world.tick - at < GIFT_MEMORY_DAYS * DAY
-    {
-        return vec![event];
-    }
-    if fields.stage == FieldStage::Harvesting && fields.harvested_grams > 0 {
-        // This harvest has no event of its own before it is over.
-        let crop = fields.last_sowing.iter().chain(&fields.season_causes);
-        return crop.copied().collect();
-    }
-    vec![fields.last_harvest.unwrap_or(EventId(0))]
 }
 
 fn update_band(world: &mut World, need: i64, days: i64, horizon: i64) {
@@ -294,11 +324,11 @@ fn update_band(world: &mut World, need: i64, days: i64, horizon: i64) {
         StoreBand::Low => EventKind::GranaryLow { days },
         StoreBand::Ample => EventKind::GranaryRecovered { days },
     };
-    let mut causes = filled_by(world);
-    if band == StoreBand::Ample {
-        // Farmers who died or left since the harvest: fewer mouths, less seed.
-        causes.extend(&world.agriculture.labour_lost);
-    }
+    let mut causes = if band == StoreBand::Ample {
+        relieved_by(world, world.economy.store_event)
+    } else {
+        strained_by(world)
+    };
     if old != StoreBand::Ample {
         causes.push(world.economy.store_event);
     }
@@ -313,8 +343,9 @@ fn ration_permille(world: &World, need: i64, days: i64, horizon: i64) -> i64 {
     } else {
         (days * 1000 / horizon).clamp(RATION_FLOOR, 1000)
     };
-    // When not even that much is there for everyone, share what there is.
-    planned.min(world.food.balance(Food::Granary) * 1000 / need)
+    // When not even that much is there for everyone, share what there is. More
+    // than one day's need makes no difference, whatever was given.
+    planned.min(world.food.balance(Food::Granary).min(need) * 1000 / need)
 }
 
 // ---- households ------------------------------------------------------------
@@ -395,43 +426,33 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
     let workless = house.workless;
     match open {
         None if days >= SHORT_AFTER_DAYS => {
+            // Only a store that is not Ample rations, or halves relief.
+            let store = world.economy.store_event;
             let mut causes = Vec::new();
-            if shop.rationed || !shop.too_poor {
-                causes.push(world.economy.store_event);
-            }
             if shop.too_poor {
-                causes.push(world.economy.price_event);
+                causes.extend(world.economy.dear_event);
                 causes.extend(workless);
             }
+            causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
             let permille = shop.obtained as i32;
             let event = world.emit_household(EventKind::HouseholdShort { permille }, &causes, home);
             world.households[home.index()].short = Some(event);
         }
         Some(opened) if shop.secure => {
-            let ended_by = if blamed_the_store(world, opened) {
-                world.economy.store_event
-            } else {
-                world.economy.price_event
-            };
-            world.emit_household(EventKind::HouseholdFed, &[opened, ended_by], home);
+            let mut causes = store_relief(world, opened);
+            if blamed_poverty(world, opened) {
+                causes.extend(price_fall(world, opened));
+                causes.extend(home_events(world, home, opened, |e| {
+                    e.kind == EventKind::WorkReturned
+                }));
+            }
+            causes.extend(gone_from(world, home, opened));
+            causes.push(opened);
+            world.emit_household(EventKind::HouseholdFed, &causes, home);
             world.households[home.index()].short = None;
         }
         _ => {}
     }
-}
-
-fn blamed_the_store(world: &World, short: EventId) -> bool {
-    let causes = world.events.get(short).map(|e| e.causes.as_slice());
-    causes.unwrap_or_default().iter().any(|c| {
-        world.events.get(*c).is_some_and(|e| {
-            matches!(
-                e.kind,
-                EventKind::GranaryLow { .. }
-                    | EventKind::GranaryEmpty
-                    | EventKind::GranaryRecovered { .. }
-            )
-        })
-    })
 }
 
 fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
@@ -457,8 +478,7 @@ fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
         }
         Some(opened) if house.income * 100 >= cost * WORK_RETURNED_PERCENT => {
             house.workless = None;
-            let mut causes = vec![opened];
-            causes.extend(livelihood_causes(world, home));
+            let causes = work_relief(world, home, opened);
             world.emit_household(EventKind::WorkReturned, &causes, home);
         }
         _ => {}
@@ -470,20 +490,246 @@ fn has_worker(world: &World, home: HouseholdId) -> bool {
     members.iter().any(|p| world.person(*p).occupation.works())
 }
 
-/// What sets income against the cost of food: the price, the grain that
-/// decides both the price and what the treasury has to pay farmers with, and
-/// the weakness of those who should be earning.
+// ---- causes of trouble -----------------------------------------------------
+
+const FOUNDING: EventId = EventId(0);
+
+fn kind(world: &World, id: EventId) -> Option<&EventKind> {
+    world.events.get(id).map(|e| &e.kind)
+}
+
+/// Whether a crop is coming in. It has no event of its own before it is over.
+fn harvesting(world: &World) -> bool {
+    let fields = &world.agriculture;
+    fields.stage == FieldStage::Harvesting && fields.harvested_grams > 0
+}
+
+/// Why there is no more in the store: the last harvest (before the first, the
+/// founding stock) and, while a crop is coming in, what went wrong with it.
+fn stocked_by(world: &World) -> Vec<EventId> {
+    let fields = &world.agriculture;
+    let mut causes = Vec::new();
+    if harvesting(world) {
+        let troubles = fields.season_causes.iter();
+        causes.extend(troubles.filter(|c| {
+            !matches!(
+                kind(world, **c),
+                Some(EventKind::WeatherTurned {
+                    regime: Regime::Normal | Regime::Wet
+                })
+            )
+        }));
+    }
+    causes.push(fields.last_harvest.unwrap_or(FOUNDING));
+    causes
+}
+
+/// `stocked_by` and, if many came lately, those who share it.
+fn strained_by(world: &World) -> Vec<EventId> {
+    let mut causes = stocked_by(world);
+    let harvest = world.agriculture.last_harvest;
+    let plenty = harvest.and_then(|h| kind(world, h)).is_some_and(|k| {
+        matches!(k, EventKind::HarvestDone { per_ha_permille, .. }
+            if *per_ha_permille >= GOOD_YIELD_PERMILLE)
+    });
+    let heads = |moves: &[Recent]| moves.iter().map(|m| m.amount).sum::<i64>();
+    let (come, gone) = (&world.economy.mouths_come, &world.economy.mouths_gone);
+    if !matters(world, heads(come) - heads(gone)) {
+        return causes;
+    }
+    let come = largest(come.clone());
+    let at = if plenty { 0 } else { causes.len() };
+    causes.splice(at..at, come);
+    causes
+}
+
+/// Whether so many people more or less are felt in the store.
+fn matters(world: &World, heads: i64) -> bool {
+    heads > 0 && heads * 100 >= MOUTHS_PERCENT * world.residents.len() as i64
+}
+
+fn largest(mut moves: Vec<Recent>) -> Vec<EventId> {
+    moves.sort_by_key(|m| (std::cmp::Reverse(m.amount), std::cmp::Reverse(m.event)));
+    moves.truncate(MAX_MOUTHS_CAUSES);
+    moves.into_iter().map(|m| m.event).collect()
+}
+
+/// What sets income against the cost of food: a price risen above normal,
+/// workers weak or lost, more mouths at home, and the harvest, which decides
+/// the price and what the treasury takes in to pay farmers with.
 pub(super) fn livelihood_causes(world: &World, home: HouseholdId) -> Vec<EventId> {
-    let mut causes = vec![world.economy.price_event];
-    causes.extend(filled_by(world));
-    let members = world.household(home).members.iter();
+    let mut causes: Vec<EventId> = world.economy.dear_event.into_iter().collect();
+    let members = &world.household(home).members;
     causes.extend(
         members
+            .iter()
             .map(|p| world.person(*p))
             .filter(|p| p.occupation.works())
             .filter_map(|p| p.weak),
     );
+    causes.extend(home_events(world, home, FOUNDING, |e| {
+        world.tick - e.tick < HOME_MEMORY && matches!(e.kind, EventKind::Born | EventKind::Retired)
+    }));
+    causes.extend(stocked_by(world));
     causes
+}
+
+/// Why somebody goes hungry whose household is not counted as short: adults who
+/// feed the children first can miss a good part of a nearly full meal.
+pub(super) fn why_hungry(world: &World, home: HouseholdId) -> Vec<EventId> {
+    if world.economy.store_band != StoreBand::Ample {
+        return vec![world.economy.store_event];
+    }
+    match world.household(home).workless {
+        Some(workless) => vec![workless],
+        None => livelihood_causes(world, home),
+    }
+}
+
+// ---- causes of relief ------------------------------------------------------
+
+/// What put more grain per mouth into the store since `opened`, largest first.
+fn relieved_by(world: &World, opened: EventId) -> Vec<EventId> {
+    let fields = &world.agriculture;
+    let mut grain: Vec<(i64, Vec<EventId>)> = Vec::new();
+    if harvesting(world) {
+        let favourable = |c: &EventId| {
+            matches!(
+                kind(world, *c),
+                Some(EventKind::WeatherTurned {
+                    regime: Regime::Normal | Regime::Wet
+                })
+            )
+        };
+        let weather = agriculture::season_regimes(world)
+            .into_iter()
+            .filter(favourable);
+        let crop = fields.last_sowing.into_iter().chain(weather).collect();
+        grain.push((fields.harvested_grams, crop));
+    } else if let Some(harvest) = fields.last_harvest.filter(|h| *h > opened)
+        && fields.last_harvest_grams > 0
+    {
+        grain.push((fields.last_harvest_grams, vec![harvest]));
+    }
+    let gifts = world.economy.gifts.iter().filter(|g| g.event > opened);
+    grain.extend(gifts.map(|g| (g.amount, vec![g.event])));
+    grain.sort_by_key(|(grams, _)| std::cmp::Reverse(*grams));
+    let mut causes: Vec<EventId> = grain.into_iter().flat_map(|(_, events)| events).collect();
+    let lately = world.tick - GONE_MEMORY_DAYS * DAY;
+    let mut gone = world.economy.mouths_gone.clone();
+    gone.retain(|g| g.event > opened && g.tick > lately);
+    if matters(world, gone.iter().map(|g| g.amount).sum()) {
+        causes.extend(largest(gone));
+    }
+    causes
+}
+
+/// `relieved_by`, headed by the recovery of the store if that came of it.
+fn store_relief(world: &World, opened: EventId) -> Vec<EventId> {
+    let store = world.economy.store_event;
+    let mut causes = relieved_by(world, opened);
+    let recovered = world
+        .events
+        .get(store)
+        .filter(|e| e.id > opened && matches!(e.kind, EventKind::GranaryRecovered { .. }))
+        // Before the latest harvest it says less than that does.
+        .filter(|_| world.agriculture.last_harvest < Some(store));
+    if let Some(recovered) = recovered {
+        causes.retain(|c| !recovered.causes.contains(c));
+        causes.insert(0, store);
+    }
+    causes
+}
+
+/// The last logged price move, if it was a fall since `opened`.
+fn price_fall(world: &World, opened: EventId) -> Option<EventId> {
+    let event = world.economy.price_event;
+    let fell = matches!(kind(world, event), Some(EventKind::PriceFell { .. }));
+    (fell && event > opened).then_some(event)
+}
+
+fn blamed_poverty(world: &World, short: EventId) -> bool {
+    let causes = world.events.get(short).map(|e| e.causes.as_slice());
+    causes.unwrap_or_default().iter().any(|c| {
+        matches!(
+            kind(world, *c),
+            Some(EventKind::PriceRose { .. } | EventKind::WorkScarce)
+        )
+    })
+}
+
+/// What made work pay again, then `opened`.
+fn work_relief(world: &World, home: HouseholdId, opened: EventId) -> Vec<EventId> {
+    let mut causes: Vec<EventId> = price_fall(world, opened).into_iter().collect();
+    causes.extend(home_events(world, home, opened, |e| {
+        matches!(e.kind, EventKind::Regained)
+            || matches!(e.kind, EventKind::CameOfAge { occupation } if occupation.works())
+    }));
+    causes.extend(gone_from(world, home, opened));
+    causes.push(opened);
+    causes
+}
+
+/// What happened to one person after `opened`, latest first.
+pub(super) fn since(
+    world: &World,
+    person: PersonId,
+    opened: EventId,
+) -> impl Iterator<Item = &Event> {
+    let history = world.events.history(person).iter().rev();
+    history
+        .take_while(move |id| **id > opened)
+        .filter_map(|id| world.events.get(*id))
+}
+
+/// The latest events of this sort since `opened` among those living here.
+fn home_events(
+    world: &World,
+    home: HouseholdId,
+    opened: EventId,
+    wanted: impl Fn(&Event) -> bool,
+) -> Vec<EventId> {
+    let mut found: Vec<EventId> = world
+        .household(home)
+        .members
+        .iter()
+        .flat_map(|p| since(world, *p, opened))
+        .filter(|e| e.household == Some(home) && wanted(e))
+        .map(|e| e.id)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found.reverse();
+    found.truncate(MAX_HOME_CAUSES);
+    found
+}
+
+/// How those who were here at `opened` and no longer are came to go.
+fn gone_from(world: &World, home: HouseholdId, opened: EventId) -> Vec<EventId> {
+    let before = world.events.get(opened).map(|e| e.people.as_slice());
+    let mut gone: Vec<EventId> = before
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| !world.household(home).members.contains(p))
+        .filter_map(|p| {
+            let mut later = since(world, *p, opened);
+            later.find(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::Died { .. }
+                        | EventKind::Left { .. }
+                        | EventKind::Married
+                        | EventKind::TakenIn
+                )
+            })
+        })
+        .map(|e| e.id)
+        .collect();
+    gone.sort_unstable();
+    gone.dedup();
+    gone.reverse();
+    gone.truncate(MAX_HOME_CAUSES);
+    gone
 }
 
 #[cfg(test)]
@@ -735,8 +981,8 @@ mod tests {
         live_days_without_work_for(&mut w, 15, Some(home));
         let short = w.household(home).short.expect("short");
         let causes = &w.events.get(short).expect("logged").causes;
-        assert!(causes.contains(&workless));
-        assert!(!blamed_the_store(&w, short));
+        // Too poor to buy, and a thin store gives the poor less.
+        assert_eq!(causes, &[workless, w.economy.store_event]);
     }
 
     #[test]

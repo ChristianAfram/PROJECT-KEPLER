@@ -1,10 +1,12 @@
 //! The state of the valley, its hash, and the few operations that touch more
 //! than one part of it at once (being born, dying, moving house, leaving).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
-use crate::commands::LoggedCommand;
+use crate::commands::{HeldDrought, LoggedCommand, Recent};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
 use crate::ids::{EventId, HouseholdId, PersonId};
@@ -21,7 +23,8 @@ pub const HINTERLAND_POOL: i64 = 20_000;
 pub const BASE_PRICE: i64 = 100;
 /// Water the soil can hold, micrometres.
 pub const SOIL_CAPACITY_UM: i64 = 150_000;
-/// Causes kept per list. Older ones are still reachable through the graph.
+/// Causes kept per list. What is dropped beyond that is lost to `why`, unless
+/// one of the causes kept happens to lead to it. The event log still has it.
 const MAX_CAUSES: usize = 6;
 
 /// Physical facts taken from the generated terrain at the founding.
@@ -62,9 +65,11 @@ pub struct WeatherState {
     pub heavy_rain: Option<(Tick, EventId)>,
     /// Set by `drought`: the regime is held until then.
     pub drought_until: Option<Tick>,
-    pub drought_command: Option<EventId>,
-    /// Latest `rain` command.
-    pub rain_command: Option<(Tick, EventId)>,
+    /// The commands behind that, in the order they take effect. The first one
+    /// is holding the weather now.
+    pub droughts: Vec<HeldDrought>,
+    /// `rain` commands that may still be felt, in id order.
+    pub rain_commands: Vec<Recent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +87,33 @@ pub enum RiverBand {
     Flood,
 }
 
+/// Levels at the end of a day, to tell later what happened since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaterMark {
+    pub tick: Tick,
+    pub soil_permille: i32,
+    pub river_level_mm: i32,
+    /// All natural rain since the founding, micrometres.
+    pub rained_um: i64,
+}
+
+/// The rise or fall a level is in the middle of. Small reversals do not end it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swing {
+    pub rising: bool,
+    /// Where it began.
+    pub from: WaterMark,
+    /// The furthest it has got.
+    pub furthest: WaterMark,
+}
+
+/// A weather regime and the levels it found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegimeStay {
+    pub event: EventId,
+    pub since: WaterMark,
+}
+
 /// Written by hydrology.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HydrologyState {
@@ -90,9 +122,18 @@ pub struct HydrologyState {
     pub soil_band: SoilBand,
     /// The `SoilTurned` event that opened the current band.
     pub soil_event: EventId,
+    /// While the soil is not Good: the `SoilTurned` that last made it worse. A
+    /// parched soil that is now only dry is still dry because of that.
+    pub soil_trouble: Option<EventId>,
     pub river_level_mm: i32,
     pub river_band: RiverBand,
     pub river_event: EventId,
+    // What the causes of the next change are worked out from:
+    pub yesterday: WaterMark,
+    pub soil_swing: Swing,
+    pub river_swing: Swing,
+    /// Regimes in force since the older of the two swings began, oldest first.
+    pub stays: Vec<RegimeStay>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,8 +159,10 @@ pub struct AgricultureState {
     /// Effective farm minutes the fields want per day at this stage.
     pub labour_wanted: i64,
     /// Why this season's crop is what it is: soil bands it grew through, floods,
-    /// labour lost. Reset at sowing.
+    /// labour lost; the weather if nothing went wrong. Reset at sowing.
     pub season_causes: Vec<EventId>,
+    /// Weather regimes the crop grew under and for how many days.
+    pub season_weather: Vec<(EventId, i32)>,
     /// Farmers who died or left since the last harvest.
     pub labour_lost: Vec<EventId>,
     pub last_sowing: Option<EventId>,
@@ -141,15 +184,22 @@ pub struct EconomyState {
     pub price: i64,
     /// Price when the last `PriceRose`/`PriceFell` was logged.
     pub price_logged: i64,
+    /// The last `PriceRose` or `PriceFell`.
     pub price_event: EventId,
+    /// While grain is dearer than normal: the last `PriceRose`.
+    pub dear_event: Option<EventId>,
     /// Days the granary, without the seed set aside, lasts at present
     /// consumption.
     pub days_of_food: i32,
     pub store_band: StoreBand,
     /// The event that opened the current store band.
     pub store_event: EventId,
-    /// Latest `gift-grain` command.
-    pub gift: Option<(Tick, EventId)>,
+    /// `gift-grain` commands that may still be felt, in id order.
+    pub gifts: Vec<Recent>,
+    /// Deaths and departures of the last years, in id order: fewer mouths.
+    pub mouths_gone: Vec<Recent>,
+    /// Births and arrivals of the last years, in id order: more mouths.
+    pub mouths_come: Vec<Recent>,
 }
 
 /// One row per month, for charts, `diff` and the viewer.
@@ -197,6 +247,8 @@ pub struct World {
     pub people: Vec<Person>,
     /// Indexed by `HouseholdId`.
     pub households: Vec<Household>,
+    /// By home plot: who holds it, or held it last.
+    holders: BTreeMap<u32, HouseholdId>,
     /// People living in the valley, in id order.
     pub residents: Vec<PersonId>,
     pub food: Book<Food>,
@@ -224,7 +276,8 @@ impl std::fmt::Debug for StateHash {
     }
 }
 
-/// Push onto a bounded cause list, dropping the oldest entry when full.
+/// Push onto a bounded cause list, dropping the oldest entry when full. Note
+/// what matters most last.
 pub(crate) fn note_cause(list: &mut Vec<EventId>, cause: EventId) {
     if list.contains(&cause) {
         return;
@@ -278,6 +331,12 @@ impl World {
         (0..self.land.home_plots).find(|n| self.households.iter().all(|h| h.plot != Some(*n)))
     }
 
+    /// The household that holds this home plot or, if it stands empty, held it
+    /// last. `None` if nobody ever lived there.
+    pub fn last_holder(&self, plot: u32) -> Option<HouseholdId> {
+        self.holders.get(&plot).copied()
+    }
+
     /// Hash of the complete state, history included.
     pub fn hash(&self) -> StateHash {
         let state = (
@@ -293,6 +352,7 @@ impl World {
                 &self.economy,
                 &self.people,
                 &self.households,
+                &self.holders,
             ),
             (
                 &self.food,
@@ -432,6 +492,7 @@ impl World {
         self.enrol(child);
         let event = self.emit_person(EventKind::Born, causes, id);
         self.people[id.index()].origin = event;
+        self.note_mouths_come(1, event);
         self.census.births += 1;
         self.tally.births += 1;
         id
@@ -450,6 +511,7 @@ impl World {
         let event = self.emit_person(EventKind::Died { reason, age }, causes, person);
         self.note_lost_labour(person, event);
         if self.person(person).is_resident() {
+            self.note_mouths_gone(1, event);
             self.tally.deaths += 1;
             if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                 self.tally.starved += 1;
@@ -539,6 +601,7 @@ impl World {
         self.food
             .transfer(Food::Pantry(home), Food::CarriedOut, i64::MAX);
         let members = self.household(home).members.clone();
+        self.note_mouths_gone(members.len(), event);
         for p in &members {
             self.note_lost_labour(*p, event);
             let tick = self.tick;
@@ -576,7 +639,7 @@ impl World {
             self.household(home).status,
             HouseholdStatus::Away { .. }
         ));
-        self.households[home.index()].plot = Some(plot);
+        self.take_plot(home, plot);
         self.settle(home, EventKind::Returned { reason }, causes);
         true
     }
@@ -654,6 +717,7 @@ impl World {
         self.residents.sort_unstable();
         self.households[home.index()].status = HouseholdStatus::Resident;
         let event = self.emit_household(kind, causes, home);
+        self.note_mouths_come(members.len(), event);
         // Enough for the road and the first days.
         let food = 7 * self.household_need(home);
         self.food
@@ -669,6 +733,25 @@ impl World {
         }
     }
 
+    /// The economy forgets them again after a while.
+    fn note_mouths_gone(&mut self, heads: usize, event: EventId) {
+        let gone = self.recent(heads, event);
+        self.economy.mouths_gone.push(gone);
+    }
+
+    fn note_mouths_come(&mut self, heads: usize, event: EventId) {
+        let come = self.recent(heads, event);
+        self.economy.mouths_come.push(come);
+    }
+
+    fn recent(&self, heads: usize, event: EventId) -> Recent {
+        Recent {
+            tick: self.tick,
+            amount: heads as i64,
+            event,
+        }
+    }
+
     fn found_household(
         &mut self,
         surname: String,
@@ -681,7 +764,7 @@ impl World {
             surname,
             members: Vec::new(),
             status: HouseholdStatus::Resident,
-            plot,
+            plot: None,
             founded,
             farm_minutes: 0,
             craft_minutes: 0,
@@ -691,7 +774,16 @@ impl World {
             idle_days: 0,
             workless: None,
         });
+        if let Some(plot) = plot {
+            self.take_plot(id, plot);
+        }
         id
+    }
+
+    /// The only way to get a plot, so that `holders` misses nobody.
+    fn take_plot(&mut self, home: HouseholdId, plot: u32) {
+        self.households[home.index()].plot = Some(plot);
+        self.holders.insert(plot, home);
     }
 
     fn move_house(&mut self, person: PersonId, to: HouseholdId) {
@@ -876,6 +968,17 @@ impl World {
             None,
             false,
         );
+        let start = WaterMark {
+            tick: 0,
+            soil_permille: 650,
+            river_level_mm: 800,
+            rained_um: 0,
+        };
+        let swing = Swing {
+            rising: false,
+            from: start,
+            furthest: start,
+        };
         let mut world = Self {
             seed,
             tick: 0,
@@ -889,16 +992,24 @@ impl World {
                 cloud: 0.3,
                 heavy_rain: None,
                 drought_until: None,
-                drought_command: None,
-                rain_command: None,
+                droughts: Vec::new(),
+                rain_commands: Vec::new(),
             },
             hydrology: HydrologyState {
-                soil_permille: 650,
+                soil_permille: start.soil_permille,
                 soil_band: SoilBand::Good,
                 soil_event: founding,
-                river_level_mm: 800,
+                soil_trouble: None,
+                river_level_mm: start.river_level_mm,
                 river_band: RiverBand::Normal,
                 river_event: founding,
+                yesterday: start,
+                soil_swing: swing,
+                river_swing: swing,
+                stays: vec![RegimeStay {
+                    event: weather,
+                    since: start,
+                }],
             },
             agriculture: AgricultureState {
                 stage: FieldStage::Fallow,
@@ -909,6 +1020,7 @@ impl World {
                 labour_minutes: 0,
                 labour_wanted: 0,
                 season_causes: Vec::new(),
+                season_weather: Vec::new(),
                 labour_lost: Vec::new(),
                 last_sowing: None,
                 last_harvest: None,
@@ -918,10 +1030,13 @@ impl World {
                 price: BASE_PRICE,
                 price_logged: BASE_PRICE,
                 price_event: founding,
+                dear_event: None,
                 days_of_food: 0,
                 store_band: StoreBand::Ample,
                 store_event: founding,
-                gift: None,
+                gifts: Vec::new(),
+                mouths_gone: Vec::new(),
+                mouths_come: Vec::new(),
             },
             people: Vec::new(),
             households: Vec::new(),
@@ -933,6 +1048,7 @@ impl World {
             commands: Vec::new(),
             months: Vec::new(),
             tally: MonthTally::default(),
+            holders: BTreeMap::new(),
             events,
         };
 
@@ -983,4 +1099,43 @@ fn rename(person: &mut Person, sex: Sex, dice: &mut Dice) {
         MALE_NAMES
     };
     person.given = (*dice.pick(names)).to_string();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Command;
+    use crate::sim::Sim;
+
+    #[test]
+    fn the_last_holder_of_every_plot_is_remembered() {
+        let mut sim = Sim::new(1);
+        let mut seen: BTreeMap<u32, HouseholdId> = BTreeMap::new();
+        let (mut emptied, mut changed_hands) = (false, false);
+        for day in 0..30 * 360 {
+            // A famine empties houses, better years fill them again.
+            if day == 5 * 360 {
+                sim.apply(Command::Drought { years: 2 });
+            }
+            sim.advance(DAY);
+            let w = sim.world();
+            let mut held = 0;
+            for h in &w.households {
+                if let Some(plot) = h.plot {
+                    held += 1;
+                    let before = seen.insert(plot, h.id);
+                    changed_hands |= before.is_some_and(|b| b != h.id);
+                }
+            }
+            emptied |= held < seen.len();
+            for plot in 0..w.land.home_plots {
+                let (known, expected) = (w.last_holder(plot), seen.get(&plot).copied());
+                assert_eq!(known, expected, "plot {plot} on day {day}");
+            }
+        }
+        let w = sim.world();
+        let returned = |e: &crate::events::Event| matches!(e.kind, EventKind::Returned { .. });
+        assert!(emptied && changed_hands && w.events.iter().any(returned));
+        assert_eq!(w.last_holder(w.land.home_plots), None);
+    }
 }

@@ -63,7 +63,7 @@ pub enum EventKind {
     WeatherTurned {
         regime: Regime,
     },
-    /// A day of rain heavy enough to matter.
+    /// A day of rain heavy enough to matter. A root in a dry regime.
     HeavyRain {
         um: i64,
     },
@@ -153,7 +153,7 @@ impl EventKind {
     pub fn may_be_root(&self) -> bool {
         matches!(
             self,
-            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. }
+            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
         )
     }
 

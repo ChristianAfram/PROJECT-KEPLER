@@ -16,16 +16,26 @@
 //!   entered at its threshold and left only once the value is a margin beyond
 //!   it, so a change back must last a few days or be large. On change emit
 //!   `SoilTurned` / `RiverTurned` and store the id.
-//! - Causes: `weather.regime_event`; plus `rain_command` if younger than 30 days
-//!   and the change is towards wetter; plus `heavy_rain` if younger than 3 days
-//!   and towards wetter.
+//! - Causes are worked out over the whole rise or fall that led to the change,
+//!   which begins where the level last turned round by more than a passing
+//!   shower. Drier: the regimes under which it fell, the driest first. Wetter: the
+//!   regimes, `rain` commands (younger than 30 days) and `HeavyRain` (younger
+//!   than 3 days) of that time, by how much rain each brought. At most two
+//!   regimes, and only with a quarter of the regimes' work each, so weather that
+//!   turned yesterday is not blamed for what took months. A dry regime is no
+//!   cause of getting wetter, nor a wet one of drying: where only the season
+//!   worked against them, the change cites the state it ended.
+//! - `soil_trouble` keeps the change that last made the soil worse until it is
+//!   Good again.
 
 use crate::clock::{DAY, Tick};
 use crate::events::EventKind;
 use crate::ids::EventId;
 use crate::ledger::Water;
 use crate::systems::System;
-use crate::world::{RiverBand, SOIL_CAPACITY_UM, SoilBand, World};
+use crate::world::{
+    Regime, RegimeStay, RiverBand, SOIL_CAPACITY_UM, SoilBand, Swing, WaterMark, World,
+};
 
 /// Soil moisture (permille) above which a growing share of rain runs off.
 const SATURATING_PERMILLE: i64 = 800;
@@ -72,6 +82,13 @@ const RAIN_COMMAND_MEMORY: Tick = 30 * DAY;
 /// How long after a `HeavyRain` it still counts as a cause.
 const HEAVY_RAIN_MEMORY: Tick = 3 * DAY;
 
+/// How far a level must turn back for a new rise or fall to begin.
+const SOIL_REVERSAL: i32 = 100;
+const RIVER_REVERSAL_MM: i32 = 150;
+/// Most regimes named for one change, and the least share of the work, percent.
+const MAX_REGIMES: usize = 2;
+const REGIME_SHARE_PERCENT: i64 = 25;
+
 pub struct Hydrology;
 
 impl System for Hydrology {
@@ -79,12 +96,17 @@ impl System for Hydrology {
     const PERIOD: Tick = DAY;
 
     fn run(world: &mut World) {
+        let now = world.tick;
+        let rains = &mut world.weather.rain_commands;
+        rains.retain(|r| now - r.tick < RAIN_COMMAND_MEMORY);
+        note_regime(world);
         route_rain(world);
         evaporate(world);
         percolate(world);
         drain(world);
         update_soil(world);
         update_river(world);
+        close_day(world);
     }
 }
 
@@ -150,9 +172,22 @@ fn update_soil(world: &mut World) {
     if band == old {
         return;
     }
-    let causes = causes(world, band as u8 > old as u8);
+    let wetter = band as u8 > old as u8;
+    let causes = causes(
+        world,
+        wetter,
+        &world.hydrology.soil_swing,
+        |m| m.soil_permille,
+        world.hydrology.soil_event,
+    );
+    let event = world.emit(EventKind::SoilTurned { band, permille }, &causes);
     world.hydrology.soil_band = band;
-    world.hydrology.soil_event = world.emit(EventKind::SoilTurned { band, permille }, &causes);
+    world.hydrology.soil_event = event;
+    if band == SoilBand::Good {
+        world.hydrology.soil_trouble = None;
+    } else if wetter == (band == SoilBand::Waterlogged) {
+        world.hydrology.soil_trouble = Some(event);
+    }
 }
 
 fn update_river(world: &mut World) {
@@ -163,7 +198,14 @@ fn update_river(world: &mut World) {
     if band == old {
         return;
     }
-    let causes = causes(world, band as u8 > old as u8);
+    let wetter = band as u8 > old as u8;
+    let causes = causes(
+        world,
+        wetter,
+        &world.hydrology.river_swing,
+        |m| m.river_level_mm,
+        world.hydrology.river_event,
+    );
     world.hydrology.river_band = band;
     world.hydrology.river_event = world.emit(EventKind::RiverTurned { band, level_mm }, &causes);
 }
@@ -204,20 +246,170 @@ fn river_band(level_mm: i32, current: RiverBand) -> RiverBand {
     }
 }
 
-/// What drove a band change. Rain only explains a change towards wetter.
-fn causes(world: &World, wetter: bool) -> Vec<EventId> {
-    let weather = &world.weather;
-    let mut causes = vec![weather.regime_event];
-    if wetter {
-        let recent = |latest: Option<(Tick, EventId)>, memory: Tick| {
-            latest
-                .filter(|(at, _)| world.tick - at < memory)
-                .map(|(_, event)| event)
-        };
-        causes.extend(recent(weather.rain_command, RAIN_COMMAND_MEMORY));
-        causes.extend(recent(weather.heavy_rain, HEAVY_RAIN_MEMORY));
+// ---- causes ----------------------------------------------------------------
+
+type Level = fn(&WaterMark) -> i32;
+
+fn mark(world: &World) -> WaterMark {
+    WaterMark {
+        tick: world.tick,
+        soil_permille: world.hydrology.soil_permille,
+        river_level_mm: world.hydrology.river_level_mm,
+        rained_um: world.water.volume(Water::Sky),
     }
-    causes
+}
+
+/// A regime that came in since yesterday found the levels of yesterday.
+fn note_regime(world: &mut World) {
+    let event = world.weather.regime_event;
+    let hydrology = &mut world.hydrology;
+    if hydrology.stays.last().is_none_or(|s| s.event != event) {
+        let since = hydrology.yesterday;
+        hydrology.stays.push(RegimeStay { event, since });
+    }
+}
+
+/// Follow the swings and forget regimes that ended before both began.
+fn close_day(world: &mut World) {
+    let today = mark(world);
+    let hydrology = &mut world.hydrology;
+    hydrology.yesterday = today;
+    follow(
+        &mut hydrology.soil_swing,
+        today,
+        SOIL_REVERSAL,
+        |m: &WaterMark| m.soil_permille,
+    );
+    follow(
+        &mut hydrology.river_swing,
+        today,
+        RIVER_REVERSAL_MM,
+        |m: &WaterMark| m.river_level_mm,
+    );
+    let oldest = hydrology
+        .soil_swing
+        .from
+        .tick
+        .min(hydrology.river_swing.from.tick);
+    while hydrology
+        .stays
+        .get(1)
+        .is_some_and(|next| next.since.tick <= oldest)
+    {
+        hydrology.stays.remove(0);
+    }
+}
+
+fn follow(swing: &mut Swing, today: WaterMark, reversal: i32, level: Level) {
+    let ahead = level(&today) - level(&swing.furthest);
+    let ahead = if swing.rising { ahead } else { -ahead };
+    if ahead >= 0 {
+        swing.furthest = today;
+    } else if -ahead >= reversal {
+        *swing = Swing {
+            rising: !swing.rising,
+            from: swing.furthest,
+            furthest: today,
+        };
+    }
+}
+
+/// What drove a band change, most important first: over the whole rise or fall
+/// that led to it, the (at most two) regimes that did the work. A rise is owed
+/// to rain, so there commands and storms count as well, by how much fell.
+fn causes(
+    world: &World,
+    wetter: bool,
+    swing: &Swing,
+    level: Level,
+    ended: EventId,
+) -> Vec<EventId> {
+    let from = if swing.rising == wetter {
+        swing.from
+    } else {
+        // A reversal too small to count as a swing of its own.
+        swing.furthest
+    };
+    let work = |a: &WaterMark, b: &WaterMark| {
+        if wetter {
+            b.rained_um - a.rained_um
+        } else {
+            i64::from(level(a) - level(b))
+        }
+    };
+    let now = mark(world);
+    let stays = &world.hydrology.stays;
+    let mut regimes: Vec<(i64, EventId)> = stays
+        .iter()
+        .enumerate()
+        .filter_map(|(i, stay)| {
+            let end = stays.get(i + 1).map_or(now, |next| next.since);
+            let start = if stay.since.tick < from.tick {
+                from
+            } else {
+                stay.since
+            };
+            let done = work(&start, &end);
+            (end.tick > from.tick && done > 0).then_some((done, stay.event))
+        })
+        .collect();
+    let mut sent = Vec::new();
+    if wetter {
+        let commands = world.weather.rain_commands.iter();
+        sent.extend(
+            commands
+                .filter(|r| r.tick >= from.tick)
+                .map(|r| (r.amount, r.event)),
+        );
+        let storm = world.weather.heavy_rain;
+        sent.extend(
+            storm
+                .filter(|(at, _)| *at > from.tick && now.tick - at < HEAVY_RAIN_MEMORY)
+                .and_then(|(_, event)| match world.events.get(event)?.kind {
+                    EventKind::HeavyRain { um } => Some((um, event)),
+                    _ => None,
+                }),
+        );
+    }
+
+    let total: i64 = regimes.iter().map(|r| r.0).sum();
+    regimes.retain(|r| r.0 * 100 >= total * REGIME_SHARE_PERCENT && !hinders(world, r.1, wetter));
+    // Soil dries every spring; what sets a drying apart is the driest regime.
+    regimes.sort_by_key(|(done, event)| {
+        let dryness = if wetter { None } else { regime(world, *event) };
+        (dryness.map(|r| r as u8), std::cmp::Reverse(*done), *event)
+    });
+    regimes.truncate(MAX_REGIMES);
+    if regimes.is_empty() && sent.is_empty() {
+        // The founding explains nothing: then rather the weather there was.
+        let known = ended != EventId(0);
+        return vec![if known {
+            ended
+        } else {
+            world.weather.regime_event
+        }];
+    }
+    if !sent.is_empty() {
+        regimes.extend(sent);
+        regimes.sort_by_key(|(done, event)| (std::cmp::Reverse(*done), *event));
+    }
+    regimes.into_iter().map(|(_, event)| event).collect()
+}
+
+fn regime(world: &World, regime_event: EventId) -> Option<Regime> {
+    match world.events.get(regime_event)?.kind {
+        EventKind::WeatherTurned { regime } => Some(regime),
+        _ => None,
+    }
+}
+
+/// Whether this weather makes such a change less likely.
+fn hinders(world: &World, regime_event: EventId, wetter: bool) -> bool {
+    match regime(world, regime_event) {
+        Some(Regime::Drought | Regime::Dry) => wetter,
+        Some(Regime::Wet) => !wetter,
+        Some(Regime::Normal) | None => false,
+    }
 }
 
 #[cfg(test)]
@@ -230,7 +422,6 @@ mod tests {
     use crate::dice::Dice;
     use crate::sim::Sim;
     use crate::valley::Valley;
-    use crate::world::Regime;
 
     fn founded(seed: u64) -> World {
         let world = Sim::new(seed).world().clone();
@@ -413,7 +604,7 @@ mod tests {
         let regime = world.weather.regime_event;
         let causes_of = |w: &World, id| w.events.get(id).map(|e| e.causes.clone());
         for id in [world.hydrology.soil_event, world.hydrology.river_event] {
-            assert_eq!(causes_of(&world, id), Some(vec![regime, command]));
+            assert_eq!(causes_of(&world, id), Some(vec![command]));
         }
         // The flood passes while the command is still recent.
         let flood = world.hydrology.river_event;
@@ -426,16 +617,58 @@ mod tests {
     }
 
     #[test]
-    fn heavy_rain_and_old_commands_are_cited_only_while_recent() {
+    fn every_rain_command_and_storm_of_a_rise_is_named_by_size_while_recent() {
         let mut world = founded(2);
-        let command = commands::apply(&mut world, Command::Rain { mm: 1 });
+        let small = commands::apply(&mut world, Command::Rain { mm: 1 });
+        let large = commands::apply(&mut world, Command::Rain { mm: 80 });
         let regime = world.weather.regime_event;
+        let soil = |world: &World, wetter| {
+            causes(
+                world,
+                wetter,
+                &world.hydrology.soil_swing,
+                |m| m.soil_permille,
+                world.hydrology.soil_event,
+            )
+        };
         world.tick = 29 * DAY;
-        let storm = world.emit(EventKind::HeavyRain { um: 50_000 }, &[regime]);
+        let um = 50_000;
+        world.water.transfer(Water::Sky, Water::Falling, um);
+        let storm = world.emit(EventKind::HeavyRain { um }, &[regime]);
         world.weather.heavy_rain = Some((world.tick, storm));
-        assert_eq!(causes(&world, true), [regime, command, storm]);
-        assert_eq!(causes(&world, false), [regime]);
+        assert_eq!(soil(&world, true), [large, regime, storm, small]);
+        world.hydrology.soil_permille -= 1;
+        assert_eq!(soil(&world, false), [regime]);
         world.tick += 3 * DAY;
-        assert_eq!(causes(&world, true), [regime]);
+        Hydrology::run(&mut world);
+        assert!(world.weather.rain_commands.is_empty());
+        assert_eq!(soil(&world, true), [regime]);
+    }
+
+    #[test]
+    fn weather_that_turned_yesterday_is_not_blamed_for_months_of_drying() {
+        let mut parched = 0;
+        for seed in 0..20 {
+            let mut world = founded(seed);
+            days(&mut world, (YEAR + 4 * MONTH) / DAY);
+            turn(&mut world, Regime::Drought);
+            let drought = world.weather.regime_event;
+            // Stop a day short of parched, then let the weather turn.
+            for _ in 0..200 {
+                let mut next = world.clone();
+                turn(&mut next, Regime::Wet);
+                day(&mut next);
+                if next.hydrology.soil_band == SoilBand::Parched {
+                    let turned = next.events.get(next.hydrology.soil_event).unwrap();
+                    assert_eq!(turned.causes[0], drought);
+                    assert!(!turned.causes.contains(&next.weather.regime_event));
+                    assert_eq!(next.hydrology.soil_trouble, Some(turned.id));
+                    parched += 1;
+                    break;
+                }
+                day(&mut world);
+            }
+        }
+        assert!(parched > 10, "{parched}");
     }
 }
