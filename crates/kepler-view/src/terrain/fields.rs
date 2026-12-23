@@ -103,8 +103,8 @@ fn dress(strip: Strip, dry: f32) -> (Vec3, Vec3, f32) {
         Strip::Crop(growth) => {
             let g = f32::from(growth) / 40.0;
             let cover = smooth(0.0, 0.35, g);
-            let leaf = srgb(0.42, 0.66, 0.16)
-                .lerp(srgb(0.24, 0.50, 0.12), smooth(0.2, 0.8, g))
+            let leaf = srgb(0.40, 0.56, 0.24)
+                .lerp(srgb(0.24, 0.43, 0.19), smooth(0.2, 0.8, g))
                 .lerp(straw, 0.65 * dry);
             (
                 soil(srgb(0.36, 0.25, 0.15)).lerp(leaf * 0.65, smooth(0.0, 0.5, g)),

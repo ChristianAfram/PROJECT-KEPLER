@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 is done (branch `kepler/m0`, PR #2, ready for review). Milestone 1 is running on `kepler/m1` (PR #3).
-**Next action:** see `PROGRESS.md` on `kepler/m1`.
+**Milestone:** 0 is done (PR #2, ready for review). Milestone 1 is built on `kepler/m1` (PR #3), in review.
+**Next action:** fix the findings of the M1 review, repeat V1 to V4, mark PR #3 ready.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -16,6 +16,10 @@
 | gates.rs, balance loop | merged |
 | Independent review | done: 10 findings, laws 1 and 5 broken, 2 to 4 held |
 | Fix the findings, strengthen G2, G6, G7 | merged; the simulated world is byte for byte the same |
+
+| Viewer: skeleton, bridge, camera, capture | done, by the orchestrator |
+| Viewer: terrain, sky, crowd, time bar, village, feed, inspector, interventions | merged |
+| Independent review of M1 | running |
 
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
@@ -43,3 +47,12 @@
 | 13 | balance G4, G6 | opus | high | pass; extinctions 12 of 20 to 0 |
 | 14 | review of M0 | opus | medium | 10 findings |
 | 15 | fix review findings | opus | high | pass; 3 new causality gates fail on the old code |
+| 16 | viewer: terrain, river, fields | sonnet | medium | pass |
+| 17 | viewer: sky and rain | sonnet | medium | pass; night retuned at merge |
+| 18 | viewer: crowd | sonnet | medium | pass |
+| 19 | viewer: time bar | sonnet | medium | pass |
+| 20 | viewer: village | sonnet | medium | pass; tenancy moved into the sim at merge |
+| 21 | viewer: event feed | sonnet | medium | pass |
+| 22 | viewer: inspector | sonnet | medium | pass |
+| 23 | viewer: interventions and what-if | sonnet | medium | pass |
+| 24 | review of M1 | opus | medium | running |

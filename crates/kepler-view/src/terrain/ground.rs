@@ -79,13 +79,13 @@ fn base(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32) -> Base {
     let forest = woodland(valley, p);
     let (broad, patch, fine) = (noise(p, 1_700.0, 1), noise(p, 340.0, 2), noise(p, 70.0, 3));
 
-    let mut colour = srgb(0.30, 0.44, 0.15).lerp(srgb(0.46, 0.52, 0.19), smooth(-0.5, 0.6, broad));
-    colour = colour.lerp(srgb(0.58, 0.50, 0.23), 0.75 * smooth(0.15, 0.75, patch));
-    colour = colour.lerp(srgb(0.22, 0.38, 0.13), 0.7 * smooth(0.2, 0.8, -patch));
+    let mut colour = srgb(0.29, 0.42, 0.21).lerp(srgb(0.42, 0.49, 0.26), smooth(-0.5, 0.6, broad));
+    colour = colour.lerp(srgb(0.54, 0.49, 0.30), 0.6 * smooth(0.15, 0.75, patch));
+    colour = colour.lerp(srgb(0.22, 0.36, 0.18), 0.7 * smooth(0.2, 0.8, -patch));
 
     // Lush along the water.
     let damp = 1.0 - smooth(60.0, 330.0, river_m + 70.0 * patch);
-    colour = colour.lerp(srgb(0.21, 0.40, 0.16), 0.8 * damp);
+    colour = colour.lerp(srgb(0.21, 0.38, 0.20), 0.8 * damp);
 
     // Mottled like crowns and clearings, so that far woods do not read as lakes.
     let mottle = noise(p, 140.0, 4) + 0.5 * noise(p, 420.0, 5);
@@ -224,8 +224,8 @@ pub(super) fn spawn(
 fn month_tint(month: u8) -> Vec3 {
     let tint = |r, g, b| Vec3::new(r, g, b);
     match month {
-        1 | 2 => tint(1.05, 0.76, 1.75),
-        3 => tint(1.05, 0.86, 1.40),
+        1 | 2 => tint(1.12, 0.80, 1.05),
+        3 => tint(1.10, 0.88, 0.95),
         4 => tint(0.98, 1.02, 0.80),
         5 => tint(0.88, 1.10, 0.85),
         6 => tint(0.92, 1.05, 0.90),
@@ -233,8 +233,8 @@ fn month_tint(month: u8) -> Vec3 {
         8 => tint(1.14, 1.00, 0.90),
         9 => tint(1.16, 0.96, 0.85),
         10 => tint(1.38, 0.85, 0.72),
-        11 => tint(1.18, 0.78, 1.25),
-        _ => tint(1.08, 0.75, 1.65),
+        11 => tint(1.25, 0.82, 0.90),
+        _ => tint(1.14, 0.79, 1.0),
     }
 }
 
