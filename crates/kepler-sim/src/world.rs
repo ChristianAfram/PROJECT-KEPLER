@@ -142,7 +142,8 @@ pub struct EconomyState {
     /// Price when the last `PriceRose`/`PriceFell` was logged.
     pub price_logged: i64,
     pub price_event: EventId,
-    /// Days the granary lasts at present consumption.
+    /// Days the granary, without the seed set aside, lasts at present
+    /// consumption.
     pub days_of_food: i32,
     pub store_band: StoreBand,
     /// The event that opened the current store band.
@@ -865,13 +866,23 @@ impl World {
         let founding = EventId(0);
         let mut events = EventLog::default();
         events.push(0, EventKind::Founding, &[], &[], None, false);
+        // The weather the founders found was not of their making: a root.
+        let regime = Regime::Normal;
+        let weather = events.push(
+            0,
+            EventKind::WeatherTurned { regime },
+            &[],
+            &[],
+            None,
+            false,
+        );
         let mut world = Self {
             seed,
             tick: 0,
             land: valley.land(),
             weather: WeatherState {
-                regime: Regime::Normal,
-                regime_event: founding,
+                regime,
+                regime_event: weather,
                 temperature_c: 0.0,
                 rain_um_h: 0,
                 rain_today_um: 0,
