@@ -2,37 +2,48 @@
 //!
 //! Calls `world.depart`, `come_back`, `newcomers`. Runs monthly, households in
 //! id order. An adult is 18 or older; a child is under 14.
-//! - Leaving. A household with `short` open and `short_days` >= 20 leaves with a
+//! - Leaving. A household with `short` open and `short_days` >= 10 leaves with a
 //!   probability rising with `short_days`, hungry members and how low the granary
 //!   is (4 % a month at first, 35 % at worst): `LeaveReason::Hunger`, causes
-//!   `household.short` and up to two members' `hungry`.
-//!   With `workless` open and `idle_days` >= 90: a single adult of 18-30 (no
-//!   partner, no child at home) who lives with others goes alone (5 % a month),
-//!   or else the whole household goes (2 %): `LeaveReason::NoWork`, cause
-//!   `workless`. `weak` people cannot travel and stay behind, so travellers
+//!   `household.short` and up to two members' `hungry`. Unless the store is Ample
+//!   (then they are short of money), the probability shrinks as the store comes
+//!   to last for those still here, to nothing at 85 % of the days to the harvest;
+//!   households that went earlier in the same run count.
+//!   With `workless` open, `idle_days` >= 90 and savings for less than a month: a
+//!   single adult of 18-30 (no partner, no child at home) who lives with others
+//!   goes alone (5 % a month), or else the whole household goes (2 %):
+//!   `LeaveReason::NoWork`, causes `workless` and whatever has decided its
+//!   livelihood since. `weak` people cannot travel and stay behind, so travellers
 //!   always include an adult who is not weak, and children are never left
 //!   without an adult.
 //! - Arriving. Only if nobody was `short` when the run began and the store band
 //!   is Ample. Attraction from plenty: `days_of_food` beyond the next harvest
-//!   (mid month 9) and price at or below base. From work: fewer than 1 farmer
-//!   per 3.4 ha of `arable_ha`. Each pull is worth 1 household every 8 months, so
-//!   1 every 4 months when both pull and none when neither does.
+//!   (mid month 9) and price at or below base, worth 1 household every 8 months.
+//!   From work: 40 % a month times the share of `arable_ha` beyond 3.4 ha per
+//!   farmer.
+//! - An empty valley is settled again: while the fields lie fallow and the soil
+//!   band is Good, 40 % a month that a household comes for the free land. Like the
+//!   founders it brings food until a month past the harvest, and its seed.
 //! - A household that is `Away` (at most 15 years, with an adult, longest away
 //!   first) makes up 60 % of arrivals while any are left. Otherwise `newcomers`,
 //!   75 % couples with 0-3 children, the rest single adults.
 //! - Causes of arriving: `Plenty` cites `economy.store_event` and
 //!   `agriculture.last_harvest`; `Work` cites `agriculture.labour_lost` (if
 //!   empty, `last_harvest`, and before the first harvest the founding, which
-//!   fixed the arable land). A return also cites the household's own `Left`
+//!   fixed the arable land), in an empty valley also `hydrology.soil_event`. A
+//!   return also cites the household's own `Left`
 //!   event.
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, EventKind, LeaveReason};
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Food, Money};
 use crate::people::{HouseholdStatus, Occupation};
 use crate::systems::System;
-use crate::world::{BASE_PRICE, StoreBand, World};
+use crate::systems::agriculture::seed_reserve;
+use crate::systems::economy::{horizon_days, livelihood_causes};
+use crate::world::{BASE_PRICE, FieldStage, SoilBand, StoreBand, World};
 
 /// Years of age.
 const ADULT_AGE: i32 = 18;
@@ -40,12 +51,16 @@ const CHILD_UNDER_AGE: i32 = 14;
 const LONE_LEAVER_MAX_AGE: i32 = 30;
 
 /// Days short before a household thinks of leaving.
-const HUNGER_AFTER_DAYS: i32 = 20;
+const HUNGER_AFTER_DAYS: i32 = 10;
 /// Days short at which the length of the shortage counts in full.
 const HUNGER_FULL_DAYS: i32 = 180;
 /// Chance per month.
 const HUNGER_LEAVE_MIN: f64 = 0.04;
 const HUNGER_LEAVE_MAX: f64 = 0.35;
+/// Share of the days to the harvest the store must last for nobody to leave,
+/// and the share at which they leave at the full rate.
+const ENOUGH_SHARE: f64 = 0.85;
+const HOPELESS_SHARE: f64 = 0.5;
 /// Shares of the way from the minimum to the maximum chance; they sum to 1.
 const WEIGHT_DAYS: f64 = 0.4;
 const WEIGHT_HUNGRY: f64 = 0.35;
@@ -59,10 +74,14 @@ const IDLE_HOUSEHOLD_LEAVE: f64 = 0.02;
 
 /// Day of the year (0-based) by which the next harvest is in: mid month 9.
 const HARVEST_DAY: i64 = 8 * 30 + 15;
-/// Land one farmer can look after, in tenths of a hectare.
-const DECIHECTARES_PER_FARMER: i64 = 34;
-/// Chance of one arriving household per month, for each of the two pulls.
-const ARRIVE_PER_PULL: f64 = 0.125;
+/// Land one farmer can look after, hectares.
+const HA_PER_FARMER: f64 = 3.4;
+/// Chance per month of one household drawn by a full store.
+const ARRIVE_FOR_PLENTY: f64 = 0.125;
+/// The same for work, if all the land lay idle; in proportion if part does.
+const ARRIVE_FOR_WORK: f64 = 0.4;
+/// Food that settlers of an empty valley bring beyond the harvest day, days.
+const PROVISIONS_SPARE_DAYS: i64 = 30;
 const RETURN_SHARE: f64 = 0.6;
 const MAX_AWAY: Tick = 15 * YEAR;
 const COUPLE_SHARE: f64 = 0.75;
@@ -82,8 +101,9 @@ impl System for Migration {
         let anyone_short = world.resident_households().any(|h| h.short.is_some());
         // Ids are taken first: a partial departure appends a household.
         let residents: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+        let mouths = world.daily_need();
         for home in residents {
-            if !leave_hungry(world, home, &mut dice) {
+            if !leave_hungry(world, home, mouths, &mut dice) {
                 leave_idle(world, home, &mut dice);
             }
         }
@@ -95,7 +115,7 @@ impl System for Migration {
 
 // ---- leaving ----------------------------------------------------------------
 
-fn leave_hungry(world: &mut World, home: HouseholdId, dice: &mut Dice) -> bool {
+fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Dice) -> bool {
     let household = world.household(home);
     let Some(short) = household.short else {
         return false;
@@ -104,7 +124,7 @@ fn leave_hungry(world: &mut World, home: HouseholdId, dice: &mut Dice) -> bool {
         return false;
     }
     let travellers = able(world, home);
-    if !may_travel(world, home, &travellers) || !dice.chance(hunger_chance(world, home)) {
+    if !may_travel(world, home, &travellers) || !dice.chance(hunger_chance(world, home, mouths)) {
         return false;
     }
     let mut causes = vec![short];
@@ -120,7 +140,20 @@ fn leave_hungry(world: &mut World, home: HouseholdId, dice: &mut Dice) -> bool {
     true
 }
 
-fn hunger_chance(world: &World, home: HouseholdId) -> f64 {
+/// How badly the store fails those still here, 0..=1: 0 once it would carry them
+/// to the harvest. `mouths` is what the valley ate per day before this month's
+/// departures; every household that goes leaves more for the rest.
+fn hopelessness(world: &World, mouths: i64) -> f64 {
+    if world.economy.store_band == StoreBand::Ample {
+        // Short for want of money: others leaving does not help.
+        return 1.0;
+    }
+    let days = i64::from(world.economy.days_of_food) * mouths / world.daily_need().max(1);
+    let share = days as f64 / horizon_days(world) as f64;
+    ((ENOUGH_SHARE - share) / (ENOUGH_SHARE - HOPELESS_SHARE)).clamp(0.0, 1.0)
+}
+
+fn hunger_chance(world: &World, home: HouseholdId, mouths: i64) -> f64 {
     let household = world.household(home);
     let days = f64::from(household.short_days - HUNGER_AFTER_DAYS)
         / f64::from(HUNGER_FULL_DAYS - HUNGER_AFTER_DAYS);
@@ -137,7 +170,8 @@ fn hunger_chance(world: &World, home: HouseholdId) -> f64 {
     };
     let severity =
         WEIGHT_DAYS * days.clamp(0.0, 1.0) + WEIGHT_HUNGRY * hungry + WEIGHT_GRANARY * granary;
-    HUNGER_LEAVE_MIN + (HUNGER_LEAVE_MAX - HUNGER_LEAVE_MIN) * severity
+    let pressure = HUNGER_LEAVE_MIN + (HUNGER_LEAVE_MAX - HUNGER_LEAVE_MIN) * severity;
+    pressure * hopelessness(world, mouths)
 }
 
 fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
@@ -145,7 +179,9 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
     let Some(workless) = household.workless else {
         return;
     };
-    if household.idle_days < IDLE_AFTER_DAYS {
+    let savings = world.money.balance(Money::Purse(home));
+    let month = 30 * world.household_need(home) * world.economy.price / 1000;
+    if household.idle_days < IDLE_AFTER_DAYS || savings > month {
         return;
     }
     let lone: Vec<PersonId> = household
@@ -154,14 +190,21 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
         .copied()
         .filter(|p| may_go_alone(world, home, *p))
         .collect();
+    let mut causes = vec![workless];
+    // What has kept work from paying since then.
+    causes.extend(
+        livelihood_causes(world, home)
+            .into_iter()
+            .filter(|c| *c > workless),
+    );
     if !lone.is_empty() && dice.chance(LONE_LEAVE) {
         let goer = *dice.pick(&lone);
-        world.depart(&[goer], LeaveReason::NoWork, &[workless]);
+        world.depart(&[goer], LeaveReason::NoWork, &causes);
         return;
     }
     let travellers = able(world, home);
     if may_travel(world, home, &travellers) && dice.chance(IDLE_HOUSEHOLD_LEAVE) {
-        world.depart(&travellers, LeaveReason::NoWork, &[workless]);
+        world.depart(&travellers, LeaveReason::NoWork, &causes);
     }
 }
 
@@ -209,26 +252,68 @@ fn may_go_alone(world: &World, home: HouseholdId, id: PersonId) -> bool {
 // ---- arriving ---------------------------------------------------------------
 
 fn arrive(world: &mut World, dice: &mut Dice) {
+    if world.residents.is_empty() {
+        resettle(world, dice);
+        return;
+    }
     if world.economy.store_band != StoreBand::Ample {
         return;
     }
-    let plenty = plenty_pulls(world);
-    let work = work_pulls(world);
-    let pulls = u8::from(plenty) + u8::from(work);
-    if !dice.chance(f64::from(pulls) * ARRIVE_PER_PULL) {
+    let plenty = if plenty_pulls(world) {
+        ARRIVE_FOR_PLENTY
+    } else {
+        0.0
+    };
+    let work = ARRIVE_FOR_WORK * idle_land(world);
+    let pull = plenty + work;
+    if !dice.chance(pull) {
         return;
     }
-    let reason = if plenty && (!work || dice.chance(0.5)) {
+    let reason = if dice.chance(plenty / pull) {
         ArriveReason::Plenty
     } else {
         ArriveReason::Work
     };
-    let mut causes = arrival_causes(world, reason);
+    let causes = arrival_causes(world, reason);
+    welcome(world, reason, causes, dice);
+}
+
+/// Nobody is left: the fields are free for whoever brings what the founders
+/// brought, food until the harvest and seed. They come while the fields lie
+/// fallow, and not to dry land.
+fn resettle(world: &mut World, dice: &mut Dice) {
+    if world.agriculture.stage != FieldStage::Fallow
+        || world.hydrology.soil_band != SoilBand::Good
+        || !dice.chance(ARRIVE_FOR_WORK)
+    {
+        return;
+    }
+    let mut causes = arrival_causes(world, ArriveReason::Work);
+    causes.push(world.hydrology.soil_event);
+    let Some(home) = welcome(world, ArriveReason::Work, causes, dice) else {
+        return;
+    };
+    let days = horizon_days(world) + PROVISIONS_SPARE_DAYS;
+    let food = days * world.household_need(home);
+    world
+        .food
+        .transfer(Food::CarriedIn, Food::Pantry(home), food);
+    let seed = seed_reserve(world);
+    world.food.transfer(Food::CarriedIn, Food::Granary, seed);
+}
+
+/// Someone who left comes back, or strangers settle. `None` if there is no room.
+fn welcome(
+    world: &mut World,
+    reason: ArriveReason,
+    mut causes: Vec<EventId>,
+    dice: &mut Dice,
+) -> Option<HouseholdId> {
     let away = longest_away(world);
     if let Some((home, left)) = away.filter(|_| dice.chance(RETURN_SHARE)) {
         causes.push(left);
         // No free plot: they stay away.
-        world.come_back(home, reason, &causes);
+        world.come_back(home, reason, &causes).then_some(home)
     } else {
         let couple = dice.chance(COUPLE_SHARE);
         let children = if couple {
@@ -236,7 +321,7 @@ fn arrive(world: &mut World, dice: &mut Dice) {
         } else {
             0
         };
-        world.newcomers(couple, children, reason, &causes, dice);
+        world.newcomers(couple, children, reason, &causes, dice)
     }
 }
 
@@ -246,9 +331,10 @@ fn plenty_pulls(world: &World) -> bool {
     i64::from(world.economy.days_of_food) > to_harvest && world.economy.price <= BASE_PRICE
 }
 
-fn work_pulls(world: &World) -> bool {
-    let farmers = world.workers(Occupation::Farmer) as i64;
-    farmers * DECIHECTARES_PER_FARMER < i64::from(world.land.arable_ha) * 10
+/// Share of the arable land that has no farmer to look after it, 0..=1.
+fn idle_land(world: &World) -> f64 {
+    let farmed = world.workers(Occupation::Farmer) as f64 * HA_PER_FARMER;
+    (1.0 - farmed / f64::from(world.land.arable_ha)).clamp(0.0, 1.0)
 }
 
 fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
@@ -453,6 +539,44 @@ mod tests {
     }
 
     #[test]
+    fn leaving_stops_once_the_store_would_carry_those_who_stay() {
+        for seed in 0..10 {
+            let mut w = village(seed);
+            let start = w.daily_need();
+            w.tick += MONTH;
+            for _ in 0..36 {
+                starve(&mut w);
+                // A store that would carry half of the village to the harvest.
+                let days = horizon_days(&w) * start / 2 / w.daily_need();
+                w.economy.days_of_food = days as i32;
+                Migration::run(&mut w);
+            }
+            let stayed = w.daily_need() as f64 / start as f64;
+            println!("seed {seed}: {stayed:.2} stayed");
+            assert!((0.45..0.75).contains(&stayed), "{stayed}");
+        }
+    }
+
+    #[test]
+    fn an_empty_valley_is_settled_again_with_food_and_seed() {
+        let mut w = village(3);
+        for id in w.residents.clone() {
+            let origin = w.person(id).origin;
+            w.death(id, crate::events::DeathReason::Misfortune, &[origin]);
+        }
+        w.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        w.economy.store_band = StoreBand::Empty;
+        while w.residents.is_empty() {
+            month(&mut w);
+            assert!(w.tick < 2 * YEAR, "nobody came");
+        }
+        let home = w.person(w.residents[0]).household;
+        let days = w.food.balance(Food::Pantry(home)) / w.household_need(home);
+        assert!(days >= horizon_days(&w), "{days} days");
+        assert_eq!(w.food.balance(Food::Granary), seed_reserve(&w));
+    }
+
+    #[test]
     fn nobody_leaves_in_a_comfortable_year() {
         for seed in 0..10 {
             let mut sim = Sim::new(seed);
@@ -481,6 +605,8 @@ mod tests {
                 let workless = w.emit_household(EventKind::WorkScarce, &[EventId(0)], home);
                 w.households[n].workless = Some(workless);
                 w.households[n].idle_days = IDLE_AFTER_DAYS;
+                w.money
+                    .transfer(Money::Purse(home), Money::Hinterland, i64::MAX);
             }
             for _ in 0..12 {
                 for e in month(&mut w).iter().filter(|e| is_left(e)) {
@@ -578,7 +704,7 @@ mod tests {
         println!("arrivals a month: no pull {none:.3}, plenty {one:.3}, both {both:.3}");
         assert_eq!(none, 0.0);
         assert!((0.1..0.15).contains(&one), "{one}");
-        assert!((0.22..0.28).contains(&both), "{both}");
+        assert!((0.42..0.55).contains(&both), "{both}");
     }
 
     #[test]
