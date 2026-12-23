@@ -8,10 +8,13 @@
 //!   three to six months), so some years are bad and a few are terrible. A
 //!   change emits `WeatherTurned` with no causes, kept in `regime_event`.
 //! - While `drought_until > tick` the regime is Drought. The first run after the
-//!   command emits `WeatherTurned` caused by `drought_command`, even if it was
-//!   Drought already. When it ends both fields are cleared and a fresh regime is
-//!   drawn at once, always with a new uncaused event, so that nothing afterwards
-//!   is blamed on the command.
+//!   command emits `WeatherTurned` caused by it, even if it was Drought already.
+//!   Droughts ordered during a drought are appended to it: when the years of one
+//!   are over and the next in `droughts` takes over, another `WeatherTurned`
+//!   cites that command and the turn before it, without which it would have
+//!   ended sooner. So nothing is blamed on a command before or after its years.
+//!   When the last one ends a fresh regime is drawn at once, always with a new
+//!   uncaused event.
 //! - Rain: a normal year brings about 800 mm, more in autumn and winter than in
 //!   summer. Days are wet or dry as a whole; a wet day has one or two showers of
 //!   a few hours. The day is planned from `Dice::new(seed, "weather-day",
@@ -20,8 +23,9 @@
 //!   added to `rain_today_um`, which restarts with the first hour of a day: at
 //!   the midnight run it still holds the whole day that just ended. `rain_um_h`
 //!   is what fell in the hour just simulated.
-//! - `HeavyRain`, caused by `regime_event`, once per day when `rain_today_um`
-//!   passes 40 mm; kept in `heavy_rain`.
+//! - `HeavyRain`, once per day when `rain_today_um` passes 40 mm; kept in
+//!   `heavy_rain`. Caused by `regime_event`, unless that is Dry or Drought: then
+//!   it came in spite of the regime and has no cause.
 //! - Temperature: yearly wave (0 C mid January, 18 C mid July), daily wave
 //!   (coldest at 05:00), day-to-day noise. `cloud` is high when it rains.
 
@@ -102,27 +106,28 @@ impl System for Weather {
 }
 
 fn update_regime(world: &mut World, start: Tick) {
-    let command = world.weather.drought_command;
-    let forced = command.is_some_and(|c| {
-        let turned = world.events.get(world.weather.regime_event);
-        turned.is_some_and(|e| e.causes.first() == Some(&c))
-    });
+    let now = world.tick;
+    world.weather.droughts.retain(|d| d.until > now);
+    let turned = world.weather.regime_event;
+    // Only a command ever causes a regime.
+    let forced_by = world
+        .events
+        .get(turned)
+        .and_then(|e| e.causes.first().copied());
 
-    if let Some(until) = world.weather.drought_until {
-        if until > world.tick {
-            // A newer command replaces `drought_command`, so it is cited too.
-            if let Some(c) = command.filter(|_| !forced) {
-                turn(world, Regime::Drought, &[c]);
-            }
-            return;
+    if let Some(drought) = world.weather.droughts.first() {
+        let command = drought.event;
+        if forced_by.is_none() {
+            turn(world, Regime::Drought, &[command]);
+        } else if forced_by != Some(command) {
+            turn(world, Regime::Drought, &[command, turned]);
         }
-        world.weather.drought_until = None;
-        world.weather.drought_command = None;
-        if forced {
-            let regime = draw_regime(&mut world.dice("weather-regime"));
-            turn(world, regime, &[]);
-            return;
-        }
+        return;
+    }
+    if world.weather.drought_until.take().is_some() && forced_by.is_some() {
+        let regime = draw_regime(&mut world.dice("weather-regime"));
+        turn(world, regime, &[]);
+        return;
     }
 
     if start.rem_euclid(MONTH) == 0 {
@@ -167,9 +172,12 @@ fn fall(world: &mut World, hour: usize, um: i64) {
     world.weather.rain_today_um = before + um;
 
     if before <= HEAVY_RAIN_UM && before + um > HEAVY_RAIN_UM {
-        let cause = world.weather.regime_event;
+        let cause = match world.weather.regime {
+            Regime::Drought | Regime::Dry => None,
+            Regime::Normal | Regime::Wet => Some(world.weather.regime_event),
+        };
         let kind = EventKind::HeavyRain { um: before + um };
-        let event = world.emit(kind, &[cause]);
+        let event = world.emit(kind, cause.as_slice());
         world.weather.heavy_rain = Some((world.tick, event));
     }
 }
@@ -363,19 +371,31 @@ mod tests {
         step(&mut w);
         assert_eq!(w.tick, end);
         assert_eq!(w.weather.drought_until, None);
-        assert_eq!(w.weather.drought_command, None);
+        assert!(w.weather.droughts.is_empty());
         assert_ne!(w.weather.regime_event, turned);
         assert_eq!(cause_of_regime(&w), None);
     }
 
     #[test]
-    fn a_second_drought_command_is_cited_in_turn() {
+    fn overlapping_droughts_are_each_cited_for_their_own_years() {
         let mut w = world(2);
-        for _ in 0..2 {
-            let command = commands::apply(&mut w, Command::Drought { years: 1 });
+        let first = commands::apply(&mut w, Command::Drought { years: 1 });
+        step(&mut w);
+        let second = commands::apply(&mut w, Command::Drought { years: 1 });
+        while w.tick < YEAR - HOUR {
             step(&mut w);
-            assert_eq!(cause_of_regime(&w), Some(command));
+            assert_eq!(cause_of_regime(&w), Some(first));
         }
+        let turned = w.weather.regime_event;
+        while w.tick < 2 * YEAR - HOUR {
+            step(&mut w);
+            assert_eq!(w.weather.regime, Regime::Drought);
+            let causes = &w.events.get(w.weather.regime_event).unwrap().causes;
+            assert_eq!(causes, &[second, turned]);
+        }
+        step(&mut w);
+        assert_eq!(cause_of_regime(&w), None);
+        assert_eq!(w.weather.drought_until, None);
     }
 
     #[test]

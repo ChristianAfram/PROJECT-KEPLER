@@ -34,16 +34,18 @@
 //!   towards a ceiling that sinks slowly after age 50. Both change at meals.
 //! - Events with hysteresis: `WentHungry` at hunger 350, `HungerEnded` under 100,
 //!   `Weakened` at health 450, `Regained` over 600; the open one is stored in
-//!   `hungry` / `weak`. Causes: hungry from `household.short`, else
-//!   `economy.store_event`; weak from `hungry` (if none, `origin`: age); an
-//!   ending cites its opening.
+//!   `hungry` / `weak`. Causes: hungry from `household.short`, else what
+//!   `economy::why_hungry` says; weak from `hungry` (if none, `origin`: age).
+//!   `HungerEnded` cites the `HouseholdFed`, or the move to another household,
+//!   that came since; `Regained` the `HungerEnded` (or else the `HouseholdFed`);
+//!   both then their opening.
 
 use crate::clock::{DAY, Date, HOUR, Tick};
 use crate::events::EventKind;
-use crate::ids::{HouseholdId, PersonId};
+use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::{Activity, MAX, Occupation, Place, daily_need};
-use crate::systems::System;
+use crate::systems::{System, economy};
 use crate::world::{FieldStage, World};
 
 /// Local hours at which the three meals are eaten.
@@ -252,15 +254,22 @@ fn note_changes(world: &mut World, id: PersonId) {
 
     match person.hungry {
         None if hunger >= HUNGRY_AT => {
-            let cause = world
-                .household(person.household)
-                .short
-                .unwrap_or(world.economy.store_event);
-            let event = world.emit_person(EventKind::WentHungry, &[cause], id);
+            let causes = match world.household(person.household).short {
+                Some(short) => vec![short],
+                None => economy::why_hungry(world, person.household),
+            };
+            let event = world.emit_person(EventKind::WentHungry, &causes, id);
             world.people[id.index()].hungry = Some(event);
         }
         Some(opened) if hunger < FED_BELOW => {
-            world.emit_person(EventKind::HungerEnded, &[opened], id);
+            let mut causes = ended_by(world, id, opened, |k| {
+                matches!(
+                    k,
+                    EventKind::HouseholdFed | EventKind::TakenIn | EventKind::Married
+                )
+            });
+            causes.push(opened);
+            world.emit_person(EventKind::HungerEnded, &causes, id);
             world.people[id.index()].hungry = None;
         }
         _ => {}
@@ -274,11 +283,30 @@ fn note_changes(world: &mut World, id: PersonId) {
             world.people[id.index()].weak = Some(event);
         }
         Some(opened) if health > REGAINED_AT => {
-            world.emit_person(EventKind::Regained, &[opened], id);
+            let mut causes = ended_by(world, id, opened, |k| *k == EventKind::HungerEnded);
+            if causes.is_empty() {
+                causes = ended_by(world, id, opened, |k| *k == EventKind::HouseholdFed);
+            }
+            causes.push(opened);
+            world.emit_person(EventKind::Regained, &causes, id);
             world.people[id.index()].weak = None;
         }
         _ => {}
     }
+}
+
+/// The latest event of this kind in someone's life since `opened`, if any.
+fn ended_by(
+    world: &World,
+    id: PersonId,
+    opened: EventId,
+    kind: fn(&EventKind) -> bool,
+) -> Vec<EventId> {
+    economy::since(world, id, opened)
+        .find(|e| kind(&e.kind))
+        .map(|e| e.id)
+        .into_iter()
+        .collect()
 }
 
 fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
@@ -464,7 +492,9 @@ mod tests {
                 assert_eq!(e.causes, [opened.0]);
             }
             if e.kind == EventKind::Regained && e.people == [PersonId(0)] {
-                assert_eq!(e.causes, [opened.1.unwrap()]);
+                let ended = world.events.get(e.causes[0]).unwrap();
+                assert_eq!(ended.kind, EventKind::HungerEnded);
+                assert_eq!(e.causes[1..], [opened.1.unwrap()]);
             }
         }
         assert!(world.people.iter().all(|p| p.hungry.is_none()));

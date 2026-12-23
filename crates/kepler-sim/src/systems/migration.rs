@@ -27,12 +27,12 @@
 //! - A household that is `Away` (at most 15 years, with an adult, longest away
 //!   first) makes up 60 % of arrivals while any are left. Otherwise `newcomers`,
 //!   75 % couples with 0-3 children, the rest single adults.
-//! - Causes of arriving: `Plenty` cites `economy.store_event` and
-//!   `agriculture.last_harvest`; `Work` cites `agriculture.labour_lost` (if
-//!   empty, `last_harvest`, and before the first harvest the founding, which
-//!   fixed the arable land), in an empty valley also `hydrology.soil_event`. A
-//!   return also cites the household's own `Left`
-//!   event.
+//! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
+//!   first one the founding stock) and, if the granary has recovered since,
+//!   that; `Work` cites `agriculture.labour_lost` (if empty, `last_sowing`, which
+//!   says how much land was worked, and before the first one the founding), in an
+//!   empty valley also `hydrology.soil_event`. A return also cites the
+//!   household's own `Left` event.
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::dice::Dice;
@@ -340,11 +340,16 @@ fn idle_land(world: &World) -> f64 {
 fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
     let fields = &world.agriculture;
     match reason {
-        ArriveReason::Plenty => std::iter::once(world.economy.store_event)
-            .chain(fields.last_harvest)
-            .collect(),
+        // Only an Ample store draws anyone, so its event is a recovery or the
+        // founding. One older than the harvest no longer says why it is full.
+        ArriveReason::Plenty => {
+            let harvest = fields.last_harvest.unwrap_or(EventId(0));
+            let store = world.economy.store_event;
+            let recovered = (store > harvest).then_some(store);
+            recovered.into_iter().chain([harvest]).collect()
+        }
         ArriveReason::Work if !fields.labour_lost.is_empty() => fields.labour_lost.clone(),
-        ArriveReason::Work => vec![fields.last_harvest.unwrap_or(EventId(0))],
+        ArriveReason::Work => vec![fields.last_sowing.unwrap_or(EventId(0))],
     }
 }
 

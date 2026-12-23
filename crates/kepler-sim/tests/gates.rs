@@ -2,7 +2,7 @@
 //! G5 is a CLI command and is not here. The CLI halves of G6 and G7 live in
 //! `kepler-cli`. A gate is never weakened to pass it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -10,6 +10,7 @@ use kepler_sim::clock::{DAY, Date, MONTH, Tick, YEAR};
 use kepler_sim::events::{DeathReason, LeaveReason};
 use kepler_sim::ledger::{Food, Water};
 use kepler_sim::save::{Archive, SaveError, TRUNK, VERSION};
+use kepler_sim::world::{Regime, RiverBand, SoilBand};
 use kepler_sim::{Command, Event, EventId, EventKind, PersonId, Sim, World};
 
 // ---- helpers ---------------------------------------------------------------
@@ -65,6 +66,39 @@ impl Totals {
             }
         }
         t
+    }
+}
+
+/// Who lives in the valley, going by the founders and the event log alone.
+struct Recount {
+    residents: BTreeSet<PersonId>,
+    seen: usize,
+}
+
+impl Recount {
+    fn of_founders(world: &World) -> Self {
+        Self {
+            residents: world.residents.iter().copied().collect(),
+            seen: world.events.len(),
+        }
+    }
+
+    fn catch_up(&mut self, world: &World) {
+        for e in world.events.iter().skip(self.seen) {
+            for p in &e.people {
+                let expected = match e.kind {
+                    EventKind::Born | EventKind::Arrived { .. } | EventKind::Returned { .. } => {
+                        self.residents.insert(*p)
+                    }
+                    EventKind::Left { .. } => self.residents.remove(p),
+                    // Tagged approximate exactly if they were away.
+                    EventKind::Died { .. } => self.residents.remove(p) != e.approximate,
+                    _ => true,
+                };
+                assert!(expected, "{} {:?}: {p} was not where it says", e.id, e.kind);
+            }
+        }
+        self.seen = world.events.len();
     }
 }
 
@@ -135,6 +169,7 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
         (60, Command::GiftGrain { tons: 20 }),
     ];
     let mut sim = Sim::new(SEED);
+    let mut recount = Recount::of_founders(sim.world());
     for month in 1..=YEARS * 12 {
         for (year, command) in commands {
             if sim.world().tick == year * YEAR {
@@ -172,6 +207,13 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
                 w.census.deaths(),
                 "seed {SEED} {when}: deaths, events vs ledger"
             );
+            recount.catch_up(w);
+            assert!(
+                recount.residents.iter().eq(&w.residents),
+                "seed {SEED} {when}: residents, {} by events, {} by census",
+                recount.residents.len(),
+                w.residents.len()
+            );
         }
     }
 
@@ -197,6 +239,29 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
         t.births,
         t.deaths
     );
+}
+
+#[test]
+fn g2_the_ledger_holds_whatever_amounts_are_ordered() {
+    let mut sim = Sim::new(3);
+    let mut order = |command| {
+        sim.apply(command);
+        sim.advance(DAY);
+    };
+    for _ in 0..3 {
+        order(Command::GiftGrain { tons: u32::MAX });
+        order(Command::Rain { mm: u32::MAX });
+        order(Command::GiftGrain { tons: 0 });
+    }
+    order(Command::Drought { years: u32::MAX });
+    for _ in 0..1_000 {
+        sim.apply(Command::GiftGrain { tons: u32::MAX });
+    }
+    sim.advance_years(5);
+    let w = sim.world();
+    assert_eq!(w.audit(), Vec::<String>::new());
+    assert_eq!(w.food.volume(Food::Gift), 1_003 * 10_000 * 1_000_000);
+    assert_eq!(w.water.volume(Water::Summoned), 3 * 1_000 * 1_000);
 }
 
 // ---- G3 persistence --------------------------------------------------------
@@ -649,6 +714,330 @@ fn g6_every_hunger_death_and_departure_traces_to_weather_or_command() {
         explained.0,
         explained.1
     );
+}
+
+/// Run with commands, each on its day, for `days` in all.
+fn run_with(seed: u64, commands: &[(i64, Command)], days: i64) -> Sim {
+    let mut sim = Sim::new(seed);
+    for &(day, command) in commands {
+        advance_to(&mut sim, day * DAY);
+        sim.apply(command);
+    }
+    advance_to(&mut sim, days * DAY);
+    sim
+}
+
+fn commands_behind(world: &World, id: EventId) -> Vec<Command> {
+    let steps = world.events.why(id);
+    let kinds = steps.iter().filter_map(|s| world.events.get(s.event));
+    kinds
+        .filter_map(|e| match e.kind {
+            EventKind::Command(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gifts too small to end a famine must not hide the drought behind it.
+#[test]
+fn g6_small_gifts_do_not_hide_the_drought() {
+    let drought = Command::Drought { years: 3 };
+    let gift = |tons| Command::GiftGrain { tons };
+    let commands = [
+        (0, drought),
+        (300, gift(2)),
+        (570, gift(5)),
+        (610, gift(0)),
+        (640, gift(3)),
+        (700, Command::Rain { mm: 5 }),
+        (900, gift(1)),
+    ];
+    let (mut deaths, mut departures) = (0, 0);
+    for seed in 1..=5 {
+        let sim = run_with(seed, &commands, 3 * 360);
+        let w = sim.world();
+        for e in w.events.iter() {
+            if is_hunger_death(&e.kind) {
+                deaths += 1;
+            } else if matches!(
+                e.kind,
+                EventKind::Left {
+                    reason: LeaveReason::Hunger
+                }
+            ) {
+                departures += 1;
+            } else {
+                continue;
+            }
+            let behind = commands_behind(w, e.id);
+            assert!(
+                behind.contains(&drought),
+                "seed {seed} {}: {} {:?} is traced to {behind:?}, not to the drought",
+                date(e.tick),
+                e.id,
+                e.kind
+            );
+        }
+    }
+    println!("{deaths} hunger deaths and {departures} hunger departures traced to the drought");
+    assert!(
+        deaths > 0 && departures > 0,
+        "nothing tested: {deaths} hunger deaths, {departures} departures"
+    );
+}
+
+/// Droughts add up: soil of the first year is owed to the first alone, hunger
+/// that begins after the second failed harvest to both.
+#[test]
+fn g6_overlapping_droughts_are_both_named() {
+    let (first, second) = (Command::Drought { years: 1 }, Command::Drought { years: 2 });
+    let (mut early, mut late) = (0, 0);
+    for seed in 1..=5 {
+        let sim = run_with(seed, &[(0, first), (100, second)], 4 * 360);
+        let w = sim.world();
+        for e in w.events.iter() {
+            let behind = commands_behind(w, e.id);
+            if e.tick < YEAR {
+                if matches!(e.kind, EventKind::SoilTurned { .. }) && !behind.is_empty() {
+                    assert_eq!(behind, [first], "seed {seed}: {} {:?}", e.id, e.kind);
+                    early += 1;
+                }
+            } else if e.tick > YEAR + 9 * MONTH && e.kind == EventKind::WentHungry {
+                assert!(
+                    behind.contains(&first) && behind.contains(&second),
+                    "seed {seed}: {} {:?} is traced to {behind:?}",
+                    e.id,
+                    e.kind
+                );
+                late += 1;
+            }
+        }
+    }
+    assert!(early > 0 && late > 0, "nothing tested: {early}, {late}");
+}
+
+/// Things getting worse, for the village, a household or a person.
+fn is_trouble(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::GranaryLow { .. }
+            | EventKind::GranaryEmpty
+            | EventKind::PriceRose { .. }
+            | EventKind::HouseholdShort { .. }
+            | EventKind::WorkScarce
+            | EventKind::WentHungry
+            | EventKind::Weakened
+    )
+}
+
+fn is_relief(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::GranaryRecovered { .. }
+            | EventKind::PriceFell { .. }
+            | EventKind::HouseholdFed
+            | EventKind::WorkReturned
+            | EventKind::HungerEnded
+            | EventKind::Regained
+            | EventKind::Command(Command::GiftGrain { .. })
+    )
+}
+
+/// Whether `relief` ends just what `trouble` opened.
+fn ends(relief: &Event, trouble: &Event) -> bool {
+    let same_home = relief.household == trouble.household;
+    let same_person = relief.people == trouble.people;
+    match (&relief.kind, &trouble.kind) {
+        (
+            EventKind::GranaryRecovered { .. },
+            EventKind::GranaryLow { .. } | EventKind::GranaryEmpty,
+        ) => true,
+        (EventKind::HouseholdFed, EventKind::HouseholdShort { .. })
+        | (EventKind::WorkReturned, EventKind::WorkScarce) => same_home,
+        (EventKind::HungerEnded, EventKind::WentHungry)
+        | (EventKind::Regained, EventKind::Weakened) => same_person,
+        _ => false,
+    }
+}
+
+/// Lives going on: hunger, dearth and weakness make these less likely.
+fn is_hopeful(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Born
+            | EventKind::Married
+            | EventKind::CameOfAge { .. }
+            | EventKind::TakenIn
+            | EventKind::Arrived { .. }
+            | EventKind::Returned { .. }
+    )
+}
+
+/// How wet a band is, to tell which way a change went.
+fn wetness(kind: &EventKind) -> Option<(bool, i32)> {
+    match kind {
+        EventKind::SoilTurned { band, .. } => Some((
+            true,
+            match band {
+                SoilBand::Parched => 0,
+                SoilBand::Dry => 1,
+                SoilBand::Good => 2,
+                SoilBand::Waterlogged => 3,
+            },
+        )),
+        EventKind::RiverTurned { band, .. } => Some((
+            false,
+            match band {
+                RiverBand::Low => 0,
+                RiverBand::Normal => 1,
+                RiverBand::Flood => 2,
+            },
+        )),
+        _ => None,
+    }
+}
+
+/// A cause points the way of its effect. What made an event less likely is not
+/// its cause; the trouble that a relief ends is the one exception, cited last.
+fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usize>) {
+    let mut bands: BTreeMap<bool, i32> = BTreeMap::new();
+    for e in world.events.iter() {
+        let causes: Vec<&Event> = e
+            .causes
+            .iter()
+            .map(|c| world.events.get(*c).expect("cause in log"))
+            .collect();
+        let wrong: Vec<&Event> = if is_trouble(&e.kind) || matches!(e.kind, EventKind::Left { .. })
+        {
+            causes
+                .iter()
+                .copied()
+                .filter(|c| is_relief(&c.kind))
+                .collect()
+        } else if is_relief(&e.kind) {
+            let last = causes.len().saturating_sub(1);
+            causes
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| is_trouble(&c.kind) && !(*i == last && ends(e, c)))
+                .map(|(_, c)| *c)
+                .collect()
+        } else if is_hopeful(&e.kind) {
+            causes
+                .iter()
+                .copied()
+                .filter(|c| is_trouble(&c.kind))
+                .collect()
+        } else if matches!(e.kind, EventKind::HarvestDone { .. }) {
+            // Dry weather that did harm is cited through the soil. Directly it
+            // may stand only where the crop knew no other.
+            let dry = |c: &&Event| {
+                let regime = match c.kind {
+                    EventKind::WeatherTurned { regime } => regime,
+                    _ => return false,
+                };
+                matches!(regime, Regime::Dry | Regime::Drought)
+            };
+            let turned = |c: &&Event| matches!(c.kind, EventKind::WeatherTurned { .. });
+            let only_dry = causes.iter().copied().filter(turned).all(|c| dry(&c));
+            causes
+                .iter()
+                .copied()
+                .filter(|c| dry(c) && !only_dry)
+                .collect()
+        } else if let Some((soil, wet)) = wetness(&e.kind) {
+            // The first change has no earlier state to cite instead.
+            let Some(before) = bands.insert(soil, wet) else {
+                continue;
+            };
+            let hinders = |regime| match regime {
+                Regime::Drought | Regime::Dry => wet > before,
+                Regime::Normal => false,
+                Regime::Wet => wet < before,
+            };
+            causes
+                .iter()
+                .copied()
+                .filter(
+                    |c| matches!(c.kind, EventKind::WeatherTurned { regime } if hinders(regime)),
+                )
+                .collect()
+        } else {
+            continue;
+        };
+        assert!(
+            wrong.is_empty(),
+            "{what} {}: {} {:?} cites {:?}",
+            date(e.tick),
+            e.id,
+            e.kind,
+            wrong.iter().map(|c| (c.id, &c.kind)).collect::<Vec<_>>()
+        );
+        let name = format!("{:?}", e.kind);
+        let name = name.split([' ', '(', '{']).next().unwrap_or_default();
+        *tested.entry(name.to_string()).or_insert(0) += 1;
+    }
+}
+
+#[test]
+fn g6_causes_point_the_way_of_their_effects() {
+    let gift = |tons| Command::GiftGrain { tons };
+    let commands = [
+        (5 * 360, Command::Drought { years: 3 }),
+        (6 * 360 + 200, gift(5)),
+        (6 * 360 + 230, gift(20)),
+        (7 * 360, Command::Rain { mm: 60 }),
+        (7 * 360 + 100, gift(40)),
+        (30 * 360, Command::Drought { years: 1 }),
+        (30 * 360 + 90, Command::Drought { years: 1 }),
+        (31 * 360, gift(10)),
+    ];
+    // A village founded in a drought may eat its granary bare.
+    let founded_dry = [(0, Command::Drought { years: 3 }), (570, gift(5))];
+    let mut tested = BTreeMap::new();
+    let (mut deaths, mut departures) = (0, 0);
+    for seed in 1..=6 {
+        for (given, commands, years) in [
+            ("alone", &[][..], 50),
+            ("with commands", &commands[..], 50),
+            ("founded in a drought", &founded_dry[..], 6),
+        ] {
+            let sim = run_with(seed, commands, years * 360);
+            let w = sim.world();
+            check_directions(&format!("seed {seed} {given}"), w, &mut tested);
+            let count = |f: fn(&EventKind) -> bool| w.events.iter().filter(|e| f(&e.kind)).count();
+            deaths += count(is_hunger_death);
+            departures += count(is_departure);
+        }
+    }
+    println!("{deaths} hunger deaths, {departures} departures; tested {tested:?}");
+    assert!(deaths > 0 && departures > 0, "{deaths}, {departures}");
+    for name in [
+        "GranaryLow",
+        "GranaryEmpty",
+        "GranaryRecovered",
+        "PriceRose",
+        "PriceFell",
+        "HouseholdShort",
+        "HouseholdFed",
+        "WorkScarce",
+        "WorkReturned",
+        "WentHungry",
+        "HungerEnded",
+        "Weakened",
+        "Regained",
+        "Left",
+        "Born",
+        "Married",
+        "CameOfAge",
+        "TakenIn",
+        "Arrived",
+        "Returned",
+        "SoilTurned",
+        "RiverTurned",
+    ] {
+        assert!(tested.contains_key(name), "no {name} was tested");
+    }
 }
 
 // ---- G7 branching ----------------------------------------------------------

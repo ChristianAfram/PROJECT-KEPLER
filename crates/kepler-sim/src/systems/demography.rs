@@ -15,17 +15,17 @@
 //!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
 //!   Farmer if there is already more than 1 farmer per 2.2 ha. At 62 `Retired`.
 //!   Causes: `origin`, plus `agriculture.last_sowing` if underworked fields
-//!   decided the trade.
+//!   made a farmer of someone who would have become something else.
 //! - Births. Women 18-42 with a living, resident partner in the same household:
 //!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
 //!   100, zero from 500) and with health under 500; none within 20 months of the
-//!   last birth. Causes: `married` or, if none, `origin`; if hunger changed the
-//!   odds, `hungry` and `agriculture.last_harvest`; if health did, `weak`.
+//!   last birth. Causes: `married` or, if none, `origin`.
 //! - Marriage. Unattached residents 18-45, opposite sex, ages within 10 years, not
 //!   siblings or parent and child, not of one household; less likely when the
 //!   store is short or either is hungry. `marry` puts them in a new home; no free
-//!   plot, no wedding. Causes: both `origin`s, plus `economy.store_event` or
-//!   `hungry` if those changed the odds.
+//!   plot, no wedding. Causes: both `origin`s.
+//! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
+//!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
 //!   by the closest relatives in the valley who would not have more than 5 mouths
 //!   per worker, else by the household with the fewest.
@@ -254,7 +254,9 @@ fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Op
     let underworked =
         farming.stage != FieldStage::Sowing && farming.sown_ha < UNDERWORKED_SHARE * arable;
     match farming.last_sowing {
-        Some(sowing) if underworked => (Occupation::Farmer, Some(sowing)),
+        Some(sowing) if underworked && trade != Occupation::Farmer => {
+            (Occupation::Farmer, Some(sowing))
+        }
         _ => (trade, None),
     }
 }
@@ -314,15 +316,8 @@ fn births(world: &mut World, dice: &mut Dice) {
         if !dice.chance(chance) {
             continue;
         }
-        let mut causes = vec![mother.married.unwrap_or(mother.origin)];
-        if fed < 1.0 {
-            causes.extend(mother.hungry);
-            causes.extend(world.agriculture.last_harvest);
-        }
-        if well < 1.0 {
-            causes.extend(mother.weak);
-        }
-        world.birth(id, Some(father), &causes, dice);
+        let cause = mother.married.unwrap_or(mother.origin);
+        world.birth(id, Some(father), &[cause], dice);
     }
 }
 
@@ -373,14 +368,12 @@ fn marriages(world: &mut World, dice: &mut Dice) {
         }
         let groom = world.person(*dice.pick(&suitors));
         let mut chance = WEDDING_CHANCE;
-        let mut causes = vec![bride.origin, groom.origin];
+        let causes = [bride.origin, groom.origin];
         if world.economy.store_band != StoreBand::Ample {
             chance *= SHORT_STORE_FACTOR;
-            causes.push(world.economy.store_event);
         }
         if bride.hungry.is_some() || groom.hungry.is_some() {
             chance *= HUNGRY_FACTOR;
-            causes.extend(bride.hungry.into_iter().chain(groom.hungry));
         }
         let groom = groom.id;
         if dice.chance(chance) {

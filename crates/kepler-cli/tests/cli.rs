@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use kepler_sim::EventId;
+use kepler_sim::clock::YEAR;
+use kepler_sim::ledger::Food;
 use kepler_sim::save::{Archive, TRUNK};
+use kepler_sim::{EventId, EventKind};
 
 /// A directory of its own for one test, removed afterwards.
 struct Dir(PathBuf);
@@ -113,6 +115,105 @@ fn g7_branch_and_diff() {
     ok(&dir, "run --years 20 --file straight.kepler");
     assert_eq!(hash(&dir, ""), hash(&dir, "--file straight.kepler"));
     assert_ne!(hash(&dir, ""), hash(&dir, "--branch dry"));
+
+    // The worlds differ in what matters, not only in their hashes.
+    let archive = Archive::read(&dir.0.join("world.kepler")).expect("readable");
+    let measure = |branch: &str| {
+        let sim = archive.sim(branch).expect("branch");
+        let w = sim.world();
+        let left = w.events.iter().filter(|e| e.tick >= 10 * YEAR);
+        let left = left.filter(|e| matches!(e.kind, EventKind::Left { .. }));
+        (
+            w.residents.len(),
+            w.food.balance(Food::Granary),
+            left.map(|e| e.people.len()).sum::<usize>(),
+        )
+    };
+    let (main, dry) = (measure(TRUNK), measure("dry"));
+    assert!(
+        main.0 != dry.0 && main.1 != dry.1 && main.2 != dry.2,
+        "(residents, granary g, departures since the split): {main:?} and {dry:?}"
+    );
+    let row = |status: &str, label: &str| {
+        let line = status.lines().find(|l| l.starts_with(label));
+        line.expect("status row").to_string()
+    };
+    let (a, b) = (ok(&dir, "status"), ok(&dir, "status --branch dry"));
+    for label in ["people:", "granary:"] {
+        assert_ne!(row(&a, label), row(&b, label));
+    }
+}
+
+#[test]
+fn amounts_without_sense_are_refused_and_change_nothing() {
+    let dir = Dir::new("amounts");
+    ok(&dir, "new --seed 1");
+    let before = hash(&dir, "");
+    for (what, limit) in [
+        ("drought", "100 years"),
+        ("rain", "1000 mm"),
+        ("gift-grain", "10000 t"),
+    ] {
+        for amount in ["0", "10001", "4294967295"] {
+            let err = refused(&dir, &format!("do {what} {amount}"));
+            assert!(err.contains(limit) && err.contains(amount), "{err}");
+        }
+    }
+    assert_eq!(hash(&dir, ""), before);
+    for _ in 0..3 {
+        ok(&dir, "do gift-grain 10000");
+    }
+    ok(&dir, "run --years 4");
+    assert!(ok(&dir, "status").contains("ledger audit:   ok"));
+}
+
+#[test]
+fn branch_names_are_plain_words() {
+    let dir = Dir::new("names");
+    ok(&dir, "new --seed 1");
+    let long = "x".repeat(41);
+    for bad in ["", "a\nb", "a b", "a/b", "caf\u{e9}", "all", &long] {
+        let out = command(&dir, "branch").arg(bad).output().expect("runs");
+        let err = String::from_utf8(out.stderr).expect("utf-8");
+        assert_eq!(out.status.code(), Some(1), "{bad:?}");
+        assert_eq!(err.trim_end().lines().count(), 1, "{err}");
+    }
+    ok(&dir, &format!("branch {}", &long[..40]));
+    ok(&dir, "branch dry_2-b");
+}
+
+#[test]
+fn commands_at_the_same_time_all_count() {
+    let dir = Dir::new("parallel");
+    ok(&dir, "new --seed 1");
+    let children: Vec<_> = (0..8)
+        .map(|_| command(&dir, "do gift-grain 1").spawn().expect("runs"))
+        .collect();
+    for mut child in children {
+        assert!(child.wait().expect("ends").success());
+    }
+    let archive = Archive::read(&dir.0.join("world.kepler")).expect("readable");
+    let commands = &archive.branches[TRUNK].world.commands;
+    assert_eq!(commands.len(), 8);
+    assert!(!dir.0.join("world.kepler.lock").exists());
+}
+
+#[test]
+fn a_lock_left_behind_is_reported_with_the_way_out() {
+    let dir = Dir::new("stale");
+    ok(&dir, "new --seed 1");
+    let lock = dir.0.join("world.kepler.lock");
+    std::fs::write(&lock, "12345").expect("write");
+    let err = refused(&dir, "do gift-grain 1");
+    assert!(err.contains("delete world.kepler.lock"), "{err}");
+    assert!(err.contains("12345"), "{err}");
+    // Looking needs no lock, and nobody else's lock is removed.
+    ok(&dir, "status");
+    assert!(lock.exists());
+    std::fs::remove_file(&lock).expect("remove");
+    ok(&dir, "do gift-grain 1");
+    refused(&dir, "do gift-grain 0");
+    assert!(!lock.exists(), "kept after an error");
 }
 
 #[test]

@@ -25,7 +25,7 @@ use crate::world::World;
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
 /// they can then no longer be branched at an earlier tick.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const TRUNK: &str = "main";
 
 const MAGIC: [u8; 8] = *b"KEPLERSV";
