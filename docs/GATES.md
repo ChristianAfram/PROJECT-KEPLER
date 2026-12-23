@@ -19,6 +19,17 @@ World files default to `world.kepler`. A year is 360 days.
 
 `needs-human`: G5 on the target CPU (Ryzen 5 5600X).
 
+## Milestone 1
+
+| Gate | Passes when | Command |
+|---|---|---|
+| V1 Builds | Linux: zero clippy warnings. Windows: the workspace builds in CI. | `cargo clippy --workspace --all-targets -- -D warnings`, CI job `windows` |
+| V2 Smoke | 600 frames under Xvfb on software Vulkan, exit code 0, no panic. | `xvfb-run -a ./target/debug/kepler-view --speed 25 --frames 600` |
+| V3 Pictures | Dawn, noon, night and rain in `docs/screens/`, looked at, nothing broken. | `kepler-view --hour H --shot FILE` |
+| V4 Read-only | The viewer cannot reach mutable sim state except by a command. A compile-fail test proves it, another test shows that watching leaves the state hash unchanged. | `cargo test -p kepler-view` |
+
+`needs-human`: H1 (60 fps at 1080p in budget on the RX 6650 XT) and H2 (it feels alive for ten minutes). Commands in `docs/PERFORMANCE.md`.
+
 ## Command line
 
     new --seed 7 [--force]            found a world
