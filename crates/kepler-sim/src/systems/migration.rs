@@ -365,6 +365,8 @@ mod tests {
         for h in &mut world.households {
             h.short = None;
             h.short_days = 0;
+            h.workless = None;
+            h.idle_days = 0;
         }
         for p in &mut world.people {
             p.hungry = None;
