@@ -118,12 +118,12 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
     let grey = overcast(cloud);
     let day = smooth(-7.0, 9.0, elevation);
     let night = 1.0 - smooth(-9.0, -1.0, elevation);
-    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - smooth(10.0, 38.0, elevation));
+    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - smooth(5.0, 20.0, elevation));
     // Mornings are rosy, evenings amber; east is +x.
     let evening = smooth(0.3, -0.3, sun.x);
-    let glow = Vec3::new(1.0, 0.8, 0.82).lerp(Vec3::new(1.0, 0.78, 0.5), evening);
+    let glow = Vec3::new(1.0, 0.92, 0.94).lerp(Vec3::new(1.0, 0.87, 0.7), evening);
     let warm = Vec3::ONE.lerp(glow, golden);
-    let fill_colour = Vec3::new(0.25, 0.4, 1.0)
+    let fill_colour = Vec3::new(0.42, 0.56, 1.0)
         .lerp(Vec3::new(0.55, 0.7, 1.0), day)
         .lerp(Vec3::new(0.72, 0.78, 0.86), grey * day);
     Look {
@@ -132,8 +132,11 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
             - OVERCAST_EV * grey * day,
         sun_lux: SUNLIGHT * (1.0 - OVERCAST_LOSS * grey),
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
-        saturation: SATURATION.lerp(0.75, grey * day).lerp(0.62, night),
-        temperature: 0.07 * golden * (1.0 - grey) - 0.02 * grey * day - 0.3 * night,
+        saturation: SATURATION
+            .lerp(0.92, golden)
+            .lerp(0.75, grey * day)
+            .lerp(0.6, night),
+        temperature: 0.015 * golden * (1.0 - grey) - 0.02 * grey * day,
         moon_lux: MOONLIGHT * night * (1.0 - 0.6 * grey),
         fill: NIGHT_FILL * night + day * (DAY_FILL + GOLDEN_FILL * golden).lerp(GREY_SKY, grey),
         fill_colour,

@@ -51,7 +51,7 @@ pub enum Slot {
 pub mod theme {
     use bevy::prelude::*;
 
-    pub const PANEL: Color = Color::srgba(0.055, 0.065, 0.08, 0.86);
+    pub const PANEL: Color = Color::srgba(0.055, 0.065, 0.08, 0.95);
     pub const EDGE: Color = Color::srgba(1.0, 0.95, 0.85, 0.10);
     pub const BUTTON: Color = Color::srgba(1.0, 0.95, 0.85, 0.07);
     pub const HOVER: Color = Color::srgba(1.0, 0.95, 0.85, 0.16);

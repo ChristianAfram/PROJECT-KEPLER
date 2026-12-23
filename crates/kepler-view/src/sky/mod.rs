@@ -43,7 +43,7 @@ const HAZE_CLOUD: f32 = 2.0e-6;
 const HAZE_RAIN: f32 = 6.0e-5;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
 /// land to suit a valley that is looked at from tens of kilometres away.
-const AIR_STRETCH: f32 = 2.5;
+const AIR_STRETCH: f32 = 6.0;
 /// Haze never exceeds this over the distance to what is looked at.
 const HAZE_MOST: f32 = 0.45;
 /// Radii of the sky shells, metres: beyond the valley, within the far plane.
@@ -131,7 +131,7 @@ fn spawn_lights(mut commands: Commands, mut media: ResMut<Assets<ScatteringMediu
     commands.spawn((
         Moon,
         DirectionalLight {
-            color: Color::linear_rgb(0.3, 0.46, 1.0),
+            color: Color::linear_rgb(0.4, 0.58, 1.0),
             illuminance: 0.0,
             ..default()
         },
