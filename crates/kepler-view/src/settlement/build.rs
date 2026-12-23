@@ -25,7 +25,6 @@ const GREY_ROOF: (f32, f32, f32) = (0.27, 0.29, 0.32);
 const STONE: (f32, f32, f32) = (0.52, 0.47, 0.40);
 const TIMBER: (f32, f32, f32) = (0.36, 0.23, 0.13);
 const TRIM: (f32, f32, f32) = (0.97, 0.94, 0.86);
-const DIRT: (f32, f32, f32) = (0.63, 0.50, 0.32);
 
 #[derive(Clone)]
 pub struct HouseMeshes {
@@ -478,47 +477,6 @@ pub fn workshop(kind: usize) -> Mesh {
     s.mesh()
 }
 
-/// The paving, following the ground.
-pub fn square(valley: &Valley) -> Mesh {
-    const SECTORS: u32 = 56;
-    let rings = [
-        0.0,
-        3.5,
-        7.5,
-        11.5,
-        15.5,
-        19.5,
-        23.5,
-        plan::SQUARE_R - 1.0,
-        plan::SQUARE_R,
-    ];
-    let at = |r: f32, k: u32| {
-        let p = plan::polar(valley.square, r, k as f32 / SECTORS as f32 * TAU);
-        space::ground(valley, p) + Vec3::Y * 0.16
-    };
-    let mut s = Shell::default();
-    for (n, pair) in rings.windows(2).enumerate() {
-        for k in 0..SECTORS {
-            let vary = ((k * 7 + n as u32 * 13) % 5) as f32 * 0.025;
-            let edge = if n == rings.len() - 2 {
-                0.72
-            } else {
-                0.94 + vary
-            };
-            s.face(
-                [
-                    at(pair[0], k),
-                    at(pair[1], k),
-                    at(pair[1], k + 1),
-                    at(pair[0], k + 1),
-                ],
-                shade((0.74, 0.66, 0.52), edge),
-            );
-        }
-    }
-    s.mesh()
-}
-
 pub fn well() -> Mesh {
     let mut s = Shell::default();
     s.drum(Vec3::Y * -0.5, 1.9, 1.8, 1.6, 12, STONE);
@@ -691,54 +649,4 @@ pub fn bridge(valley: &Valley, bridge: &plan::Bridge) -> Mesh {
         }
     }
     shell.mesh()
-}
-
-/// Soft dirt strips draped over the ground.
-pub fn lanes(valley: &Valley, built: usize) -> Mesh {
-    const STEP: f32 = 7.0;
-    const LIFT: f32 = 0.11;
-    let ground = |p: Vec2, lift: f32| space::ground(valley, p.to_array()) + Vec3::Y * lift;
-    let mut s = Shell::default();
-    for (n, track) in plan::tracks(valley, built).iter().enumerate() {
-        let (from, to) = (Vec2::from(track.from), Vec2::from(track.to));
-        let length = from.distance(to);
-        if length < 0.5 {
-            continue;
-        }
-        let side = (to - from).perp() / length;
-        let steps = (length / STEP).ceil() as u32;
-        // A gentle wander, none at the ends so that tracks meet.
-        let sway = (length * 0.04).min(1.2) * if n % 2 == 0 { 1.0 } else { -1.0 };
-        let point = |i: u32| {
-            let t = i as f32 / steps as f32;
-            from.lerp(to, t) + side * sway * (t * std::f32::consts::PI).sin()
-        };
-        // Tracks on top of one another must not fight for the same depth.
-        let lift = LIFT + (n % 5) as f32 * 0.004;
-        let half = side * track.width * 0.5;
-        for i in 0..steps {
-            let (a, b) = (point(i), point(i + 1));
-            s.face(
-                [
-                    ground(a - half, lift),
-                    ground(b - half, lift),
-                    ground(b + half, lift),
-                    ground(a + half, lift),
-                ],
-                DIRT,
-            );
-        }
-        // Round off the joint.
-        let r = track.width * 0.55;
-        let rim = |k: u32| {
-            ground(
-                to + Vec2::from_angle(k as f32 / 8.0 * TAU) * r,
-                lift + 0.002,
-            )
-        };
-        for k in 0..8 {
-            s.face([ground(to, lift + 0.002), rim(k), rim(k + 1)], DIRT);
-        }
-    }
-    s.mesh()
 }

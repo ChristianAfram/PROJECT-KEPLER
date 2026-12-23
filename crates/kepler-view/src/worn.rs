@@ -1,0 +1,192 @@
+//! What feet, wheels and ploughs did to the ground near the village, as one map
+//! that the ground's shader, the grass and anything else that grows can read.
+//!
+//! Each channel says how far inside something a point is: 0.5 is its edge, 1.0 is
+//! [`REACH_M`] inside, 0.0 that far outside. So an edge stays sharp however
+//! coarse the map is, and noise can fray it. Which exact line a lane takes is
+//! decoration; that there is one follows the houses that were built.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use kepler_sim::valley::Valley;
+
+use crate::settlement::plan;
+
+/// The map is a square this wide around the village square, one texel a metre.
+pub const SPAN_M: f32 = 2_048.0;
+pub const REACH_M: f32 = 3.0;
+const SIDE: usize = SPAN_M as usize;
+
+/// Channels of the map.
+pub const LANE: usize = 0;
+pub const COBBLES: usize = 1;
+pub const FIELD: usize = 2;
+/// The trodden yard under and round each building.
+pub const YARD: usize = 3;
+
+#[derive(Resource)]
+pub struct Worn {
+    pub image: Handle<Image>,
+    texels: Vec<[u8; 4]>,
+    /// South-west corner, valley metres.
+    corner: Vec2,
+    built: Option<usize>,
+}
+
+/// The points of a track, wandering gently but not at its ends, so that tracks meet.
+pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
+    const STEP_M: f32 = 6.0;
+    let (from, to) = (Vec2::from(track.from), Vec2::from(track.to));
+    let length = from.distance(to);
+    let side = (to - from).perp().normalize_or_zero();
+    let steps = (length / STEP_M).ceil().max(1.0) as usize;
+    let sway = (length * 0.05).min(2.5) * if nth.is_multiple_of(2) { 1.0 } else { -1.0 };
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            from.lerp(to, t) + side * sway * (t * std::f32::consts::PI).sin()
+        })
+        .collect()
+}
+
+impl Worn {
+    fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
+        let mut worn = Self {
+            image: Handle::default(),
+            texels: Vec::new(),
+            corner: Vec2::from(valley.square) - SPAN_M * 0.5,
+            built: None,
+        };
+        worn.draw(valley, 0);
+        worn.image = images.add(worn.picture());
+        worn
+    }
+
+    /// The four channels at a valley position; all 0 beyond the map.
+    pub fn at(&self, p: [f32; 2]) -> [f32; 4] {
+        let q = Vec2::from(p) - self.corner - 0.5;
+        let (i, j) = (q.x.floor(), q.y.floor());
+        let texel = |x: f32, y: f32| {
+            let inside = x >= 0.0 && y >= 0.0 && x < SPAN_M && y < SPAN_M;
+            let t = if inside {
+                self.texels[y as usize * SIDE + x as usize]
+            } else {
+                [0; 4]
+            };
+            Vec4::from(t.map(|c| f32::from(c) / 255.0))
+        };
+        let low = texel(i, j).lerp(texel(i + 1.0, j), q.x - i);
+        let high = texel(i, j + 1.0).lerp(texel(i + 1.0, j + 1.0), q.x - i);
+        low.lerp(high, q.y - j).to_array()
+    }
+
+    /// Mark `channel` in a box from `min` to `max`, by metres inside at a point.
+    fn mark(&mut self, channel: usize, min: Vec2, max: Vec2, inside: impl Fn(Vec2) -> f32) {
+        let low = (min - self.corner - REACH_M - 1.0)
+            .max(Vec2::ZERO)
+            .as_uvec2();
+        let high = (max - self.corner + REACH_M + 1.0)
+            .min(Vec2::splat(SPAN_M))
+            .max(Vec2::ZERO)
+            .as_uvec2();
+        for j in low.y..high.y {
+            for i in low.x..high.x {
+                let p = self.corner + Vec2::new(i as f32, j as f32) + 0.5;
+                let share = (0.5 + 0.5 * inside(p) / REACH_M).clamp(0.0, 1.0);
+                let texel = &mut self.texels[j as usize * SIDE + i as usize][channel];
+                *texel = (*texel).max((share * 255.0) as u8);
+            }
+        }
+    }
+
+    fn draw(&mut self, valley: &Valley, built: usize) {
+        self.built = Some(built);
+        self.texels = vec![[0; 4]; SIDE * SIDE];
+        for (nth, track) in plan::tracks(valley, built).iter().enumerate() {
+            for pair in wander(track, nth).windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let half = track.width * 0.5;
+                self.mark(LANE, a.min(b) - half, a.max(b) + half, |p| {
+                    half - plan::off_segment(p.into(), a.into(), b.into())
+                });
+            }
+        }
+        let disc = |worn: &mut Self, channel, at: Vec2, r: f32| {
+            worn.mark(channel, at - r, at + r, |p| r - p.distance(at));
+        };
+        disc(self, COBBLES, valley.square.into(), plan::SQUARE_R);
+        let shops = valley.workshops.iter().map(|at| (at, 7.5));
+        let homes = valley.homes.iter().take(built).map(|at| (at, 6.5));
+        for (at, r) in shops.chain(homes) {
+            disc(self, YARD, Vec2::from(*at), r);
+        }
+        for field in &valley.fields {
+            let (centre, half) = (Vec2::from(field.centre), Vec2::from(field.size) * 0.5);
+            let back = Vec2::from_angle(-field.angle);
+            let round = half.length();
+            self.mark(FIELD, centre - round, centre + round, |p| {
+                let d = back.rotate(p - centre).abs() - half;
+                -(d.max(Vec2::ZERO).length() + d.max_element().min(0.0))
+            });
+        }
+    }
+
+    fn picture(&self) -> Image {
+        Image::new(
+            Extent3d {
+                width: SIDE as u32,
+                height: SIDE as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.texels.as_flattened().to_vec(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    }
+
+    /// Redraw the map if the number of plots ever built on has changed.
+    pub fn follow(&mut self, valley: &Valley, built: usize, images: &mut Assets<Image>) {
+        if self.built != Some(built) {
+            self.draw(valley, built);
+            // Same handle, so every material keeps showing it.
+            let _ = images.insert(&self.image, self.picture());
+        }
+    }
+}
+
+pub(crate) fn load(
+    mut commands: Commands,
+    timeline: Res<crate::bridge::Timeline>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    commands.insert_resource(Worn::new(timeline.valley(), &mut images));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_map_knows_the_square_the_lanes_the_yards_and_the_fields() {
+        let valley = Valley::generate(7);
+        let mut images = Assets::default();
+        let mut worn = Worn::new(&valley, &mut images);
+        worn.follow(&valley, 10, &mut images);
+        assert!(worn.at(valley.square)[COBBLES] > 0.9);
+        assert!(worn.at(valley.homes[3])[YARD] > 0.9);
+        assert!(worn.at(valley.homes[40])[YARD] < 0.5, "not built yet");
+        assert!(worn.at(plan::doorstep(&valley, 3))[LANE] > 0.5);
+        let beside = plan::polar(valley.square, 2_000.0, 1.0);
+        assert_eq!(worn.at(beside), [0.0; 4]);
+        let inside = valley
+            .fields
+            .iter()
+            .filter(|f| plan::distance(f.centre, valley.square) < SPAN_M * 0.5);
+        for field in inside {
+            assert!(worn.at(field.centre)[FIELD] > 0.9);
+        }
+    }
+}

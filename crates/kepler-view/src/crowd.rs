@@ -1,8 +1,8 @@
 //! Crowd: every resident as a small figure that follows the sim's routine.
 //!
 //! One entity per resident, marked [`PersonMark`], spawned and removed as
-//! `world.residents` changes. The body is a peg with a head, coloured by
-//! occupation (paler when hungry, stooped when weak). Where somebody stands
+//! `world.residents` changes. The body is a plain figure in a coat dyed
+//! by occupation, wool and linen colours (paler when hungry, stooped when weak). Where somebody stands
 //! follows from `place`, `activity`, their id and the hour, never from chance.
 //! A change of target is a walk in sim time of at most half a sim hour, over
 //! one bridge point if the straight line would cross the river. Posture tells
@@ -356,41 +356,50 @@ fn body(occupation: Occupation, hungry: bool) -> Mesh {
         }
     };
     let coat = match occupation {
-        Occupation::Child => tint(1.0, 0.82, 0.12),
-        Occupation::Farmer => tint(0.16, 0.46, 1.0),
-        Occupation::Woodcutter => tint(0.86, 0.10, 0.08),
-        Occupation::Crafter => tint(0.55, 0.16, 0.72),
-        Occupation::Elder => tint(0.62, 0.62, 0.68),
+        Occupation::Child => tint(0.55, 0.47, 0.32),
+        Occupation::Farmer => tint(0.27, 0.34, 0.42),
+        Occupation::Woodcutter => tint(0.41, 0.20, 0.15),
+        Occupation::Crafter => tint(0.36, 0.31, 0.25),
+        Occupation::Elder => tint(0.38, 0.38, 0.37),
     };
-    let skin = tint(0.93, 0.70, 0.52);
-    let torso = Capsule3d::new(0.34, 0.55)
+    let skin = tint(0.72, 0.53, 0.41);
+    let dark = tint(0.17, 0.13, 0.10);
+    let taper = |low: f32, high: f32, height: f32| {
+        ConicalFrustum {
+            radius_top: high,
+            radius_bottom: low,
+            height,
+        }
         .mesh()
-        .longitudes(10)
-        .latitudes(6);
+        .resolution(12)
+        .build()
+    };
     let mut parts = vec![
-        part(torso, Vec3::Y * 0.62, coat),
-        part(ball(0.29), Vec3::Y * 1.48, skin),
+        part(taper(0.13, 0.15, 0.4), Vec3::Y * 0.2, dark),
+        part(taper(0.25, 0.18, 0.62), Vec3::Y * 0.68, coat),
+        part(taper(0.18, 0.21, 0.4), Vec3::Y * 1.18, coat),
+        part(taper(0.21, 0.08, 0.1), Vec3::Y * 1.43, coat),
+        part(ball(0.125), Vec3::Y * 1.58, skin),
     ];
     match occupation {
         // Straw hat, felt cap, leather apron, white hair.
         Occupation::Farmer => {
-            let straw = tint(0.96, 0.84, 0.45);
-            let brim = Cylinder::new(0.52, 0.07).mesh().resolution(12);
-            parts.push(part(brim, Vec3::Y * 1.66, straw));
-            parts.push(part(ball(0.23), Vec3::Y * 1.68, straw));
+            let straw = tint(0.66, 0.55, 0.34);
+            let brim = Cylinder::new(0.25, 0.02).mesh().resolution(14);
+            parts.push(part(brim, Vec3::Y * 1.65, straw));
+            parts.push(part(taper(0.13, 0.10, 0.12), Vec3::Y * 1.71, straw));
         }
         Occupation::Woodcutter => {
-            let cap = Cone::new(0.33, 0.42).mesh().resolution(10);
-            parts.push(part(cap, Vec3::Y * 1.83, tint(0.22, 0.13, 0.09)));
+            parts.push(part(taper(0.135, 0.07, 0.16), Vec3::Y * 1.70, dark));
         }
         Occupation::Crafter => {
-            let apron = Cuboid::new(0.46, 0.62, 0.12).mesh().build();
-            let leather = tint(0.85, 0.55, 0.25);
-            parts.push(part(apron, Vec3::new(0.0, 0.68, -0.32), leather));
+            let apron = Cuboid::new(0.30, 0.75, 0.04).mesh().build();
+            let leather = tint(0.42, 0.29, 0.18);
+            parts.push(part(apron, Vec3::new(0.0, 0.85, -0.23), leather));
         }
         Occupation::Elder => {
-            let white = tint(0.96, 0.96, 0.98);
-            parts.push(part(ball(0.28), Vec3::new(0.0, 1.57, 0.07), white));
+            let white = tint(0.72, 0.71, 0.68);
+            parts.push(part(ball(0.13), Vec3::new(0.0, 1.61, 0.03), white));
         }
         Occupation::Child => {}
     }
@@ -399,13 +408,13 @@ fn body(occupation: Occupation, hungry: bool) -> Mesh {
 
 /// Hoe, axe or hammer, held at the hand, which is the origin.
 fn tool(occupation: Occupation) -> Mesh {
-    let wood = Color::srgb(0.45, 0.28, 0.14);
-    let steel = Color::srgb(0.92, 0.94, 0.98);
-    let shaft = Cuboid::new(0.11, 1.5, 0.11).mesh().build();
+    let wood = Color::srgb(0.38, 0.29, 0.20);
+    let steel = Color::srgb(0.32, 0.32, 0.33);
+    let shaft = Cuboid::new(0.04, 1.4, 0.04).mesh().build();
     let head = match occupation {
-        Occupation::Woodcutter => Vec3::new(0.12, 0.34, 0.46),
-        Occupation::Crafter => Vec3::new(0.24, 0.24, 0.5),
-        _ => Vec3::new(0.56, 0.12, 0.28),
+        Occupation::Woodcutter => Vec3::new(0.05, 0.16, 0.24),
+        Occupation::Crafter => Vec3::new(0.10, 0.10, 0.24),
+        _ => Vec3::new(0.22, 0.04, 0.14),
     };
     joined(vec![
         part(shaft, Vec3::Y * 0.5, wood),
@@ -435,7 +444,8 @@ fn setup(
         tools: KINDS.map(|k| meshes.add(tool(k))),
         material: materials.add(StandardMaterial {
             base_color: Color::WHITE,
-            perceptual_roughness: 0.8,
+            perceptual_roughness: 0.95,
+            reflectance: 0.2,
             ..default()
         }),
     });

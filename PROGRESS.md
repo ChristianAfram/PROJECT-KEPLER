@@ -22,6 +22,13 @@
 | Independent review of M1 | done: 12 findings, no crash, no change of the world by watching |
 | Fix the 12 findings | done, by the orchestrator, each with a test or a picture |
 
+## Realistic look (branch `kepler/realism`, ADR 0002)
+The human rejected the stylised look on 23 December 2026 and wants realism. Core done: `scans/`
+(scanned ground and building materials), `worn.rs` (lanes, square, yards and fields as a map).
+Order: agents 25 to 29 in worktrees `../wt/r-*`, merge one at a time, then water, people's colours,
+review, new pictures in `docs/screens/`, PR ready. People stay simple figures: character models are
+on the never-build list.
+
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
 |---|---|
@@ -67,3 +74,8 @@
 | 22 | viewer: inspector | sonnet | medium | pass |
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
 | 24 | review of M1 | opus | medium | 12 findings |
+| 25 | realism: ground and fields | sonnet | medium | running |
+| 26 | realism: grass | sonnet | medium | running |
+| 27 | realism: trees | sonnet | medium | running |
+| 28 | realism: buildings | sonnet | medium | running |
+| 29 | realism: sky, light, post and camera | sonnet | medium | running |

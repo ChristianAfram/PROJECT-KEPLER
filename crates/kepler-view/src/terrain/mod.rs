@@ -1,13 +1,12 @@
 //! Terrain: the ground, the river, the fields and the forest.
 //!
-//! The meshes are built in code at `Startup` from `Timeline::valley()`; on a
-//! new day whatever the sim changed is repainted or rebuilt.
-//! - `ground`: the whole 64 km heightmap, finer around the village, coloured per
-//!   vertex from cover, slope and the river, tinted by month, dry soil and frost.
-//! - `river`: a ribbon along `valley.river` whose width, depth and colour follow
-//!   the river level.
-//! - `fields`: furrowed patches that show sowing, growth, harvest and dry soil.
-//! - `forest`: at most 12,000 trees sharing a few meshes.
+//! Each feature is a small plugin of its own:
+//! - `ground`: the whole 64 km heightmap, finer around the village, under scans
+//!   blended by cover, slope, the river, wear, season, dryness and snow.
+//! - `river`: water whose width, depth and colour follow the river level.
+//! - `fields`: furrows that show sowing, growth, harvest and dry soil.
+//! - `forest`: trees and bushes.
+//! - `grass`: blades near the camera.
 //!
 //! Where exactly a tree stands, or which field is sown or cut first, is
 //! decoration; how much is sown, grown and cut comes from the sim. Snow cover is
@@ -18,10 +17,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use kepler_sim::valley::{Cover, GRID, SIZE_M, Valley};
 
-use crate::bridge::{Phase, day_passed};
-
 mod fields;
 mod forest;
+mod grass;
 mod ground;
 mod river;
 
@@ -29,21 +27,13 @@ pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ground::Snow>()
-            .init_resource::<ground::Look>()
-            .add_systems(
-                Startup,
-                (ground::spawn, river::spawn, fields::spawn, forest::spawn),
-            )
-            .add_systems(
-                Update,
-                (
-                    (ground::follow, river::follow, forest::follow).run_if(day_passed),
-                    (ground::repaint, fields::follow),
-                )
-                    .chain()
-                    .in_set(Phase::Show),
-            );
+        app.add_plugins((
+            ground::plugin,
+            river::plugin,
+            fields::plugin,
+            forest::plugin,
+            grass::plugin,
+        ));
     }
 }
 
@@ -129,6 +119,14 @@ impl Builder {
         self.normals.push(normal.to_array());
         self.colours.push(colour.extend(1.0).to_array());
         self.positions.len() as u32 - 1
+    }
+
+    /// A vertex of the scanned ground, see [`crate::scans::land_weights`].
+    fn weighted(&mut self, at: Vec3, normal: Vec3, weights: [f32; 4]) {
+        self.vertex(at, normal, Vec3::ZERO);
+        if let Some(last) = self.colours.last_mut() {
+            *last = weights;
+        }
     }
 
     /// Counter-clockwise seen from the front.

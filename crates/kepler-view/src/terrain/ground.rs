@@ -1,13 +1,13 @@
 //! The heightmap as one rectilinear grid: fine near the village, coarse far off.
 //! Being one grid, there are no seams between the levels of detail.
 
-use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use kepler_sim::clock::Date;
 use kepler_sim::valley::{SIZE_M, Valley};
 
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
-use crate::bridge::Timeline;
+use crate::bridge::{Phase, Timeline, day_passed};
+use crate::scans::{Built, Land, Scans, Season, land_weights};
 use crate::space;
 
 /// Within this of the village along either axis the cells are finest, metres.
@@ -17,27 +17,8 @@ const MIDDLE_M: f32 = 14_000.0;
 const CELLS_M: [f32; 3] = [30.0, 110.0, 160.0];
 /// Cells per side of one mesh, so that what is out of view is not drawn.
 const CHUNK: usize = 64;
-/// Meshes repainted per frame when the look of the land changes.
-const PER_FRAME: usize = 8;
 /// How far the walls at the edge of the map reach down, metres.
 const SKIRT_M: f32 = 600.0;
-
-/// What a vertex looks like in high summer, and how much weather changes it.
-#[derive(Clone, Copy)]
-struct Base {
-    colour: Vec3,
-    /// 1 is open grass, 0 is rock.
-    grass: f32,
-    /// How well snow lies here.
-    snow: f32,
-}
-
-#[derive(Component)]
-pub(super) struct Chunk {
-    bases: Vec<Base>,
-    /// The look it is painted in; month 0 is none yet.
-    shown: Look,
-}
 
 /// The snow lying now, in steps of 0..=8, for whatever else turns white.
 #[derive(Resource, Default, PartialEq)]
@@ -80,44 +61,15 @@ fn lines(centre: f32) -> Vec<f32> {
     out
 }
 
-fn base(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32) -> Base {
+/// What a point is made of, as the shader wants it.
+fn weights(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32) -> [f32; 4] {
     let (_, rock_share) = cover_shares(valley, p);
     let forest = woodland(valley, p);
-    let (broad, patch, fine) = (noise(p, 1_700.0, 1), noise(p, 340.0, 2), noise(p, 70.0, 3));
-
-    let mut colour = srgb(0.29, 0.42, 0.21).lerp(srgb(0.42, 0.49, 0.26), smooth(-0.5, 0.6, broad));
-    colour = colour.lerp(srgb(0.54, 0.49, 0.30), 0.6 * smooth(0.15, 0.75, patch));
-    colour = colour.lerp(srgb(0.22, 0.36, 0.18), 0.7 * smooth(0.2, 0.8, -patch));
-
-    // Lush along the water.
-    let damp = 1.0 - smooth(60.0, 330.0, river_m + 70.0 * patch);
-    colour = colour.lerp(srgb(0.21, 0.38, 0.20), 0.8 * damp);
-
-    // Mottled like crowns and clearings, so that far woods do not read as lakes.
-    let mottle = noise(p, 140.0, 4) + 0.5 * noise(p, 420.0, 5);
-    let canopy = srgb(0.15, 0.23, 0.07).lerp(srgb(0.30, 0.36, 0.11), smooth(-0.5, 0.6, mottle));
-    let height = valley.height_at(p) - valley.height_at(valley.square);
-    // Relief reads from afar: the hills deepen in colour above the floor.
-    let hills = smooth(40.0, 420.0, height + 70.0 * broad);
-    colour = colour.lerp(srgb(0.29, 0.35, 0.18), 0.8 * hills);
-    colour = colour.lerp(canopy, forest);
-    colour *= 1.0 - 0.3 * smooth(0.025, 0.2, slope);
-    let rocky = smooth(0.35, 0.65, rock_share + 0.3 * fine).max(smooth(0.40, 0.65, slope));
-    let stone = srgb(0.42, 0.36, 0.29).lerp(
-        srgb(0.54, 0.50, 0.45),
-        smooth(500.0, 1_100.0, height + 150.0 * patch),
-    );
-    colour = colour.lerp(stone, rocky);
-    // Higher pasture is thinner and browner.
-    let high = smooth(330.0, 750.0, height + 120.0 * broad) * (1.0 - forest) * (1.0 - rocky);
-    colour = colour.lerp(srgb(0.52, 0.48, 0.28), 0.6 * high);
-
-    colour *= 1.0 + 0.16 * fine + 0.12 * noise(p, 190.0, 6) + 0.06 * broad;
-    Base {
-        colour,
-        grass: (1.0 - rocky) * (1.0 - 0.6 * forest),
-        snow: (1.0 - 0.45 * forest) * (1.0 - 0.6 * smooth(0.45, 0.8, slope)) + 0.15 * fine,
-    }
+    let (patch, fine) = (noise(p, 340.0, 2), noise(p, 70.0, 3));
+    let damp = 1.0 - smooth(20.0, 75.0, river_m + 12.0 * patch);
+    let rock = smooth(0.35, 0.65, rock_share + 0.3 * fine).max(smooth(0.40, 0.65, slope));
+    let snow = (1.0 - 0.45 * forest) * (1.0 - 0.6 * smooth(0.45, 0.8, slope)) + 0.15 * fine;
+    land_weights(forest, rock, damp, snow.clamp(0.0, 1.0))
 }
 
 /// Coarse distance to the river for each point of a column of the grid.
@@ -152,9 +104,8 @@ fn normal(valley: &Valley, p: [f32; 2], step: f32) -> Vec3 {
     Vec3::new(-east, 1.0, north).normalize()
 }
 
-fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> (Mesh, Vec<Base>) {
+fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
     let mut mesh = Builder::default();
-    let mut bases = Vec::with_capacity(xs.len() * ys.len());
     let columns: Vec<_> = xs.iter().map(|&x| RiverRows::around(valley, x)).collect();
     for &y in ys {
         for (column, &x) in columns.iter().zip(xs) {
@@ -163,9 +114,11 @@ fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> (Mesh, Vec<Base>) {
                 (x - valley.square[0]).abs() <= NEAR_M && (y - valley.square[1]).abs() <= NEAR_M;
             let n = normal(valley, p, if near { CELLS_M[0] } else { CELLS_M[1] });
             let slope = (n.x.hypot(n.z)) / n.y;
-            let base = base(valley, p, slope, column.distance(p));
-            mesh.vertex(space::ground(valley, p), n, base.colour);
-            bases.push(base);
+            mesh.weighted(
+                space::ground(valley, p),
+                n,
+                weights(valley, p, slope, column.distance(p)),
+            );
         }
     }
     let wide = xs.len() as u32;
@@ -175,7 +128,7 @@ fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> (Mesh, Vec<Base>) {
             mesh.quad([a, a + 1, a + wide + 1, a + wide]);
         }
     }
-    (mesh.build(), bases)
+    mesh.build()
 }
 
 /// Walls below the four edges, so the map is a solid block and not a sheet.
@@ -199,33 +152,26 @@ fn skirt(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
 
 pub(super) fn spawn(
     timeline: Res<Timeline>,
+    scans: Res<Scans>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let valley = timeline.valley();
-    let material = materials.add(matte());
     let (xs, ys) = (lines(valley.square[0]), lines(valley.square[1]));
     for j in (0..ys.len() - 1).step_by(CHUNK) {
         for i in (0..xs.len() - 1).step_by(CHUNK) {
-            let (mesh, bases) = chunk(
+            let mesh = chunk(
                 valley,
                 &xs[i..(i + CHUNK + 1).min(xs.len())],
                 &ys[j..(j + CHUNK + 1).min(ys.len())],
             );
-            commands.spawn((
-                Chunk {
-                    bases,
-                    shown: Look::default(),
-                },
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material.clone()),
-            ));
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(scans.land.clone())));
         }
     }
     commands.spawn((
         Mesh3d(meshes.add(skirt(valley, &xs, &ys))),
-        MeshMaterial3d(material),
+        MeshMaterial3d(materials.add(matte())),
     ));
 }
 
@@ -256,13 +202,6 @@ fn snow_wanted(date: Date, temperature_c: f64) -> u8 {
     (2.0 - temperature_c * 1.5).clamp(0.0, 8.0) as u8
 }
 
-fn paint(base: Base, look: Look) -> Vec3 {
-    let tinted = base.colour * Vec3::ONE.lerp(month_tint(look.month), base.grass);
-    let dry = f32::from(look.dry) / 8.0;
-    let parched = tinted.lerp(srgb(0.62, 0.52, 0.28), 0.55 * dry * base.grass);
-    whiten(parched, look.snow, base.snow)
-}
-
 pub(super) fn follow(timeline: Res<Timeline>, mut shown: ResMut<Look>, mut lying: ResMut<Snow>) {
     let world = timeline.world();
     let date = timeline.date();
@@ -283,42 +222,49 @@ pub(super) fn follow(timeline: Res<Timeline>, mut shown: ResMut<Look>, mut lying
     lying.set_if_neq(Snow(snow));
 }
 
-/// Paint the meshes that do not have the wanted look yet, a few per frame so
-/// that a new day costs no visible pause. The first time all at once.
-pub(super) fn repaint(
+/// Hand the look to the scanned materials.
+pub(super) fn dress(
     look: Res<Look>,
-    mut chunks: Query<(&mut Chunk, &Mesh3d)>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    timeline: Res<Timeline>,
+    scans: Res<Scans>,
+    mut lands: ResMut<Assets<Land>>,
+    mut builts: ResMut<Assets<Built>>,
 ) {
-    let mut left = PER_FRAME;
-    for (mut chunk, mesh) in &mut chunks {
-        if chunk.shown == *look {
-            continue;
-        }
-        if chunk.shown.month != 0 {
-            if left == 0 {
-                break;
-            }
-            left -= 1;
-        }
-        chunk.shown = *look;
-        let Some(mut mesh) = meshes.get_mut(&mesh.0) else {
-            continue;
-        };
-        if let Some(VertexAttributeValues::Float32x4(colours)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
-        {
-            for (colour, base) in colours.iter_mut().zip(&chunk.bases) {
-                *colour = paint(*base, *look).extend(1.0).to_array();
-            }
-        }
+    let season = Season {
+        tint: month_tint(look.month),
+        dry: f32::from(look.dry) / 8.0,
+        snow: f32::from(look.snow) / 8.0,
+        wet: smooth(0.0, 1_500.0, timeline.world().weather.rain_um_h as f32),
+    };
+    if lands
+        .get(&scans.land)
+        .is_none_or(|land| land.extension.season == season)
+    {
+        return;
     }
+    if let Some(mut land) = lands.get_mut(&scans.land) {
+        land.extension.season = season;
+    }
+    if let Some(mut built) = builts.get_mut(&scans.built) {
+        built.extension.season = season;
+    }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.init_resource::<Snow>()
+        .init_resource::<Look>()
+        .add_systems(Startup, spawn)
+        .add_systems(
+            Update,
+            (follow.run_if(day_passed), dress)
+                .chain()
+                .in_set(Phase::Show),
+        );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kepler_sim::clock::DAY;
 
     #[test]
     fn grid_lines_cover_the_map_and_are_fine_at_the_village() {
@@ -341,38 +287,5 @@ mod tests {
         assert!(snow_wanted(january, -3.0) > snow_wanted(january, 0.0));
         let july = Date::at(6 * kepler_sim::clock::MONTH);
         assert_eq!(snow_wanted(july, -3.0), 0);
-    }
-
-    #[test]
-    fn a_new_look_spreads_over_frames_and_reaches_every_mesh() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, crate::terrain::TerrainPlugin))
-            .insert_resource(Timeline::of(crate::bridge::world_at(
-                7,
-                0,
-                [6, 30],
-                7,
-                false,
-            )))
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>();
-        app.update();
-        let stale = |app: &mut App| {
-            let look = *app.world().resource::<Look>();
-            let world = app.world_mut();
-            let mut chunks = world.query::<&Chunk>();
-            chunks.iter(world).filter(|c| c.shown != look).count()
-        };
-        assert_eq!(stale(&mut app), 0, "all painted at the start");
-        app.world_mut().resource_mut::<Timeline>().skip(DAY);
-        app.update();
-        let mut left = stale(&mut app);
-        assert!(left > PER_FRAME, "a new month repaints everything");
-        while left > 0 {
-            app.update();
-            let now = stale(&mut app);
-            assert_eq!(left - now, left.min(PER_FRAME));
-            left = now;
-        }
     }
 }

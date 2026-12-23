@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
 
 use super::{Builder, apart, hash, matte, smooth, srgb, woodland};
-use crate::bridge::Timeline;
+use crate::bridge::{Phase, Timeline, day_passed};
 use crate::space;
 
 const MOST_TREES: usize = 12_000;
@@ -394,6 +394,11 @@ pub(super) fn follow(
     {
         material.base_color = tint;
     }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn)
+        .add_systems(Update, follow.run_if(day_passed).in_set(Phase::Show));
 }
 
 #[cfg(test)]

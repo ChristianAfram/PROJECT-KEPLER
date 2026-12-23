@@ -1,11 +1,13 @@
 //! Unattended runs: take a picture after some frames, quit after some frames and
 //! report how long they took. Used by the smoke test (V2), the screenshots (V3)
-//! and the performance check (H1).
+//! and the performance check (H1). Frames count once every scan has loaded.
 
 use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+
+use crate::scans::Scans;
 
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Capture {
@@ -27,6 +29,8 @@ struct Run {
 
 fn capture(
     plan: Res<Capture>,
+    scans: Res<Scans>,
+    server: Res<AssetServer>,
     time: Res<Time<Real>>,
     mut run: Local<Run>,
     mut commands: Commands,
@@ -35,6 +39,16 @@ fn capture(
     let Some(last) = plan.frames else { return };
     if run.asked {
         return;
+    }
+    match scans.loaded(&server) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(why) => {
+            error!("a scan is missing: {why}");
+            run.asked = true;
+            exit.write(AppExit::error());
+            return;
+        }
     }
     run.frames.push(time.delta_secs() * 1000.0);
     if run.frames.len() < last as usize {
