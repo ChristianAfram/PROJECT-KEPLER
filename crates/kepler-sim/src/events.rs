@@ -1,0 +1,386 @@
+//! Law 1: causality is data.
+//!
+//! Every event stores the ids of the events that caused it. Causes always have
+//! smaller ids than their effect, so the graph is acyclic by construction.
+//! Only the weather, the player and the founding itself may have no cause.
+
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Tick;
+use crate::commands::Command;
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::people::Occupation;
+use crate::world::{Regime, RiverBand, SoilBand};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub id: EventId,
+    pub tick: Tick,
+    pub kind: EventKind,
+    /// Direct causes, most important first.
+    pub causes: Vec<EventId>,
+    /// People this happened to.
+    pub people: Vec<PersonId>,
+    pub household: Option<HouseholdId>,
+    /// Produced by an aggregate model rather than individual simulation.
+    pub approximate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeathReason {
+    /// Health destroyed by hunger.
+    Starvation,
+    /// Weakened by hunger, then taken by something a well-fed person survives.
+    Weakness,
+    OldAge,
+    /// The background risk everybody runs: accident, childbirth, disease.
+    Misfortune,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeaveReason {
+    Hunger,
+    NoWork,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArriveReason {
+    /// Drawn by a full granary.
+    Plenty,
+    /// Drawn by unworked land or good wages.
+    Work,
+}
+
+/// What happened. Quantities are in the ledger's units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum EventKind {
+    // Roots.
+    Founding,
+    Command(Command),
+
+    // Weather.
+    /// The regime that now drives rainfall. A root unless a command forces it.
+    WeatherTurned {
+        regime: Regime,
+    },
+    /// A day of rain heavy enough to matter.
+    HeavyRain {
+        um: i64,
+    },
+
+    // Hydrology.
+    SoilTurned {
+        band: SoilBand,
+        permille: i32,
+    },
+    RiverTurned {
+        band: RiverBand,
+        level_mm: i32,
+    },
+
+    // Agriculture.
+    FieldsSown {
+        ha: i32,
+        of_ha: i32,
+    },
+    /// `per_ha_permille` is yield relative to a perfect season.
+    HarvestDone {
+        grams: i64,
+        lost_grams: i64,
+        per_ha_permille: i32,
+    },
+
+    // Food economy.
+    /// The granary will not last until the next harvest.
+    GranaryLow {
+        days: i32,
+    },
+    GranaryEmpty,
+    GranaryRecovered {
+        days: i32,
+    },
+    PriceRose {
+        from: i64,
+        to: i64,
+    },
+    PriceFell {
+        from: i64,
+        to: i64,
+    },
+    /// A household can no longer get enough food. `permille` of need obtained.
+    HouseholdShort {
+        permille: i32,
+    },
+    HouseholdFed,
+    /// A household's work no longer pays for its food.
+    WorkScarce,
+    WorkReturned,
+
+    // People.
+    WentHungry,
+    HungerEnded,
+    Weakened,
+    Regained,
+
+    // Demography.
+    Born,
+    CameOfAge {
+        occupation: Occupation,
+    },
+    Retired,
+    Married,
+    /// Orphans or widowed elders move in with another household.
+    TakenIn,
+    Died {
+        reason: DeathReason,
+        age: i32,
+    },
+
+    // Migration. People keep their id and history.
+    Left {
+        reason: LeaveReason,
+    },
+    Arrived {
+        reason: ArriveReason,
+    },
+    Returned {
+        reason: ArriveReason,
+    },
+}
+
+impl EventKind {
+    /// Kinds that may stand without a cause.
+    pub fn may_be_root(&self) -> bool {
+        matches!(
+            self,
+            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. }
+        )
+    }
+
+    /// Weather and the player: what gate G6 calls an ultimate cause.
+    pub fn is_outside_force(&self) -> bool {
+        matches!(
+            self,
+            Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
+        )
+    }
+}
+
+/// One line of a `why` answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WhyStep {
+    pub event: EventId,
+    pub depth: usize,
+    /// Already explained higher up, so its causes are not repeated.
+    pub repeated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EventLog {
+    events: Vec<Event>,
+    /// Hash chain over every event, so hashing the world never rereads the log.
+    chain: [u8; 32],
+    #[serde(skip)]
+    by_person: Vec<Vec<EventId>>,
+}
+
+impl EventLog {
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Event> {
+        self.events.iter()
+    }
+
+    pub fn get(&self, id: EventId) -> Option<&Event> {
+        self.events.get(id.index())
+    }
+
+    pub fn chain(&self) -> [u8; 32] {
+        self.chain
+    }
+
+    /// Everything that ever happened to one person, oldest first.
+    pub fn history(&self, person: PersonId) -> &[EventId] {
+        self.by_person
+            .get(person.index())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Append an event. Duplicate causes are dropped; a missing or impossible
+    /// cause is a bug in the calling system and panics.
+    pub(crate) fn push(
+        &mut self,
+        tick: Tick,
+        kind: EventKind,
+        causes: &[EventId],
+        people: &[PersonId],
+        household: Option<HouseholdId>,
+        approximate: bool,
+    ) -> EventId {
+        let id = EventId(self.events.len() as u32);
+        let mut unique: Vec<EventId> = Vec::with_capacity(causes.len());
+        for cause in causes {
+            assert!(
+                *cause < id,
+                "{kind:?} caused by {cause}, which has not happened"
+            );
+            if !unique.contains(cause) {
+                unique.push(*cause);
+            }
+        }
+        assert!(
+            !unique.is_empty() || kind.may_be_root(),
+            "{kind:?} at {tick} has no cause"
+        );
+        let event = Event {
+            id,
+            tick,
+            kind,
+            causes: unique,
+            people: people.to_vec(),
+            household,
+            approximate,
+        };
+        let bytes = postcard::to_stdvec(&event).expect("events serialise");
+        let mut h = blake3::Hasher::new();
+        h.update(&self.chain);
+        h.update(&bytes);
+        self.chain = *h.finalize().as_bytes();
+        self.index(&event);
+        self.events.push(event);
+        id
+    }
+
+    fn index(&mut self, event: &Event) {
+        for p in &event.people {
+            if self.by_person.len() <= p.index() {
+                self.by_person.resize(p.index() + 1, Vec::new());
+            }
+            self.by_person[p.index()].push(event.id);
+        }
+    }
+
+    /// Rebuild what serde skipped. Must follow every deserialisation.
+    pub(crate) fn rebuild_index(&mut self) {
+        self.by_person.clear();
+        let events = std::mem::take(&mut self.events);
+        for e in &events {
+            self.index(e);
+        }
+        self.events = events;
+    }
+
+    /// Why did this happen? The full cause graph, depth first, effect first.
+    /// Every event is expanded once.
+    pub fn why(&self, id: EventId) -> Vec<WhyStep> {
+        let mut steps = Vec::new();
+        let mut seen = vec![false; id.index() + 1];
+        let mut stack = vec![(id, 0)];
+        while let Some((id, depth)) = stack.pop() {
+            let Some(event) = self.get(id) else { continue };
+            let repeated = std::mem::replace(&mut seen[id.index()], true);
+            steps.push(WhyStep {
+                event: id,
+                depth,
+                repeated,
+            });
+            if !repeated {
+                stack.extend(event.causes.iter().rev().map(|c| (*c, depth + 1)));
+            }
+        }
+        steps
+    }
+
+    /// The shortest chain from `id` back to weather or a player command,
+    /// effect first. `None` if neither is among its causes.
+    pub fn chain_to_outside_force(&self, id: EventId) -> Option<Vec<EventId>> {
+        let start = self.get(id)?;
+        let mut parent: Vec<Option<EventId>> = vec![None; id.index() + 1];
+        let mut queue = std::collections::VecDeque::from([start.id]);
+        while let Some(at) = queue.pop_front() {
+            let event = self.get(at)?;
+            if event.kind.is_outside_force() && event.causes.is_empty() {
+                let mut chain = vec![at];
+                let mut cursor = at;
+                while let Some(effect) = parent[cursor.index()] {
+                    chain.push(effect);
+                    cursor = effect;
+                }
+                chain.reverse();
+                return Some(chain);
+            }
+            for cause in &event.causes {
+                if parent[cause.index()].is_none() {
+                    parent[cause.index()] = Some(at);
+                    queue.push_back(*cause);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log(kinds: &[(EventKind, &[u32])]) -> EventLog {
+        let mut log = EventLog::default();
+        for (kind, causes) in kinds {
+            let causes: Vec<_> = causes.iter().map(|c| EventId(*c)).collect();
+            log.push(0, kind.clone(), &causes, &[PersonId(1)], None, false);
+        }
+        log
+    }
+
+    fn famine() -> EventLog {
+        log(&[
+            (EventKind::Founding, &[]),
+            (
+                EventKind::WeatherTurned {
+                    regime: Regime::Drought,
+                },
+                &[],
+            ),
+            (EventKind::GranaryEmpty, &[1, 0]),
+            (EventKind::WentHungry, &[2]),
+            (EventKind::Weakened, &[3, 2]),
+        ])
+    }
+
+    #[test]
+    fn why_walks_to_the_weather() {
+        let log = famine();
+        let ids: Vec<_> = log
+            .why(EventId(4))
+            .iter()
+            .map(|s| (s.event.0, s.depth))
+            .collect();
+        assert_eq!(ids, [(4, 0), (3, 1), (2, 2), (1, 3), (0, 3), (2, 1)]);
+        let chain = log.chain_to_outside_force(EventId(4)).unwrap();
+        assert_eq!(chain, [4, 2, 1].map(EventId));
+        assert!(log.chain_to_outside_force(EventId(0)).is_none());
+    }
+
+    #[test]
+    fn index_survives_rebuild_and_chain_depends_on_content() {
+        let mut a = famine();
+        let before = a.history(PersonId(1)).to_vec();
+        assert_eq!(before.len(), 5);
+        a.rebuild_index();
+        assert_eq!(a.history(PersonId(1)), before);
+        assert_ne!(a.chain(), log(&[(EventKind::Founding, &[])]).chain());
+    }
+
+    #[test]
+    #[should_panic(expected = "has no cause")]
+    fn an_unexplained_death_is_a_bug() {
+        log(&[(EventKind::GranaryEmpty, &[])]);
+    }
+}

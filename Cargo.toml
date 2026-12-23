@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/kepler-sim", "crates/kepler-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+kepler-sim = { path = "crates/kepler-sim" }
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+noise = { version = "0.9", default-features = false }
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+proptest = "1.12"
+rand_chacha = { version = "0.10", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# The gates simulate centuries; an unoptimised build would take minutes.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"

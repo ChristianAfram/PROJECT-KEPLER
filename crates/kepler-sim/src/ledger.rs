@@ -1,0 +1,257 @@
+//! Law 3, conservation, enforced by types.
+//!
+//! Food, water and money exist only as balances in a double-entry [`Book`].
+//! Balances are private: the single way to change one is [`Book::transfer`],
+//! which takes from one named account exactly what it gives to another. A
+//! `Source` names a mechanism that creates (a harvest), a `Sink` one that
+//! destroys (being eaten). The sum over all accounts is therefore always zero.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::HouseholdId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Goods enter the valley here. Balance is minus everything ever created.
+    Source,
+    /// Goods leave the valley here. Balance is everything ever destroyed.
+    Sink,
+    /// Goods that exist now. Never negative.
+    Stock,
+    /// An outside party that both gives and takes.
+    External,
+}
+
+pub enum Slot {
+    Fixed(usize),
+    Household(HouseholdId),
+}
+
+pub trait Account: Copy + std::fmt::Debug + 'static {
+    /// Every account that is not kept per household, in slot order.
+    const FIXED: &'static [Self];
+    fn slot(self) -> Slot;
+    fn role(self) -> Role;
+}
+
+macro_rules! accounts {
+    ($(#[$doc:meta])* $name:ident {
+        $($(#[$vdoc:meta])* $variant:ident: $role:ident),+ $(,)?
+    } $(per_household $hh:ident)?) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$vdoc])* $variant,)+
+            $(/// One stock per household.
+            $hh(HouseholdId),)?
+        }
+
+        impl Account for $name {
+            const FIXED: &'static [Self] = &[$(Self::$variant),+];
+
+            fn slot(self) -> Slot {
+                match self {
+                    $(Self::$hh(h) => Slot::Household(h),)?
+                    _ => Slot::Fixed(
+                        Self::FIXED.iter().position(|a| *a == self).expect("listed account"),
+                    ),
+                }
+            }
+
+            fn role(self) -> Role {
+                match self {
+                    $(Self::$variant => Role::$role,)+
+                    $(Self::$hh(_) => Role::Stock,)?
+                }
+            }
+        }
+    };
+}
+
+accounts! {
+    /// Food accounts, in grams of grain equivalent.
+    Food {
+        /// Stock the founders arrived with.
+        Founding: Source,
+        Harvest: Source,
+        /// Player command `gift-grain`.
+        Gift: Source,
+        /// Carried in by arriving households.
+        CarriedIn: Source,
+        Eaten: Sink,
+        Spoiled: Sink,
+        /// Used as seed.
+        Sown: Sink,
+        /// Sold to the hinterland.
+        Exported: Sink,
+        /// Taken along by departing households.
+        CarriedOut: Sink,
+        /// The village store.
+        Granary: Stock,
+    } per_household Pantry
+}
+
+accounts! {
+    /// Water accounts, in micrometres of depth over the whole catchment.
+    /// Storage buckets are lumped, not spatial: `approximate` in STATUS.md.
+    Water {
+        Founding: Source,
+        /// Natural rain.
+        Sky: Source,
+        /// Player command `rain`.
+        Summoned: Source,
+        Evaporated: Sink,
+        /// Left the valley down the river.
+        Outflow: Sink,
+        /// Rain that has fallen but that hydrology has not yet routed.
+        Falling: Stock,
+        Soil: Stock,
+        Groundwater: Stock,
+        River: Stock,
+    }
+}
+
+accounts! {
+    /// Money accounts, in pence.
+    Money {
+        Founding: Source,
+        /// The world beyond the valley, as a trading partner.
+        Hinterland: External,
+        /// The village treasury: takes in grain sales, pays out farm wages.
+        Treasury: Stock,
+    } per_household Purse
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Book<A> {
+    fixed: Vec<i64>,
+    households: Vec<i64>,
+    #[serde(skip)]
+    _account: std::marker::PhantomData<A>,
+}
+
+impl<A: Account> Default for Book<A> {
+    fn default() -> Self {
+        Self {
+            fixed: vec![0; A::FIXED.len()],
+            households: Vec::new(),
+            _account: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<A: Account> Book<A> {
+    pub fn balance(&self, account: A) -> i64 {
+        match account.slot() {
+            Slot::Fixed(i) => self.fixed[i],
+            Slot::Household(h) => self.households.get(h.index()).copied().unwrap_or(0),
+        }
+    }
+
+    /// Everything a source ever created, or a sink ever destroyed.
+    pub fn volume(&self, account: A) -> i64 {
+        self.balance(account).abs()
+    }
+
+    /// Move up to `amount` and return what actually moved. A stock can never be
+    /// overdrawn: if it holds less than `amount`, all of it moves.
+    pub(crate) fn transfer(&mut self, from: A, to: A, amount: i64) -> i64 {
+        assert!(amount >= 0, "negative transfer {from:?} -> {to:?}");
+        assert!(from.role() != Role::Sink, "{from:?} is a sink");
+        assert!(to.role() != Role::Source, "{to:?} is a source");
+        let moved = match from.role() {
+            Role::Stock => amount.min(self.balance(from)),
+            _ => amount,
+        };
+        *self.cell(from) -= moved;
+        *self.cell(to) += moved;
+        moved
+    }
+
+    fn cell(&mut self, account: A) -> &mut i64 {
+        match account.slot() {
+            Slot::Fixed(i) => &mut self.fixed[i],
+            Slot::Household(h) => {
+                if self.households.len() <= h.index() {
+                    self.households.resize(h.index() + 1, 0);
+                }
+                &mut self.households[h.index()]
+            }
+        }
+    }
+
+    /// Goods that exist right now, all stocks together.
+    pub fn in_stock(&self) -> i64 {
+        self.sum(Role::Stock) + self.households.iter().sum::<i64>()
+    }
+
+    /// Everything ever created minus everything ever destroyed.
+    pub fn net_created(&self) -> i64 {
+        -(self.sum(Role::Source) + self.sum(Role::Sink) + self.sum(Role::External))
+    }
+
+    /// Zero, always. Anything else is a leak.
+    pub fn error(&self) -> i64 {
+        self.in_stock() - self.net_created()
+    }
+
+    fn sum(&self, role: Role) -> i64 {
+        A::FIXED
+            .iter()
+            .filter(|a| a.role() == role)
+            .map(|a| self.balance(*a))
+            .sum()
+    }
+}
+
+/// Head count, kept separately from the person list so the two can be checked
+/// against each other.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Census {
+    pub(crate) founders: i64,
+    pub(crate) hinterland_founders: i64,
+    pub(crate) births: i64,
+    pub(crate) deaths: i64,
+    /// Nameless people beyond the valley.
+    pub(crate) hinterland_pool: i64,
+}
+
+impl Census {
+    pub fn births(&self) -> i64 {
+        self.births
+    }
+    pub fn deaths(&self) -> i64 {
+        self.deaths
+    }
+    pub fn hinterland_pool(&self) -> i64 {
+        self.hinterland_pool
+    }
+    /// How many people there must be, valley and hinterland together.
+    pub fn expected_total(&self) -> i64 {
+        self.founders + self.hinterland_founders + self.births - self.deaths
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfers_balance_and_never_overdraw() {
+        let mut book = Book::<Food>::default();
+        let pantry = Food::Pantry(HouseholdId(3));
+        book.transfer(Food::Harvest, Food::Granary, 100);
+        assert_eq!(book.transfer(Food::Granary, pantry, 70), 70);
+        assert_eq!(book.transfer(Food::Granary, pantry, 70), 30);
+        assert_eq!(book.transfer(pantry, Food::Eaten, 40), 40);
+        assert_eq!(book.in_stock(), 60);
+        assert_eq!(book.volume(Food::Harvest), 100);
+        assert_eq!(book.error(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "is a sink")]
+    fn nothing_comes_back_from_a_sink() {
+        Book::<Food>::default().transfer(Food::Eaten, Food::Granary, 1);
+    }
+}

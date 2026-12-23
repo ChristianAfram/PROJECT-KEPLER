@@ -1,0 +1,4 @@
+/target
+*.kepler
+/scratch
+.claude/worktrees

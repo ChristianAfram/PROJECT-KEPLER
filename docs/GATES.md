@@ -1,0 +1,36 @@
+# Gates
+
+Numbers were fixed before the systems were written. A gate is never weakened to pass it.
+World files default to `world.kepler`. A year is 360 days.
+
+## Milestone 0
+
+| Gate | Passes when | Command |
+|---|---|---|
+| G1 Determinism | Two runs, same seed, 50 years: equal state hash at all 18,000 day ends. A different seed differs. | `cargo test -p kepler-sim --test gates g1` |
+| G2 Conservation | 100 years with all three commands used: food, water and money ledger errors are 0 and `World::audit()` is empty at every month end. Harvests, births and deaths summed from *events* equal the ledger exactly. | `cargo test -p kepler-sim --test gates g2` |
+| G3 Persistence | Save at year 10 to bytes, load, run to year 20: hash equals an uninterrupted run. Same with commands before and after the save. A damaged or wrong-version file is refused. | `cargo test -p kepler-sim --test gates g3` |
+| G4 Stability | Seeds 1..=20, 100 years: residents stay within 50..=800 at every month end. Prints min, median and max per seed. | `cargo test -p kepler-sim --test gates g4 -- --nocapture` |
+| G4b Not frozen | Over the same 20 runs without commands: at least 5 seeds see hunger deaths, at least 15 see someone leave from hunger or lack of work, at least 15 see someone return, and every seed's harvests differ by at least 20 % between best and worst year. | same run as G4 |
+| G5 Speed | 100 years headless in under 60 s, release build. | `cargo run --release -p kepler-cli -- bench --years 100` |
+| G6 Causality | Every death by starvation or weakness and every departure, seeds 1..=5 over 50 years, has a chain back to weather or a command. `why` prints it. No event but a root is without cause; causes always precede effects. | `cargo test -p kepler-sim --test gates g6` and `cargo test -p kepler-cli g6` |
+| G7 Branching | Branch at year 10, `drought 3` in one branch, run both to year 20: population, granary and departures differ; the parent's hash at the branch point and its whole future equal a run that never branched. | `cargo test -p kepler-sim --test gates g7` and `cargo test -p kepler-cli g7` |
+| G8 Identity | Someone who left and returned has the same id, name and birth, and a history containing `Left`, `Returned` and everything before. Survives save and load. | `cargo test -p kepler-sim --test gates g8` |
+
+`needs-human`: G5 on the target CPU (Ryzen 5 5600X).
+
+## Command line
+
+    new --seed 7 [--force]            found a world
+    run --years 50 [--days N] [--branch NAME|all]
+    do drought 3 | do rain 60 | do gift-grain 20   [--branch NAME]
+    status [--branch NAME]
+    events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
+    why <e123 | death | migration> [--full] [--branch NAME]
+    branch <name> [--from main] [--at-year 10]
+    diff <a> <b>
+    save <file> | load <file>
+    bench [--years 100] [--seed 1]
+
+All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
+`why death` and `why migration` explain the latest such event that hunger or lack of work caused.

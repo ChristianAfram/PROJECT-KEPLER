@@ -1,0 +1,975 @@
+//! The state of the valley, its hash, and the few operations that touch more
+//! than one part of it at once (being born, dying, moving house, leaving).
+
+use serde::{Deserialize, Serialize};
+
+use crate::clock::{DAY, MONTH, Tick, YEAR};
+use crate::commands::LoggedCommand;
+use crate::dice::Dice;
+use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::people::{
+    Activity, FEMALE_NAMES, Household, HouseholdStatus, MALE_NAMES, MAX, Occupation, Person, Place,
+    SURNAMES, Sex, Status, daily_need,
+};
+use crate::valley::Valley;
+
+pub const FOUNDING_HOUSEHOLDS: usize = 50;
+pub const HINTERLAND_POOL: i64 = 20_000;
+/// Pence per kilogram of grain when supply is comfortable.
+pub const BASE_PRICE: i64 = 100;
+/// Water the soil can hold, micrometres.
+pub const SOIL_CAPACITY_UM: i64 = 150_000;
+/// Causes kept per list. Older ones are still reachable through the graph.
+const MAX_CAUSES: usize = 6;
+
+/// Physical facts taken from the generated terrain at the founding.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Land {
+    /// Hectares the village can put under crops.
+    pub arable_ha: i32,
+    /// Share of the catchment under forest, 0..=1000.
+    pub forest_permille: i32,
+    /// Share of rain that runs off instead of soaking in, 0..=1000.
+    pub runoff_permille: i32,
+    /// Homes the village has room for.
+    pub home_plots: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Regime {
+    Drought,
+    Dry,
+    Normal,
+    Wet,
+}
+
+/// Written by weather (and by commands).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeatherState {
+    pub regime: Regime,
+    /// The `WeatherTurned` event that set `regime`.
+    pub regime_event: EventId,
+    pub temperature_c: f64,
+    /// Rain falling now, micrometres per hour.
+    pub rain_um_h: i64,
+    /// Fallen since midnight.
+    pub rain_today_um: i64,
+    /// 0..=1
+    pub cloud: f64,
+    /// Latest `HeavyRain`.
+    pub heavy_rain: Option<(Tick, EventId)>,
+    /// Set by `drought`: the regime is held until then.
+    pub drought_until: Option<Tick>,
+    pub drought_command: Option<EventId>,
+    /// Latest `rain` command.
+    pub rain_command: Option<(Tick, EventId)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoilBand {
+    Parched,
+    Dry,
+    Good,
+    Waterlogged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RiverBand {
+    Low,
+    Normal,
+    Flood,
+}
+
+/// Written by hydrology.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HydrologyState {
+    /// Soil water as a share of what the soil can hold, 0..=1000.
+    pub soil_permille: i32,
+    pub soil_band: SoilBand,
+    /// The `SoilTurned` event that opened the current band.
+    pub soil_event: EventId,
+    pub river_level_mm: i32,
+    pub river_band: RiverBand,
+    pub river_event: EventId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldStage {
+    Fallow,
+    Sowing,
+    Growing,
+    Harvesting,
+}
+
+/// Written by agriculture; `labour_minutes` is added to by people.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgricultureState {
+    pub stage: FieldStage,
+    pub sown_ha: f64,
+    /// Accumulated growth of this season's crop, 0..=1. 1 is a perfect season.
+    pub growth: f64,
+    /// Grain standing in the fields. Not food until harvested.
+    pub standing_grams: i64,
+    pub harvested_grams: i64,
+    /// Effective farm minutes worked since agriculture last ran.
+    pub labour_minutes: i64,
+    /// Effective farm minutes the fields want per day at this stage.
+    pub labour_wanted: i64,
+    /// Why this season's crop is what it is: soil bands it grew through, floods,
+    /// labour lost. Reset at sowing.
+    pub season_causes: Vec<EventId>,
+    /// Farmers who died or left since the last harvest.
+    pub labour_lost: Vec<EventId>,
+    pub last_sowing: Option<EventId>,
+    pub last_harvest: Option<EventId>,
+    pub last_harvest_grams: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StoreBand {
+    Empty,
+    Low,
+    Ample,
+}
+
+/// Written by the food economy (and by commands).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EconomyState {
+    /// Pence per kilogram.
+    pub price: i64,
+    /// Price when the last `PriceRose`/`PriceFell` was logged.
+    pub price_logged: i64,
+    pub price_event: EventId,
+    /// Days the granary lasts at present consumption.
+    pub days_of_food: i32,
+    pub store_band: StoreBand,
+    /// The event that opened the current store band.
+    pub store_event: EventId,
+    /// Latest `gift-grain` command.
+    pub gift: Option<(Tick, EventId)>,
+}
+
+/// One row per month, for charts, `diff` and the viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonthRow {
+    /// Tick at which the month ended.
+    pub tick: Tick,
+    pub residents: i32,
+    pub households: i32,
+    pub away: i32,
+    pub granary_grams: i64,
+    pub price: i64,
+    pub soil_permille: i32,
+    pub rain_um: i64,
+    pub hungry: i32,
+    // Within this month:
+    pub births: i32,
+    pub deaths: i32,
+    pub starved: i32,
+    pub left: i32,
+    pub arrived: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct MonthTally {
+    births: i32,
+    deaths: i32,
+    starved: i32,
+    left: i32,
+    arrived: i32,
+    /// Balance of the rain sources when the month began.
+    rain_before: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct World {
+    pub seed: u64,
+    pub tick: Tick,
+    pub land: Land,
+    pub weather: WeatherState,
+    pub hydrology: HydrologyState,
+    pub agriculture: AgricultureState,
+    pub economy: EconomyState,
+    /// Indexed by `PersonId`; the dead and the departed stay.
+    pub people: Vec<Person>,
+    /// Indexed by `HouseholdId`.
+    pub households: Vec<Household>,
+    /// People living in the valley, in id order.
+    pub residents: Vec<PersonId>,
+    pub food: Book<Food>,
+    pub water: Book<Water>,
+    pub money: Book<Money>,
+    pub census: Census,
+    pub commands: Vec<LoggedCommand>,
+    pub months: Vec<MonthRow>,
+    pub(crate) tally: MonthTally,
+    pub events: EventLog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StateHash(pub [u8; 32]);
+
+impl std::fmt::Display for StateHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().take(8).try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl std::fmt::Debug for StateHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+/// Push onto a bounded cause list, dropping the oldest entry when full.
+pub(crate) fn note_cause(list: &mut Vec<EventId>, cause: EventId) {
+    if list.contains(&cause) {
+        return;
+    }
+    if list.len() == MAX_CAUSES {
+        list.remove(0);
+    }
+    list.push(cause);
+}
+
+impl World {
+    // ---- reading -----------------------------------------------------------
+
+    pub fn person(&self, id: PersonId) -> &Person {
+        &self.people[id.index()]
+    }
+
+    pub fn household(&self, id: HouseholdId) -> &Household {
+        &self.households[id.index()]
+    }
+
+    pub fn resident_households(&self) -> impl Iterator<Item = &Household> {
+        self.households.iter().filter(|h| h.is_resident())
+    }
+
+    /// Grams the valley eats per day when nobody goes short.
+    pub fn daily_need(&self) -> i64 {
+        self.residents
+            .iter()
+            .map(|p| daily_need(self.person(*p).age(self.tick)))
+            .sum()
+    }
+
+    pub fn household_need(&self, id: HouseholdId) -> i64 {
+        self.household(id)
+            .members
+            .iter()
+            .map(|p| daily_need(self.person(*p).age(self.tick)))
+            .sum()
+    }
+
+    pub fn workers(&self, occupation: Occupation) -> usize {
+        self.residents
+            .iter()
+            .filter(|p| self.person(**p).occupation == occupation)
+            .count()
+    }
+
+    /// Homes nobody owns, lowest first.
+    pub fn free_plot(&self) -> Option<u32> {
+        (0..self.land.home_plots).find(|n| self.households.iter().all(|h| h.plot != Some(*n)))
+    }
+
+    /// Hash of the complete state, history included.
+    pub fn hash(&self) -> StateHash {
+        let state = (
+            (
+                self.seed,
+                self.tick,
+                &self.land,
+                &self.weather,
+                &self.hydrology,
+            ),
+            (
+                &self.agriculture,
+                &self.economy,
+                &self.people,
+                &self.households,
+            ),
+            (
+                &self.food,
+                &self.water,
+                &self.money,
+                &self.census,
+                &self.tally,
+            ),
+            // Both logs are append-only, so length and last entry pin them down.
+            (self.commands.len(), self.months.len(), self.months.last()),
+            (self.events.len(), self.events.chain()),
+        );
+        let bytes = postcard::to_stdvec(&state).expect("state serialises");
+        StateHash(*blake3::hash(&bytes).as_bytes())
+    }
+
+    /// Violations of law 3 and of the person bookkeeping. Empty when healthy.
+    pub fn audit(&self) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                wrong.push(what);
+            }
+        };
+        check(
+            self.food.error() == 0,
+            format!("food off by {} g", self.food.error()),
+        );
+        check(
+            self.water.error() == 0,
+            format!("water off by {} um", self.water.error()),
+        );
+        check(
+            self.money.error() == 0,
+            format!("money off by {}", self.money.error()),
+        );
+
+        let alive = self.people.iter().filter(|p| p.is_alive()).count() as i64;
+        let total = alive + self.census.hinterland_pool;
+        check(
+            total == self.census.expected_total(),
+            format!(
+                "{total} people, census expects {}",
+                self.census.expected_total()
+            ),
+        );
+        let residents: Vec<_> = self
+            .people
+            .iter()
+            .filter(|p| p.is_resident())
+            .map(|p| p.id)
+            .collect();
+        check(
+            residents == self.residents,
+            "resident list out of step".into(),
+        );
+        for (i, p) in self.people.iter().enumerate() {
+            check(p.id.index() == i, format!("{} stored at {i}", p.id));
+            let home = self.household(p.household);
+            check(
+                home.members.contains(&p.id) == p.is_alive(),
+                format!("{} and {} disagree about membership", p.id, home.id),
+            );
+            if p.is_alive() {
+                check(
+                    home.is_resident() == p.is_resident(),
+                    format!("{} is not where {} is", p.id, home.id),
+                );
+            }
+        }
+        for h in &self.households {
+            check(h.members.is_sorted(), format!("{} members unsorted", h.id));
+            let gone = matches!(h.status, HouseholdStatus::Dissolved { .. });
+            check(
+                gone == h.members.is_empty(),
+                format!("{} status {:?}", h.id, h.status),
+            );
+            if gone {
+                let left =
+                    self.food.balance(Food::Pantry(h.id)) + self.money.balance(Money::Purse(h.id));
+                check(left == 0, format!("dissolved {} still owns {left}", h.id));
+            }
+        }
+        wrong
+    }
+
+    // ---- for systems -------------------------------------------------------
+
+    pub(crate) fn dice(&self, stream: &str) -> Dice {
+        Dice::new(self.seed, stream, self.tick)
+    }
+
+    /// Log an event about the valley as a whole.
+    pub(crate) fn emit(&mut self, kind: EventKind, causes: &[EventId]) -> EventId {
+        self.events.push(self.tick, kind, causes, &[], None, false)
+    }
+
+    /// Log an event about one person.
+    pub(crate) fn emit_person(
+        &mut self,
+        kind: EventKind,
+        causes: &[EventId],
+        person: PersonId,
+    ) -> EventId {
+        let home = self.person(person).household;
+        let approximate = !self.person(person).is_resident();
+        self.events
+            .push(self.tick, kind, causes, &[person], Some(home), approximate)
+    }
+
+    /// Log an event about a household and everybody in it.
+    pub(crate) fn emit_household(
+        &mut self,
+        kind: EventKind,
+        causes: &[EventId],
+        household: HouseholdId,
+    ) -> EventId {
+        let members = self.household(household).members.clone();
+        self.events
+            .push(self.tick, kind, causes, &members, Some(household), false)
+    }
+
+    /// A child is born into its mother's household.
+    pub(crate) fn birth(
+        &mut self,
+        mother: PersonId,
+        father: Option<PersonId>,
+        causes: &[EventId],
+        dice: &mut Dice,
+    ) -> PersonId {
+        let home = self.person(mother).household;
+        let surname = self.household(home).surname.clone();
+        let mut child = self.draft_person(self.tick, surname, home, dice);
+        child.mother = Some(mother);
+        child.father = father;
+        let id = child.id;
+        self.enrol(child);
+        let event = self.emit_person(EventKind::Born, causes, id);
+        self.people[id.index()].origin = event;
+        self.census.births += 1;
+        self.tally.births += 1;
+        id
+    }
+
+    /// Someone dies, in the valley or away. An emptied household dissolves and
+    /// its goods go to the common store.
+    pub(crate) fn death(
+        &mut self,
+        person: PersonId,
+        reason: DeathReason,
+        causes: &[EventId],
+    ) -> EventId {
+        assert!(self.person(person).is_alive(), "{person} died twice");
+        let age = self.person(person).age(self.tick);
+        let event = self.emit_person(EventKind::Died { reason, age }, causes, person);
+        self.note_lost_labour(person, event);
+        if self.person(person).is_resident() {
+            self.tally.deaths += 1;
+            if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
+                self.tally.starved += 1;
+            }
+        }
+        if let Some(partner) = self.person(person).partner {
+            self.people[partner.index()].partner = None;
+        }
+        self.people[person.index()].status = Status::Dead { at: self.tick };
+        self.people[person.index()].hungry = None;
+        self.people[person.index()].weak = None;
+        self.residents.retain(|p| *p != person);
+        self.census.deaths += 1;
+        self.leave_house(person);
+        event
+    }
+
+    /// Two people marry and found a household on a free plot, each bringing an
+    /// equal share of what their old household owned. Children of either stay
+    /// with the parent who moves. Returns `None` if no plot is free.
+    pub(crate) fn marry(
+        &mut self,
+        a: PersonId,
+        b: PersonId,
+        causes: &[EventId],
+    ) -> Option<HouseholdId> {
+        let plot = self.free_plot()?;
+        let event = self.events.push(
+            self.tick,
+            EventKind::Married,
+            causes,
+            &[a.min(b), a.max(b)],
+            None,
+            false,
+        );
+        let surname = self.person(a).surname.clone();
+        let home = self.found_household(surname, Some(plot), event);
+        for p in [a, b] {
+            let from = self.person(p).household;
+            let parent = |q: &Person| q.mother == Some(p) || q.father == Some(p);
+            let mut movers: Vec<PersonId> = self
+                .household(from)
+                .members
+                .iter()
+                .copied()
+                .filter(|m| *m != p)
+                .filter(|m| {
+                    self.person(*m).occupation == Occupation::Child && parent(self.person(*m))
+                })
+                .collect();
+            movers.push(p);
+            for m in movers {
+                self.move_house(m, home);
+            }
+        }
+        for (p, q) in [(a, b), (b, a)] {
+            self.people[p.index()].partner = Some(q);
+            self.people[p.index()].married = Some(event);
+        }
+        Some(home)
+    }
+
+    /// People from one household leave the valley together. If some stay behind,
+    /// the leavers become a household of their own. Food they carry leaves the
+    /// valley; money stays in their purse. Nobody loses their id.
+    pub(crate) fn depart(
+        &mut self,
+        leavers: &[PersonId],
+        reason: LeaveReason,
+        causes: &[EventId],
+    ) -> EventId {
+        let from = self.person(leavers[0]).household;
+        assert!(self.household(from).is_resident(), "{from} is already away");
+        let everyone = self.household(from).members.len() == leavers.len();
+        let home = if everyone {
+            from
+        } else {
+            let surname = self.person(leavers[0]).surname.clone();
+            let founded = causes[0];
+            let home = self.found_household(surname, None, founded);
+            for p in leavers {
+                self.move_house(*p, home);
+            }
+            home
+        };
+        let event = self.emit_household(EventKind::Left { reason }, causes, home);
+        self.food
+            .transfer(Food::Pantry(home), Food::CarriedOut, i64::MAX);
+        let members = self.household(home).members.clone();
+        for p in &members {
+            self.note_lost_labour(*p, event);
+            let tick = self.tick;
+            let person = &mut self.people[p.index()];
+            person.status = Status::Away { since: tick };
+            // Conditions beyond the valley are not simulated.
+            person.hungry = None;
+            person.weak = None;
+        }
+        self.residents.retain(|p| !members.contains(p));
+        let tick = self.tick;
+        let household = &mut self.households[home.index()];
+        household.status = HouseholdStatus::Away { since: tick };
+        household.plot = None;
+        household.short = None;
+        household.short_days = 0;
+        household.workless = None;
+        household.idle_days = 0;
+        self.tally.left += members.len() as i32;
+        event
+    }
+
+    /// A household that left comes home, same ids, same history. `false` if
+    /// there is no room.
+    pub(crate) fn come_back(
+        &mut self,
+        home: HouseholdId,
+        reason: ArriveReason,
+        causes: &[EventId],
+    ) -> bool {
+        let Some(plot) = self.free_plot() else {
+            return false;
+        };
+        assert!(matches!(
+            self.household(home).status,
+            HouseholdStatus::Away { .. }
+        ));
+        self.households[home.index()].plot = Some(plot);
+        self.settle(home, EventKind::Returned { reason }, causes);
+        true
+    }
+
+    /// Strangers from the hinterland settle: a couple, or one adult, with
+    /// `children`. They are drawn from the nameless pool and named here.
+    /// `None` if there is no room.
+    pub(crate) fn newcomers(
+        &mut self,
+        couple: bool,
+        children: usize,
+        reason: ArriveReason,
+        causes: &[EventId],
+        dice: &mut Dice,
+    ) -> Option<HouseholdId> {
+        let plot = self.free_plot()?;
+        let size = 1 + usize::from(couple) + children;
+        if self.census.hinterland_pool < size as i64 {
+            return None;
+        }
+        let surname = (*dice.pick(SURNAMES)).to_string();
+        let home = self.found_household(surname, Some(plot), causes[0]);
+        self.draft_family(home, couple, children, (20.0, 34.0), dice);
+        self.census.hinterland_pool -= size as i64;
+        let purse = 5_000 * size as i64;
+        self.money
+            .transfer(Money::Hinterland, Money::Purse(home), purse);
+        let event = self.settle(home, EventKind::Arrived { reason }, causes);
+        for p in self.household(home).members.clone() {
+            self.people[p.index()].origin = event;
+        }
+        Some(home)
+    }
+
+    /// A household in the valley takes in people from another, such as orphans.
+    pub(crate) fn take_in(
+        &mut self,
+        people: &[PersonId],
+        to: HouseholdId,
+        causes: &[EventId],
+    ) -> EventId {
+        for p in people {
+            assert_ne!(self.person(*p).household, to, "{p} already lives there");
+            self.move_house(*p, to);
+        }
+        self.events.push(
+            self.tick,
+            EventKind::TakenIn,
+            causes,
+            people,
+            Some(to),
+            false,
+        )
+    }
+
+    // ---- private plumbing --------------------------------------------------
+
+    fn settle(&mut self, home: HouseholdId, kind: EventKind, causes: &[EventId]) -> EventId {
+        let members = self.household(home).members.clone();
+        for p in &members {
+            let person = &mut self.people[p.index()];
+            person.status = Status::Resident;
+            person.hunger = 0;
+            person.health = person.health.max(MAX * 3 / 4);
+            person.place = Place::Home;
+            person.activity = Activity::Resting;
+        }
+        // Newcomers are enrolled as residents already; people coming back are not.
+        let missing: Vec<_> = members
+            .iter()
+            .filter(|m| !self.residents.contains(m))
+            .copied()
+            .collect();
+        self.residents.extend(missing);
+        self.residents.sort_unstable();
+        self.households[home.index()].status = HouseholdStatus::Resident;
+        let event = self.emit_household(kind, causes, home);
+        // Enough for the road and the first days.
+        let food = 7 * self.household_need(home);
+        self.food
+            .transfer(Food::CarriedIn, Food::Pantry(home), food);
+        self.tally.arrived += members.len() as i32;
+        event
+    }
+
+    fn note_lost_labour(&mut self, person: PersonId, event: EventId) {
+        let p = self.person(person);
+        if p.is_resident() && p.occupation == Occupation::Farmer {
+            note_cause(&mut self.agriculture.labour_lost, event);
+        }
+    }
+
+    fn found_household(
+        &mut self,
+        surname: String,
+        plot: Option<u32>,
+        founded: EventId,
+    ) -> HouseholdId {
+        let id = HouseholdId(self.households.len() as u32);
+        self.households.push(Household {
+            id,
+            surname,
+            members: Vec::new(),
+            status: HouseholdStatus::Resident,
+            plot,
+            founded,
+            farm_minutes: 0,
+            craft_minutes: 0,
+            short_days: 0,
+            short: None,
+            income: 0,
+            idle_days: 0,
+            workless: None,
+        });
+        id
+    }
+
+    fn move_house(&mut self, person: PersonId, to: HouseholdId) {
+        let from = self.person(person).household;
+        let heads = self.household(from).members.len() as i64;
+        let food = self.food.balance(Food::Pantry(from)) / heads;
+        self.food
+            .transfer(Food::Pantry(from), Food::Pantry(to), food);
+        let money = self.money.balance(Money::Purse(from)) / heads;
+        self.money
+            .transfer(Money::Purse(from), Money::Purse(to), money);
+        let members = &mut self.households[to.index()].members;
+        members.push(person);
+        members.sort_unstable();
+        self.leave_house(person);
+        self.people[person.index()].household = to;
+    }
+
+    fn leave_house(&mut self, person: PersonId) {
+        let from = self.person(person).household;
+        let tick = self.tick;
+        let house = &mut self.households[from.index()];
+        house.members.retain(|m| *m != person);
+        if house.members.is_empty() {
+            // An estate goes to the commons of wherever the household lived.
+            let heir = if house.is_resident() {
+                Money::Treasury
+            } else {
+                Money::Hinterland
+            };
+            house.status = HouseholdStatus::Dissolved { at: tick };
+            house.plot = None;
+            house.short = None;
+            house.workless = None;
+            self.food
+                .transfer(Food::Pantry(from), Food::Granary, i64::MAX);
+            self.money.transfer(Money::Purse(from), heir, i64::MAX);
+        }
+    }
+
+    fn draft_person(
+        &self,
+        born: Tick,
+        surname: String,
+        household: HouseholdId,
+        dice: &mut Dice,
+    ) -> Person {
+        let sex = if dice.chance(0.5) {
+            Sex::Female
+        } else {
+            Sex::Male
+        };
+        let mut person = Person {
+            id: PersonId(self.people.len() as u32),
+            given: String::new(),
+            surname,
+            sex,
+            born,
+            mother: None,
+            father: None,
+            partner: None,
+            household,
+            occupation: Occupation::Child,
+            status: Status::Resident,
+            hunger: 0,
+            health: MAX * 9 / 10,
+            place: Place::Home,
+            activity: Activity::Sleeping,
+            origin: EventId(0),
+            married: None,
+            hungry: None,
+            weak: None,
+        };
+        rename(&mut person, sex, dice);
+        person
+    }
+
+    /// Add to the person list and household. Ids are handed out in order.
+    fn enrol(&mut self, person: Person) {
+        assert_eq!(person.id.index(), self.people.len());
+        self.households[person.household.index()]
+            .members
+            .push(person.id);
+        self.residents.push(person.id);
+        self.people.push(person);
+    }
+
+    fn draft_family(
+        &mut self,
+        home: HouseholdId,
+        couple: bool,
+        children: usize,
+        ages: (f64, f64),
+        dice: &mut Dice,
+    ) {
+        let surname = self.household(home).surname.clone();
+        let years = |y: f64| (y * YEAR as f64) as Tick;
+        let age = dice.range(ages.0, ages.1);
+        let mut parents = Vec::new();
+        for n in 0..1 + usize::from(couple) {
+            let own_age = age + if n == 0 { 0.0 } else { dice.range(-3.0, 3.0) };
+            let mut p = self.draft_person(self.tick - years(own_age), surname.clone(), home, dice);
+            if couple {
+                rename(&mut p, if n == 0 { Sex::Female } else { Sex::Male }, dice);
+            }
+            p.occupation = if own_age >= 60.0 {
+                Occupation::Elder
+            } else {
+                match dice.below(10) {
+                    0..=5 => Occupation::Farmer,
+                    6..=7 => Occupation::Woodcutter,
+                    _ => Occupation::Crafter,
+                }
+            };
+            parents.push(p.id);
+            self.enrol(p);
+        }
+        if let [a, b] = parents[..] {
+            self.people[a.index()].partner = Some(b);
+            self.people[b.index()].partner = Some(a);
+        }
+        let oldest = (age - 19.0).clamp(0.2, 13.5);
+        for _ in 0..children {
+            let born = self.tick - years(dice.range(0.0, oldest));
+            let mut child = self.draft_person(born, surname.clone(), home, dice);
+            for p in &parents {
+                match self.person(*p).sex {
+                    Sex::Female => child.mother = Some(*p),
+                    Sex::Male => child.father = Some(*p),
+                }
+            }
+            self.enrol(child);
+        }
+    }
+
+    /// Close the month: one summary row.
+    pub(crate) fn close_month(&mut self) {
+        let rained = self.water.volume(Water::Sky) + self.water.volume(Water::Summoned);
+        let t = self.tally;
+        self.months.push(MonthRow {
+            tick: self.tick,
+            residents: self.residents.len() as i32,
+            households: self.resident_households().count() as i32,
+            away: self
+                .people
+                .iter()
+                .filter(|p| matches!(p.status, Status::Away { .. }))
+                .count() as i32,
+            granary_grams: self.food.balance(Food::Granary),
+            price: self.economy.price,
+            soil_permille: self.hydrology.soil_permille,
+            rain_um: rained - t.rain_before,
+            hungry: self
+                .residents
+                .iter()
+                .filter(|p| self.person(**p).hungry.is_some())
+                .count() as i32,
+            births: t.births,
+            deaths: t.deaths,
+            starved: t.starved,
+            left: t.left,
+            arrived: t.arrived,
+        });
+        self.tally = MonthTally {
+            rain_before: rained,
+            ..MonthTally::default()
+        };
+    }
+
+    /// The founding: tick 0, 50 households, about 200 people, a stocked granary.
+    pub(crate) fn found(seed: u64, valley: &Valley) -> Self {
+        let founding = EventId(0);
+        let mut events = EventLog::default();
+        events.push(0, EventKind::Founding, &[], &[], None, false);
+        let mut world = Self {
+            seed,
+            tick: 0,
+            land: valley.land(),
+            weather: WeatherState {
+                regime: Regime::Normal,
+                regime_event: founding,
+                temperature_c: 0.0,
+                rain_um_h: 0,
+                rain_today_um: 0,
+                cloud: 0.3,
+                heavy_rain: None,
+                drought_until: None,
+                drought_command: None,
+                rain_command: None,
+            },
+            hydrology: HydrologyState {
+                soil_permille: 650,
+                soil_band: SoilBand::Good,
+                soil_event: founding,
+                river_level_mm: 800,
+                river_band: RiverBand::Normal,
+                river_event: founding,
+            },
+            agriculture: AgricultureState {
+                stage: FieldStage::Fallow,
+                sown_ha: 0.0,
+                growth: 0.0,
+                standing_grams: 0,
+                harvested_grams: 0,
+                labour_minutes: 0,
+                labour_wanted: 0,
+                season_causes: Vec::new(),
+                labour_lost: Vec::new(),
+                last_sowing: None,
+                last_harvest: None,
+                last_harvest_grams: 0,
+            },
+            economy: EconomyState {
+                price: BASE_PRICE,
+                price_logged: BASE_PRICE,
+                price_event: founding,
+                days_of_food: 0,
+                store_band: StoreBand::Ample,
+                store_event: founding,
+                gift: None,
+            },
+            people: Vec::new(),
+            households: Vec::new(),
+            residents: Vec::new(),
+            food: Book::default(),
+            water: Book::default(),
+            money: Book::default(),
+            census: Census::default(),
+            commands: Vec::new(),
+            months: Vec::new(),
+            tally: MonthTally::default(),
+            events,
+        };
+
+        let mut dice = world.dice("founding");
+        for n in 0..FOUNDING_HOUSEHOLDS {
+            let surname = SURNAMES[n % SURNAMES.len()].to_string();
+            let home = world.found_household(surname, Some(n as u32), founding);
+            // Mostly young families, some elders.
+            let old = dice.chance(0.16);
+            let ages = if old { (52.0, 68.0) } else { (21.0, 44.0) };
+            let children = if old { 0 } else { 1 + dice.below(4) };
+            let couple = dice.chance(0.94);
+            world.draft_family(home, couple, children, ages, &mut dice);
+            let size = world.household(home).members.len() as i64;
+            world
+                .money
+                .transfer(Money::Founding, Money::Purse(home), 10_000 * size);
+            let week = 7 * world.household_need(home);
+            world
+                .food
+                .transfer(Food::Founding, Food::Pantry(home), week);
+        }
+        world
+            .money
+            .transfer(Money::Founding, Money::Treasury, 2_000_000);
+        for (bucket, um) in [
+            (Water::Soil, SOIL_CAPACITY_UM * 650 / 1000),
+            (Water::Groundwater, 80_000),
+            (Water::River, 2_000),
+        ] {
+            world.water.transfer(Water::Founding, bucket, um);
+        }
+        // Founded in midwinter: enough until the first harvest, and some spare.
+        let grain = world.daily_need() * 14 * MONTH / DAY;
+        world.food.transfer(Food::Founding, Food::Granary, grain);
+        world.census.founders = world.people.len() as i64;
+        world.census.hinterland_founders = HINTERLAND_POOL;
+        world.census.hinterland_pool = HINTERLAND_POOL;
+        world
+    }
+}
+
+fn rename(person: &mut Person, sex: Sex, dice: &mut Dice) {
+    person.sex = sex;
+    let names = if sex == Sex::Female {
+        FEMALE_NAMES
+    } else {
+        MALE_NAMES
+    };
+    person.given = (*dice.pick(names)).to_string();
+}
