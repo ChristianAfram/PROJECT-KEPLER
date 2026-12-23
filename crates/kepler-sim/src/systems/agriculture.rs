@@ -288,7 +288,10 @@ mod tests {
     const FULL: i64 = 60 * 600;
 
     fn valley() -> World {
-        World::found(1, &Valley::generate(1))
+        let mut world = World::found(1, &Valley::generate(1));
+        // The yields below are for this much land, whatever the seed gives.
+        world.land.arable_ha = 170;
+        world
     }
 
     fn set_soil(world: &mut World, band: SoilBand, permille: i32) -> EventId {
