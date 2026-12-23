@@ -1,4 +1,17 @@
-//! CONTRACT (stub): the shape of the valley, a pure function of the seed.
+//! The shape of the valley, a pure function of the seed.
+//!
+//! The land is laid out in a rotated frame: `u` runs downstream, `v` across.
+//! A broad floor follows a wandering axis, ranges rise on both sides of it, and
+//! the river meanders about the axis. The river bed depends on `u` alone and is
+//! flat for more than a cell diagonal either side of the centre line, so the
+//! interpolated height along the river only ever falls. The village stands on
+//! the floor beside the river, with its fields around it.
+
+use std::f64::consts::TAU;
+
+use noise::{NoiseFn, Perlin};
+
+use crate::dice::Dice;
 
 pub const SIZE_M: f32 = 64_000.0;
 /// Height samples per side; cells are 250 m.
@@ -41,35 +54,883 @@ pub struct Valley {
     pub fields: Vec<Field>,
 }
 
+/// Metres between height samples.
+const CELL_M: f32 = SIZE_M / (GRID - 1) as f32;
+const HALF_M: f64 = SIZE_M as f64 / 2.0;
+
+/// The river is followed this far up and down `u` from the map centre, metres.
+const REACH_M: f64 = 46_000.0;
+/// Spacing of river points along `u`, metres.
+const RIVER_STEP_M: f64 = 120.0;
+/// Half-width of the flat river bed, metres. Must exceed a cell diagonal (354 m).
+const BED_HALF_M: f64 = 360.0;
+/// Distance from the river at which the banks reach full height, metres.
+const BANK_TOP_M: f64 = 620.0;
+/// Height of the banks above the bed, metres.
+const BANK_M: f64 = 6.0;
+/// River distances are not resolved beyond this, metres.
+const RIVER_FAR_M: f64 = 1_500.0;
+/// Samples nearer the river than this are water, metres.
+const WATER_HALF_M: f64 = 180.0;
+
+/// Highest point minus lowest, metres.
+const RELIEF_M: (f64, f64) = (950.0, 1_450.0);
+/// Fall of the river bed across the followed reach, metres.
+const BED_DROP_M: (f64, f64) = (220.0, 380.0);
+/// Height of the bed at the downstream end of the reach, metres above sea.
+const MOUTH_M: (f64, f64) = (120.0, 340.0);
+/// Distance from the valley axis to the foot of the hills, metres.
+const FLOOR_HALF_M: (f64, f64) = (6_000.0, 10_000.0);
+/// Distance from the foot of the hills to the crest, metres.
+const FLANK_M: f64 = 15_000.0;
+
+/// Rise above the river bed where bare rock begins, metres.
+const ROCK_RISE_M: f32 = 720.0;
+/// Gradient above which nothing but rock holds.
+const ROCK_SLOPE: f32 = 0.55;
+
+const HOMES: usize = 120;
+/// Closest two houses or workshops may stand, metres.
+const HOME_GAP_M: f32 = 22.0;
+const HOME_REACH_M: f32 = 440.0;
+/// Homes keep at least this far from the river, metres.
+const HOME_RIVER_M: f32 = 480.0;
+/// Distance from river to village square, metres.
+const SQUARE_RIVER_M: f64 = 700.0;
+
+const ARABLE_HA: (f32, f32) = (150.0, 190.0);
+/// Gentle share of the land around the village at which arable is lowest and highest.
+const GENTLE_SHARE: (f32, f32) = (0.46, 0.66);
+/// Gradient below which land counts as gentle.
+const GENTLE_SLOPE: f32 = 0.01;
+/// Radius searched for gentle land, metres.
+const ARABLE_REACH_M: f32 = 2_500.0;
+/// Fields keep this far from the river, metres.
+const FIELD_RIVER_M: f32 = 230.0;
+/// Width of the hedge or track between fields, metres.
+const HEDGE_M: f32 = 14.0;
+
 impl Valley {
     pub fn generate(seed: u64) -> Self {
-        Self {
+        let course = Course::new(seed);
+        let (heights, cover, river_dist) = terrain(seed, &course);
+        let river = course.clipped();
+        let square = place_square(seed, &course, &river);
+        let mut valley = Self {
             seed,
-            heights: vec![0.0; GRID * GRID],
-            cover: vec![Cover::Meadow; GRID * GRID],
-            river: vec![[0.0, 32_000.0], [SIZE_M, 32_000.0]],
-            square: [32_000.0, 32_000.0],
-            homes: (0..120)
-                .map(|n| [32_000.0 + 20.0 * n as f32, 32_100.0])
-                .collect(),
-            workshops: vec![[32_000.0, 31_900.0]],
-            forest_sites: vec![[33_000.0, 33_000.0]],
+            heights,
+            cover,
+            river,
+            square,
+            homes: Vec::new(),
+            workshops: Vec::new(),
+            forest_sites: Vec::new(),
             fields: Vec::new(),
-        }
+        };
+        valley.workshops = place_workshops(seed, square);
+        valley.homes = place_homes(seed, square, &valley.workshops, &valley.river);
+        valley.fields = place_fields(seed, &valley, course.angle);
+        valley.clear_around_village(&river_dist);
+        valley.forest_sites = plant_forest_sites(seed, &mut valley, &river_dist);
+        valley
     }
 
     /// Height anywhere, interpolated bilinearly. Clamps at the edges.
-    pub fn height_at(&self, _at: [f32; 2]) -> f32 {
-        0.0
+    pub fn height_at(&self, at: [f32; 2]) -> f32 {
+        let cell = |m: f32| {
+            let c = (m / CELL_M).clamp(0.0, (GRID - 1) as f32);
+            let i = (c as usize).min(GRID - 2);
+            (i, c - i as f32)
+        };
+        let ((x, fx), (y, fy)) = (cell(at[0]), cell(at[1]));
+        let h = |x: usize, y: usize| self.heights[y * GRID + x];
+        let south = h(x, y) + (h(x + 1, y) - h(x, y)) * fx;
+        let north = h(x, y + 1) + (h(x + 1, y + 1) - h(x, y + 1)) * fx;
+        south + (north - south) * fy
     }
 
     /// The physical facts the simulation depends on.
     pub fn land(&self) -> crate::world::Land {
+        let forest = self.cover.iter().filter(|c| **c == Cover::Forest).count();
+        let forest_permille = (forest * 1000 / self.cover.len()) as i32;
+        let slope_sum: f32 = (0..GRID * GRID)
+            .map(|i| slope(&self.heights, i % GRID, i / GRID))
+            .sum();
+        let mean_slope = slope_sum / (GRID * GRID) as f32;
+        // Steep ground sheds rain, woodland holds it.
+        let runoff = 180.0 + 1_100.0 * mean_slope - 0.2 * (forest_permille - 300) as f32;
         crate::world::Land {
-            arable_ha: 170,
-            forest_permille: 400,
-            runoff_permille: 250,
+            arable_ha: self.arable_ha().round() as i32,
+            forest_permille,
+            runoff_permille: (runoff.round() as i32).clamp(200, 320),
             home_plots: self.homes.len() as u32,
         }
+    }
+
+    /// Cropland the village can work, set by how much gentle dry ground is near.
+    fn arable_ha(&self) -> f32 {
+        let (mut near, mut gentle) = (0u32, 0u32);
+        for (x, y) in samples_within(self.square, ARABLE_REACH_M) {
+            near += 1;
+            let i = y * GRID + x;
+            if self.cover[i] != Cover::Water && slope(&self.heights, x, y) < GENTLE_SLOPE {
+                gentle += 1;
+            }
+        }
+        let share = gentle as f32 / near.max(1) as f32;
+        let t = (share - GENTLE_SHARE.0) / (GENTLE_SHARE.1 - GENTLE_SHARE.0);
+        ARABLE_HA.0 + (ARABLE_HA.1 - ARABLE_HA.0) * t.clamp(0.0, 1.0)
+    }
+
+    /// Farmland under and between the fields, open meadow round the houses.
+    fn clear_around_village(&mut self, river_dist: &[f32]) {
+        for (x, y) in samples_within(self.square, 1_800.0) {
+            let i = y * GRID + x;
+            if self.cover[i] != Cover::Water && river_dist[i] > WATER_HALF_M as f32 {
+                let at = sample_pos(x, y);
+                if self
+                    .fields
+                    .iter()
+                    .any(|f| distance_to(f, at) < CELL_M * 0.6)
+                {
+                    self.cover[i] = Cover::Farmland;
+                } else if dist(at, self.square) < 1_100.0 {
+                    self.cover[i] = Cover::Meadow;
+                }
+            }
+        }
+    }
+}
+
+/// The river's course in the rotated frame.
+struct Course {
+    /// Direction of flow, radians counter-clockwise from east.
+    angle: f64,
+    sin: f64,
+    cos: f64,
+    /// `v` of the river at `u = -REACH_M + n * RIVER_STEP_M`.
+    v: Vec<f64>,
+    axis: Vec<f64>,
+}
+
+impl Course {
+    fn new(seed: u64) -> Self {
+        let mut dice = Dice::new(seed, "valley-course", 0);
+        let angle = dice.below(4) as f64 * TAU / 4.0 + dice.range(-0.4, 0.4);
+        let wander = perlin(&mut dice);
+        let sweep_m = dice.range(2_500.0, 6_000.0);
+        let meander_m = dice.range(220.0, 520.0);
+        let wavelength = dice.range(3_000.0, 4_800.0);
+        let phase = dice.range(0.0, TAU);
+        let offset = dice.range(-3_000.0, 3_000.0);
+        let count = (2.0 * REACH_M / RIVER_STEP_M) as usize + 1;
+        let (mut v, mut axis) = (Vec::new(), Vec::new());
+        for n in 0..count {
+            let u = -REACH_M + n as f64 * RIVER_STEP_M;
+            let a = offset + sweep_m * wander.get([u / 34_000.0, 0.37]);
+            // Uneven loops: drifting phase and strength.
+            let loops = meander_m * (1.0 + 1.3 * wander.get([u / 7_000.0, 5.3]));
+            let turn = TAU * u / wavelength + phase + 7.5 * wander.get([u / 6_000.0, 9.1]);
+            axis.push(a);
+            v.push(a + loops * turn.sin() + 900.0 * wander.get([u / 8_000.0, 13.7]));
+        }
+        let (sin, cos) = angle.sin_cos();
+        Self {
+            angle,
+            sin,
+            cos,
+            v,
+            axis,
+        }
+    }
+
+    fn to_frame(&self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x - HALF_M, y - HALF_M);
+        (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin)
+    }
+
+    fn to_map(&self, u: f64, v: f64) -> [f64; 2] {
+        [
+            HALF_M + u * self.cos - v * self.sin,
+            HALF_M + u * self.sin + v * self.cos,
+        ]
+    }
+
+    fn sample(line: &[f64], u: f64) -> f64 {
+        let c = ((u + REACH_M) / RIVER_STEP_M).clamp(0.0, (line.len() - 1) as f64);
+        let i = (c as usize).min(line.len() - 2);
+        line[i] + (line[i + 1] - line[i]) * (c - i as f64)
+    }
+
+    /// Distance from a frame point to the river, at most `RIVER_FAR_M`.
+    fn river_distance(&self, u: f64, v: f64) -> f64 {
+        let reach = (RIVER_FAR_M / RIVER_STEP_M) as usize + 1;
+        let mid = ((u + REACH_M) / RIVER_STEP_M).max(0.0) as usize;
+        let lo = mid.saturating_sub(reach);
+        let hi = (mid + reach).min(self.v.len() - 1);
+        let mut best = RIVER_FAR_M * RIVER_FAR_M;
+        for i in lo..hi {
+            let (pu, pv) = (u - (-REACH_M + i as f64 * RIVER_STEP_M), v - self.v[i]);
+            let (du, dv) = (RIVER_STEP_M, self.v[i + 1] - self.v[i]);
+            let t = ((pu * du + pv * dv) / (du * du + dv * dv)).clamp(0.0, 1.0);
+            let (ex, ey) = (pu - t * du, pv - t * dv);
+            best = best.min(ex * ex + ey * ey);
+        }
+        best.sqrt()
+    }
+
+    /// The longest stretch of the river inside the map, ending on its edges.
+    fn clipped(&self) -> Vec<[f32; 2]> {
+        let size = f64::from(SIZE_M);
+        let inside = |p: [f64; 2]| p.iter().all(|c| (0.0..=size).contains(c));
+        let point = |i: usize| self.to_map(-REACH_M + i as f64 * RIVER_STEP_M, self.v[i]);
+        // Where the segment from `a` (inside) to `b` (outside) leaves the map.
+        let edge = |a: [f64; 2], b: [f64; 2]| {
+            let mut t: f64 = 1.0;
+            for k in 0..2 {
+                if b[k] > size {
+                    t = t.min((size - a[k]) / (b[k] - a[k]));
+                } else if b[k] < 0.0 {
+                    t = t.min(a[k] / (a[k] - b[k]));
+                }
+            }
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let (mut best, mut start) = (0..0, 0);
+        for i in 0..=self.v.len() {
+            if i == self.v.len() || !inside(point(i)) {
+                if i - start > best.len() {
+                    best = start..i;
+                }
+                start = i + 1;
+            }
+        }
+        let mut line: Vec<[f64; 2]> = best.clone().map(point).collect();
+        if best.start > 0 && !line.is_empty() {
+            line.insert(0, edge(line[0], point(best.start - 1)));
+        }
+        if best.end < self.v.len() && !line.is_empty() {
+            line.push(edge(line[line.len() - 1], point(best.end)));
+        }
+        line.iter()
+            .map(|p| [p[0] as f32, p[1] as f32].map(|c| c.clamp(0.0, SIZE_M)))
+            .collect()
+    }
+}
+
+fn perlin(dice: &mut Dice) -> Perlin {
+    Perlin::new(dice.below(u32::MAX as usize) as u32)
+}
+
+/// Summed octaves of noise, roughly in -1..1.
+fn fbm(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+    let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
+    for o in 0..octaves {
+        let shift = f64::from(o) * 17.31;
+        sum += amp * noise.get([x * freq + shift, y * freq - shift]);
+        total += amp;
+        amp *= 0.5;
+        freq *= 2.03;
+    }
+    1.6 * sum / total
+}
+
+/// Sharp crests and rounded hollows, in 0..1.
+fn ridged(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+    let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
+    for o in 0..octaves {
+        let shift = f64::from(o) * 29.7;
+        let n = 1.0 - (1.5 * noise.get([x * freq + shift, y * freq + shift])).abs();
+        sum += amp * n.max(0.0).powi(2);
+        total += amp;
+        amp *= 0.5;
+        freq *= 2.1;
+    }
+    sum / total
+}
+
+fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Heights, natural cover and each sample's distance to the river.
+fn terrain(seed: u64, course: &Course) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
+    let mut dice = Dice::new(seed, "valley-terrain", 0);
+    let shape = perlin(&mut dice);
+    let ridge = perlin(&mut dice);
+    let woods = perlin(&mut dice);
+    let relief = dice.range(RELIEF_M.0, RELIEF_M.1);
+    let drop = dice.range(BED_DROP_M.0, BED_DROP_M.1);
+    let mouth = dice.range(MOUTH_M.0, MOUTH_M.1);
+    let floor_half = [(); 2].map(|_| dice.range(FLOOR_HALF_M.0, FLOOR_HALF_M.1));
+    // One range usually stands taller than the other.
+    let tall = [dice.range(0.7, 1.0), 1.0];
+    let tall = if dice.chance(0.5) {
+        tall
+    } else {
+        [tall[1], tall[0]]
+    };
+    let woodiness = dice.range(-0.16, 0.06);
+
+    let n = GRID * GRID;
+    let (mut low, mut hills) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let mut beds = vec![0.0f64; n];
+    let mut river_dist = vec![0.0f32; n];
+    for i in 0..n {
+        let at = sample_pos(i % GRID, i / GRID);
+        let (x, y) = (f64::from(at[0]), f64::from(at[1]));
+        let (u, v) = course.to_frame(x, y);
+        let down = ((u + REACH_M) / (2.0 * REACH_M)).clamp(0.0, 1.0);
+        let bed = mouth + drop * (0.65 * (1.0 - down) + 0.35 * (1.0 - down).powi(2));
+        let d = if (v - Course::sample(&course.v, u)).abs() < 4_000.0 {
+            course.river_distance(u, v)
+        } else {
+            RIVER_FAR_M
+        };
+        let across = v - Course::sample(&course.axis, u);
+        let side = usize::from(across > 0.0);
+        // Spurs and embayments along the foot of the hills.
+        let foot = floor_half[side] + 2_600.0 * fbm(&shape, u / 9_000.0, side as f64 * 7.0, 3);
+        let into = across.abs() + 1_300.0 * fbm(&shape, x / 5_000.0, y / 5_000.0, 3) - foot;
+
+        let dry = smooth(BANK_TOP_M, RIVER_FAR_M, d);
+        let swell = 0.5 + 0.5 * fbm(&shape, x / 2_600.0, y / 2_600.0, 2).clamp(-1.0, 1.0);
+        low[i] = bed
+            + BANK_M * smooth(BED_HALF_M, BANK_TOP_M, d)
+            + dry * 7.0 * swell
+            + dry * 0.003 * across.abs();
+        if into > 0.0 {
+            let up = smooth(0.0, FLANK_M, into);
+            let crests = ridged(&ridge, x / 13_000.0, y / 13_000.0, 3);
+            // Side streams cut across the flank, so stretch the noise that way.
+            let gullies = ridged(&ridge, u / 4_200.0 + 40.0, v / 12_000.0, 2);
+            let foothills = smooth(0.0, 2_500.0, into);
+            hills[i] = tall[side]
+                * (up * (0.55 + 0.65 * crests) * (1.12 - 0.3 * gullies)
+                    + 0.07 * foothills * (1.0 - gullies));
+        }
+        beds[i] = bed;
+        river_dist[i] = d as f32;
+    }
+
+    // Scale the hills so the whole map spans exactly the chosen relief.
+    let lowest = low.iter().copied().fold(f64::MAX, f64::min);
+    let scale = low
+        .iter()
+        .zip(&hills)
+        .filter(|(_, h)| **h > 0.01)
+        .map(|(l, h)| (lowest + relief - l) / h)
+        .fold(f64::MAX, f64::min);
+    let scale = if scale < f64::MAX { scale } else { 0.0 };
+    let heights: Vec<f32> = low
+        .iter()
+        .zip(&hills)
+        .map(|(l, h)| (l + h * scale) as f32)
+        .collect();
+
+    let cover = (0..n)
+        .map(|i| {
+            let (x, y) = (i % GRID, i / GRID);
+            let at = sample_pos(x, y);
+            let (px, py) = (f64::from(at[0]), f64::from(at[1]));
+            let rise = heights[i] - beds[i] as f32;
+            let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
+            let ragged = (90.0 * grain) as f32;
+            if f64::from(river_dist[i]) < WATER_HALF_M {
+                Cover::Water
+            } else if rise + ragged > ROCK_RISE_M || slope(&heights, x, y) > ROCK_SLOPE {
+                Cover::Rock
+            } else {
+                // Thick on the lower slopes, scattered on the floor and up high.
+                let belt = f64::from(smooth(15.0, 90.0, f64::from(rise)) as f32)
+                    * (1.0 - smooth(380.0, 700.0, f64::from(rise + ragged)));
+                if grain + woodiness + 0.75 * belt > 0.48 {
+                    Cover::Forest
+                } else {
+                    Cover::Meadow
+                }
+            }
+        })
+        .collect();
+    (heights, cover, river_dist)
+}
+
+fn sample_pos(x: usize, y: usize) -> [f32; 2] {
+    [x as f32 * CELL_M, y as f32 * CELL_M]
+}
+
+/// Grid indices of the samples within `reach` of `at`.
+fn samples_within(at: [f32; 2], reach: f32) -> impl Iterator<Item = (usize, usize)> {
+    let span = |c: f32| {
+        let lo = ((c - reach) / CELL_M).ceil().max(0.0) as usize;
+        let hi = ((c + reach) / CELL_M).floor().max(0.0) as usize;
+        lo..=hi.min(GRID - 1)
+    };
+    let xs = span(at[0]);
+    span(at[1])
+        .flat_map(move |y| xs.clone().map(move |x| (x, y)))
+        .filter(move |&(x, y)| dist(sample_pos(x, y), at) <= reach)
+}
+
+/// Gradient (rise over run) at a sample.
+fn slope(heights: &[f32], x: usize, y: usize) -> f32 {
+    let (w, e) = (x.saturating_sub(1), (x + 1).min(GRID - 1));
+    let (s, n) = (y.saturating_sub(1), (y + 1).min(GRID - 1));
+    let gx = (heights[y * GRID + e] - heights[y * GRID + w]) / ((e - w) as f32 * CELL_M);
+    let gy = (heights[n * GRID + x] - heights[s * GRID + x]) / ((n - s) as f32 * CELL_M);
+    (gx * gx + gy * gy).sqrt()
+}
+
+fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (x, y) = (a[0] - b[0], a[1] - b[1]);
+    (x * x + y * y).sqrt()
+}
+
+fn distance_to_line(line: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    line.windows(2)
+        .map(|s| {
+            let (a, b) = (s[0], s[1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dy * dy).max(1e-6);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len).clamp(0.0, 1.0);
+            dist(p, [a[0] + t * dx, a[1] + t * dy])
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+/// The part of the river close enough to matter to the village.
+fn river_near(river: &[[f32; 2]], at: [f32; 2]) -> Vec<[f32; 2]> {
+    let near = |p: &[f32; 2]| dist(*p, at) < 4_500.0;
+    let first = river.iter().position(near).unwrap_or(0);
+    let last = river.iter().rposition(near).map_or(river.len(), |i| i + 1);
+    river[first..last].to_vec()
+}
+
+/// Distance from a point to a field's rectangle; zero inside it.
+fn distance_to(field: &Field, p: [f32; 2]) -> f32 {
+    let (sin, cos) = field.angle.sin_cos();
+    let (dx, dy) = (p[0] - field.centre[0], p[1] - field.centre[1]);
+    let x = (dx * cos + dy * sin).abs() - field.size[0] / 2.0;
+    let y = (dy * cos - dx * sin).abs() - field.size[1] / 2.0;
+    dist([x.max(0.0), y.max(0.0)], [0.0, 0.0])
+}
+
+/// Whether segments `ab` and `cd` cross.
+fn crosses(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let side = |o: [f32; 2], p: [f32; 2], q: [f32; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// A spot beside the river, on whichever bank and reach leaves most dry room.
+fn place_square(seed: u64, course: &Course, river: &[[f32; 2]]) -> [f32; 2] {
+    let mut dice = Dice::new(seed, "valley-village", 0);
+    let mut best = ([SIZE_M / 2.0; 2], -1i32);
+    for _ in 0..24 {
+        let u = dice.range(-15_000.0, 15_000.0);
+        let side = if dice.chance(0.5) { 1.0 } else { -1.0 };
+        let mut off = SQUARE_RIVER_M;
+        let spot = loop {
+            let v = Course::sample(&course.v, u) + side * off;
+            if course.river_distance(u, v) >= SQUARE_RIVER_M || off > 4_000.0 {
+                break course.to_map(u, v);
+            }
+            off += 30.0;
+        };
+        let spot = [spot[0] as f32, spot[1] as f32];
+        let margin = 5_000.0..=SIZE_M - 5_000.0;
+        if !spot.iter().all(|c| margin.contains(c)) {
+            continue;
+        }
+        let near = river_near(river, spot);
+        let mut room = 0;
+        for ring in [450.0, 750.0, 1_050.0f32] {
+            for k in 0..16 {
+                let (sin, cos) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                let p = [spot[0] + ring * cos, spot[1] + ring * sin];
+                room += i32::from(distance_to_line(&near, p) > FIELD_RIVER_M + 100.0);
+            }
+        }
+        if room > best.1 {
+            best = (spot, room);
+        }
+    }
+    best.0
+}
+
+fn around(centre: [f32; 2], radius: f32, angle: f32) -> [f32; 2] {
+    let (sin, cos) = angle.sin_cos();
+    [centre[0] + radius * cos, centre[1] + radius * sin]
+}
+
+fn place_workshops(seed: u64, square: [f32; 2]) -> Vec<[f32; 2]> {
+    let mut dice = Dice::new(seed, "valley-workshops", 0);
+    let count = 4 + dice.below(3);
+    let start = dice.range(0.0, TAU) as f32;
+    (0..count)
+        .map(|k| {
+            let turn = (k as f64 + dice.range(-0.2, 0.2)) / count as f64 * TAU;
+            around(square, dice.range(35.0, 65.0) as f32, start + turn as f32)
+        })
+        .collect()
+}
+
+/// Houses strung along winding lanes that leave the square, nearest first.
+fn place_homes(
+    seed: u64,
+    square: [f32; 2],
+    workshops: &[[f32; 2]],
+    river: &[[f32; 2]],
+) -> Vec<[f32; 2]> {
+    let mut dice = Dice::new(seed, "valley-homes", 0);
+    let river = river_near(river, square);
+    let mut homes: Vec<[f32; 2]> = Vec::new();
+    let try_add = |homes: &mut Vec<[f32; 2]>, p: [f32; 2]| {
+        let r = dist(p, square);
+        if (38.0..=HOME_REACH_M).contains(&r)
+            && homes
+                .iter()
+                .chain(workshops)
+                .all(|o| dist(*o, p) >= HOME_GAP_M)
+            && distance_to_line(&river, p) >= HOME_RIVER_M
+        {
+            homes.push(p);
+        }
+    };
+
+    let lanes = 4 + dice.below(3);
+    let start = dice.range(0.0, TAU) as f32;
+    for lane in 0..lanes {
+        let mut heading = start + (lane as f64 / lanes as f64 * TAU) as f32;
+        heading += dice.range(-0.3, 0.3) as f32;
+        let mut tip = around(square, 40.0, heading);
+        let mut bend = dice.range(-0.1, 0.1) as f32;
+        for _ in 0..11 {
+            bend = (bend + dice.range(-0.08, 0.08) as f32).clamp(-0.16, 0.16);
+            heading += bend;
+            tip = around(tip, 30.0, heading);
+            for side in [-1.0, 1.0f32] {
+                let across = heading + side * std::f32::consts::FRAC_PI_2;
+                let setback = dice.range(13.0, 30.0) as f32;
+                try_add(&mut homes, around(tip, setback, across));
+            }
+        }
+    }
+    // Back plots behind the lanes, then anywhere with room, until enough.
+    let mut tries = 0;
+    while homes.len() < HOMES + 10 && tries < 3_000 {
+        tries += 1;
+        let from = if homes.is_empty() {
+            square
+        } else {
+            *dice.pick(&homes)
+        };
+        let p = around(
+            from,
+            dice.range(28.0, 45.0) as f32,
+            dice.range(0.0, TAU) as f32,
+        );
+        if dist(p, square) < 300.0 || tries > 1_000 {
+            try_add(&mut homes, p);
+        }
+    }
+    homes.sort_by(|a, b| dist(*a, square).total_cmp(&dist(*b, square)));
+    homes.truncate(HOMES);
+    homes
+}
+
+/// A patchwork in rows ringing the village, sharing out exactly the arable land.
+fn place_fields(seed: u64, valley: &Valley, flow: f64) -> Vec<Field> {
+    let mut dice = Dice::new(seed, "valley-fields", 0);
+    let square = valley.square;
+    let river = river_near(&valley.river, square);
+    let village = valley
+        .homes
+        .iter()
+        .map(|h| dist(*h, square))
+        .fold(0.0, f32::max)
+        + 35.0;
+
+    let count = 28 + dice.below(10);
+    let weights: Vec<f64> = (0..count).map(|_| dice.range(0.6, 1.4)).collect();
+    let total: f64 = weights.iter().sum();
+    let arable_m2 = valley.arable_ha().round() * 10_000.0;
+    let areas: Vec<f32> = weights
+        .iter()
+        .map(|w| (w / total) as f32 * arable_m2)
+        .collect();
+
+    let angle = (flow + dice.range(-0.35, 0.35)) as f32;
+    let (sin, cos) = angle.sin_cos();
+    let to_map = |x: f32, y: f32| [square[0] + x * cos - y * sin, square[1] + x * sin + y * cos];
+    // Row bands (lower edge, depth), working outwards on both sides.
+    let mut bands = Vec::new();
+    let mut top = dice.range(-120.0, 0.0) as f32;
+    let mut bottom = top - HEDGE_M;
+    for _ in 0..12 {
+        let depth = dice.range(190.0, 290.0) as f32;
+        bands.push((top, depth));
+        top += depth + HEDGE_M;
+        let depth = dice.range(190.0, 290.0) as f32;
+        bands.push((bottom - depth, depth));
+        bottom -= depth + HEDGE_M;
+    }
+
+    let clear = |f: &Field| {
+        let (w, d) = (f.size[0], f.size[1]);
+        let steps = |len: f32| (len / 60.0).ceil() as usize;
+        distance_to(f, square) > village
+            && !river
+                .windows(2)
+                .any(|s| crosses(square, f.centre, s[0], s[1]))
+            && (0..=steps(w)).all(|i| {
+                (0..=steps(d)).all(|j| {
+                    let x = w * (i as f32 / steps(w) as f32 - 0.5);
+                    let y = d * (j as f32 / steps(d) as f32 - 0.5);
+                    let p = [
+                        f.centre[0] + x * cos - y * sin,
+                        f.centre[1] + x * sin + y * cos,
+                    ];
+                    distance_to_line(&river, p) > FIELD_RIVER_M
+                })
+            })
+    };
+
+    let mut fields = Vec::new();
+    let mut reach = 850.0f32;
+    while fields.len() < count && reach < 3_500.0 {
+        fields.clear();
+        for &(low, depth) in &bands {
+            let mid = low + depth / 2.0;
+            let half = (reach * reach - mid * mid).max(0.0).sqrt();
+            let mut x = -half;
+            while x < half && fields.len() < count {
+                let width = areas[fields.len()] / depth;
+                let field = Field {
+                    centre: to_map(x + width / 2.0, mid),
+                    size: [width, depth],
+                    angle,
+                };
+                if x + width <= half && clear(&field) {
+                    fields.push(field);
+                    x += width + HEDGE_M;
+                } else {
+                    x += 30.0;
+                }
+            }
+        }
+        reach += 90.0;
+    }
+    fields
+}
+
+/// Woods within walking reach for the woodcutters, planted where none grew.
+fn plant_forest_sites(seed: u64, valley: &mut Valley, river_dist: &[f32]) -> Vec<[f32; 2]> {
+    let mut dice = Dice::new(seed, "valley-forest", 0);
+    let square = valley.square;
+    let count = 3 + dice.below(3);
+    let mut sites: Vec<[f32; 2]> = Vec::new();
+    for attempt in 0..400 {
+        if sites.len() == count {
+            break;
+        }
+        let spot = around(
+            square,
+            dice.range(1_800.0, 3_600.0) as f32,
+            dice.range(0.0, TAU) as f32,
+        );
+        let at = spot.map(|c| (c / CELL_M).round() * CELL_M);
+        let i = (at[1] / CELL_M) as usize * GRID + (at[0] / CELL_M) as usize;
+        let apart = if attempt < 200 { 1_200.0 } else { 500.0 };
+        if river_dist[i] < 500.0 || sites.iter().any(|s| dist(*s, at) < apart) {
+            continue;
+        }
+        let stretch = dice.range(0.0, TAU) as f32;
+        let radius = dice.range(420.0, 700.0) as f32;
+        for (x, y) in samples_within(at, radius * 1.5) {
+            let p = sample_pos(x, y);
+            let i = y * GRID + x;
+            // An elongated, ragged patch rather than a disc.
+            let lobe = ((p[1] - at[1]).atan2(p[0] - at[0]) - stretch).cos();
+            if dist(p, at) <= radius * (0.7 + 0.8 * lobe * lobe)
+                && river_dist[i] > 300.0
+                && valley.cover[i] != Cover::Farmland
+                && valley.fields.iter().all(|f| distance_to(f, p) > CELL_M)
+                && dist(p, square) > 1_100.0
+            {
+                valley.cover[i] = Cover::Forest;
+            }
+        }
+        if valley.cover[i] == Cover::Forest {
+            sites.push(at);
+        }
+    }
+    sites
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEEDS: std::ops::Range<u64> = 0..20;
+
+    fn cover_at(v: &Valley, p: [f32; 2]) -> Cover {
+        let [x, y] = p.map(|c| (c / CELL_M).round() as usize);
+        v.cover[y * GRID + x]
+    }
+
+    fn on_edge(p: [f32; 2]) -> bool {
+        p.iter().any(|c| *c < 1.0 || *c > SIZE_M - 1.0)
+    }
+
+    fn corners(f: &Field) -> [[f32; 2]; 4] {
+        let (sin, cos) = f.angle.sin_cos();
+        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[i, j]: [f32; 2]| {
+            let (x, y) = (i * f.size[0] / 2.0, j * f.size[1] / 2.0);
+            [
+                f.centre[0] + x * cos - y * sin,
+                f.centre[1] + x * sin + y * cos,
+            ]
+        })
+    }
+
+    /// Separating axis test for two rectangles.
+    fn overlap(a: &Field, b: &Field) -> bool {
+        let (ca, cb) = (corners(a), corners(b));
+        [a.angle, b.angle].iter().all(|angle| {
+            let (sin, cos) = angle.sin_cos();
+            [[cos, sin], [-sin, cos]].iter().all(|axis| {
+                let span = |c: &[[f32; 2]; 4]| {
+                    c.iter()
+                        .map(|p| p[0] * axis[0] + p[1] * axis[1])
+                        .fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(d), h.max(d)))
+                };
+                let ((al, ah), (bl, bh)) = (span(&ca), span(&cb));
+                al < bh - 0.5 && bl < ah - 0.5
+            })
+        })
+    }
+
+    #[test]
+    fn same_seed_same_valley_and_seeds_differ() {
+        assert_eq!(Valley::generate(3), Valley::generate(3));
+        assert_ne!(Valley::generate(3).heights, Valley::generate(4).heights);
+    }
+
+    #[test]
+    fn relief_is_mountainous_and_smooth_with_a_falling_river() {
+        for seed in SEEDS {
+            let v = Valley::generate(seed);
+            let lo = v.heights.iter().copied().fold(f32::MAX, f32::min);
+            let hi = v.heights.iter().copied().fold(f32::MIN, f32::max);
+            assert!((900.0..=1500.0).contains(&(hi - lo)), "{seed}: {}", hi - lo);
+            for y in 0..GRID {
+                for x in 0..GRID - 1 {
+                    let east = v.heights[y * GRID + x + 1] - v.heights[y * GRID + x];
+                    let north = v.heights[(x + 1) * GRID + y] - v.heights[x * GRID + y];
+                    assert!(east.abs() < 190.0 && north.abs() < 190.0, "{seed}: spike");
+                }
+            }
+            let (first, last) = (v.river[0], v.river[v.river.len() - 1]);
+            assert!(
+                on_edge(first) && on_edge(last),
+                "{seed}: {first:?} {last:?}"
+            );
+            assert!(dist(first, last) > 40_000.0, "{seed}: short river");
+            assert!(v.height_at(first) - v.height_at(last) > 100.0, "{seed}");
+            for s in v.river.windows(2) {
+                assert!(v.height_at(s[1]) <= v.height_at(s[0]) + 0.001, "{seed}");
+                assert_eq!(cover_at(&v, s[0]), Cover::Water, "{seed}");
+            }
+            // Banks: step 650 m to either side and keep the points clear of loops.
+            let (mut banks, mut above) = (0, 0);
+            for s in v.river.windows(2).step_by(7) {
+                let (dx, dy) = (s[1][0] - s[0][0], s[1][1] - s[0][1]);
+                let k = 650.0 / dist(s[0], s[1]).max(1.0);
+                for p in [
+                    [s[0][0] - dy * k, s[0][1] + dx * k],
+                    [s[0][0] + dy * k, s[0][1] - dx * k],
+                ] {
+                    if distance_to_line(&v.river, p) > 620.0 {
+                        banks += 1;
+                        above += u32::from(v.height_at(p) > v.height_at(s[0]) + 2.0);
+                    }
+                }
+            }
+            assert!(above * 10 > banks * 9, "{seed}: {above}/{banks}");
+        }
+    }
+
+    #[test]
+    fn village_is_dry_spaced_and_near_the_river() {
+        for seed in SEEDS {
+            let v = Valley::generate(seed);
+            let to_river = distance_to_line(&v.river, v.square);
+            assert!((300.0..=900.0).contains(&to_river), "{seed}: {to_river}");
+            assert_eq!(v.homes.len(), HOMES, "{seed}");
+            assert!((4..=6).contains(&v.workshops.len()), "{seed}");
+            for s in &v.workshops {
+                assert!(dist(*s, v.square) < 100.0, "{seed}");
+            }
+            let mut before = 0.0;
+            for (i, h) in v.homes.iter().enumerate() {
+                let r = dist(*h, v.square);
+                assert!(r >= before && r <= 450.0, "{seed}: home {i} at {r}");
+                before = r;
+                assert!(v.homes[..i].iter().all(|o| dist(*o, *h) >= 18.0), "{seed}");
+                assert!(distance_to_line(&v.river, *h) > 300.0, "{seed}");
+                assert!(cover_at(&v, *h) != Cover::Water, "{seed}");
+                let bed = v
+                    .river
+                    .iter()
+                    .min_by(|a, b| dist(**a, *h).total_cmp(&dist(**b, *h)));
+                let bed = v.height_at(*bed.expect("river"));
+                assert!(v.height_at(*h) > bed + 1.0, "{seed}: home {i} floods");
+            }
+        }
+    }
+
+    #[test]
+    fn fields_and_woods_match_the_land() {
+        for seed in SEEDS {
+            let v = Valley::generate(seed);
+            let land = v.land();
+            assert!((150..=190).contains(&land.arable_ha), "{seed}: {land:?}");
+            assert!((200..=320).contains(&land.runoff_permille), "{seed}");
+            assert!((100..=700).contains(&land.forest_permille), "{seed}");
+            assert_eq!(land.home_plots as usize, v.homes.len());
+            assert!((25..=40).contains(&v.fields.len()), "{seed}");
+            let ha: f32 = v.fields.iter().map(|f| f.size[0] * f.size[1] / 1e4).sum();
+            let want = land.arable_ha as f32;
+            assert!((ha - want).abs() <= 0.02 * want, "{seed}: {ha} vs {want}");
+            for (i, f) in v.fields.iter().enumerate() {
+                assert!(v.fields[..i].iter().all(|o| !overlap(f, o)), "{seed}");
+                assert!(v.homes.iter().all(|h| distance_to(f, *h) > 5.0), "{seed}");
+                assert!(distance_to(f, v.square) > 100.0, "{seed}");
+                for s in v.river.windows(2) {
+                    assert!(!crosses(v.square, f.centre, s[0], s[1]), "{seed}");
+                }
+                for s in &v.river {
+                    assert!(distance_to(f, *s) > 100.0, "{seed}: field in river");
+                }
+            }
+            assert!((3..=5).contains(&v.forest_sites.len()), "{seed}");
+            for s in &v.forest_sites {
+                let r = dist(*s, v.square);
+                assert!((1_000.0..=4_000.0).contains(&r), "{seed}: {r}");
+                assert_eq!(cover_at(&v, *s), Cover::Forest, "{seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn height_interpolates_and_clamps() {
+        let v = Valley::generate(1);
+        let (a, b) = (v.heights[0], v.heights[1]);
+        assert_eq!(v.height_at([-500.0, -500.0]), a);
+        assert!((v.height_at([CELL_M / 2.0, 0.0]) - (a + b) / 2.0).abs() < 0.01);
+        assert_eq!(v.height_at([SIZE_M * 2.0; 2]), v.heights[GRID * GRID - 1]);
     }
 }
