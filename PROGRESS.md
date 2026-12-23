@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 is done (`kepler/m0`, PR #2). 1 is done (`kepler/m1`, PR #3), except for what `BLOCKERS.md` and the needs-human rows list.
-**Next action:** none for an agent. A human decides B1, runs H1 and H2 (`docs/PERFORMANCE.md`), then merges PR #2 and PR #3 in that order. Milestone 2 is not started.
+**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`, PR #4.
+**Next action:** merge the realism agents 25 to 29 one at a time as they finish, see below. For a human: B1, H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
