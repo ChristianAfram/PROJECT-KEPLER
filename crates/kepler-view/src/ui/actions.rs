@@ -788,7 +788,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new();
-        let mut timeline = Timeline::new(world_at(7, 2, 1, 0, false));
+        let mut timeline = Timeline::new(world_at(7, 2, [1, 1], 0, false));
         timeline.set_speed(0);
         app.add_plugins((MinimalPlugins, BridgePlugin, ActionsPlugin))
             .init_resource::<Assets<Image>>()
