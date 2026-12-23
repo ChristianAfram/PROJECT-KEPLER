@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0, the headless sim. Branch `kepler/m0`.
-**Next action:** balance the loop until G4 and G6 pass (branch `task/balance`, which also carries `tests/gates.rs`), merge it, then the independent review.
+**Next action:** merge `task/causes` (fixes for the review), re-run every gate, put results and a `why` chain in PR #2, mark it ready. Milestone 1 runs in parallel on `kepler/m1` (PR #3).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -13,12 +13,16 @@
 | `docs/GATES.md`, CI, deny | done |
 | Systems: weather, hydrology, agriculture, economy, people, demography, migration | merged |
 | valley, narrate, save, cli | merged |
-| gates.rs, written blind | done, waits on `task/gates` until green |
-| Balance loop for G4, trace NoWork departures for G6 | running |
-| Independent review, PR ready | waits |
+| gates.rs, balance loop | merged |
+| Independent review | done: 10 findings, laws 1 and 5 broken, 2 to 4 held |
+| Fix the findings, strengthen G2, G6, G7 | running, `task/causes` |
 
-## Gates (first integrated run, before balancing)
-G1, G2, G3, G4b, G7, G8 pass. G4 fails: 12 of 20 seeds go extinct. G6 fails: a `NoWork` departure had no chain to weather.
+## Gates (run by the orchestrator on 77766cd)
+| Gate | Result |
+|---|---|
+| G1, G2, G3, G4, G4b, G6, G7, G8 | pass, 12 of 12 tests in `tests/gates.rs`, 7 of 7 CLI tests |
+| G4 | 20 of 20 seeds inside 50..=800; lowest 68 (seed 2), highest 346 |
+| G5 | 100 years in 5.5 s on this machine (limit 60 s); needs-human on the Ryzen |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -35,4 +39,6 @@ G1, G2, G3, G4b, G7, G8 pass. G4 fails: 12 of 20 seeds go extinct. G6 fails: a `
 | 10 | gate tests, blind | sonnet | medium | pass |
 | 11 | cli | sonnet | medium | pass |
 | 12 | narrate | haiku | low | pass |
-| 13 | balance G4, G6 | opus | high | running |
+| 13 | balance G4, G6 | opus | high | pass; extinctions 12 of 20 to 0 |
+| 14 | review of M0 | opus | medium | 10 findings |
+| 15 | fix review findings | opus | high | running |
