@@ -8,16 +8,27 @@ World files default to `world.kepler`. A year is 360 days.
 | Gate | Passes when | Command |
 |---|---|---|
 | G1 Determinism | Two runs, same seed, 50 years: equal state hash at all 18,000 day ends. A different seed differs. | `cargo test -p kepler-sim --test gates g1` |
-| G2 Conservation | 100 years with all three commands used: food, water and money ledger errors are 0 and `World::audit()` is empty at every month end. Harvests, births and deaths summed from *events* equal the ledger exactly. | `cargo test -p kepler-sim --test gates g2` |
+| G2 Conservation | 100 years with all three commands used: food, water and money ledger errors are 0 and `World::audit()` is empty at every month end. Harvests, births and deaths summed from *events* equal the ledger exactly, and the residents recounted from events (births, arrivals, returns, deaths, departures) are those of the census at every year end. Absurd amounts are cut to a maximum and never overflow. | `cargo test -p kepler-sim --test gates g2` |
 | G3 Persistence | Save at year 10 to bytes, load, run to year 20: hash equals an uninterrupted run. Same with commands before and after the save. A damaged or wrong-version file is refused. | `cargo test -p kepler-sim --test gates g3` |
 | G4 Stability | Seeds 1..=20, 100 years: residents stay within 50..=800 at every month end. Prints min, median and max per seed. | `cargo test -p kepler-sim --test gates g4 -- --nocapture` |
 | G4b Not frozen | Over the same 20 runs without commands: at least 5 seeds see hunger deaths, at least 15 see someone leave from hunger or lack of work, at least 15 see someone return, and every seed's harvests differ by at least 20 % between best and worst year. | same run as G4 |
 | G5 Speed | 100 years headless in under 60 s, release build. | `cargo run --release -p kepler-cli -- bench --years 100` |
-| G6 Causality | Every death by starvation or weakness and every departure, seeds 1..=5 over 50 years, has a chain back to weather or a command. `why` prints it. No event but a root is without cause; causes always precede effects. | `cargo test -p kepler-sim --test gates g6` and `cargo test -p kepler-cli g6` |
+| G6 Causality | Every death by starvation or weakness and every departure, seeds 1..=5 over 50 years, has a chain back to weather or a command. `why` prints it. No event but a root is without cause; causes always precede effects. With `drought 3` and small gifts, every hunger death and hunger departure of those years has the drought in its graph. Causes point the way of their effects: no shortage directly cites what eases it, and no relief, birth, wedding or arrival what makes it less likely, except the trouble it ends. | `cargo test -p kepler-sim --test gates g6` and `cargo test -p kepler-cli g6` |
 | G7 Branching | Branch at year 10, `drought 3` in one branch, run both to year 20: population, granary and departures differ; the parent's hash at the branch point and its whole future equal a run that never branched. | `cargo test -p kepler-sim --test gates g7` and `cargo test -p kepler-cli g7` |
 | G8 Identity | Someone who left and returned has the same id, name and birth, and a history containing `Left`, `Returned` and everything before. Survives save and load. | `cargo test -p kepler-sim --test gates g8` |
 
 `needs-human`: G5 on the target CPU (Ryzen 5 5600X).
+
+## Milestone 1
+
+| Gate | Passes when | Command |
+|---|---|---|
+| V1 Builds | Linux: zero clippy warnings. Windows: the workspace builds in CI. | `cargo clippy --workspace --all-targets -- -D warnings`, CI job `windows` |
+| V2 Smoke | 600 frames under Xvfb on software Vulkan, exit code 0, no panic. | `xvfb-run -a ./target/debug/kepler-view --speed 25 --frames 600` |
+| V3 Pictures | Dawn, noon, night and rain in `docs/screens/`, looked at, nothing broken. | `kepler-view --hour H --shot FILE` |
+| V4 Read-only | The viewer cannot reach mutable sim state except by a command. A compile-fail test proves it, another test runs the whole viewer and shows that watching leaves the state hash unchanged. | `cargo test -p kepler-view` |
+
+`needs-human`: H1 (60 fps at 1080p in budget on the RX 6650 XT) and H2 (it feels alive for ten minutes). Commands in `docs/PERFORMANCE.md`.
 
 ## Command line
 

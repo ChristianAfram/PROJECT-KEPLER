@@ -1,20 +1,518 @@
-//! CONTRACT (stub): events as sentences.
+//! Events as sentences. Every `EventKind` is matched explicitly, with no
+//! catch-all, so a new kind fails to compile until it has a sentence.
+//!
+//! Units are shown in human terms: grams become tonnes, micrometres become
+//! millimetres, permille becomes percent, and prices are in pence per kg.
+//! People are named with their age at the event. Households are named by
+//! surname. Only what the event records is said.
+//!
+//! What happened to people beyond the valley comes from a coarser model. The
+//! sentence says that they were away, and `line` marks it `(approximate)`;
+//! whoever uses `describe` alone must do so too.
 
-use crate::events::Event;
-use crate::ids::EventId;
-use crate::world::World;
+use crate::clock::Tick;
+use crate::commands::Command;
+use crate::events::{ArriveReason, DeathReason, Event, EventKind, LeaveReason};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::people::Occupation;
+use crate::world::{Regime, RiverBand, SoilBand, World};
 
 /// One plain English sentence, no trailing full stop, no id or date.
-pub fn describe(_world: &World, event: &Event) -> String {
-    format!("{:?}", event.kind)
+pub fn describe(world: &World, event: &Event) -> String {
+    let mut words = capitalise(sentence(world, event));
+    if event.approximate && !event.people.is_empty() {
+        words += ", away from the valley";
+    }
+    words
 }
 
 /// `describe` with id and date in front: `e123 Y4 M09 D30  The harvest ...`.
 pub fn line(world: &World, id: EventId) -> String {
     let event = world.events.get(id).expect("event exists");
+    let tag = if event.approximate {
+        " (approximate)"
+    } else {
+        ""
+    };
     format!(
-        "{id} {}  {}",
+        "{id} {}  {}{tag}",
         crate::clock::Date::at(event.tick),
         describe(world, event)
     )
+}
+
+fn sentence(world: &World, event: &Event) -> String {
+    match &event.kind {
+        EventKind::Founding => "the valley was founded".to_string(),
+        EventKind::Command(command) => command_sentence(*command),
+
+        EventKind::WeatherTurned { regime } => match regime {
+            Regime::Drought if event.causes.len() > 1 => {
+                "the imposed drought was kept up".to_string()
+            }
+            Regime::Drought if !event.causes.is_empty() => {
+                "Drought was imposed on the valley".to_string()
+            }
+            Regime::Drought => "the rains failed: drought".to_string(),
+            Regime::Dry => "the weather turned dry".to_string(),
+            Regime::Normal => "the weather settled to normal".to_string(),
+            Regime::Wet => "the weather turned wet".to_string(),
+        },
+        EventKind::HeavyRain { um } => format!("heavy rain fell, {}", millimetres(*um)),
+
+        EventKind::SoilTurned { band, permille } => {
+            let band = match band {
+                SoilBand::Parched => "parched",
+                SoilBand::Dry => "dry",
+                SoilBand::Good => "good",
+                SoilBand::Waterlogged => "waterlogged",
+            };
+            format!(
+                "the soil turned {band} at {} of what it can hold",
+                percent(*permille)
+            )
+        }
+        EventKind::RiverTurned { band, level_mm } => match band {
+            RiverBand::Low => format!("the river fell low at {level_mm} mm"),
+            RiverBand::Normal => format!("the river settled to normal at {level_mm} mm"),
+            RiverBand::Flood => format!("the river rose into flood at {level_mm} mm"),
+        },
+
+        EventKind::FieldsSown { ha, of_ha } => {
+            format!("fields were sown on {ha} of {of_ha} ha")
+        }
+        EventKind::HarvestDone {
+            grams,
+            lost_grams,
+            per_ha_permille,
+        } => {
+            let mut words = format!(
+                "the harvest brought in {} of grain at {} of a perfect season",
+                tonnes(*grams),
+                percent(*per_ha_permille)
+            );
+            let lost = tonnes(*lost_grams);
+            if lost != tonnes(0) {
+                words += &format!(", with {lost} lost");
+            }
+            words
+        }
+
+        EventKind::GranaryLow { days } => {
+            format!("the granary will last only {}", days_of(i64::from(*days)))
+        }
+        EventKind::GranaryEmpty => "the granary is empty".to_string(),
+        EventKind::GranaryRecovered { days } => {
+            format!(
+                "the granary recovered and will last {}",
+                days_of(i64::from(*days))
+            )
+        }
+        EventKind::PriceRose { from, to } => {
+            format!("the food price rose from {from} to {to} pence per kg")
+        }
+        EventKind::PriceFell { from, to } => {
+            format!("the food price fell from {from} to {to} pence per kg")
+        }
+        EventKind::HouseholdShort { permille } => format!(
+            "{} got only {} of the food it needed",
+            house(world, event),
+            percent(*permille)
+        ),
+        EventKind::HouseholdFed => format!("{} got enough food again", house(world, event)),
+        EventKind::WorkScarce => format!(
+            "{} found that work no longer paid for its food",
+            house(world, event)
+        ),
+        EventKind::WorkReturned => format!(
+            "{} found work that paid for food again",
+            house(world, event)
+        ),
+
+        EventKind::WentHungry => format!("{} went hungry", who(world, event)),
+        EventKind::HungerEnded => format!("{} stopped going hungry", who(world, event)),
+        EventKind::Weakened => format!("{} grew weak from hunger", who(world, event)),
+        EventKind::Regained => format!("{} regained strength", who(world, event)),
+
+        EventKind::Born => {
+            let name = match event
+                .people
+                .first()
+                .and_then(|id| world.people.get(id.index()))
+            {
+                Some(p) => p.name(),
+                None => "someone".to_string(),
+            };
+            match household_name(world, event.household) {
+                Some(h) => format!("{name} was born into {h}"),
+                None => format!("{name} was born"),
+            }
+        }
+        EventKind::CameOfAge { occupation } => {
+            let who = who(world, event);
+            match occupation {
+                Occupation::Child => format!("{who} came of age and is still a child"),
+                Occupation::Farmer => format!("{who} came of age and took up farming"),
+                Occupation::Woodcutter => format!("{who} came of age and took up woodcutting"),
+                Occupation::Crafter => format!("{who} came of age and took up crafting"),
+                Occupation::Elder => format!("{who} came of age and became an elder"),
+            }
+        }
+        EventKind::Retired => format!("{} retired from work", who(world, event)),
+        EventKind::Married => match (event.people.first(), event.people.get(1)) {
+            (Some(a), Some(b)) => format!(
+                "{}, married {}",
+                aged(world, *a, event.tick),
+                aged(world, *b, event.tick)
+            ),
+            _ => format!("{} married", who(world, event).trim_end_matches(',')),
+        },
+        EventKind::TakenIn => {
+            let home = household_name(world, event.household);
+            let home = home.unwrap_or_else(|| "another household".to_string());
+            match event.people.len() {
+                0 | 1 => format!("{} was taken in by {home}", who(world, event)),
+                n => format!(
+                    "{} and {} were taken in by {home}",
+                    who(world, event),
+                    plural(n as i64 - 1, "other", "others")
+                ),
+            }
+        }
+        EventKind::Died { reason, .. } => {
+            let who = who(world, event);
+            match reason {
+                DeathReason::Starvation => format!("{who} starved"),
+                DeathReason::Weakness => format!("{who} died weakened by hunger"),
+                DeathReason::OldAge => format!("{who} died of old age"),
+                DeathReason::Misfortune => format!("{who} died of misfortune"),
+            }
+        }
+
+        EventKind::Left { reason } => {
+            let why = match reason {
+                LeaveReason::Hunger => "because of hunger",
+                LeaveReason::NoWork => "because there was no work",
+            };
+            format!("{} left the valley {why}", group(world, event))
+        }
+        EventKind::Arrived { reason } => {
+            format!(
+                "{} arrived in the valley, {}",
+                group(world, event),
+                arrival_reason(*reason)
+            )
+        }
+        EventKind::Returned { reason } => {
+            format!(
+                "{} returned to the valley, {}",
+                group(world, event),
+                arrival_reason(*reason)
+            )
+        }
+    }
+}
+
+fn command_sentence(command: Command) -> String {
+    match command {
+        Command::Drought { years } => {
+            format!(
+                "the player ordered {} of drought",
+                plural(i64::from(years), "year", "years")
+            )
+        }
+        Command::Rain { mm } => format!("the player sent {mm} mm of rain"),
+        Command::GiftGrain { tons } => format!("the player gave {tons} t of grain"),
+    }
+}
+
+fn arrival_reason(reason: ArriveReason) -> &'static str {
+    match reason {
+        ArriveReason::Plenty => "drawn by a full granary",
+        ArriveReason::Work => "drawn by work",
+    }
+}
+
+/// "Ada Holm, 34", the person's age at the event.
+fn aged(world: &World, id: PersonId, tick: Tick) -> String {
+    match world.people.get(id.index()) {
+        Some(p) => format!("{}, {}", p.name(), p.age(tick)),
+        None => "someone".to_string(),
+    }
+}
+
+/// The first person in the event, aged, with a comma ready for a verb
+/// ("Ada Holm, 34, starved"). Falls back to the household, without one.
+fn who(world: &World, event: &Event) -> String {
+    match event.people.first() {
+        Some(id) => format!("{},", aged(world, *id, event.tick)),
+        None => household_name(world, event.household).unwrap_or_else(|| "someone".to_string()),
+    }
+}
+
+/// The household if the event names one, otherwise the person.
+fn house(world: &World, event: &Event) -> String {
+    household_name(world, event.household).unwrap_or_else(|| who(world, event))
+}
+
+/// A group that moved: its household and head count, if known.
+fn group(world: &World, event: &Event) -> String {
+    let count = plural(event.people.len() as i64, "person", "people");
+    match household_name(world, event.household) {
+        Some(h) => format!("{h}, {count}"),
+        None => count,
+    }
+}
+
+fn household_name(world: &World, id: Option<HouseholdId>) -> Option<String> {
+    let household = world.households.get(id?.index())?;
+    Some(format!("the {} household", household.surname))
+}
+
+fn capitalise(s: String) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => s,
+    }
+}
+
+fn plural(n: i64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+fn days_of(n: i64) -> String {
+    plural(n, "day", "days")
+}
+
+/// Grams to tonnes, one decimal.
+fn tonnes(grams: i64) -> String {
+    format!("{:.1} t", grams as f64 / 1_000_000.0)
+}
+
+/// Micrometres to millimetres, one decimal.
+fn millimetres(um: i64) -> String {
+    format!("{:.1} mm", um as f64 / 1_000.0)
+}
+
+/// Permille to percent, one decimal.
+fn percent(permille: i32) -> String {
+    format!("{:.1}%", f64::from(permille) / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::YEAR;
+    use crate::valley::Valley;
+
+    fn world() -> World {
+        World::found(1, &Valley::generate(1))
+    }
+
+    fn event(
+        tick: Tick,
+        kind: EventKind,
+        people: &[PersonId],
+        household: Option<HouseholdId>,
+    ) -> Event {
+        Event {
+            id: EventId(0),
+            tick,
+            kind,
+            causes: Vec::new(),
+            people: people.to_vec(),
+            household,
+            approximate: false,
+        }
+    }
+
+    /// True if a word looks like a Rust type or variant name, such as `HarvestDone`.
+    fn has_debug_name(s: &str) -> bool {
+        s.split_whitespace().any(|word| {
+            let bytes = word.as_bytes();
+            bytes
+                .windows(2)
+                .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+        })
+    }
+
+    #[test]
+    fn every_kind_reads_as_a_sentence() {
+        let w = world();
+        let p = w.people.first().map(|p| p.id).expect("a founder");
+        let h = w.households.first().map(|h| h.id);
+        let occupations = [
+            Occupation::Child,
+            Occupation::Farmer,
+            Occupation::Woodcutter,
+            Occupation::Crafter,
+            Occupation::Elder,
+        ];
+        let mut kinds = vec![
+            EventKind::Founding,
+            EventKind::Command(Command::Drought { years: 3 }),
+            EventKind::Command(Command::Rain { mm: 60 }),
+            EventKind::Command(Command::GiftGrain { tons: 20 }),
+            EventKind::HeavyRain { um: 12_500 },
+            EventKind::SoilTurned {
+                band: SoilBand::Parched,
+                permille: 120,
+            },
+            EventKind::RiverTurned {
+                band: RiverBand::Flood,
+                level_mm: 900,
+            },
+            EventKind::FieldsSown { ha: 4, of_ha: 6 },
+            EventKind::HarvestDone {
+                grams: 12_340_000,
+                lost_grams: 1_200_000,
+                per_ha_permille: 850,
+            },
+            EventKind::GranaryLow { days: 1 },
+            EventKind::GranaryEmpty,
+            EventKind::GranaryRecovered { days: 40 },
+            EventKind::PriceRose { from: 80, to: 95 },
+            EventKind::PriceFell { from: 95, to: 80 },
+            EventKind::HouseholdShort { permille: 500 },
+            EventKind::HouseholdFed,
+            EventKind::WorkScarce,
+            EventKind::WorkReturned,
+            EventKind::WentHungry,
+            EventKind::HungerEnded,
+            EventKind::Weakened,
+            EventKind::Regained,
+            EventKind::Born,
+            EventKind::Retired,
+            EventKind::Married,
+            EventKind::TakenIn,
+            EventKind::Left {
+                reason: LeaveReason::Hunger,
+            },
+            EventKind::Left {
+                reason: LeaveReason::NoWork,
+            },
+            EventKind::Arrived {
+                reason: ArriveReason::Plenty,
+            },
+            EventKind::Arrived {
+                reason: ArriveReason::Work,
+            },
+            EventKind::Returned {
+                reason: ArriveReason::Plenty,
+            },
+            EventKind::Returned {
+                reason: ArriveReason::Work,
+            },
+        ];
+        for regime in [Regime::Drought, Regime::Dry, Regime::Normal, Regime::Wet] {
+            kinds.push(EventKind::WeatherTurned { regime });
+        }
+        for occupation in occupations {
+            kinds.push(EventKind::CameOfAge { occupation });
+        }
+        for reason in [
+            DeathReason::Starvation,
+            DeathReason::Weakness,
+            DeathReason::OldAge,
+            DeathReason::Misfortune,
+        ] {
+            kinds.push(EventKind::Died { reason, age: 30 });
+        }
+
+        for kind in kinds {
+            let mut e = event(40 * YEAR, kind.clone(), &[p], h);
+            for people in [vec![p], Vec::new()] {
+                e.people = people;
+                let s = describe(&w, &e);
+                assert!(!s.is_empty(), "{kind:?} has no sentence");
+                assert!(!s.contains('{'), "{kind:?} leaked a brace: {s}");
+                assert!(!s.ends_with('.'), "{kind:?} ends with a full stop: {s}");
+                assert!(!has_debug_name(&s), "{kind:?} leaked a type name: {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn examples_read_exactly() {
+        let mut w = world();
+        let h = w.households[0].id;
+        w.households[0].surname = "Holm".to_string();
+        let p = w.people[0].id;
+        w.people[0].given = "Ada".to_string();
+        w.people[0].surname = "Holm".to_string();
+        w.people[0].born = 0;
+        w.people[0].household = h;
+        let tick = 34 * YEAR;
+
+        let died = event(
+            tick,
+            EventKind::Died {
+                reason: DeathReason::Starvation,
+                age: 34,
+            },
+            &[p],
+            Some(h),
+        );
+        assert_eq!(describe(&w, &died), "Ada Holm, 34, starved");
+
+        let harvest = event(
+            tick,
+            EventKind::HarvestDone {
+                grams: 12_340_000,
+                lost_grams: 1_200_000,
+                per_ha_permille: 850,
+            },
+            &[],
+            None,
+        );
+        assert_eq!(
+            describe(&w, &harvest),
+            "The harvest brought in 12.3 t of grain at 85.0% of a perfect season, with 1.2 t lost"
+        );
+
+        let gift = event(
+            tick,
+            EventKind::Command(Command::GiftGrain { tons: 20 }),
+            &[],
+            None,
+        );
+        assert_eq!(describe(&w, &gift), "The player gave 20 t of grain");
+    }
+
+    #[test]
+    fn deaths_away_are_marked_and_no_loss_is_not_mentioned() {
+        let mut w = world();
+        let p = w.people[0].id;
+        (w.people[0].given, w.people[0].surname) = ("Kjell".into(), "Sorrel".into());
+        w.people[0].born = 0;
+        w.people[0].status = crate::people::Status::Away { since: 0 };
+        w.tick = 12 * YEAR;
+        let reason = DeathReason::Misfortune;
+        let id = w.emit_person(EventKind::Died { reason, age: 12 }, &[EventId(0)], p);
+        assert!(
+            line(&w, id).ends_with(
+                "Kjell Sorrel, 12, died of misfortune, away from the valley (approximate)"
+            )
+        );
+
+        let harvest = event(
+            0,
+            EventKind::HarvestDone {
+                grams: 12_340_000,
+                lost_grams: 0,
+                per_ha_permille: 850,
+            },
+            &[],
+            None,
+        );
+        assert_eq!(
+            describe(&w, &harvest),
+            "The harvest brought in 12.3 t of grain at 85.0% of a perfect season"
+        );
+    }
 }

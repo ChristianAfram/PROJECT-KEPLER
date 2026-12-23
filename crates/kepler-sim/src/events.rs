@@ -63,7 +63,7 @@ pub enum EventKind {
     WeatherTurned {
         regime: Regime,
     },
-    /// A day of rain heavy enough to matter.
+    /// A day of rain heavy enough to matter. A root in a dry regime.
     HeavyRain {
         um: i64,
     },
@@ -153,7 +153,7 @@ impl EventKind {
     pub fn may_be_root(&self) -> bool {
         matches!(
             self,
-            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. }
+            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
         )
     }
 
@@ -297,29 +297,25 @@ impl EventLog {
         steps
     }
 
-    /// The shortest chain from `id` back to weather or a player command,
-    /// effect first. `None` if neither is among its causes.
+    /// The chain from `id` back to weather or a player command, effect first.
+    /// At each step it follows the most important cause, which is listed first,
+    /// that leads there. `None` if no cause does.
     pub fn chain_to_outside_force(&self, id: EventId) -> Option<Vec<EventId>> {
         let start = self.get(id)?;
-        let mut parent: Vec<Option<EventId>> = vec![None; id.index() + 1];
-        let mut queue = std::collections::VecDeque::from([start.id]);
-        while let Some(at) = queue.pop_front() {
-            let event = self.get(at)?;
+        let mut seen = vec![false; id.index() + 1];
+        // The chain so far, and which of its causes each link tries next.
+        let mut chain = vec![(start, 0)];
+        while let Some((event, next)) = chain.last_mut() {
             if event.kind.is_outside_force() && event.causes.is_empty() {
-                let mut chain = vec![at];
-                let mut cursor = at;
-                while let Some(effect) = parent[cursor.index()] {
-                    chain.push(effect);
-                    cursor = effect;
-                }
-                chain.reverse();
-                return Some(chain);
+                return Some(chain.iter().map(|(e, _)| e.id).collect());
             }
-            for cause in &event.causes {
-                if parent[cause.index()].is_none() {
-                    parent[cause.index()] = Some(at);
-                    queue.push_back(*cause);
-                }
+            let Some(cause) = event.causes.get(*next) else {
+                chain.pop();
+                continue;
+            };
+            *next += 1;
+            if !std::mem::replace(&mut seen[cause.index()], true) {
+                chain.push((self.get(*cause)?, 0));
             }
         }
         None
@@ -364,7 +360,11 @@ mod tests {
             .collect();
         assert_eq!(ids, [(4, 0), (3, 1), (2, 2), (1, 3), (0, 3), (2, 1)]);
         let chain = log.chain_to_outside_force(EventId(4)).unwrap();
-        assert_eq!(chain, [4, 2, 1].map(EventId));
+        assert_eq!(
+            chain,
+            [4, 3, 2, 1].map(EventId),
+            "the first cause, not a shortcut"
+        );
         assert!(log.chain_to_outside_force(EventId(0)).is_none());
     }
 

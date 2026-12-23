@@ -9,8 +9,6 @@
 //! sim.world().tick = 5; // cannot assign through a shared reference
 //! ```
 
-#![allow(dead_code)] // until the systems call into it; removed at integration
-
 pub mod clock;
 pub mod commands;
 pub mod dice;

@@ -1,0 +1,15 @@
+[package]
+name = "kepler-view"
+description = "A window onto the valley. Reads the sim, sends commands, owns nothing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy.workspace = true
+clap.workspace = true
+kepler-sim.workspace = true
+
+[lints]
+workspace = true

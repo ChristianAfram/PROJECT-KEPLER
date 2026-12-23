@@ -1,0 +1,947 @@
+//! Interventions and the "what if" comparison.
+//!
+//! Fills `Slot::Corner`. Folded it is one button, "Change something". Unfolded it
+//! has a row each for a drought, rain and a gift of grain, with a stepper for the
+//! amount. "Do it" sends the command to the live world and selects its event.
+//! "What if?" hands the same command to [`WhatIf`], which runs two copies of the
+//! valley ahead by the chosen horizon and leaves the live one alone.
+//!
+//! The answer is a panel above the time bar, centred on the screen: both
+//! branches as two line charts (residents, granary), a table of where they end
+//! and what happened on the way, and one sentence made only from those numbers.
+
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, Button, observe};
+use kepler_sim::Command;
+use kepler_sim::save::DiffRow;
+use kepler_sim::world::MonthRow;
+
+use super::chart::{Series, line_chart, scale};
+use super::{Active, Selection, Slot, date_text, label, panel, theme};
+use crate::bridge::{Phase, Timeline, WhatIf, WhatIfResult};
+
+const HORIZONS: [i64; 3] = [5, 10, 20];
+const START_HORIZON: i64 = 10;
+/// Width of the unfolded rows: a little wider than the corner slot, and still
+/// clear of the time bar at 1280.
+const ROWS_WIDTH: f32 = 354.0;
+/// Fits between the inspector and the feed at 1280.
+const RESULT_WIDTH: f32 = 520.0;
+/// Height of the result's lower edge above the corner slot's, clearing the time bar.
+const RESULT_BOTTOM: f32 = 130.0;
+/// Where the corner slot starts, from the left of the screen.
+const SLOT_LEFT: f32 = 10.0;
+const CHART: UVec2 = UVec2::new(240, 80);
+const LABEL_COLUMN: f32 = 194.0;
+const NUMBER_COLUMN: f32 = 100.0;
+/// The two branches: blue and amber stay apart for colour-blind eyes too.
+const UNTOUCHED: Color = theme::RAIN;
+const CHANGED: Color = theme::ACTIVE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Drought,
+    Rain,
+    Grain,
+}
+
+const KINDS: [Kind; 3] = [Kind::Drought, Kind::Rain, Kind::Grain];
+
+/// Smallest, largest, step and starting amount.
+struct Limits {
+    min: u32,
+    max: u32,
+    step: u32,
+    start: u32,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Drought => "Drought",
+            Self::Rain => "Rain",
+            Self::Grain => "Gift of grain",
+        }
+    }
+
+    /// What it is called in a sentence.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Drought => "drought",
+            Self::Rain => "rain",
+            Self::Grain => "grain",
+        }
+    }
+
+    fn limits(self) -> Limits {
+        let (min, max, step, start) = match self {
+            Self::Drought => (1, 5, 1, 3),
+            Self::Rain => (20, 200, 20, 60),
+            Self::Grain => (5, 100, 5, 20),
+        };
+        Limits {
+            min,
+            max,
+            step,
+            start,
+        }
+    }
+
+    fn amount_text(self, amount: u32) -> String {
+        match self {
+            Self::Drought if amount == 1 => "1 year".into(),
+            Self::Drought => format!("{amount} years"),
+            Self::Rain => format!("{amount} mm"),
+            Self::Grain => format!("{amount} t"),
+        }
+    }
+
+    fn command(self, amount: u32) -> Command {
+        match self {
+            Self::Drought => Command::Drought { years: amount },
+            Self::Rain => Command::Rain { mm: amount },
+            Self::Grain => Command::GiftGrain { tons: amount },
+        }
+    }
+}
+
+fn kind_of(command: Command) -> Kind {
+    match command {
+        Command::Drought { .. } => Kind::Drought,
+        Command::Rain { .. } => Kind::Rain,
+        Command::GiftGrain { .. } => Kind::Grain,
+    }
+}
+
+/// One step up or down, held within the limits.
+fn stepped(kind: Kind, amount: u32, up: bool) -> u32 {
+    let limits = kind.limits();
+    let next = if up {
+        amount.saturating_add(limits.step)
+    } else {
+        amount.saturating_sub(limits.step)
+    };
+    next.clamp(limits.min, limits.max)
+}
+
+#[derive(Resource, Debug)]
+struct Choices {
+    /// In the order of [`KINDS`].
+    amounts: [u32; 3],
+    horizon: i64,
+    open: bool,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            amounts: KINDS.map(|kind| kind.limits().start),
+            horizon: START_HORIZON,
+            open: false,
+        }
+    }
+}
+
+// ---- numbers and words ------------------------------------------------------
+
+/// What one branch came to: the state at the end and the totals on the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Outcome {
+    residents: i64,
+    granary_t: i64,
+    price: i64,
+    starved: i64,
+    left: i64,
+    arrived: i64,
+}
+
+fn tonnes(grams: i64) -> f32 {
+    grams as f32 / 1e6
+}
+
+fn outcome<'a>(months: impl Iterator<Item = &'a MonthRow>) -> Outcome {
+    months.fold(Outcome::default(), |so_far, month| Outcome {
+        residents: month.residents.into(),
+        granary_t: tonnes(month.granary_grams).round() as i64,
+        price: month.price,
+        starved: so_far.starved + i64::from(month.starved),
+        left: so_far.left + i64::from(month.left),
+        arrived: so_far.arrived + i64::from(month.arrived),
+    })
+}
+
+fn outcomes(rows: &[DiffRow]) -> (Outcome, Outcome) {
+    (
+        outcome(rows.iter().map(|row| &row.a)),
+        outcome(rows.iter().map(|row| &row.b)),
+    )
+}
+
+/// One line of the table.
+#[derive(Debug, PartialEq)]
+struct Line {
+    name: &'static str,
+    untouched: i64,
+    changed: i64,
+    /// Whether a larger number is good news for the valley.
+    more_is_good: bool,
+}
+
+impl Line {
+    fn difference(&self) -> String {
+        match self.changed - self.untouched {
+            0 => "=".into(),
+            d => format!("{d:+}"),
+        }
+    }
+
+    fn tone(&self) -> Color {
+        match (self.changed - self.untouched).signum() {
+            0 => theme::QUIET,
+            d if (d > 0) == self.more_is_good => theme::GOOD,
+            _ => theme::BAD,
+        }
+    }
+}
+
+/// Three lines for the end, then three for the totals.
+fn table(a: Outcome, b: Outcome) -> [Line; 6] {
+    let line = |name, untouched, changed, more_is_good| Line {
+        name,
+        untouched,
+        changed,
+        more_is_good,
+    };
+    [
+        line("Residents", a.residents, b.residents, true),
+        line("Grain in the granary, t", a.granary_t, b.granary_t, true),
+        line("Price of grain, p a kg", a.price, b.price, false),
+        line("Died of hunger", a.starved, b.starved, false),
+        line("Left the valley", a.left, b.left, false),
+        line("Arrived", a.arrived, b.arrived, true),
+    ]
+}
+
+/// "3 more deaths from hunger", or nothing when there is no difference.
+fn more_or_fewer(difference: i64, one: &str, many: &str) -> Option<String> {
+    let n = difference.abs();
+    let way = if difference > 0 { "more" } else { "fewer" };
+    let what = if n == 1 { one } else { many };
+    (difference != 0).then(|| format!("{n} {way} {what}"))
+}
+
+fn listed(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// One sentence on the difference, saying nothing the numbers do not.
+fn verdict(years: i64, a: Outcome, b: Outcome) -> String {
+    if a == b {
+        return format!("After {years} years the sim shows no difference in any of these figures.");
+    }
+    let parts: Vec<String> = [
+        more_or_fewer(
+            b.starved - a.starved,
+            "death from hunger",
+            "deaths from hunger",
+        ),
+        more_or_fewer(b.left - a.left, "person leaving", "people leaving"),
+        more_or_fewer(b.arrived - a.arrived, "person arriving", "people arriving"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let totals = if parts.is_empty() {
+        "the same hunger deaths, departures and arrivals".into()
+    } else {
+        listed(&parts)
+    };
+    let residents = more_or_fewer(b.residents - a.residents, "resident", "residents").map_or_else(
+        || "as many residents as".into(),
+        |words| format!("{words} than"),
+    );
+    format!(
+        "Over {years} years the sim counts {totals}; the valley ends with {residents} if left alone."
+    )
+}
+
+fn title(kind: Kind, years: i64) -> String {
+    format!("If the {} comes, {years} years on", kind.noun())
+}
+
+fn what_was_tried(command: Command) -> String {
+    match command {
+        Command::Drought { years } => format!("A {years} year drought"),
+        Command::Rain { mm } => format!("{mm} mm of extra rain"),
+        Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
+    }
+}
+
+// ---- building ---------------------------------------------------------------
+
+#[derive(Component)]
+struct Folded;
+
+#[derive(Component)]
+struct Unfolded;
+
+#[derive(Component)]
+struct AmountText(Kind);
+
+#[derive(Component)]
+struct HorizonButton(i64);
+
+#[derive(Component)]
+struct ResultHolder;
+
+#[derive(Component)]
+struct CloseResult;
+
+#[derive(Component)]
+struct Dots;
+
+fn row(gap: f32) -> Node {
+    Node {
+        align_items: AlignItems::Center,
+        column_gap: px(gap),
+        ..default()
+    }
+}
+
+fn sized(width: f32) -> Node {
+    Node {
+        width: px(width),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// Like [`super::button`], narrower so that a whole row fits the corner.
+fn small_button(text: &str, width: f32) -> impl Bundle {
+    (
+        Button,
+        Hovered::default(),
+        Node {
+            width: px(width),
+            padding: UiRect::axes(px(0), px(3)),
+            border_radius: BorderRadius::all(px(5)),
+            justify_content: JustifyContent::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(theme::BUTTON),
+        children![words(text, theme::BODY, theme::INK)],
+    )
+}
+
+/// A [`label`] that stays on one line.
+fn words(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (label(text, size, color), TextLayout::no_wrap())
+}
+
+fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>) {
+    move |_, mut choices| choices.open = open
+}
+
+fn spawn_folded(commands: &mut Commands, slot: Entity) {
+    let body = commands.spawn((Folded, panel(), ChildOf(slot))).id();
+    let line = commands.spawn((row(10.0), ChildOf(body))).id();
+    commands.spawn((
+        small_button("Change something", 150.0),
+        observe(fold(true)),
+        ChildOf(line),
+    ));
+    commands.spawn((
+        words("drought, rain or grain", theme::SMALL, theme::QUIET),
+        ChildOf(line),
+    ));
+}
+
+fn spawn_stepper(commands: &mut Commands, line: Entity, kind: Kind) {
+    let stepper = commands.spawn((row(2.0), ChildOf(line))).id();
+    let step = |up: bool| {
+        observe(move |_: On<Activate>, mut choices: ResMut<Choices>| {
+            let amount = &mut choices.amounts[kind as usize];
+            *amount = stepped(kind, *amount, up);
+        })
+    };
+    commands.spawn((small_button("-", 20.0), step(false), ChildOf(stepper)));
+    commands.spawn((
+        Node {
+            justify_content: JustifyContent::Center,
+            ..sized(60.0)
+        },
+        children![(AmountText(kind), words("", theme::BODY, theme::INK))],
+        ChildOf(stepper),
+    ));
+    commands.spawn((small_button("+", 20.0), step(true), ChildOf(stepper)));
+}
+
+fn spawn_action(commands: &mut Commands, body: Entity, kind: Kind) {
+    let line = commands.spawn((row(3.0), ChildOf(body))).id();
+    commands.spawn((
+        sized(108.0),
+        children![words(kind.name(), theme::BODY, theme::INK)],
+        ChildOf(line),
+    ));
+    spawn_stepper(commands, line, kind);
+    commands.spawn((
+        small_button("Do it", 46.0),
+        observe(
+            move |_: On<Activate>,
+                  choices: Res<Choices>,
+                  mut timeline: ResMut<Timeline>,
+                  mut what_if: ResMut<WhatIf>,
+                  mut selection: ResMut<Selection>| {
+                what_if.clear();
+                let command = kind.command(choices.amounts[kind as usize]);
+                *selection = Selection::Event(timeline.command(command));
+            },
+        ),
+        ChildOf(line),
+    ));
+    commands.spawn((
+        small_button("What if?", 66.0),
+        observe(
+            move |_: On<Activate>,
+                  choices: Res<Choices>,
+                  timeline: Res<Timeline>,
+                  mut what_if: ResMut<WhatIf>| {
+                let command = kind.command(choices.amounts[kind as usize]);
+                what_if.start(&timeline, command, choices.horizon);
+            },
+        ),
+        ChildOf(line),
+    ));
+}
+
+fn spawn_unfolded(commands: &mut Commands, slot: Entity) {
+    let body = commands.spawn((Unfolded, panel(), ChildOf(slot))).id();
+    commands
+        .entity(body)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.display = Display::None;
+            node.width = px(ROWS_WIDTH);
+            node.padding = UiRect::all(px(8));
+            node.row_gap = px(5);
+        });
+    let head = commands
+        .spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                ..row(8.0)
+            },
+            children![label("Change something", theme::TITLE, theme::INK)],
+            ChildOf(body),
+        ))
+        .id();
+    commands.spawn((
+        small_button("Close", 50.0),
+        observe(fold(false)),
+        ChildOf(head),
+    ));
+    for kind in KINDS {
+        spawn_action(commands, body, kind);
+    }
+    let ahead = commands.spawn((row(4.0), ChildOf(body))).id();
+    commands.spawn((
+        words("Look ahead", theme::SMALL, theme::QUIET),
+        ChildOf(ahead),
+    ));
+    for years in HORIZONS {
+        commands.spawn((
+            small_button(&format!("{years} years"), 68.0),
+            HorizonButton(years),
+            observe(move |_: On<Activate>, mut choices: ResMut<Choices>| {
+                choices.horizon = years;
+            }),
+            ChildOf(ahead),
+        ));
+    }
+    commands.spawn((
+        label(
+            "\"Do it\" is real. \"What if?\" tries a copy.",
+            theme::SMALL,
+            theme::QUIET,
+        ),
+        ChildOf(body),
+    ));
+}
+
+fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
+    let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Corner) else {
+        return;
+    };
+    spawn_folded(&mut commands, slot);
+    spawn_unfolded(&mut commands, slot);
+    // A child of the slot, so that the pointer over it counts as on the
+    // interface, but placed against the middle of the screen.
+    commands.spawn((
+        ResultHolder,
+        Node {
+            position_type: PositionType::Absolute,
+            flex_direction: FlexDirection::Column,
+            left: vw(50),
+            margin: UiRect::left(px(-(RESULT_WIDTH / 2.0 + SLOT_LEFT))),
+            bottom: px(RESULT_BOTTOM),
+            width: px(RESULT_WIDTH),
+            ..default()
+        },
+        GlobalZIndex(1),
+        ChildOf(slot),
+    ));
+}
+
+fn spawn_key(commands: &mut Commands, parent: Entity, color: Color, name: String) {
+    commands.spawn((
+        row(6.0),
+        children![
+            (
+                Node {
+                    width: px(18),
+                    height: px(4),
+                    ..default()
+                },
+                BackgroundColor(color),
+            ),
+            label(name, theme::SMALL, theme::INK),
+        ],
+        ChildOf(parent),
+    ));
+}
+
+fn spawn_chart(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    parent: Entity,
+    name: &str,
+    years: i64,
+    values: [Vec<f32>; 2],
+) {
+    let [untouched, changed] = &values;
+    let series = [
+        Series {
+            values: untouched,
+            color: UNTOUCHED,
+        },
+        Series {
+            values: changed,
+            color: CHANGED,
+        },
+    ];
+    let heading = format!("{name}, 0 to {:.0}", scale(&series));
+    let chart = line_chart(images, CHART, &series);
+    let column = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                ..default()
+            },
+            ChildOf(parent),
+        ))
+        .id();
+    commands.spawn((label(heading, theme::SMALL, theme::INK), ChildOf(column)));
+    commands.spawn((chart, ChildOf(column)));
+    commands.spawn((
+        Node {
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        },
+        children![
+            label("start", theme::SMALL, theme::QUIET),
+            label(format!("{years} years on"), theme::SMALL, theme::QUIET),
+        ],
+        ChildOf(column),
+    ));
+}
+
+fn spawn_cells(commands: &mut Commands, parent: Entity, name: &str, cells: [(String, Color); 3]) {
+    let line = commands.spawn((row(0.0), ChildOf(parent))).id();
+    commands.spawn((
+        sized(LABEL_COLUMN),
+        children![label(name, theme::BODY, theme::INK)],
+        ChildOf(line),
+    ));
+    for (text, color) in cells {
+        commands.spawn((
+            Node {
+                justify_content: JustifyContent::FlexEnd,
+                ..sized(NUMBER_COLUMN)
+            },
+            children![words(text, theme::BODY, color)],
+            ChildOf(line),
+        ));
+    }
+}
+
+fn spawn_table(commands: &mut Commands, parent: Entity, result: &WhatIfResult) {
+    let (a, b) = outcomes(&result.diff.rows);
+    let body = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                ..default()
+            },
+            ChildOf(parent),
+        ))
+        .id();
+    spawn_cells(
+        commands,
+        body,
+        "At the end",
+        [
+            ("As it is".into(), UNTOUCHED),
+            ("If it comes".into(), CHANGED),
+            ("Difference".into(), theme::QUIET),
+        ],
+    );
+    for (index, line) in table(a, b).into_iter().enumerate() {
+        if index == 3 {
+            let heading = format!("In all {} years, people", result.years);
+            commands.spawn((label(heading, theme::SMALL, theme::QUIET), ChildOf(body)));
+        }
+        let cells = [
+            (line.untouched.to_string(), theme::INK),
+            (line.changed.to_string(), theme::INK),
+            (line.difference(), line.tone()),
+        ];
+        spawn_cells(commands, body, line.name, cells);
+    }
+    commands.spawn((
+        label(verdict(result.years, a, b), theme::BODY, theme::INK),
+        ChildOf(parent),
+    ));
+}
+
+/// The panel with its title; returns where the rest goes.
+fn spawn_result_panel(
+    commands: &mut Commands,
+    holder: Entity,
+    heading: String,
+) -> (Entity, Entity) {
+    let body = commands.spawn((panel(), ChildOf(holder))).id();
+    let head = commands
+        .spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                ..row(8.0)
+            },
+            children![label(heading, theme::TITLE, theme::INK)],
+            ChildOf(body),
+        ))
+        .id();
+    (body, head)
+}
+
+fn spawn_running(commands: &mut Commands, holder: Entity) {
+    let (body, _) = spawn_result_panel(commands, holder, "What if?".into());
+    commands.spawn((
+        Dots,
+        label("Looking ahead on a copy", theme::BODY, CHANGED),
+        ChildOf(body),
+    ));
+    commands.spawn((
+        label("Your valley is untouched.", theme::BODY, theme::QUIET),
+        ChildOf(body),
+    ));
+}
+
+fn spawn_result(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    holder: Entity,
+    result: &WhatIfResult,
+) {
+    let kind = kind_of(result.command);
+    let (body, head) = spawn_result_panel(commands, holder, title(kind, result.years));
+    commands.spawn((
+        small_button("Close", 50.0),
+        CloseResult,
+        observe(|_: On<Activate>, mut what_if: ResMut<WhatIf>| what_if.result = None),
+        ChildOf(head),
+    ));
+    let note = format!(
+        "{}, tried on a copy of {}. Your valley is untouched.",
+        what_was_tried(result.command),
+        date_text(result.from)
+    );
+    commands.spawn((label(note, theme::BODY, theme::QUIET), ChildOf(body)));
+
+    let legend = commands.spawn((row(18.0), ChildOf(body))).id();
+    spawn_key(commands, legend, UNTOUCHED, "As it is".into());
+    spawn_key(
+        commands,
+        legend,
+        CHANGED,
+        format!("With the {}", kind.noun()),
+    );
+
+    let charts = commands.spawn((row(14.0), ChildOf(body))).id();
+    let rows = &result.diff.rows;
+    let residents = [
+        rows.iter().map(|r| r.a.residents as f32).collect(),
+        rows.iter().map(|r| r.b.residents as f32).collect(),
+    ];
+    spawn_chart(
+        commands,
+        images,
+        charts,
+        "Residents",
+        result.years,
+        residents,
+    );
+    let granary = [
+        rows.iter().map(|r| tonnes(r.a.granary_grams)).collect(),
+        rows.iter().map(|r| tonnes(r.b.granary_grams)).collect(),
+    ];
+    spawn_chart(
+        commands,
+        images,
+        charts,
+        "Granary, t",
+        result.years,
+        granary,
+    );
+    spawn_table(commands, body, result);
+}
+
+// ---- running ----------------------------------------------------------------
+
+fn show_choices(
+    mut commands: Commands,
+    choices: Res<Choices>,
+    mut folded: Query<&mut Node, (With<Folded>, Without<Unfolded>)>,
+    mut unfolded: Query<&mut Node, With<Unfolded>>,
+    mut amounts: Query<(&AmountText, &mut Text)>,
+    horizons: Query<(Entity, &HorizonButton)>,
+) {
+    let shown = |show: bool| if show { Display::Flex } else { Display::None };
+    for mut node in &mut folded {
+        node.display = shown(!choices.open);
+    }
+    for mut node in &mut unfolded {
+        node.display = shown(choices.open);
+    }
+    for (amount, mut text) in &mut amounts {
+        text.0 = amount.0.amount_text(choices.amounts[amount.0 as usize]);
+    }
+    for (entity, button) in &horizons {
+        if button.0 == choices.horizon {
+            commands.entity(entity).insert(Active);
+        } else {
+            commands.entity(entity).remove::<Active>();
+        }
+    }
+}
+
+fn show_result(
+    mut commands: Commands,
+    what_if: Res<WhatIf>,
+    mut images: ResMut<Assets<Image>>,
+    holders: Query<Entity, With<ResultHolder>>,
+) {
+    for holder in &holders {
+        commands.entity(holder).despawn_related::<Children>();
+        if what_if.is_running() {
+            spawn_running(&mut commands, holder);
+        } else if let Some(result) = &what_if.result {
+            spawn_result(&mut commands, &mut images, holder, result);
+        }
+    }
+}
+
+/// Something moving, so that a long look ahead does not seem stuck.
+fn tick_dots(time: Res<Time<Real>>, mut texts: Query<&mut Text, With<Dots>>) {
+    for mut text in &mut texts {
+        let dots = ".".repeat(1 + (time.elapsed_secs() * 3.0) as usize % 3);
+        text.set_if_neq(Text(format!("Looking ahead on a copy{dots}")));
+    }
+}
+
+pub struct ActionsPlugin;
+
+impl Plugin for ActionsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Choices>()
+            .add_systems(Startup, spawn)
+            .add_systems(
+                Update,
+                (
+                    show_choices.run_if(resource_changed::<Choices>),
+                    show_result.run_if(resource_changed::<WhatIf>),
+                    tick_dots,
+                )
+                    .in_set(Phase::Show),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{BridgePlugin, world_at};
+
+    fn app() -> App {
+        let mut app = App::new();
+        let mut timeline = Timeline::of(world_at(7, 2, [1, 1], 0, false));
+        timeline.set_speed(0);
+        app.add_plugins((MinimalPlugins, BridgePlugin, ActionsPlugin))
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Selection>()
+            .insert_resource(timeline);
+        app.world_mut().spawn(Slot::Corner);
+        app.update();
+        app
+    }
+
+    /// The buttons with these words, top to bottom.
+    fn buttons(app: &mut App, words: &str) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut found: Vec<Entity> = world
+            .query_filtered::<(Entity, &Children), With<Button>>()
+            .iter(world)
+            .filter(|(_, children)| {
+                children
+                    .iter()
+                    .any(|child| world.get::<Text>(child).is_some_and(|t| t.0 == words))
+            })
+            .map(|(entity, _)| entity)
+            .collect();
+        found.sort_by_key(|entity| entity.index());
+        found
+    }
+
+    fn click(app: &mut App, words: &str, nth: usize) {
+        let entity = buttons(app, words)[nth];
+        app.world_mut().trigger(Activate { entity });
+        app.update();
+    }
+
+    fn hash(app: &App) -> impl PartialEq + std::fmt::Debug + use<> {
+        app.world().resource::<Timeline>().world().hash()
+    }
+
+    #[test]
+    fn steppers_stop_at_their_limits() {
+        for kind in KINDS {
+            let Limits { min, max, .. } = kind.limits();
+            let mut amount = kind.limits().start;
+            (0..40).for_each(|_| amount = stepped(kind, amount, true));
+            assert_eq!(amount, max);
+            (0..40).for_each(|_| amount = stepped(kind, amount, false));
+            assert_eq!(amount, min);
+        }
+        let mut app = app();
+        (0..9).for_each(|_| click(&mut app, "+", 0));
+        assert_eq!(app.world().resource::<Choices>().amounts, [5, 60, 20]);
+    }
+
+    #[test]
+    fn each_row_sends_its_command_and_selects_it() {
+        let mut app = app();
+        click(&mut app, "+", 1);
+        let expected = [
+            Command::Drought { years: 3 },
+            Command::Rain { mm: 80 },
+            Command::GiftGrain { tons: 20 },
+        ];
+        for (row, command) in expected.into_iter().enumerate() {
+            click(&mut app, "Do it", row);
+            let logged = *app
+                .world()
+                .resource::<Timeline>()
+                .world()
+                .commands
+                .last()
+                .unwrap();
+            assert_eq!(logged.command, command);
+            assert_eq!(
+                *app.world().resource::<Selection>(),
+                Selection::Event(logged.event)
+            );
+        }
+    }
+
+    #[test]
+    fn what_if_answers_and_leaves_the_live_world_alone() {
+        let mut app = app();
+        let before = hash(&app);
+        click(&mut app, "5 years", 0);
+        click(&mut app, "What if?", 0);
+        for _ in 0..2000 {
+            if !app.world().resource::<WhatIf>().is_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.update();
+        }
+        let result = app.world().resource::<WhatIf>().result.as_ref();
+        let result = result.expect("an answer");
+        assert_eq!(result.command, Command::Drought { years: 3 });
+        assert_eq!((result.years, result.diff.rows.len()), (5, 60));
+        assert_eq!(hash(&app), before);
+        // Once the live world is changed, "as it is" is no longer true.
+        click(&mut app, "Do it", 0);
+        assert!(app.world().resource::<WhatIf>().result.is_none());
+        click(&mut app, "What if?", 0);
+        click(&mut app, "Do it", 1);
+        assert!(!app.world().resource::<WhatIf>().is_running());
+    }
+
+    fn month(residents: i32, starved: i32, left: i32) -> MonthRow {
+        MonthRow {
+            tick: 0,
+            residents,
+            households: 0,
+            away: 0,
+            granary_grams: i64::from(residents) * 100_000,
+            price: 10,
+            soil_permille: 0,
+            rain_um: 0,
+            hungry: 0,
+            births: 0,
+            deaths: starved,
+            starved,
+            left,
+            arrived: 0,
+        }
+    }
+
+    #[test]
+    fn table_and_sentence_come_from_the_numbers() {
+        let rows =
+            [(200, 0, 0, 190, 1, 4), (210, 1, 0, 150, 3, 20)].map(|(ra, sa, la, rb, sb, lb)| {
+                DiffRow {
+                    tick: 0,
+                    a: month(ra, sa, la),
+                    b: month(rb, sb, lb),
+                }
+            });
+        let (a, b) = outcomes(&rows);
+        let lines = table(a, b);
+        assert_eq!(lines.each_ref().map(|l| l.changed), [150, 15, 10, 4, 24, 0]);
+        assert_eq!(
+            lines.each_ref().map(Line::difference),
+            ["-60", "-6", "=", "+3", "+24", "="]
+        );
+        assert_eq!(
+            verdict(5, a, b),
+            "Over 5 years the sim counts 3 more deaths from hunger and 24 more people leaving; \
+             the valley ends with 60 fewer residents than if left alone."
+        );
+        assert!(verdict(5, a, a).contains("no difference"));
+        let fuller = Outcome {
+            granary_t: a.granary_t + 1,
+            ..a
+        };
+        assert!(verdict(5, a, fuller).contains("as many residents as if left alone"));
+    }
+}
