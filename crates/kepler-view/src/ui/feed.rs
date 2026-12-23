@@ -1,24 +1,1024 @@
-//! The event feed: what is happening in the valley.
+//! The event feed: what is happening in the valley, and why.
 //!
-//! CONTRACT. Fills `Slot::Right`.
-//! - Newest first, date and sentence (`narrate::describe`), a coloured dot by kind
-//!   (weather, food, hunger and death, birth and marriage, migration, player).
-//! - Curated: always the weather, harvests, granary and big price moves, deaths,
-//!   births, marriages, departures, arrivals, returns, commands. Group what floods:
-//!   "5 households went short of food" for the same kind within one day; the group
-//!   opens the first event. Leave out hunger starting and ending for single persons,
-//!   soil and river flicker, coming of age, retiring.
-//! - Filter buttons: All, People, Food, Weather, Player.
-//! - A click selects `Selection::Event(id)`, which the inspector explains.
-//! - Reads only events newer than the last one seen. Keeps at most 200 rows, and
-//!   survives a skip of a year or more (thousands of new events) without a hitch:
-//!   build rows only for what is shown. Scrollable; new rows do not move the view if
-//!   the player has scrolled down.
+//! Fills `Slot::Right`. Newest first under a date line, one sentence each
+//! (`narrate::describe`) with a dot by kind. It is curated: weather, sowing and
+//! harvests, the granary and price moves, births, marriages, deaths, moves,
+//! households going short and commands. What floods is grouped by kind and day
+//! ("5 households went short of food"). Filters: All, People, Food, Weather,
+//! Player.
+//!
+//! A click selects `Selection::Event` (a group selects its first event) and
+//! unfolds the reason under the row: the shortest chain through the cause graph
+//! back to weather or a command, else first causes back to an event that has
+//! none. A second click folds it away.
+//!
+//! Only events newer than the last one seen are read, at most [`KEEP`] rows are
+//! kept and [`PAGE`] built at a time. While the player is scrolled down or
+//! reading a chain the list holds still and offers the newer entries instead.
 
+use std::collections::VecDeque;
+
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
+use kepler_sim::clock::{DAY, Date, Tick};
+use kepler_sim::events::{DeathReason, LeaveReason};
+use kepler_sim::narrate::describe;
+use kepler_sim::{Event, EventId, EventKind, World};
+
+use super::{Active, Selection, Slot, button, label, panel, theme};
+use crate::bridge::{Phase, Timeline};
+
+/// Rows remembered.
+const KEEP: usize = 200;
+/// Rows built at first, and added by each "show older".
+const PAGE: usize = 40;
+/// Causes shown under a row before the middle of the chain is left out.
+const MAX_STEPS: usize = 6;
+/// Of those, how many come from the root end when the chain is cut.
+const ROOT_STEPS: usize = 2;
+
+const FOOD: Color = Color::srgb(0.85, 0.74, 0.40);
+const MOVING: Color = Color::srgb(0.72, 0.58, 0.88);
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    All,
+    People,
+    Food,
+    Weather,
+    Player,
+}
+
+const FILTERS: [(Filter, &str); 5] = [
+    (Filter::All, "All"),
+    (Filter::People, "People"),
+    (Filter::Food, "Food"),
+    (Filter::Weather, "Weather"),
+    (Filter::Player, "Player"),
+];
+
+/// The colour of the dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Weather,
+    Food,
+    Hardship,
+    Life,
+    Moving,
+    Player,
+}
+
+impl Tone {
+    fn color(self) -> Color {
+        match self {
+            Self::Weather => theme::RAIN,
+            Self::Food => FOOD,
+            Self::Hardship => theme::BAD,
+            Self::Life => theme::GOOD,
+            Self::Moving => MOVING,
+            Self::Player => theme::INK,
+        }
+    }
+}
+
+/// Events of one group on one day share a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Short,
+    WorkScarce,
+    Born,
+    Married,
+    TakenIn,
+    Died(DeathReason),
+    Left(LeaveReason),
+    Arrived,
+    Returned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Class {
+    tone: Tone,
+    /// The filter besides All that shows it.
+    topic: Filter,
+    group: Option<Group>,
+}
+
+/// `None` for what the feed leaves out.
+fn classify(kind: &EventKind) -> Option<Class> {
+    use EventKind as K;
+    let class = |tone, topic, group| Some(Class { tone, topic, group });
+    match kind {
+        K::WeatherTurned { .. } | K::HeavyRain { .. } => {
+            class(Tone::Weather, Filter::Weather, None)
+        }
+        K::FieldsSown { .. }
+        | K::HarvestDone { .. }
+        | K::GranaryRecovered { .. }
+        | K::PriceRose { .. }
+        | K::PriceFell { .. } => class(Tone::Food, Filter::Food, None),
+        K::GranaryLow { .. } | K::GranaryEmpty => class(Tone::Hardship, Filter::Food, None),
+        K::HouseholdShort { .. } => class(Tone::Hardship, Filter::Food, Some(Group::Short)),
+        K::WorkScarce => class(Tone::Hardship, Filter::Food, Some(Group::WorkScarce)),
+        K::Born => class(Tone::Life, Filter::People, Some(Group::Born)),
+        K::Married => class(Tone::Life, Filter::People, Some(Group::Married)),
+        K::TakenIn => class(Tone::Life, Filter::People, Some(Group::TakenIn)),
+        K::Died { reason, .. } => class(Tone::Hardship, Filter::People, Some(Group::Died(*reason))),
+        K::Left { reason } => class(Tone::Moving, Filter::People, Some(Group::Left(*reason))),
+        K::Arrived { .. } => class(Tone::Moving, Filter::People, Some(Group::Arrived)),
+        K::Returned { .. } => class(Tone::Moving, Filter::People, Some(Group::Returned)),
+        K::Command(_) => class(Tone::Player, Filter::Player, None),
+        // The start of the story, under no topic of its own.
+        K::Founding => class(Tone::Player, Filter::All, None),
+        K::SoilTurned { .. }
+        | K::RiverTurned { .. }
+        | K::HouseholdFed
+        | K::WorkReturned
+        | K::WentHungry
+        | K::HungerEnded
+        | K::Weakened
+        | K::Regained
+        | K::CameOfAge { .. }
+        | K::Retired => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Row {
+    /// The event the row opens.
+    first: EventId,
+    tick: Tick,
+    class: Class,
+    events: usize,
+    people: usize,
+}
+
+#[derive(Resource, Default)]
+struct Feed {
+    /// Oldest first, so also ascending by `first`.
+    rows: VecDeque<Row>,
+    /// Events of the log already read.
+    seen: usize,
+    filter: Filter,
+    /// Rows to build.
+    limit: usize,
+    /// The row whose causes are unfolded.
+    open: Option<EventId>,
+    /// While held, the newest row on screen.
+    anchor: Option<EventId>,
+    built: Option<Built>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Built {
+    rows: Vec<Row>,
+    open: Option<EventId>,
+    older: bool,
+}
+
+impl Feed {
+    fn read<'a>(&mut self, events: impl Iterator<Item = &'a Event>) {
+        for event in events {
+            self.seen += 1;
+            if let Some(class) = classify(&event.kind) {
+                self.add(event, class);
+            }
+        }
+    }
+
+    fn add(&mut self, event: &Event, class: Class) {
+        let day = event.tick.div_euclid(DAY);
+        if class.group.is_some()
+            && let Some(row) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .take_while(|row| row.tick.div_euclid(DAY) == day)
+                .find(|row| row.class.group == class.group)
+        {
+            row.events += 1;
+            row.people += event.people.len();
+            return;
+        }
+        self.rows.push_back(Row {
+            first: event.id,
+            tick: event.tick,
+            class,
+            events: 1,
+            people: event.people.len(),
+        });
+        if self.rows.len() > KEEP {
+            // What the player did is never crowded out by what followed.
+            let oldest = self
+                .rows
+                .iter()
+                .position(|row| row.class.tone != Tone::Player);
+            self.rows.remove(oldest.unwrap_or(0));
+        }
+    }
+
+    /// Rows of the current filter, newest first.
+    fn matching(&self) -> impl Iterator<Item = &Row> {
+        let filter = self.filter;
+        self.rows
+            .iter()
+            .rev()
+            .filter(move |row| filter == Filter::All || row.class.topic == filter)
+    }
+
+    /// What should be on screen.
+    fn view(&self) -> Built {
+        let anchor = self.anchor;
+        let mut from_anchor = self
+            .matching()
+            .filter(|row| anchor.is_none_or(|newest| row.first <= newest));
+        let rows = from_anchor.by_ref().take(self.limit).copied().collect();
+        Built {
+            rows,
+            open: self.open,
+            older: from_anchor.next().is_some(),
+        }
+    }
+
+    /// Entries that arrived while the list was held.
+    fn newer(&self) -> usize {
+        self.anchor.map_or(0, |newest| {
+            self.matching().take_while(|row| row.first > newest).count()
+        })
+    }
+
+    fn choose(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.limit = PAGE;
+        self.anchor = None;
+        self.open = None;
+    }
+
+    /// Unfold the row of an event chosen elsewhere, if it has one.
+    fn reveal(&mut self, id: EventId) {
+        if !self.rows.iter().any(|row| row.first == id) {
+            return;
+        }
+        if !self.matching().any(|row| row.first == id) {
+            self.choose(Filter::All);
+        }
+        let at = self.matching().position(|row| row.first == id);
+        if let Some(at) = at {
+            self.open = Some(id);
+            self.anchor = None;
+            self.limit = self.limit.max(at + 1);
+        }
+    }
+}
+
+// ---- words -----------------------------------------------------------------
+
+fn date_text(tick: Tick) -> String {
+    let date = Date::at(tick);
+    let month = MONTHS[usize::from(date.month.clamp(1, 12)) - 1];
+    format!("{} {month}, year {}", date.day, date.year)
+}
+
+fn people(n: usize) -> String {
+    if n == 1 {
+        "1 person".into()
+    } else {
+        format!("{n} people")
+    }
+}
+
+/// The line for several events of one group. Says only what their kinds say.
+fn group_text(group: Group, events: usize, heads: usize) -> String {
+    match group {
+        Group::Short => format!("{events} households went short of food"),
+        Group::WorkScarce => {
+            format!("{events} households found that work no longer paid for their food")
+        }
+        Group::Born => format!("{events} children were born"),
+        Group::Married => format!("{events} couples married"),
+        Group::TakenIn => format!("{} moved in with other households", people(heads)),
+        Group::Died(reason) => match reason {
+            DeathReason::Starvation => format!("{events} people starved"),
+            DeathReason::Weakness => format!("{events} people died weakened by hunger"),
+            DeathReason::OldAge => format!("{events} people died of old age"),
+            DeathReason::Misfortune => format!("{events} people died by misfortune"),
+        },
+        Group::Left(reason) => {
+            let why = match reason {
+                LeaveReason::Hunger => "because of hunger",
+                LeaveReason::NoWork => "because there was no work",
+            };
+            format!(
+                "{events} households, {}, left the valley {why}",
+                people(heads)
+            )
+        }
+        Group::Arrived => format!(
+            "{events} households, {}, arrived in the valley",
+            people(heads)
+        ),
+        Group::Returned => format!(
+            "{events} households, {}, returned to the valley",
+            people(heads)
+        ),
+    }
+}
+
+fn sentence(world: &World, event: &Event) -> String {
+    let mut words = describe(world, event);
+    if event.approximate {
+        words += " (approximate)";
+    }
+    words
+}
+
+fn row_text(world: &World, row: &Row) -> Option<String> {
+    match row.class.group {
+        Some(group) if row.events > 1 => Some(group_text(group, row.events, row.people)),
+        _ => world.events.get(row.first).map(|e| sentence(world, e)),
+    }
+}
+
+/// The line of causes under an event, nearest first, ending at a root. The
+/// event itself is not part of it.
+fn causes(world: &World, id: EventId) -> Vec<EventId> {
+    if let Some(chain) = world.events.chain_to_outside_force(id) {
+        return chain.into_iter().skip(1).collect();
+    }
+    let first_cause = |id: &EventId| world.events.get(*id)?.causes.first().copied();
+    std::iter::successors(first_cause(&id), first_cause).collect()
+}
+
+/// A chain cut to fit: the nearest causes, how many were left out, the root end.
+fn cut(chain: &[EventId]) -> (&[EventId], usize, &[EventId]) {
+    if chain.len() <= MAX_STEPS {
+        return (chain, 0, &[]);
+    }
+    let (near, rest) = chain.split_at(MAX_STEPS - ROOT_STEPS);
+    let (skipped, root) = rest.split_at(rest.len() - ROOT_STEPS);
+    (near, skipped.len(), root)
+}
+
+// ---- building --------------------------------------------------------------
+
+#[derive(Component)]
+struct List;
+
+#[derive(Component)]
+struct FilterButton(Filter);
+
+#[derive(Component)]
+struct RowButton(EventId);
+
+#[derive(Component)]
+struct StepButton(EventId);
+
+/// The part of a row that lights up under the pointer.
+#[derive(Component)]
+struct Face;
+
+/// The words of a step, which light up under the pointer.
+#[derive(Component)]
+struct StepWords;
+
+#[derive(Component)]
+struct NewerButton;
+
+#[derive(Component)]
+struct NewerText;
+
+#[derive(Component)]
+struct OlderButton;
+
+fn column(gap: f32) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: px(gap),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// A column that takes the width left over and lets its text wrap.
+fn wrapping() -> Node {
+    Node {
+        flex_grow: 1.0,
+        flex_shrink: 1.0,
+        min_width: px(0),
+        ..column(1.0)
+    }
+}
+
+fn scroll_to_top(lists: &mut Query<&mut ScrollPosition, With<List>>) {
+    for mut at in lists {
+        at.y = 0.0;
+    }
+}
+
+fn spawn_filters(commands: &mut Commands, parent: Entity) {
+    let bar = commands
+        .spawn((
+            Node {
+                column_gap: px(4),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            ChildOf(parent),
+        ))
+        .id();
+    for (filter, name) in FILTERS {
+        commands.spawn((
+            button(name),
+            FilterButton(filter),
+            observe(
+                move |_: On<Activate>,
+                      mut feed: ResMut<Feed>,
+                      mut lists: Query<&mut ScrollPosition, With<List>>| {
+                    feed.choose(filter);
+                    scroll_to_top(&mut lists);
+                },
+            ),
+            ChildOf(bar),
+        ));
+    }
+}
+
+fn spawn_newer(commands: &mut Commands, parent: Entity) {
+    commands.spawn((
+        Button,
+        Hovered::default(),
+        NewerButton,
+        Node {
+            display: Display::None,
+            padding: UiRect::axes(px(10), px(5)),
+            border_radius: BorderRadius::all(px(5)),
+            justify_content: JustifyContent::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(theme::BUTTON),
+        children![(NewerText, label("", theme::BODY, theme::INK))],
+        observe(
+            |_: On<Activate>,
+             mut feed: ResMut<Feed>,
+             mut selection: ResMut<Selection>,
+             mut lists: Query<&mut ScrollPosition, With<List>>| {
+                if feed.open.take().is_some() {
+                    *selection = Selection::None;
+                }
+                feed.anchor = None;
+                scroll_to_top(&mut lists);
+            },
+        ),
+        ChildOf(parent),
+    ));
+}
+
+fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
+    let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Right) else {
+        return;
+    };
+    let body = commands.spawn((panel(), ChildOf(slot))).id();
+    commands
+        .entity(body)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.width = percent(100);
+            node.min_height = px(0);
+        });
+    commands.spawn((
+        label("What happened", theme::TITLE, theme::INK),
+        ChildOf(body),
+    ));
+    spawn_filters(&mut commands, body);
+    spawn_newer(&mut commands, body);
+    commands.spawn((
+        List,
+        ScrollArea,
+        Node {
+            overflow: Overflow::scroll_y(),
+            flex_shrink: 1.0,
+            min_height: px(0),
+            ..column(3.0)
+        },
+        ChildOf(body),
+    ));
+}
+
+/// Unfold a row and select its event, or fold it away again.
+fn open_row(
+    click: On<Activate>,
+    rows: Query<&RowButton>,
+    mut feed: ResMut<Feed>,
+    mut selection: ResMut<Selection>,
+) {
+    let Ok(&RowButton(id)) = rows.get(click.entity) else {
+        return;
+    };
+    let closing = feed.open == Some(id);
+    feed.open = (!closing).then_some(id);
+    *selection = if closing {
+        Selection::None
+    } else {
+        Selection::Event(id)
+    };
+}
+
+fn open_step(click: On<Activate>, steps: Query<&StepButton>, mut selection: ResMut<Selection>) {
+    if let Ok(&StepButton(id)) = steps.get(click.entity) {
+        *selection = Selection::Event(id);
+    }
+}
+
+fn spawn_row(commands: &mut Commands, parent: Entity, world: &World, row: &Row) {
+    let Some(words) = row_text(world, row) else {
+        return;
+    };
+    let id = row.first;
+    // No `Hovered` on the button itself: the shared paint would fill every row,
+    // which makes a wall of cards. The face inside lights up instead.
+    commands.spawn((
+        Button,
+        RowButton(id),
+        Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        children![(
+            Face,
+            Hovered::default(),
+            Node {
+                column_gap: px(8),
+                padding: UiRect::axes(px(6), px(3)),
+                border_radius: BorderRadius::all(px(5)),
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            children![
+                (
+                    Node {
+                        width: px(8),
+                        height: px(8),
+                        flex_shrink: 0.0,
+                        margin: UiRect::top(px(4)),
+                        border_radius: BorderRadius::all(px(4)),
+                        ..default()
+                    },
+                    BackgroundColor(row.class.tone.color()),
+                ),
+                (wrapping(), children![label(words, theme::BODY, theme::INK)]),
+            ]
+        )],
+        observe(open_row),
+        ChildOf(parent),
+    ));
+}
+
+fn spawn_note(commands: &mut Commands, parent: Entity, words: String) {
+    commands.spawn((
+        label(words, theme::SMALL, theme::QUIET),
+        Node {
+            flex_shrink: 0.0,
+            ..default()
+        },
+        ChildOf(parent),
+    ));
+}
+
+fn spawn_step(commands: &mut Commands, parent: Entity, world: &World, id: EventId) {
+    let Some(event) = world.events.get(id) else {
+        return;
+    };
+    let lead = if event.causes.is_empty() {
+        "it began on"
+    } else {
+        "because, on"
+    };
+    commands.spawn((
+        Button,
+        StepButton(id),
+        Node {
+            flex_shrink: 0.0,
+            ..default()
+        },
+        children![(
+            Hovered::default(),
+            wrapping(),
+            children![
+                label(
+                    format!("{lead} {}", date_text(event.tick)),
+                    theme::SMALL,
+                    theme::QUIET
+                ),
+                (
+                    StepWords,
+                    label(sentence(world, event), theme::BODY, theme::INK)
+                ),
+            ]
+        )],
+        observe(open_step),
+        ChildOf(parent),
+    ));
+}
+
+/// The reason for a row, walked out of the cause graph.
+fn spawn_why(commands: &mut Commands, parent: Entity, world: &World, row: &Row) {
+    let block = commands
+        .spawn((
+            Node {
+                margin: UiRect::left(px(11)),
+                padding: UiRect::new(px(12), px(4), px(3), px(6)),
+                border: UiRect::left(px(2)),
+                ..column(6.0)
+            },
+            BorderColor::all(theme::ACTIVE),
+            ChildOf(parent),
+        ))
+        .id();
+    let Some(event) = world.events.get(row.first) else {
+        return;
+    };
+    if row.events > 1 {
+        let words = format!("The first of them: {}", sentence(world, event));
+        spawn_note(commands, block, words);
+    }
+    let chain = causes(world, row.first);
+    if chain.is_empty() {
+        let words = "Nothing came before this.".to_string();
+        spawn_note(commands, block, words);
+        return;
+    }
+    if event.causes.len() > 1 {
+        let words = format!("One of {} lines of causes:", event.causes.len());
+        spawn_note(commands, block, words);
+    }
+    let (near, skipped, root) = cut(&chain);
+    for id in near {
+        spawn_step(commands, block, world, *id);
+    }
+    if skipped > 0 {
+        let words = format!("... {skipped} more steps in between ...");
+        spawn_note(commands, block, words);
+    }
+    for id in root {
+        spawn_step(commands, block, world, *id);
+    }
+}
+
+fn spawn_list(commands: &mut Commands, list: Entity, world: &World, built: &Built) {
+    if built.rows.is_empty() {
+        spawn_note(commands, list, "Nothing of this kind yet.".into());
+    }
+    let mut day = None;
+    for row in &built.rows {
+        let this = row.tick.div_euclid(DAY);
+        if day.replace(this) != Some(this) {
+            commands.spawn((
+                label(date_text(row.tick), theme::SMALL, theme::QUIET),
+                Node {
+                    margin: UiRect::top(px(4)),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                ChildOf(list),
+            ));
+        }
+        spawn_row(commands, list, world, row);
+        if built.open == Some(row.first) {
+            spawn_why(commands, list, world, row);
+        }
+    }
+    if built.older {
+        commands.spawn((
+            button("Show older"),
+            OlderButton,
+            observe(|_: On<Activate>, mut feed: ResMut<Feed>| feed.limit += PAGE),
+            ChildOf(list),
+        ));
+    }
+}
+
+// ---- running ---------------------------------------------------------------
+
+fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
+    let events = &timeline.world().events;
+    if events.len() < feed.seen {
+        feed.rows.clear();
+        feed.seen = 0;
+    }
+    if events.len() > feed.seen {
+        let seen = feed.seen;
+        feed.read(events.iter().skip(seen));
+    }
+}
+
+fn follow(timeline: Res<Timeline>, selection: Res<Selection>, mut feed: ResMut<Feed>) {
+    match *selection {
+        Selection::Event(id) => {
+            // A step of the open chain keeps that chain open.
+            let within = feed
+                .open
+                .is_some_and(|open| open == id || causes(timeline.world(), open).contains(&id));
+            if !within {
+                feed.reveal(id);
+            }
+        }
+        _ => feed.open = None,
+    }
+}
+
+fn refresh(
+    mut commands: Commands,
+    timeline: Res<Timeline>,
+    mut feed: ResMut<Feed>,
+    list: Query<(Entity, &ScrollPosition, Option<&Children>), With<List>>,
+) {
+    let Ok((list, scroll, children)) = list.single() else {
+        return;
+    };
+    let held = scroll.y > 1.0 || feed.open.is_some();
+    if !held {
+        feed.anchor = None;
+    } else if feed.anchor.is_none() {
+        feed.anchor = feed
+            .built
+            .as_ref()
+            .and_then(|built| built.rows.first())
+            .map(|row| row.first);
+    }
+    let view = feed.view();
+    if feed.built.as_ref() == Some(&view) {
+        return;
+    }
+    for child in children.into_iter().flatten() {
+        commands.entity(*child).despawn();
+    }
+    spawn_list(&mut commands, list, timeline.world(), &view);
+    feed.built = Some(view);
+}
+
+fn show_newer(
+    feed: Res<Feed>,
+    mut buttons: Query<&mut Node, With<NewerButton>>,
+    mut texts: Query<&mut Text, With<NewerText>>,
+) {
+    let newer = feed.newer();
+    let display = if newer > 0 {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut buttons {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for mut text in &mut texts {
+        let entries = if newer == 1 { "entry" } else { "entries" };
+        text.set_if_neq(Text(format!("Show {newer} newer {entries}")));
+    }
+}
+
+fn mark_filter(
+    mut commands: Commands,
+    feed: Res<Feed>,
+    buttons: Query<(Entity, &FilterButton, Has<Active>)>,
+) {
+    for (entity, button, active) in &buttons {
+        match (button.0 == feed.filter, active) {
+            (true, false) => {
+                commands.entity(entity).insert(Active);
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<Active>();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Hover feedback for rows and steps.
+fn light(
+    mut faces: Query<(&Hovered, &mut BackgroundColor), (With<Face>, Changed<Hovered>)>,
+    steps: Query<(&Hovered, &Children), (Without<Face>, Changed<Hovered>)>,
+    mut words: Query<&mut TextColor, With<StepWords>>,
+) {
+    for (hovered, mut fill) in &mut faces {
+        let tone = if hovered.get() {
+            theme::HOVER
+        } else {
+            Color::NONE
+        };
+        fill.set_if_neq(BackgroundColor(tone));
+    }
+    for (hovered, children) in &steps {
+        let tone = if hovered.get() {
+            theme::ACTIVE
+        } else {
+            theme::INK
+        };
+        for child in children {
+            if let Ok(mut color) = words.get_mut(*child) {
+                color.set_if_neq(TextColor(tone));
+            }
+        }
+    }
+}
 
 pub struct FeedPlugin;
 
 impl Plugin for FeedPlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Feed {
+            limit: PAGE,
+            ..default()
+        })
+        .add_systems(Startup, spawn)
+        .add_systems(
+            Update,
+            (
+                read.run_if(resource_changed::<Timeline>),
+                follow.run_if(resource_changed::<Selection>),
+                refresh,
+                (show_newer, mark_filter, light),
+            )
+                .chain()
+                .in_set(Phase::Show),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::world_at;
+    use kepler_sim::clock::YEAR;
+    use kepler_sim::{Command, Sim};
+
+    fn fed(world: &World) -> Feed {
+        let mut feed = Feed {
+            limit: PAGE,
+            ..default()
+        };
+        feed.read(world.events.iter());
+        feed
+    }
+
+    fn crisis() -> Sim {
+        world_at(7, 27, [5, 1], 7, false)
+    }
+
+    #[test]
+    fn floods_become_one_line_and_noise_is_left_out() {
+        let sim = crisis();
+        let world = sim.world();
+        let feed = fed(world);
+        assert_eq!(feed.seen, world.events.len());
+        assert!(feed.rows.len() <= KEEP);
+        assert!(feed.rows.iter().any(|row| row.events > 1));
+        let mut groups = std::collections::HashSet::new();
+        for row in &feed.rows {
+            let kind = &world.events.get(row.first).expect("event").kind;
+            assert!(classify(kind).is_some());
+            if let Some(group) = row.class.group {
+                let day = row.tick.div_euclid(DAY);
+                assert!(groups.insert(format!("{day} {group:?}")), "{group:?} twice");
+            }
+        }
+        assert!(classify(&EventKind::WentHungry).is_none());
+        assert_eq!(
+            group_text(Group::Short, 5, 0),
+            "5 households went short of food"
+        );
+    }
+
+    #[test]
+    fn filters_show_their_own_and_player_commands_are_kept() {
+        let mut sim = Sim::new(7);
+        let command = sim.apply(Command::GiftGrain { tons: 5 });
+        sim.advance(30 * YEAR);
+        let mut feed = fed(sim.world());
+        assert_eq!(feed.rows.len(), KEEP);
+        feed.choose(Filter::Player);
+        assert!(feed.matching().any(|row| row.first == command));
+        for (filter, _) in FILTERS.into_iter().skip(1) {
+            feed.choose(filter);
+            assert!(feed.matching().all(|row| row.class.topic == filter));
+        }
+    }
+
+    #[test]
+    fn every_chain_ends_at_a_root() {
+        let sim = crisis();
+        let world = sim.world();
+        for row in &fed(world).rows {
+            let chain = causes(world, row.first);
+            let last = chain.last().copied().unwrap_or(row.first);
+            assert!(world.events.get(last).expect("event").causes.is_empty());
+        }
+    }
+
+    #[test]
+    fn long_chains_are_cut_in_the_middle() {
+        let chain: Vec<_> = (0..50).rev().map(EventId).collect();
+        let (near, skipped, root) = cut(&chain);
+        assert_eq!(near.len() + root.len(), MAX_STEPS);
+        assert_eq!(skipped, chain.len() - MAX_STEPS);
+        assert_eq!(root.last(), Some(&EventId(0)));
+        assert_eq!(cut(&chain[..MAX_STEPS]).1, 0);
+    }
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Timeline::new(crisis()))
+            .init_resource::<Selection>()
+            .add_plugins(FeedPlugin);
+        app.world_mut().spawn(Slot::Right);
+        app.update();
+        app
+    }
+
+    fn click<C: Component>(app: &mut App, wanted: impl Fn(&C) -> bool) {
+        let world = app.world_mut();
+        let entity = world
+            .query::<(Entity, &C)>()
+            .iter(world)
+            .find(|(_, c)| wanted(c))
+            .map(|(entity, _)| entity)
+            .expect("button");
+        world.trigger(Activate { entity });
+        app.update();
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query::<&C>().iter(world).count()
+    }
+
+    #[test]
+    fn clicks_open_close_filter_and_page() {
+        let mut app = app();
+        assert_eq!(count::<RowButton>(&mut app), PAGE);
+
+        let row = app.world().resource::<Feed>().view().rows[3].first;
+        click::<RowButton>(&mut app, |b| b.0 == row);
+        assert_eq!(*app.world().resource::<Selection>(), Selection::Event(row));
+        let steps = count::<StepButton>(&mut app);
+        assert!((1..=MAX_STEPS).contains(&steps), "{steps}");
+
+        let step = causes(app.world().resource::<Timeline>().world(), row)[0];
+        click::<StepButton>(&mut app, |b| b.0 == step);
+        assert_eq!(*app.world().resource::<Selection>(), Selection::Event(step));
+        assert_eq!(app.world().resource::<Feed>().open, Some(row));
+
+        click::<RowButton>(&mut app, |b| b.0 == row);
+        assert_eq!(*app.world().resource::<Selection>(), Selection::None);
+        assert_eq!(count::<StepButton>(&mut app), 0);
+
+        click::<OlderButton>(&mut app, |_| true);
+        assert_eq!(count::<RowButton>(&mut app), 2 * PAGE);
+
+        click::<FilterButton>(&mut app, |b| b.0 == Filter::Weather);
+        let view = app.world().resource::<Feed>().view();
+        assert!(view.rows.iter().all(|r| r.class.tone == Tone::Weather));
+        assert_eq!(count::<RowButton>(&mut app), view.rows.len());
+    }
+
+    #[test]
+    fn a_held_list_stays_put_and_offers_the_newer_entries() {
+        let mut app = app();
+        let top = app.world().resource::<Feed>().view().rows[0].first;
+        let world = app.world_mut();
+        world
+            .query_filtered::<&mut ScrollPosition, With<List>>()
+            .single_mut(world)
+            .expect("list")
+            .y = 100.0;
+        app.update();
+        app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+        app.update();
+        let feed = app.world().resource::<Feed>();
+        assert_eq!(feed.view().rows[0].first, top);
+        assert!(feed.newer() > 0);
+        click::<NewerButton>(&mut app, |_| true);
+        assert_eq!(app.world().resource::<Feed>().newer(), 0);
+    }
 }

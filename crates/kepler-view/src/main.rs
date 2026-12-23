@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
 use bevy::window::PresentMode;
 use clap::{Parser, ValueEnum};
 use kepler_view::bridge::{Timeline, world_at};
@@ -19,6 +20,8 @@ struct Args {
     years: i64,
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(i64).range(1..=12))]
     month: i64,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(i64).range(1..=30))]
+    day: i64,
     #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(i64).range(0..=23))]
     hour: i64,
     /// Start on the next day it rains at that hour.
@@ -39,7 +42,7 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 900)]
     height: u32,
-    /// Quit after this many frames.
+    /// Quit after this many frames and report frame times. Turns vsync off.
     #[arg(long)]
     frames: Option<u32>,
     /// Save a picture just before quitting. Needs --frames.
@@ -56,7 +59,11 @@ enum Outlook {
 fn main() -> AppExit {
     let args = Args::parse();
     let mut timeline = Timeline::new(world_at(
-        args.seed, args.years, args.month, args.hour, args.rain,
+        args.seed,
+        args.years,
+        [args.month, args.day],
+        args.hour,
+        args.rain,
     ));
     timeline.set_speed(args.speed);
     let mut view = match args.from {
@@ -69,16 +76,28 @@ fn main() -> AppExit {
         Some(id) => id.parse().map_or(Selection::Village, Selection::Event),
     };
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "KEPLER".into(),
-                resolution: (args.width, args.height).into(),
-                present_mode: PresentMode::AutoVsync,
-                ..default()
-            }),
+    let unattended = args.frames.is_some();
+    let window = WindowPlugin {
+        primary_window: Some(Window {
+            title: "KEPLER".into(),
+            resolution: (args.width, args.height).into(),
+            present_mode: if unattended {
+                PresentMode::AutoNoVsync
+            } else {
+                PresentMode::AutoVsync
+            },
             ..default()
-        }))
+        }),
+        ..default()
+    };
+    let render = RenderPlugin {
+        // Otherwise a short run can end before anything is ready to be drawn.
+        synchronous_pipeline_compilation: unattended,
+        ..default()
+    };
+
+    App::new()
+        .add_plugins(DefaultPlugins.set(window).set(render))
         .insert_resource(timeline)
         .insert_resource(Rig::at(view))
         .insert_resource(Capture {

@@ -4,11 +4,12 @@
 //! Runs monthly, in that order, people in id order.
 //! - Deaths. Yearly background risk: 6 % in the first two years, 0.8 % to 14,
 //!   0.6 % to 40, then doubling every 9 years. Multiplied by up to 12 as health
-//!   falls from 500 to 1; health 0 is certain death. Reason: `Starvation` if
-//!   health was 0 and `hungry`; `Weakness` if hunger made the difference (the
-//!   same roll would have been survived at full health); `OldAge` over 60; else
-//!   `Misfortune`. Causes: `troubles()` for the first two, `origin` for the last
-//!   two.
+//!   falls from 500 to 1. Hunger that has cost health below 500 adds up to 25 % a
+//!   month, with the square of the loss; health 0 is certain death. Reason:
+//!   `Starvation` if health was 0 and `hungry`; `Weakness` if hunger made the
+//!   difference (the same roll would have been survived at full health);
+//!   `OldAge` over 60; else `Misfortune`. Causes: `troubles()` for the first two,
+//!   `origin` for the last two.
 //! - People away age and die by the background risk only (`Away`, approximate).
 //! - At 14 `CameOfAge`: usually a parent's trade, but Farmer if the fields went
 //!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
@@ -26,7 +27,8 @@
 //!   plot, no wedding. Causes: both `origin`s, plus `economy.store_event` or
 //!   `hungry` if those changed the odds.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
-//!   by the closest relatives in the valley, else by the best-stocked household.
+//!   by the closest relatives in the valley who would not have more than 5 mouths
+//!   per worker, else by the household with the fewest.
 //!   Causes: the deaths or departures that left them alone (parents, partner,
 //!   departed children, adults who died in that home); else `origin`.
 
@@ -55,6 +57,9 @@ const RISK_DOUBLING_YEARS: f64 = 9.0;
 const FRAIL_HEALTH: i32 = 500;
 /// Risk multiplier at health 1.
 const FRAIL_MAX_FACTOR: f64 = 12.0;
+/// Added monthly risk of someone starved to the point of health 0; it grows with
+/// the square of the health lost below `FRAIL_HEALTH`.
+const FAMINE_RISK: f64 = 0.25;
 /// Deaths not owed to hunger are `OldAge` above this many years.
 const OLD_AGE: i32 = 60;
 
@@ -89,6 +94,8 @@ const HUNGRY_FACTOR: f64 = 0.3;
 
 /// A household of one above this many years is taken in.
 const LONE_ELDER_AGE: i32 = 70;
+/// Mouths per 100 workers beyond which kin cannot take in more.
+const FULL_HOUSE: usize = 500;
 /// Most causes cited for a take-in; the latest are kept.
 const MAX_TAKE_IN_CAUSES: usize = 6;
 
@@ -123,6 +130,12 @@ fn yearly_risk(age: i32) -> f64 {
 
 fn monthly_risk(age: i32) -> f64 {
     1.0 - (1.0 - yearly_risk(age)).powf(1.0 / 12.0)
+}
+
+/// Extra risk a month for someone hunger has brought this low.
+fn famine_risk(health: i32) -> f64 {
+    let short = f64::from((FRAIL_HEALTH - health).max(0)) / f64::from(FRAIL_HEALTH);
+    FAMINE_RISK * short * short
 }
 
 fn frailty_factor(health: i32) -> f64 {
@@ -165,7 +178,9 @@ fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventI
     let background = monthly_risk(age);
     // Conditions beyond the valley are not simulated.
     let health = if p.is_resident() { p.health } else { MAX };
-    let dies = health <= 0 || roll < background * frailty_factor(health);
+    let starving = p.is_resident() && hunger_behind(world, p);
+    let extra = if starving { famine_risk(health) } else { 0.0 };
+    let dies = health <= 0 || roll < background * frailty_factor(health) + extra;
     if !dies {
         return None;
     }
@@ -176,7 +191,7 @@ fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventI
     };
     let reason = if health <= 0 && p.hungry.is_some() {
         DeathReason::Starvation
-    } else if p.is_resident() && roll >= background && hunger_behind(world, p) {
+    } else if starving && roll >= background {
         DeathReason::Weakness
     } else {
         natural
@@ -392,7 +407,7 @@ fn care(world: &mut World) {
             continue;
         }
         let members = world.household(home).members.clone();
-        let Some(to) = relatives_home(world, &members).or_else(|| best_stocked(world, home)) else {
+        let Some(to) = relatives_home(world, &members).or_else(|| best_able(world, home)) else {
             continue;
         };
         let causes = left_alone_by(world, home, &members);
@@ -429,6 +444,7 @@ fn relatives_home(world: &World, members: &[PersonId]) -> Option<HouseholdId> {
         .iter()
         .map(|r| world.person(*r))
         .filter(|r| r.household != home && r.age(world.tick) >= ADULT_AGE)
+        .filter(|r| mouths_per_100_workers(world, r.household, members) <= FULL_HOUSE)
         .filter_map(|r| {
             let closest = members
                 .iter()
@@ -440,15 +456,28 @@ fn relatives_home(world: &World, members: &[PersonId]) -> Option<HouseholdId> {
         .map(|(_, _, household)| household)
 }
 
-/// Most days of food in the pantry, then most money, among homes that cope.
-fn best_stocked(world: &World, except: HouseholdId) -> Option<HouseholdId> {
+/// Mouths per 100 workers in this home if `more` people joined it.
+fn mouths_per_100_workers(world: &World, home: HouseholdId, more: &[PersonId]) -> usize {
+    let members = &world.household(home).members;
+    let everyone = || members.iter().chain(more);
+    let workers = everyone()
+        .filter(|p| world.person(**p).occupation.works())
+        .count();
+    everyone().count() * 100 / workers.max(1)
+}
+
+/// Fewest mouths per worker, then most days of food in the pantry, then most
+/// money, among homes that cope.
+fn best_able(world: &World, except: HouseholdId) -> Option<HouseholdId> {
     world
         .resident_households()
         .map(|h| h.id)
         .filter(|h| *h != except && !needs_care(world, *h))
         .max_by_key(|h| {
             let days = world.food.balance(Food::Pantry(*h)) / world.household_need(*h).max(1);
-            (days, world.money.balance(Money::Purse(*h)), Reverse(*h))
+            let burden = mouths_per_100_workers(world, *h, &[]);
+            let money = world.money.balance(Money::Purse(*h));
+            (Reverse(burden), days, money, Reverse(*h))
         })
 }
 
@@ -583,7 +612,8 @@ mod tests {
     #[test]
     fn hunger_means_fewer_births_and_deaths_that_say_why() {
         let (mut fed, mut hungry) = (world(1), world(1));
-        for _ in 0..120 {
+        // Few live longer than this at such health.
+        for _ in 0..24 {
             month(&mut fed);
             starve(&mut hungry, 400, 250);
             month(&mut hungry);

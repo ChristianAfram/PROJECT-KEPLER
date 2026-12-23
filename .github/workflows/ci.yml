@@ -21,9 +21,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      - name: Bevy build and run dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
+            mesa-vulkan-drivers libvulkan1 xvfb
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Gate V2, 600 frames on software Vulkan
+        run: |
+          cargo build -p kepler-view
+          xvfb-run -a -s "-screen 0 640x360x24" ./target/debug/kepler-view \
+            --width 640 --height 360 --speed 25 --frames 600
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Gate V1, the workspace builds on Windows
+        run: cargo build --workspace
 
   deny:
     runs-on: ubuntu-latest
