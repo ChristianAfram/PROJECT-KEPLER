@@ -882,7 +882,7 @@ mod tests {
     }
 
     fn crisis() -> Sim {
-        world_at(7, 27, 5, 7, false)
+        world_at(7, 27, [5, 1], 7, false)
     }
 
     #[test]

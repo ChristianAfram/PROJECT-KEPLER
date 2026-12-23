@@ -215,11 +215,11 @@ impl Plugin for BridgePlugin {
     }
 }
 
-/// Bring a fresh world to a moment worth looking at: `years` in, at `hour`, and
-/// if asked, on the next day it rains at that hour.
-pub fn world_at(seed: u64, years: i64, month: i64, hour: i64, rain: bool) -> Sim {
+/// Bring a fresh world to a moment worth looking at: `years` in, on a day and at
+/// an hour, and if asked, on the next day it rains at that hour.
+pub fn world_at(seed: u64, years: i64, [month, day]: [i64; 2], hour: i64, rain: bool) -> Sim {
     let mut sim = Sim::new(seed);
-    sim.advance(years * YEAR + (month - 1) * MONTH + hour * HOUR);
+    sim.advance(years * YEAR + (month - 1) * MONTH + (day - 1) * DAY + hour * HOUR);
     let mut days = 0;
     while rain && sim.world().weather.rain_um_h == 0 && days < 360 {
         sim.advance(DAY);
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn what_if_leaves_the_live_world_alone() {
-        let sim = world_at(7, 2, 1, 0, false);
+        let sim = world_at(7, 2, [1, 1], 0, false);
         let before = sim.hash();
         let diff = explore(sim.clone(), Command::Drought { years: 2 }, 3).expect("a diff");
         assert_eq!(sim.hash(), before);

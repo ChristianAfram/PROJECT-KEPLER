@@ -713,7 +713,7 @@ mod tests {
     use kepler_sim::Sim;
 
     fn timeline(hour: i64) -> Timeline {
-        Timeline::new(world_at(7, 0, 5, hour, false))
+        Timeline::new(world_at(7, 0, [5, 1], hour, false))
     }
 
     fn spots(t: &Timeline, hour: i64) -> Vec<(PersonId, Spot)> {
