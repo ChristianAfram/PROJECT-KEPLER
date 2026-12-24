@@ -9,6 +9,13 @@
 | Event graph and `why` | real | |
 | Commands | real | |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
+| Homelands: valley, desert, woods, snow | real | One per world, chosen at the founding. Same systems, other numbers. Several in one world: `planned`. The numbers are chosen to balance, not measured from real places |
+| Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
+| Far mountains that feed the desert river | approximate | Beyond the map: a yearly curve scaled by the regime, logged in the water ledger |
+| Game, fish, herds | real | Finite stocks that eat feed, breed, starve in long winters and can be overused. One number per kind for the whole land: `approximate` |
+| Nuts and honey, dates | real | Ripen by warmth and water, picked in season, the rest rots |
+| Caravans | approximate | Paid from the treasury and logged, but they come from beyond the map, on time, with a full load at a fixed price |
+| Customs that differ by land | planned | Step 2 of ADR 0003 |
 | Fields, sowing, harvest | real | One crop, all fields share one growth value |
 | Economy: price, wages, rations, relief | real | One granary, one good |
 | The world outside the valley | approximate | Buys grain and craft without limit at a fixed price, sells goods, sends settlers |
@@ -25,6 +32,8 @@
 | Feature | State | Note |
 |---|---|---|
 | Terrain, river, fields, forest | real | From the sim's valley. River width follows its level, field colours the crop. Single trees and hills between grid points are decoration |
+| Homelands (`--land`) | approximate | The world and its terrain are the sim's. Dunes are drawn as rock; hunters, fishers and herders have no look of their own, and those at the shore or on pasture are drawn in the fields. The feed tells winters, food won, scarce stocks and caravans |
+| Cold command | approximate | CLI only, no button in the viewer |
 | Snow | approximate | The sim knows only rain and temperature. Below freezing the viewer shows and calls it snow, and whitens the ground |
 | Sun, daylight, rain | real | Follow sim time, regime and hourly rain. Moon, stars and cloud shapes are decoration |
 | Village | real | One house per home plot; empty plots are told by the sim. The granary fill is its stock. House looks, paths and lamps are decoration |

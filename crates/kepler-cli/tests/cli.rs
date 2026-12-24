@@ -287,3 +287,40 @@ fn a_closed_pipe_is_not_a_panic() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && err.is_empty(), "{err}");
 }
+
+#[test]
+fn l1_every_homeland_is_founded_and_told_from_the_command_line() {
+    let dir = Dir::new("l1");
+    for (land, food) in [
+        ("valley", None),
+        ("desert", Some("dates:")),
+        ("woods", Some("game:")),
+        ("snow", Some("herds:")),
+    ] {
+        let file = format!("--file {land}.kepler");
+        ok(&dir, &format!("new --seed 7 --land {land} {file}"));
+        ok(&dir, &format!("do cold 1 {file}"));
+        ok(&dir, &format!("run --years 1 {file}"));
+        let status = ok(&dir, &format!("status {file}"));
+        let homeland = status.lines().next().expect("a first line");
+        assert_eq!(
+            homeland.split_whitespace().collect::<Vec<_>>(),
+            ["homeland:", land]
+        );
+        assert!(status.contains("ledger audit:   "), "{status}");
+        assert!(!status.contains("FAILED"), "{status}");
+        if let Some(food) = food {
+            assert!(status.contains(food), "{status}");
+            let won = ok(&dir, &format!("events --kind food-won {file}"));
+            assert!(!won.is_empty(), "{land} won no food");
+        }
+    }
+    ok(&dir, "new --seed 7 --file plain.kepler");
+    ok(&dir, "new --seed 7 --land valley --file same.kepler");
+    assert_eq!(
+        hash(&dir, "--file plain.kepler"),
+        hash(&dir, "--file same.kepler")
+    );
+    let out = cli(&dir, "new --seed 7 --land moon --file moon.kepler");
+    assert!(!out.status.success());
+}
