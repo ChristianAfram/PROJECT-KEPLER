@@ -4,7 +4,7 @@
 //! A button carries what it does as [`Do`]; the doing happens in one place,
 //! which only ever asks [`Worlds`] and the settings, never the simulation.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::app::AppExit;
@@ -16,7 +16,7 @@ use bevy::text::EditableText;
 use bevy::ui_widgets::{Activate, ScrollArea, ScrollIntoView};
 use kepler_sim::Homeland;
 
-use crate::bridge::worlds::{Entry, Founding, Here, Worlds};
+use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
 use crate::keys::{Act, Acts, Keys};
 use crate::quality::Quality;
@@ -165,8 +165,11 @@ struct Menu {
     /// A save the player asked for is on its way.
     manual: Option<u32>,
     notice: Option<(String, f64)>,
-    /// The world last seen saved, and when.
+    /// The name of the played world and when it was last seen saved. Copies do
+    /// not count.
     saved: Option<(String, f64)>,
+    /// The file it was saved in.
+    saved_in: Option<PathBuf>,
     saves_seen: u32,
     /// The button to stand on once the page is built.
     focus: Option<Do>,
@@ -241,6 +244,7 @@ fn menu_keys(
     mut was_up: Local<bool>,
 ) {
     let failed = worlds.as_ref().is_some_and(|w| w.failure.is_some());
+    let leaving = menu.then.is_some() || worlds.is_some_and(|w| w.is_opening());
     let was = std::mem::replace(&mut *was_up, *screen != Screen::Playing);
     // Help has no second key.
     let asked = input.just_pressed(keys.of(Act::Help));
@@ -294,10 +298,10 @@ fn menu_keys(
     if input.just_pressed(KeyCode::Escape) {
         if failed {
             menu.queue.push(Do::Dismiss);
-        } else {
+        } else if !leaving {
             menu.back(&mut screen);
         }
-    } else if asked && page == Some(Page::Help) {
+    } else if asked && page == Some(Page::Help) && !leaving {
         menu.back(&mut screen);
     } else {
         let field = focus.get().and_then(|e| fields.get(e).ok());
@@ -421,7 +425,7 @@ fn act_on(world: &mut World, what: Do) {
         Do::CopyAs => {
             let name = world.get_resource::<Here>().map_or("", |h| &h.name);
             let name = if name.is_empty() { "My world" } else { name };
-            let copy = format!("{name} copy");
+            let copy = with_end(name, " copy");
             let mut menu = world.resource_mut::<Menu>();
             menu.draft.copy = copy;
             menu.open(Page::Copy, what);
@@ -429,7 +433,12 @@ fn act_on(world: &mut World, what: Do) {
         Do::Quit => {
             world.write_message(AppExit::Success);
         }
-        Do::GoOn => world.resource_mut::<Menu>().close_all(),
+        // What is played while the world is being left would be lost.
+        Do::GoOn | Do::Back if world.resource::<Menu>().then.is_some() => {}
+        Do::GoOn => {
+            world.resource_mut::<Menu>().close_all();
+            world.resource_mut::<Screen>().set_if_neq(Screen::Playing);
+        }
         Do::Back => {
             let mut screen = screen;
             world.resource_mut::<Menu>().back(&mut screen);
@@ -639,9 +648,20 @@ fn watch(
     if let Some(worlds) = &worlds {
         if worlds.saves != menu.saves_seen {
             menu.saves_seen = worlds.saves;
-            let name = here.map(|h| h.name.clone()).unwrap_or_default();
-            menu.saved = Some((name, now));
             menu.edits += 1;
+            let file = worlds.last_saved().map(Path::to_path_buf);
+            // A copy of the played world is no save of it.
+            if let (Some(file), Some(here)) = (file, &here)
+                && here.is_at(&file)
+            {
+                menu.saved = Some((here.name.clone(), now));
+                menu.saved_in = Some(file);
+            }
+        }
+        // Another world may have the same name.
+        let same = here.is_some_and(|h| menu.saved_in.as_ref().is_some_and(|file| h.is_at(file)));
+        if !same && menu.saved.is_some() {
+            menu.saved = None;
         }
         if menu.manual.is_some_and(|before| worlds.saves > before) && !worlds.is_saving() {
             menu.manual = None;
