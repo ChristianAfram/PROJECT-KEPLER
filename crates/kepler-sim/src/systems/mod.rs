@@ -18,11 +18,13 @@ pub mod customs;
 pub mod demography;
 pub mod economy;
 pub mod fever;
+pub mod fire;
 pub mod hydrology;
 pub mod livings;
 pub mod migration;
 pub mod people;
 pub mod weather;
+pub mod works;
 
 pub trait System {
     const NAME: &'static str;
@@ -49,15 +51,17 @@ const fn schedule<S: System>() -> Scheduled {
 }
 
 /// Fixed for good: causes run before effects within one tick.
-pub const ORDER: [Scheduled; 10] = [
+pub const ORDER: [Scheduled; 12] = [
     schedule::<weather::Weather>(),
     schedule::<hydrology::Hydrology>(),
     schedule::<agriculture::Agriculture>(),
     schedule::<livings::Livings>(),
     schedule::<economy::Economy>(),
     schedule::<people::People>(),
+    schedule::<fire::Fire>(),
     schedule::<fever::Fever>(),
     schedule::<demography::Demography>(),
     schedule::<migration::Migration>(),
+    schedule::<works::Works>(),
     schedule::<customs::Customs>(),
 ];

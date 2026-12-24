@@ -127,3 +127,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
 | 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |
 | 54 | independent review of interface, camera and picture | opus | medium | 9 findings, all real: keys worked blind behind the opening panel, a drag in flight hurled the camera; all fixed by the orchestrator, 4 with tests seen to fail without the fix |
+| 55 | M4 works: who builds what and why, what it changes, balance (`m4/works`) | opus | high | running |
+| 56 | M4 fire, pointed powers, command line (`m4/fire`) | sonnet | medium | running |
+| 57 | M4 viewer: sites, works, ruins, clearings, burnt houses (`m4/build`) | sonnet | medium | running |
+| 58 | M4 viewer: pages of works, powers on what is selected (`m4/ui`) | sonnet | medium | running |
+| 59 | M4 viewer: animals, meadow and clouds (`m4/life`) | sonnet | medium | running |

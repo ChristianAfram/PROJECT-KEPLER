@@ -776,6 +776,9 @@ fn works_are_possible(world: &World) -> bool {
     let person = |p: PersonId| p.index() < world.people.len();
     let past = |t: Tick| (0..=world.tick).contains(&t);
     let plot = |p: u32| p < world.land.home_plots;
+    if works.labour < 0 {
+        return false;
+    }
     works.built.iter().enumerate().all(|(i, w)| {
         w.nth < w.kind.most()
             && works.built[..i]

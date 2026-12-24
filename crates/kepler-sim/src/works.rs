@@ -174,8 +174,11 @@ pub struct Works {
     pub built: Vec<Work>,
     /// At most one at a time.
     pub idea: Option<Idea>,
-    /// Written by the fires. No plot twice.
+    /// Entered by fires, rebuilt and struck off by the works system. No plot twice.
     pub burnt: Vec<Burnt>,
+    /// Minutes worked at building sites since the works system last ran. Added to
+    /// by people, spent on burnt houses first and then on the work under way.
+    pub labour: i64,
 }
 
 /// How many permille of what they would be without any works.
