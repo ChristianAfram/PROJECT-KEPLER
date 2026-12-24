@@ -1,6 +1,7 @@
 // The ground: scans for relief and grain, coloured from our own palette and
 // blended by what the valley is made of, the season and the weather. At most two
-// scans are read per pixel. See scans/mod.rs for the inputs.
+// scans are read per pixel. See scans/mod.rs for the inputs, and scans/biome.rs
+// for what each homeland puts in the table read here.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -9,7 +10,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import kepler_view::scans::meadow::{
-    hash, noise, detail, lum, breadth, patches, turned, meadow, growth,
+    hash, noise, detail, lum, breadth, patches, turned, meadow, growth, turf,
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
 };
 
@@ -37,20 +38,29 @@ const ROCK: i32 = 4;
 const GRAVEL: i32 = 5;
 const COBBLES: i32 = 6;
 const SNOW: i32 = 7;
-const KINDS: i32 = 8;
-// Layers of the ground arrays, as listed in scripts/textures.py.
-const LAYERS = array<i32, 8>(0, 3, 4, 5, 6, 7, 9, 8);
-// Metres per repeat.
-const METRES = array<f32, 8>(2.4, 3.3, 2.6, 3.2, 8.0, 2.6, 3.0, 4.0);
-// How strongly each scan's relief shows.
-const RELIEF = array<f32, 8>(1.1, 1.3, 1.4, 1.0, 1.5, 1.2, 1.2, 0.5);
-// The mean colour of each scan, linear, to divide it out.
-const MEANS = array<vec3<f32>, 8>(
-    vec3(0.320, 0.236, 0.106), vec3(0.292, 0.248, 0.120), vec3(0.099, 0.051, 0.022),
-    vec3(0.181, 0.144, 0.079), vec3(0.232, 0.146, 0.084), vec3(0.197, 0.156, 0.110),
-    vec3(0.302, 0.275, 0.231), vec3(0.379, 0.379, 0.389));
-// How much of the scan's own colour differences stay.
-const KEEP = array<f32, 8>(0.35, 0.5, 0.8, 0.7, 0.35, 0.8, 0.8, 0.3);
+const ALT: i32 = 8;
+const KINDS: i32 = 9;
+// Lands, as in scans/biome.rs.
+const VALLEY: i32 = 0;
+const DESERT: i32 = 1;
+const WOODS: i32 = 2;
+const FELLS: i32 = 3;
+// Layers from here on are of the land's own set.
+const OWN: i32 = 100;
+
+struct Homeland {
+    scan: array<vec4<f32>, 9>,
+    mean: array<vec4<f32>, 9>,
+    first: array<vec4<f32>, 9>,
+    second: array<vec4<f32>, 9>,
+    verge: vec4<f32>,
+    land: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var<uniform> home: Homeland;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var own_colours: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var own_normals: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var own_arms: texture_2d_array<f32>;
 
 // Beyond these distances from the village the woods are drawn as a canopy, but
 // whoever stands in them sees their floor.
@@ -76,8 +86,9 @@ struct Pixel {
 
 // One scan, its repeat broken up by shifting it about from patch to patch.
 fn lay(sum: ptr<function, Sum>, kind: i32, px: Pixel, target_colour: vec3<f32>, share: f32) {
-    let layer = LAYERS[kind];
-    let s = 1.0 / METRES[kind];
+    let scan_of = home.scan[kind];
+    let layer = i32(scan_of.x);
+    let s = 1.0 / scan_of.y;
     var uv = px.at * s;
     var dx = px.dx * s;
     var dy = px.dy * s;
@@ -96,16 +107,27 @@ fn lay(sum: ptr<function, Sum>, kind: i32, px: Pixel, target_colour: vec3<f32>, 
     let f = smoothstep(0.25, 0.75, fract(k));
     let off_a = sin(vec2(3.0, 7.0) * i);
     let off_b = sin(vec2(3.0, 7.0) * (i + 1.0));
-    let a = textureSampleGrad(colours, repeat, uv + off_a, layer, dx, dy).rgb;
-    let b = textureSampleGrad(colours, repeat, uv + off_b, layer, dx, dy).rgb;
-    let scan = mix(a, b, f);
     let main = uv + select(off_b, off_a, f < 0.5);
-    let arm = textureSampleGrad(arms, repeat, main, layer, dx, dy).rgb;
-    let n = textureSampleGrad(normals, repeat, main, layer, dx, dy).xyz * 2.0 - 1.0;
-    let mean = MEANS[kind];
-    let grain = mix(vec3(lum(scan) / lum(mean)), scan / mean, KEEP[kind]);
+    var scan: vec3<f32>;
+    var arm: vec3<f32>;
+    var n: vec3<f32>;
+    if layer >= OWN {
+        let a = textureSampleGrad(own_colours, repeat, uv + off_a, layer - OWN, dx, dy).rgb;
+        let b = textureSampleGrad(own_colours, repeat, uv + off_b, layer - OWN, dx, dy).rgb;
+        scan = mix(a, b, f);
+        arm = textureSampleGrad(own_arms, repeat, main, layer - OWN, dx, dy).rgb;
+        n = textureSampleGrad(own_normals, repeat, main, layer - OWN, dx, dy).xyz * 2.0 - 1.0;
+    } else {
+        let a = textureSampleGrad(colours, repeat, uv + off_a, layer, dx, dy).rgb;
+        let b = textureSampleGrad(colours, repeat, uv + off_b, layer, dx, dy).rgb;
+        scan = mix(a, b, f);
+        arm = textureSampleGrad(arms, repeat, main, layer, dx, dy).rgb;
+        n = textureSampleGrad(normals, repeat, main, layer, dx, dy).xyz * 2.0 - 1.0;
+    }
+    let mean = home.mean[kind].rgb;
+    let grain = mix(vec3(lum(scan) / lum(mean)), scan / mean, scan_of.w);
     (*sum).colour += target_colour * grain * share;
-    (*sum).slope += n.xy / max(n.z, 0.3) * RELIEF[kind] * share;
+    (*sum).slope += n.xy / max(n.z, 0.3) * scan_of.z * share;
     (*sum).ao += arm.r * share;
     (*sum).rough += arm.g * share;
 }
@@ -115,7 +137,7 @@ struct Canopy { colour: vec3<f32>, slope: vec2<f32> }
 // The woods seen from far off: crowns side by side with shade between them.
 fn canopy(at: vec2<f32>, footprint: f32) -> Canopy {
     let seen = 1.0 - smoothstep(0.25, 0.8, footprint / CROWN_M);
-    let fir = smoothstep(0.42, 0.62, noise(at / 260.0 + 66.0));
+    let fir = smoothstep(0.42, 0.62, noise(at / 260.0 + 66.0) + home.land.y);
     var colour = mix(vec3(0.052, 0.082, 0.022) * mix(vec3(1.0), season.tint, 0.8),
                      vec3(0.018, 0.038, 0.020), fir);
     colour *= 0.7 + 0.6 * detail(at, 57.0, footprint);
@@ -144,6 +166,27 @@ fn canopy(at: vec2<f32>, footprint: f32) -> Canopy {
         slope = to * 1.9 * seen;
     }
     return Canopy(colour * shade, slope);
+}
+
+struct Waves { slope: vec2<f32>, tone: f32 }
+
+// Ridges lying across the wind, gentle to windward and steep in the lee: dunes,
+// and drifts of snow. `rise` is their height over their length. The slope is
+// east and north; the tone -1..1 is darker in the lee.
+fn ridges(at: vec2<f32>, metres: f32, rise: f32, footprint: f32) -> Waves {
+    let seen = 1.0 - smoothstep(0.12, 0.4, footprint / metres);
+    if seen <= 0.0 { return Waves(vec2(0.0), 0.0); }
+    let wind = vec2(0.86, 0.51);
+    let warp = 1.3 * noise(at / (metres * 1.7)) + 0.5 * noise(at / (metres * 0.6));
+    let p = fract(dot(at, wind) / metres + warp);
+    // Up to the crest at 0.66, then down the slip face.
+    let up = smoothstep(0.0, 0.22, p) * (1.0 - smoothstep(0.60, 0.70, p));
+    let down = smoothstep(0.64, 0.72, p) * (1.0 - smoothstep(0.86, 1.0, p));
+    let height = noise(at / (metres * 2.3) + 41.0);
+    let steepness = (up * 1.5 - down * 3.0) * rise * (0.3 + 1.4 * height) * seen;
+    // Image x runs east, north is -z.
+    let slope = -steepness * vec2(wind.x, -wind.y);
+    return Waves(slope, (up * smoothstep(0.15, 0.66, p) * 0.35 - down) * seen * height);
 }
 
 @fragment
@@ -199,23 +242,78 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Flattened and muddied grass beside what is walked on.
     let verge = max(smoothstep(-2.6, 0.2, into.r), smoothstep(-2.8, 0.0, into.a)) * wild;
 
+    let land = i32(home.land.x);
     let damp = made_of.b + 0.22 * (small - 0.5);
     let bank = smoothstep(0.72, 0.95, damp);
-    let rock = wild * smoothstep(0.40, 0.62, made_of.g + 0.35 * (small - 0.5)
+    var rock = wild * smoothstep(0.40, 0.62, made_of.g + 0.35 * (small - 0.5)
         + 0.25 * (detail(at, 4.3, footprint) - 0.5) + steep * 0.75);
-    let woods = smoothstep(0.35, 0.65, made_of.r + 0.55 * (noise(at / 83.0) - 0.5) + 0.3 * (small - 0.5));
-    let forest = (wild - rock) * woods;
+    // Bare rock breaks through the heath, away from the grazed ground.
+    var outcrop = 0.0;
+    if land == FELLS {
+        // In clusters, on some ridges and not on others.
+        let stony = smoothstep(0.45, 0.75, noise(at / 430.0 + 71.0));
+        outcrop = smoothstep(0.66, 0.72, noise(at / 37.0 + 2.0) * 0.6 + detail(at, 8.0, footprint) * 0.4
+            + 0.1 * (stony - 0.6)) * stony
+            * smoothstep(150.0, 300.0, length(at)) * wild * (1.0 - bank);
+        rock = max(rock, outcrop * 0.85);
+    }
+    // In the desert the first weight is how bare the land is, and its edge is
+    // where the water stops.
+    var woods = smoothstep(0.35, 0.65, made_of.r + 0.55 * (noise(at / 83.0) - 0.5) + 0.3 * (small - 0.5));
+    if land == DESERT {
+        woods = smoothstep(0.44, 0.56, made_of.r + 0.22 * (detail(at, 9.0, footprint) - 0.5)
+            + 0.14 * (detail(at, 2.2, footprint) - 0.5));
+    }
+    var forest = (wild - rock) * woods;
     let gravel = max(wild - rock - forest, 0.0) * bank * smoothstep(0.35, 0.65, noise(at / 23.0));
-    let open = max(wild - rock - forest - gravel, 0.0);
+    var open = max(wild - rock - forest - gravel, 0.0);
+    var alt = 0.0;
+    switch land {
+        case 1: {
+            // Sand seas among the gravel plains.
+            // Drawn out along the wind, their edges soft.
+            let drawn = vec2(at.x * 0.86 + at.y * 0.51, (at.y * 0.86 - at.x * 0.51) * 2.2);
+            // Sand drifts out over the gravel for hundreds of metres, in streaks.
+            let streaks = noise(vec2(drawn.x / 700.0, drawn.y / 230.0) + 3.0);
+            let dunes = smoothstep(0.24, 0.80, noise(drawn / 3100.0 + 8.0) * 0.66 + noise(drawn / 900.0) * 0.17
+                + streaks * 0.17 + 0.10 * (detail(at, 90.0, footprint) - 0.5));
+            alt = forest * dunes;
+            forest -= alt;
+        }
+        case 2: {
+            let moss = smoothstep(0.46, 0.60, noise(at / 27.0 + 15.0) * 0.6 + detail(at, 6.0, footprint) * 0.4);
+            alt = forest * moss;
+            forest -= alt;
+        }
+        case 3: {
+            let scree = smoothstep(0.62, 0.76, noise(at / 520.0 + 31.0) * 0.5 + noise(at / 143.0) * 0.2
+                + detail(at, 19.0, footprint) * 0.3 + steep * 1.3) * smoothstep(120.0, 320.0, length(at));
+            alt = (open + rock) * scree * 0.9;
+            open -= open * scree * 0.9;
+            rock -= rock * scree * 0.9;
+        }
+        default: {}
+    }
 
     // Snow lies first where it is let lie, and grass pokes through it.
     let poke = detail(at, 0.7, footprint) * 0.55 + detail(at, 4.0, footprint) * 0.45;
-    let snow = smoothstep(0.0, 0.35, season.snow * 1.6 * made_of.a - 1.7 * (poke - 0.5) - 0.38
-        - 0.45 * max(lane, cobbles) - 0.2 * trodden) * smoothstep(0.0, 0.1, season.snow);
-    let far_woods = smoothstep(CANOPY_FROM_M, CANOPY_FULL_M, length(at)) * woods
+    var lies = season.snow * 1.6 * made_of.a - 1.7 * (poke - 0.5) - 0.38
+        - 0.45 * max(lane, cobbles) - 0.2 * trodden;
+    // The wind heaps it in the hollows and strips the rocks and the ridges.
+    if land == FELLS {
+        lies += 0.9 * (noise(vec2(at.x * 0.86 + at.y * 0.51, (at.y * 0.86 - at.x * 0.51) * 3.0) / 67.0) - 0.45)
+            + 0.55 * season.snow - 1.7 * outcrop;
+        // Swept bare where the wind gets at it.
+        lies -= 1.5 * smoothstep(0.70, 0.84, noise(vec2(at.x * 0.86 + at.y * 0.51,
+            (at.y * 0.86 - at.x * 0.51) * 2.5) / 190.0 + 9.0)) * smoothstep(150.0, 350.0, length(at));
+    }
+    let snow = smoothstep(0.0, 0.35, lies) * smoothstep(0.0, 0.1, season.snow);
+    // Where the first weight is bareness, there are no far woods to paint.
+    let far_woods = select(1.0, 0.0, land == DESERT)
+        * smoothstep(CANOPY_FROM_M, CANOPY_FULL_M, length(at)) * woods
         * smoothstep(FLOOR_FROM_M, FLOOR_TO_M, distance(view.world_position, world));
 
-    var weights = array<f32, 8>(open, forest, soil, earth, rock, gravel, paved, 0.0);
+    var weights = array<f32, 9>(open, forest, soil, earth, rock, gravel, paved, 0.0, alt);
     for (var k = 0; k < KINDS; k++) { weights[k] *= 1.0 - snow; }
     weights[SNOW] = snow;
     // The two that matter most; taking away the third keeps changes smooth.
@@ -245,11 +343,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wb = max(b - c, 0.0);
 
     var grass = meadow(at, footprint, broad, patchy, season.tint, season.dry);
-    grass = growth(grass, at, steep, made_of.b, footprint, season.tint);
+    if land == VALLEY || land == WOODS {
+        grass = growth(grass, at, steep, made_of.b, footprint, season.tint);
+    }
+    grass = turf(land, grass, at, footprint);
     // Lush and dark by the water, yellow and thin where feet go.
     grass = mix(grass, vec3(0.050, 0.092, 0.026) * mix(vec3(1.0), season.tint, 0.6),
                 smoothstep(0.12, 0.6, damp) * 0.7);
-    grass = mix(grass, vec3(0.175, 0.135, 0.065), verge * (0.35 + 0.4 * small));
+    grass = mix(grass, home.verge.rgb, verge * (0.35 + 0.4 * small));
 
     var sum: Sum;
     var kind = first;
@@ -257,15 +358,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     for (var i = 0; i < 2; i++) {
         if share > 0.004 && far_woods < 0.999 {
             var colour = grass;
+            let first = home.first[kind].rgb;
+            let second = home.second[kind].rgb;
             switch kind {
-                case 1: { colour = mix(vec3(0.060, 0.045, 0.022), vec3(0.052, 0.072, 0.022), small); }
-                case 2: { colour = vec3(0.135, 0.082, 0.043) * (0.8 + 0.4 * small); }
-                case 3: { colour = mix(vec3(0.150, 0.105, 0.062), vec3(0.265, 0.200, 0.120), detail(at, 5.0, footprint)); }
-                case 4: { colour = mix(vec3(0.165, 0.148, 0.122), vec3(0.245, 0.205, 0.150), broad)
-                            * (0.7 + 0.6 * detail(at, 17.0, footprint)); }
-                case 5: { colour = vec3(0.180, 0.150, 0.110); }
-                case 6: { colour = vec3(0.220, 0.185, 0.135) * (0.75 + 0.5 * detail(at, 4.0, footprint)); }
-                case 7: { colour = vec3(0.60, 0.63, 0.69); }
+                case 1: {
+                    var tone = small;
+                    // Washes and darker stony tracts run across the plain.
+                    if land == DESERT {
+                        tone = 0.45 * small + 0.55 * smoothstep(0.3, 0.7, noise(vec2(at.x * 0.6 - at.y * 0.8,
+                            (at.x * 0.8 + at.y * 0.6) * 3.0) / 780.0));
+                    }
+                    colour = mix(first, second, tone);
+                }
+                case 2: { colour = first * (0.8 + 0.4 * small); }
+                case 3: { colour = mix(first, second, detail(at, 5.0, footprint)); }
+                case 4: {
+                    colour = mix(first, second, broad) * (0.7 + 0.6 * detail(at, 17.0, footprint));
+                    // Beds of stone, one above the other.
+                    if land == DESERT {
+                        colour = mix(first, second, smoothstep(0.3, 0.7, noise(vec2(px.y / 9.0, broad * 3.0))))
+                            * (0.8 + 0.4 * detail(at, 17.0, footprint));
+                    }
+                }
+                case 5, 7: { colour = first; }
+                case 6: { colour = first * (0.75 + 0.5 * detail(at, 4.0, footprint)); }
+                case 8: { colour = mix(first, second, smoothstep(0.3, 0.7, small)) * (0.85 + 0.3 * broad); }
                 default: {}
             }
             lay(&sum, kind, px, colour, share);
@@ -319,6 +436,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         slope = mix(slope, vec2(trees.slope.x, -trees.slope.y), far_woods);
         rough = mix(rough, 0.95, far_woods);
         ao = mix(ao, 1.0, far_woods);
+    }
+
+    // Dunes in light and shade, and snow shaped by the wind.
+    if land == DESERT && alt > 0.01 {
+        let big = ridges(at, 210.0, 0.23, footprint);
+        let little = ridges(at, 34.0, 0.06, footprint);
+        let sand = alt / max(wild, 0.001);
+        // Ripples a stride apart, seen only from close by.
+        let fine = ridges(at, 1.3, 0.07, footprint);
+        relief += (big.slope + little.slope + fine.slope) * sand;
+        colour *= 1.0 + (0.30 * big.tone + 0.09 * little.tone) * sand;
+    }
+    if land == FELLS && snow > 0.01 {
+        let drift = ridges(at, 21.0, 0.045, footprint);
+        let ripple = ridges(at, 4.3, 0.035, footprint);
+        relief += (drift.slope + ripple.slope) * snow;
+        // Old hard snow is greyer and bluer than the fresh in its lee.
+        colour *= 1.0 + snow * (0.09 * drift.tone + 0.14 * (noise(at / 39.0) - 0.5));
     }
 
     // Image x runs east and image y south, so relief points up along north.

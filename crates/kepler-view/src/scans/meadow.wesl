@@ -69,12 +69,49 @@ fn growth(c: vec3<f32>, at: vec2<f32>, steep: f32, damp: f32, f: f32, tint: vec3
     let far_out = smoothstep(450.0, 1300.0, length(at));
     if far_out <= 0.0 { return c; }
     let rag = detail(at, 41.0, f) - 0.5;
-    let heath = smoothstep(0.60, 0.80, noise(at / 290.0 + 5.0) + 0.55 * rag
+    let heath = smoothstep(0.50, 0.92, noise(at / 290.0 + 5.0) + 0.55 * rag
         + 0.35 * (noise(at / 97.0) - 0.5) + steep * 1.3);
     let heath_colour = mix(vec3(0.100, 0.072, 0.048), vec3(0.135, 0.100, 0.038), noise(at / 131.0));
-    let ridge = smoothstep(0.60, 0.76, noise(at / 470.0 + 19.0) + 0.3 * rag);
-    let rush = smoothstep(0.66, 0.76, noise(at / 180.0 + 37.0) + 0.35 * rag + damp * 0.3);
+    let ridge = smoothstep(0.48, 0.88, noise(at / 470.0 + 19.0) + 0.3 * rag);
+    let rush = smoothstep(0.56, 0.88, noise(at / 180.0 + 37.0) + 0.35 * rag + damp * 0.3);
     var out = mix(c, vec3(0.215, 0.180, 0.075) * tint, ridge * 0.6 * far_out);
     out = mix(out, vec3(0.055, 0.075, 0.032), rush * 0.7 * far_out);
     return mix(out, heath_colour, heath * 0.65 * far_out);
+}
+
+// What a homeland makes of open ground: the valley's and nothing else is 0,
+// the desert 1, the woods 2, the fells 3.
+fn turf(land: i32, c: vec3<f32>, at: vec2<f32>, f: f32) -> vec3<f32> {
+    let garden = detail(at + 7.0, 41.0, f) * 0.35 + noise(at / 160.0 + 7.0) * 0.25 + detail(at, 11.0, f) * 0.4;
+    let tuft = detail(at, 2.1, f);
+    switch land {
+        case 1: {
+            let groves = garden * 0.6 + noise(at / 190.0 + 17.0) * 0.4;
+            // Watered ground is green where somebody tends it and tan between.
+            let earth = vec3(0.285, 0.180, 0.090) * (0.75 + 0.5 * detail(at, 3.3, f));
+            let cover = smoothstep(0.38, 0.62, groves + 0.35 * (tuft - 0.5));
+            return mix(earth, c * vec3(0.78, 0.98, 0.70), 0.08 + 0.87 * cover);
+        }
+        case 2: {
+            let moss = smoothstep(0.44, 0.72, detail(at + 3.0, 17.0, f) * 0.6 + detail(at, 4.7, f) * 0.4);
+            let tawny = smoothstep(0.50, 0.72, garden + 0.4 * (tuft - 0.5));
+            var out = mix(c * vec3(0.85, 0.82, 0.70), vec3(0.210, 0.142, 0.052) * (0.65 + 0.7 * tuft), tawny * 0.9);
+            out = mix(out, vec3(0.062, 0.098, 0.014), moss * 0.85);
+            return mix(out, vec3(0.105, 0.062, 0.030) * (0.7 + 0.6 * tuft), smoothstep(0.60, 0.74, detail(at + 29.0, 6.0, f)) * 0.85);
+        }
+        case 3: {
+            // Whole slopes lean one way or the other, then patches within them.
+            let wide = noise(at / 260.0 + 5.0) - 0.5;
+            let n = detail(at, 37.0, f) * 0.55 + detail(at, 7.0, f) * 0.45 + 0.45 * wide;
+            let m = detail(at, 17.0, f) * 0.6 + detail(at, 3.0, f) * 0.4 - 0.35 * wide;
+            var out = mix(vec3(0.275, 0.180, 0.062), vec3(0.100, 0.102, 0.036), smoothstep(0.36, 0.60, n));
+            out = mix(out, vec3(0.095, 0.056, 0.040), smoothstep(0.54, 0.68, m));
+            out = mix(out, vec3(0.250, 0.255, 0.180), smoothstep(0.71, 0.82, detail(at + 57.0, 4.0, f) * 0.6 + m * 0.4) * 0.7);
+            out *= 0.75 + 0.5 * tuft;
+            // Short grazed grass about the houses.
+            let home = 1.0 - smoothstep(170.0, 330.0, length(at) + 120.0 * (n - 0.5));
+            return mix(out, c * vec3(1.0, 0.93, 0.85), home * 0.75);
+        }
+        default: { return c; }
+    }
 }

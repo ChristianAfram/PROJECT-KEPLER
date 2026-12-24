@@ -8,9 +8,38 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
 use crate::commands::Command;
+use crate::customs::{CustomKind, Form, Lesson};
+use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::Food;
 use crate::people::Occupation;
 use crate::world::{Regime, RiverBand, SoilBand};
+
+/// An event in the log of one of several lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Far {
+    pub land: Homeland,
+    pub event: EventId,
+}
+
+impl std::fmt::Display for Far {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.land, self.event)
+    }
+}
+
+impl std::str::FromStr for Far {
+    type Err = String;
+
+    /// As `Display` prints it, `woods:e17`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (land, event) = s.split_once(':').ok_or("expected land:event")?;
+        Ok(Self {
+            land: land.parse()?,
+            event: event.parse().map_err(|_| "expected land:event")?,
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -49,6 +78,39 @@ pub enum ArriveReason {
     Plenty,
     /// Drawn by unworked land or good wages.
     Work,
+}
+
+/// Where food comes from that is not sown. Which of them a village has is up to
+/// its homeland.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FoodSource {
+    Game,
+    /// Nuts, berries and wild honey.
+    Nuts,
+    Fish,
+    Herd,
+    Dates,
+}
+
+impl FoodSource {
+    pub const ALL: [Self; 5] = [Self::Game, Self::Nuts, Self::Fish, Self::Herd, Self::Dates];
+
+    /// The ledger account through which it enters the store.
+    pub fn account(self) -> Food {
+        match self {
+            Self::Game => Food::Hunted,
+            Self::Nuts => Food::Gathered,
+            Self::Fish => Food::Fished,
+            Self::Herd => Food::Slaughtered,
+            Self::Dates => Food::Dates,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StockBand {
+    Scarce,
+    Plenty,
 }
 
 /// What happened. Quantities are in the ledger's units.
@@ -146,6 +208,94 @@ pub enum EventKind {
     Returned {
         reason: ArriveReason,
     },
+
+    // Livings besides the fields.
+    /// What a season's work brought into the store. `permille` is the share of a
+    /// perfect season for what ripens, of a full stock for what is still there
+    /// of animals.
+    FoodWon {
+        source: FoodSource,
+        grams: i64,
+        permille: i32,
+    },
+    /// Game, fish or herd fell below what the land can carry, or recovered.
+    StockTurned {
+        source: FoodSource,
+        band: StockBand,
+        permille: i32,
+    },
+    /// Traders sold grain to the village.
+    CaravanCame {
+        grams: i64,
+        pence: i64,
+    },
+    /// The lasting frost set in, so many days later than usual.
+    WinterCame {
+        days_late: i32,
+    },
+    WinterEnded {
+        days_late: i32,
+    },
+
+    /// What people lived through made them do something differently.
+    CustomChanged {
+        kind: CustomKind,
+        from: Form,
+        to: Form,
+        /// What counted most, and in how many years it was lived through.
+        lesson: Lesson,
+        years: i32,
+    },
+
+    // Between lands. The event a field names is in the log of the land named with
+    // it, and is a cause of this one: see `far_cause`.
+    /// Food went out to be sold. `wages` in pence went to its drivers.
+    CaravanSent {
+        to: Homeland,
+        grams: i64,
+        wages: i64,
+        /// Why food was dear there.
+        called_by: EventId,
+    },
+    /// A caravan from another land sold what was still wanted.
+    CaravanSold {
+        from: Homeland,
+        grams: i64,
+        pence: i64,
+        sent: EventId,
+    },
+    /// It came back with the money and `grams` that nobody bought.
+    CaravanHome {
+        from: Homeland,
+        grams: i64,
+        pence: i64,
+        sold: EventId,
+    },
+    /// Those who left took the road to another land.
+    SetOut {
+        to: Homeland,
+        /// What filled the store there.
+        called_by: EventId,
+    },
+    /// They came over the road and stay, for the first time or again.
+    Settled {
+        from: Homeland,
+        set_out: EventId,
+    },
+    /// They came over the road and found no place. Strangers go back, and are not
+    /// in this land's register: `heads` counts them. Its own people go beyond the map.
+    TurnedAway {
+        from: Homeland,
+        heads: i32,
+        set_out: EventId,
+    },
+    /// Newcomers keep to a custom of the land they are from.
+    WayShown {
+        from: Homeland,
+        form: Form,
+        /// What set that custom there.
+        kept: EventId,
+    },
 }
 
 impl EventKind {
@@ -155,6 +305,23 @@ impl EventKind {
             self,
             Self::Founding | Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
         )
+    }
+
+    /// The cause that lies in another land, if there is one.
+    pub fn far_cause(&self) -> Option<Far> {
+        let (land, event) = match self {
+            Self::CaravanSent { to, called_by, .. } | Self::SetOut { to, called_by } => {
+                (*to, *called_by)
+            }
+            Self::CaravanSold { from, sent, .. } => (*from, *sent),
+            Self::CaravanHome { from, sold, .. } => (*from, *sold),
+            Self::Settled { from, set_out } | Self::TurnedAway { from, set_out, .. } => {
+                (*from, *set_out)
+            }
+            Self::WayShown { from, kept, .. } => (*from, *kept),
+            _ => return None,
+        };
+        Some(Far { land, event })
     }
 
     /// Weather and the player: what gate G6 calls an ultimate cause.
@@ -235,7 +402,7 @@ impl EventLog {
             }
         }
         assert!(
-            !unique.is_empty() || kind.may_be_root(),
+            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some(),
             "{kind:?} at {tick} has no cause"
         );
         let event = Event {
@@ -301,12 +468,23 @@ impl EventLog {
     /// At each step it follows the most important cause, which is listed first,
     /// that leads there. `None` if no cause does.
     pub fn chain_to_outside_force(&self, id: EventId) -> Option<Vec<EventId>> {
+        self.chain_to(id, EventKind::is_outside_force)
+    }
+
+    /// The same for a custom: back to weather or a command or, if there is no
+    /// such chain, to the founding, which chose the land.
+    pub fn chain_to_origin(&self, id: EventId) -> Option<Vec<EventId>> {
+        self.chain_to_outside_force(id)
+            .or_else(|| self.chain_to(id, |k| *k == EventKind::Founding))
+    }
+
+    fn chain_to(&self, id: EventId, is_end: fn(&EventKind) -> bool) -> Option<Vec<EventId>> {
         let start = self.get(id)?;
         let mut seen = vec![false; id.index() + 1];
         // The chain so far, and which of its causes each link tries next.
         let mut chain = vec![(start, 0)];
         while let Some((event, next)) = chain.last_mut() {
-            if event.kind.is_outside_force() && event.causes.is_empty() {
+            if is_end(&event.kind) && event.causes.is_empty() {
                 return Some(chain.iter().map(|(e, _)| e.id).collect());
             }
             let Some(cause) = event.causes.get(*next) else {

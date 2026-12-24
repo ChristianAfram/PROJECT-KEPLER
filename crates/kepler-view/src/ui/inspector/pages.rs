@@ -7,12 +7,15 @@ use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
 
 use kepler_sim::clock::{Date, MONTH, Tick, YEAR};
+use kepler_sim::customs::CustomKind;
 use kepler_sim::events::EventLog;
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Status};
+use kepler_sim::realm::Found;
+use kepler_sim::road::{Journey, Load};
 use kepler_sim::world::{MonthRow, RiverBand, SoilBand};
-use kepler_sim::{Event, EventId, EventKind, HouseholdId, PersonId, World};
+use kepler_sim::{Event, EventId, EventKind, Far, Homeland, HouseholdId, PersonId, Realm, World};
 
 use super::super::{Selection, date_text};
 
@@ -24,6 +27,8 @@ const LIST_ALL: usize = 8;
 const MAX_GROUPS: usize = 8;
 /// People named on an event page.
 const MAX_PEOPLE: usize = 10;
+/// Caravans and families under way on the village page.
+const MAX_JOURNEYS: usize = 8;
 /// Months of history in the village charts.
 const CHART_MONTHS: usize = (20 * YEAR / MONTH) as usize;
 
@@ -57,6 +62,13 @@ pub enum Block {
         value: String,
         tone: Tone,
     },
+    /// A line that leads into another land.
+    FarLink {
+        lead: String,
+        words: String,
+        land: Homeland,
+        to: Selection,
+    },
     Bar {
         name: &'static str,
         permille: i32,
@@ -75,7 +87,7 @@ pub enum Block {
 pub struct Page {
     pub title: String,
     pub subtitle: String,
-    /// Whether there is a figure in the valley to keep the camera on.
+    /// Whether there is a figure on the land to keep the camera on.
     pub follow: bool,
     pub blocks: Vec<Block>,
 }
@@ -87,6 +99,9 @@ pub struct Index {
     seen: usize,
     effects: HashMap<EventId, Vec<EventId>>,
     households: HashMap<HouseholdId, Vec<EventId>>,
+    /// By land: how much of its log is read for what events here led to there.
+    seen_afar: [usize; 4],
+    afar: HashMap<EventId, Vec<Far>>,
 }
 
 impl Index {
@@ -105,6 +120,26 @@ impl Index {
         self.seen = events.len();
     }
 
+    /// Read the logs of the other lands for effects of what happened in `shown`.
+    pub fn update_afar(&mut self, realm: &Realm, shown: Homeland) {
+        for world in realm.lands().iter().filter(|w| w.homeland != shown) {
+            let seen = &mut self.seen_afar[world.homeland as usize];
+            for event in world.events.iter().skip(*seen) {
+                if let Some(cause) = event.kind.far_cause().filter(|c| c.land == shown) {
+                    self.afar.entry(cause.event).or_default().push(Far {
+                        land: world.homeland,
+                        event: event.id,
+                    });
+                }
+            }
+            *seen = world.events.len();
+        }
+    }
+
+    fn afar(&self, id: EventId) -> &[Far] {
+        self.afar.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     /// Events that name this one as a cause, oldest first.
     pub fn effects(&self, id: EventId) -> &[EventId] {
         self.effects.get(&id).map_or(&[], Vec::as_slice)
@@ -115,14 +150,21 @@ impl Index {
     }
 }
 
-/// `None` if nothing is selected or the id is unknown.
-pub fn page(world: &World, index: &Index, selection: Selection, limit: usize) -> Option<Page> {
+/// `None` if nothing is selected or the id is unknown. `realm` holds `world`, if
+/// there are other lands.
+pub fn page(
+    world: &World,
+    realm: Option<&Realm>,
+    index: &Index,
+    selection: Selection,
+    limit: usize,
+) -> Option<Page> {
     match selection {
         Selection::None => None,
-        Selection::Village => Some(village(world)),
+        Selection::Village => Some(village(world, realm)),
         Selection::Person(id) => {
             let person = world.people.get(id.index())?;
-            Some(person_page(world, person, limit))
+            Some(person_page(world, realm, person, limit))
         }
         Selection::Household(id) => {
             world.households.get(id.index())?;
@@ -130,7 +172,7 @@ pub fn page(world: &World, index: &Index, selection: Selection, limit: usize) ->
         }
         Selection::Event(id) => {
             let event = world.events.get(id)?;
-            Some(event_page(world, index, event))
+            Some(event_page(world, realm, index, event))
         }
     }
 }
@@ -153,6 +195,9 @@ fn trade(occupation: Occupation) -> &'static str {
         Occupation::Woodcutter => "woodcutter",
         Occupation::Crafter => "crafter",
         Occupation::Elder => "elder",
+        Occupation::Hunter => "hunter",
+        Occupation::Fisher => "fisher",
+        Occupation::Herder => "herder",
     }
 }
 
@@ -171,8 +216,15 @@ fn doing(activity: Activity, place: Place) -> String {
         Place::Forest => "in the forest",
         Place::Workshop => "at the workshops",
         Place::Square => "on the square",
+        Place::Shore => "at the river",
+        Place::Pasture => "with the herds",
     };
     format!("{what} {wherever}")
+}
+
+/// What this land is called in a sentence.
+fn place(world: &World) -> &'static str {
+    world.homeland.profile().place
 }
 
 fn age_at_death(person: &Person, at: Tick) -> String {
@@ -198,9 +250,15 @@ fn standing(world: &World, person: &Person) -> String {
             )
         }
         Status::Away { since } => format!(
-            "{}, left the valley in year {}",
+            "{}, left {} in year {}",
             person.age(world.tick),
+            place(world),
             Date::at(since).year
+        ),
+        Status::Moved { to, at } => format!(
+            "moved to {} in year {}",
+            to.profile().place,
+            Date::at(at).year
         ),
         Status::Dead { at } => format!(
             "died {} in year {}",
@@ -231,8 +289,41 @@ fn event_link(world: &World, event: &Event) -> Block {
     }
 }
 
+/// An event of another land.
+fn far_link(realm: &Realm, at: Far) -> Option<Block> {
+    let event = realm.event(at)?;
+    Some(Block::FarLink {
+        lead: format!("{}, in {}", date_text(event.tick), at.land.profile().place),
+        words: describe(realm.land(at.land), event),
+        land: at.land,
+        to: Selection::Event(at.event),
+    })
+}
+
 fn link_to(world: &World, id: EventId) -> Option<Block> {
     world.events.get(id).map(|e| event_link(world, e))
+}
+
+/// The land a household set out for when it was dissolved at `at`.
+fn went_to(world: &World, id: HouseholdId, at: Tick) -> Option<Homeland> {
+    let events = &world.events;
+    let (mut from, mut to) = (0, events.len() as u32);
+    while from < to {
+        let middle = from + (to - from) / 2;
+        if events.get(EventId(middle))?.tick < at {
+            from = middle + 1;
+        } else {
+            to = middle;
+        }
+    }
+    let that_day = (from..events.len() as u32).map_while(|n| events.get(EventId(n)));
+    that_day
+        .take_while(|e| e.tick == at)
+        .filter(|e| e.household == Some(id))
+        .find_map(|e| match e.kind {
+            EventKind::SetOut { to, .. } => Some(to),
+            _ => None,
+        })
 }
 
 fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
@@ -240,7 +331,10 @@ fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
     let state = match household.status {
         HouseholdStatus::Resident => count(household.members.len(), "person", "people"),
         HouseholdStatus::Away { .. } => "away".to_string(),
-        HouseholdStatus::Dissolved { .. } => "no longer exists".to_string(),
+        HouseholdStatus::Dissolved { at } => match went_to(world, id, at) {
+            Some(land) => format!("moved to {}", land.profile().place),
+            None => "no longer exists".to_string(),
+        },
     };
     Block::Link {
         lead: lead.map(str::to_string),
@@ -275,12 +369,30 @@ pub struct Family {
     pub children: Vec<PersonId>,
 }
 
-pub fn family(world: &World, id: PersonId) -> Family {
+/// Whether two people are a couple now, wherever they live.
+fn are_a_couple(world: &World, realm: Option<&Realm>, a: &Person, b: PersonId) -> bool {
+    let here = !a.is_dead() && !world.person(b).is_dead();
+    let Some(realm) = realm.filter(|_| matches!(a.status, Status::Moved { .. })) else {
+        return here;
+    };
+    let other = realm.identity(world.homeland, b);
+    match realm.find(realm.identity(world.homeland, a.id)) {
+        Some(Found::In(land, now)) => {
+            let bound = now.partner.map(|p| realm.identity(land, p));
+            !now.is_dead() && bound == Some(other)
+        }
+        Some(Found::OnRoad(journey, now)) => {
+            let known = journey.people().iter().find(|t| t.person.id == now.id);
+            known.is_some_and(|t| t.partner == Some(other))
+        }
+        None => false,
+    }
+}
+
+pub fn family(world: &World, realm: Option<&Realm>, id: PersonId) -> Family {
     let person = world.person(id);
     let partner = match person.partner {
-        Some(other) if person.is_alive() && world.person(other).is_alive() => {
-            Some(("Partner", other))
-        }
+        Some(other) if are_a_couple(world, realm, person, other) => Some(("Partner", other)),
         Some(other) => Some(("Was married to", other)),
         // The sim clears the survivor's partner; their marriage still names them.
         None => person
@@ -311,7 +423,7 @@ fn condition(name: &'static str, permille: i32, bad: bool) -> Block {
     }
 }
 
-fn person_page(world: &World, person: &Person, limit: usize) -> Page {
+fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usize) -> Page {
     let subtitle = match person.status {
         Status::Resident => format!(
             "{} years old, {}",
@@ -319,10 +431,14 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
             trade(person.occupation)
         ),
         Status::Away { since } => format!(
-            "{} years old, left the valley on {}",
+            "{} years old, left {} on {}",
             person.age(world.tick),
+            place(world),
             date_text(since)
         ),
+        Status::Moved { to, at } => {
+            format!("Moved to {} on {}", to.profile().place, date_text(at))
+        }
         Status::Dead { at } => {
             format!("Died {} on {}", age_at_death(person, at), date_text(at))
         }
@@ -340,8 +456,9 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
             }
         }
         Status::Away { .. } => blocks.push(Block::Note(
-            "Lives beyond the valley. What happens there is not simulated.".into(),
+            "Lives beyond the map. What happens there is not simulated.".into(),
         )),
+        Status::Moved { .. } => blocks.push(whereabouts(world, realm, person)),
         Status::Dead { .. } => {}
     }
 
@@ -349,7 +466,7 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
     blocks.push(household_link(world, person.household, None));
 
     blocks.push(Block::Heading("Family".into()));
-    let family = family(world, person.id);
+    let family = family(world, realm, person.id);
     let before = blocks.len();
     if let Some((what, id)) = family.partner {
         blocks.push(person_link(world, id, Some(what)));
@@ -366,7 +483,10 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
         blocks.push(person_link(world, *id, lead));
     }
     if blocks.len() == before {
-        blocks.push(Block::Note("No relatives known in the valley.".into()));
+        blocks.push(Block::Note(format!(
+            "No relatives known in {}.",
+            place(world)
+        )));
     }
 
     history(world, &mut blocks, world.events.history(person.id), limit);
@@ -375,6 +495,28 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
         subtitle,
         follow: person.is_resident(),
         blocks,
+    }
+}
+
+/// Where somebody who moved away is now.
+fn whereabouts(world: &World, realm: Option<&Realm>, person: &Person) -> Block {
+    let found = realm.and_then(|realm| {
+        let who = realm.identity(world.homeland, person.id);
+        Some((realm, realm.find(who)?))
+    });
+    match found {
+        Some((realm, Found::In(land, now))) => Block::FarLink {
+            lead: format!("Now in {}", land.profile().place),
+            words: format!("{} ({})", now.name(), standing(realm.land(land), now)),
+            land,
+            to: Selection::Person(now.id),
+        },
+        Some((_, Found::OnRoad(journey, _))) => Block::Note(format!(
+            "On the road to {}, there on {}.",
+            journey.to.profile().place,
+            date_text(journey.arrives)
+        )),
+        None => Block::Note("Lives in another land.".into()),
     }
 }
 
@@ -392,11 +534,15 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
     let household = world.household(id);
     let subtitle = match household.status {
         HouseholdStatus::Resident => format!(
-            "{} living in the valley",
-            count(household.members.len(), "person", "people")
+            "{} living in {}",
+            count(household.members.len(), "person", "people"),
+            place(world)
         ),
-        HouseholdStatus::Away { since } => format!("Left the valley on {}", date_text(since)),
-        HouseholdStatus::Dissolved { at } => format!("Ceased to exist on {}", date_text(at)),
+        HouseholdStatus::Away { since } => format!("Left {} on {}", place(world), date_text(since)),
+        HouseholdStatus::Dissolved { at } => match went_to(world, id, at) {
+            Some(land) => format!("Moved to {} on {}", land.profile().place, date_text(at)),
+            None => format!("Ceased to exist on {}", date_text(at)),
+        },
     };
     let mut blocks = Vec::new();
     let purse = world.money.balance(Money::Purse(id));
@@ -443,13 +589,14 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
         }
         HouseholdStatus::Away { .. } => {
             blocks.push(fact("Purse", format!("{purse} pence")));
-            blocks.push(Block::Note(
-                "Life beyond the valley is not simulated.".into(),
-            ));
+            blocks.push(Block::Note("Life beyond the map is not simulated.".into()));
         }
-        HouseholdStatus::Dissolved { .. } => blocks.push(Block::Note(
-            "Everybody died or moved into another household.".into(),
-        )),
+        HouseholdStatus::Dissolved { at } => {
+            blocks.push(Block::Note(match went_to(world, id, at) {
+                Some(_) => "They live on in another land. Its register has them now.".into(),
+                None => "Everybody died or moved into another household.".into(),
+            }))
+        }
     }
 
     if !household.members.is_empty() {
@@ -496,7 +643,80 @@ fn chart(
     }
 }
 
-fn village(world: &World) -> Page {
+/// A custom in force; leads to what brought it about.
+fn custom_link(world: &World, kind: CustomKind) -> Block {
+    let custom = world.customs.get(kind);
+    let since = match custom.since {
+        0 => "since the founding".to_string(),
+        tick => format!("since {}", date_text(tick)),
+    };
+    let mut words = custom.form.practice().to_string();
+    if let Some(first) = words.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Block::Link {
+        lead: Some(since),
+        words,
+        to: Selection::Event(custom.event),
+    }
+}
+
+/// What is under way to and from a land, soonest there first.
+fn on_the_road(realm: &Realm, here: Homeland, blocks: &mut Vec<Block>) {
+    blocks.push(Block::Heading("On the road".into()));
+    let ours = |j: &&Journey| j.from == here || j.to == here;
+    let mut journeys: Vec<_> = realm.road().under_way.iter().filter(ours).collect();
+    journeys.sort_by_key(|j| (j.arrives, j.id));
+    if journeys.is_empty() {
+        blocks.push(Block::Note("Nobody at the moment.".into()));
+    }
+    for journey in journeys.iter().take(MAX_JOURNEYS) {
+        let who = match &journey.load {
+            Load::Caravan { .. } => format!("A caravan with {} of grain", tonnes(journey.food)),
+            Load::CaravanHome => format!("A caravan going home with {} pence", journey.money),
+            Load::Family(f) => format!(
+                "The {} household, {}",
+                f.surname,
+                count(f.people.len(), "person", "people")
+            ),
+            Load::FamilyHome(f) => format!(
+                "The {} household, {}, turned away and going home",
+                f.surname,
+                count(f.people.len(), "person", "people")
+            ),
+        };
+        let way = if journey.to == here {
+            format!("from {}", journey.from.profile().place)
+        } else {
+            format!("to {}", journey.to.profile().place)
+        };
+        let (lead, words) = (
+            format!("There on {}", date_text(journey.arrives)),
+            format!("{who}, {way}"),
+        );
+        let to = Selection::Event(journey.event);
+        blocks.push(if journey.from == here {
+            Block::Link {
+                lead: Some(lead),
+                words,
+                to,
+            }
+        } else {
+            Block::FarLink {
+                lead,
+                words,
+                land: journey.from,
+                to,
+            }
+        });
+    }
+    if journeys.len() > MAX_JOURNEYS {
+        let more = journeys.len() - MAX_JOURNEYS;
+        blocks.push(Block::Note(format!("and {more} more")));
+    }
+}
+
+fn village(world: &World, realm: Option<&Realm>) -> Page {
     let economy = &world.economy;
     let water = &world.hydrology;
     let households = world.resident_households().count();
@@ -511,8 +731,13 @@ fn village(world: &World) -> Page {
         ("crafter", "crafters", Occupation::Crafter),
         ("child", "children", Occupation::Child),
         ("elder", "elders", Occupation::Elder),
+        ("hunter", "hunters", Occupation::Hunter),
+        ("fisher", "fishers", Occupation::Fisher),
+        ("herder", "herders", Occupation::Herder),
     ]
     .into_iter()
+    // Trades of other homelands are not worth a word.
+    .filter(|(_, _, trade)| world.homeland.profile().has_trade(*trade))
     .map(|(one, many, occupation)| count(world.workers(occupation), one, many))
     .collect();
     blocks.push(Block::Text(trades.join(", "), Tone::Ink));
@@ -552,6 +777,13 @@ fn village(world: &World) -> Page {
         Some(event) => blocks.extend(link_to(world, event)),
         None => blocks.push(Block::Note("No harvest yet.".into())),
     }
+
+    if let Some(realm) = realm {
+        on_the_road(realm, world.homeland, &mut blocks);
+    }
+
+    blocks.push(Block::Heading("Their ways".into()));
+    blocks.extend(CustomKind::ALL.map(|kind| custom_link(world, kind)));
 
     blocks.push(Block::Heading("Over the years".into()));
     if world.months.len() < 2 {
@@ -611,30 +843,42 @@ fn consequences(world: &World, effects: &[EventId], blocks: &mut Vec<Block>) {
     }
 }
 
-fn event_page(world: &World, index: &Index, event: &Event) -> Page {
+fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event) -> Page {
+    let far_cause = realm.zip(event.kind.far_cause());
     let mut subtitle = date_text(event.tick);
     if event.approximate {
         subtitle += " (approximate)";
     }
     let mut blocks = vec![Block::Heading("Because".into())];
-    if event.causes.is_empty() {
+    if event.causes.is_empty() && far_cause.is_none() {
         let words = match event.kind {
             EventKind::Founding => "Nothing came before: this is where the story starts.",
             EventKind::Command(_) => "You did this.",
-            _ => "Nothing in the valley caused this: it came from outside.",
+            _ => "Nothing anybody did caused this: it came from outside.",
         };
         blocks.push(Block::Note(words.into()));
     }
+    blocks.extend(far_cause.and_then(|(realm, at)| far_link(realm, at)));
     blocks.extend(event.causes.iter().filter_map(|id| link_to(world, *id)));
 
     let effects = index.effects(event.id);
-    blocks.push(Block::Heading(if effects.len() > LIST_ALL {
-        format!("This led to ({} events)", effects.len())
+    let afar = index.afar(event.id);
+    let led_to = effects.len() + afar.len();
+    blocks.push(Block::Heading(if led_to > LIST_ALL {
+        format!("This led to ({led_to} events)")
     } else {
         "This led to".into()
     }));
-    if effects.is_empty() {
+    if led_to == 0 {
         blocks.push(Block::Note("Nothing, as yet.".into()));
+    }
+    if let Some(realm) = realm {
+        let shown = afar.iter().take(LIST_ALL);
+        blocks.extend(shown.filter_map(|at| far_link(realm, *at)));
+        if afar.len() > LIST_ALL {
+            let more = afar.len() - LIST_ALL;
+            blocks.push(Block::Note(format!("and {more} more in other lands")));
+        }
     }
     consequences(world, effects, &mut blocks);
 
@@ -696,9 +940,15 @@ mod tests {
             |p: &Person| matches!(p.status, Status::Away { .. }),
         ] {
             let (mother, child) = parent_of(gone);
-            assert!(family(world, mother).children.contains(&child));
-            assert_eq!(family(world, child).mother, Some(mother));
-            let page = page(world, &Index::default(), Selection::Person(mother), PAGE);
+            assert!(family(world, None, mother).children.contains(&child));
+            assert_eq!(family(world, None, child).mother, Some(mother));
+            let page = page(
+                world,
+                None,
+                &Index::default(),
+                Selection::Person(mother),
+                PAGE,
+            );
             assert!(links(&page.expect("page")).contains(&Selection::Person(child)));
         }
         let widowed = world
@@ -706,7 +956,9 @@ mod tests {
             .iter()
             .find(|p| p.is_alive() && p.partner.is_none() && p.married.is_some())
             .expect("a widow or widower");
-        let (_, late) = family(world, widowed.id).partner.expect("the late partner");
+        let (_, late) = family(world, None, widowed.id)
+            .partner
+            .expect("the late partner");
         assert!(!world.person(late).is_alive());
     }
 
@@ -732,7 +984,7 @@ mod tests {
         assert_eq!(index.effects(busiest), scanned);
         assert!(scanned.len() > LIST_ALL);
 
-        let page = page(sim.world(), &index, Selection::Event(busiest), PAGE).expect("page");
+        let page = page(sim.world(), None, &index, Selection::Event(busiest), PAGE).expect("page");
         assert!(page.blocks.len() < 60, "grouped: {}", page.blocks.len());
         assert!(
             page.blocks
@@ -751,7 +1003,13 @@ mod tests {
             .filter(|e| e.household.is_some() && !e.people.is_empty())
             .max_by_key(|e| e.causes.len())
             .expect("event");
-        let page = page(world, &Index::default(), Selection::Event(event.id), PAGE);
+        let page = page(
+            world,
+            None,
+            &Index::default(),
+            Selection::Event(event.id),
+            PAGE,
+        );
         let to = links(&page.expect("page"));
         for cause in &event.causes {
             assert!(to.contains(&Selection::Event(*cause)));
@@ -762,12 +1020,31 @@ mod tests {
     }
 
     #[test]
+    fn the_village_page_leads_to_the_reason_of_every_custom() {
+        let sim = crisis();
+        let world = sim.world();
+        let mut index = Index::default();
+        index.update(&world.events);
+        let all = links(&page(world, None, &index, Selection::Village, PAGE).expect("page"));
+        for kind in CustomKind::ALL {
+            let custom = world.customs.get(kind);
+            assert!(all.contains(&Selection::Event(custom.event)), "{kind:?}");
+            if custom.since > 0 {
+                let why = page(world, None, &index, Selection::Event(custom.event), PAGE);
+                assert!(!links(&why.expect("page")).is_empty(), "{kind:?}");
+            }
+        }
+        let changed = CustomKind::ALL.map(|k| world.customs.get(k).since > 0);
+        assert!(changed.contains(&true), "nothing changed in 27 years");
+    }
+
+    #[test]
     fn every_selection_has_a_page_and_unknown_ids_do_not() {
         let sim = crisis();
         let world = sim.world();
         let mut index = Index::default();
         index.update(&world.events);
-        let get = |s| page(world, &index, s, PAGE);
+        let get = |s| page(world, None, &index, s, PAGE);
         for person in &world.people {
             assert!(get(Selection::Person(person.id)).is_some());
         }
@@ -778,5 +1055,89 @@ mod tests {
         assert!(get(Selection::None).is_none());
         assert!(get(Selection::Person(PersonId(u32::MAX))).is_none());
         assert!(get(Selection::Event(EventId(u32::MAX))).is_none());
+    }
+
+    /// Every line that leads into another land leads to a page there, and what
+    /// came over the road is linked from both ends.
+    #[test]
+    fn links_cross_the_borders_both_ways() {
+        let mut realm = Realm::found(5, Default::default(), Default::default());
+        realm.advance_on(4, 15 * YEAR);
+        let index_of = |land| {
+            let mut index = Index::default();
+            index.update(&realm.land(land).events);
+            index.update_afar(&realm, land);
+            index
+        };
+        let indexes = Homeland::ALL.map(index_of);
+        let open = |land: Homeland, to| {
+            let index = &indexes[land as usize];
+            page(realm.land(land), Some(&realm), index, to, PAGE)
+        };
+        let far = |page: &Page| -> Vec<_> {
+            let links = page.blocks.iter().filter_map(|block| match block {
+                Block::FarLink { land, to, .. } => Some((*land, *to)),
+                _ => None,
+            });
+            links.collect()
+        };
+        let (mut crossed, mut couples) = (0, 0);
+        for land in Homeland::ALL {
+            let world = realm.land(land);
+            for event in world.events.iter() {
+                let Some(cause) = event.kind.far_cause() else {
+                    continue;
+                };
+                crossed += 1;
+                let here = open(land, Selection::Event(event.id)).expect("a page");
+                assert!(far(&here).contains(&(cause.land, Selection::Event(cause.event))));
+                let there = open(cause.land, Selection::Event(cause.event)).expect("a page");
+                let known = indexes[cause.land as usize].afar(cause.event);
+                assert!(known.contains(&Far {
+                    land,
+                    event: event.id
+                }));
+                assert!(known.len() > LIST_ALL || !far(&there).is_empty());
+            }
+            for home in &world.households {
+                let page = open(land, Selection::Household(home.id)).expect("a page");
+                let set_out = indexes[land as usize].household(home.id).iter().any(|e| {
+                    let event = world.events.get(*e).expect("logged");
+                    matches!(event.kind, EventKind::SetOut { .. })
+                });
+                let gone = matches!(home.status, HouseholdStatus::Dissolved { .. });
+                assert_eq!(page.subtitle.starts_with("Moved to"), set_out && gone);
+            }
+            for person in &world.people {
+                let Status::Moved { .. } = person.status else {
+                    continue;
+                };
+                // The register of where they are now has the say on couples.
+                if let Some(other) = person.partner {
+                    let who = realm.identity(land, person.id);
+                    let now = realm.find(who).expect("somewhere");
+                    let bound = match now {
+                        Found::In(there, p) => p.partner.map(|q| realm.identity(there, q)),
+                        Found::OnRoad(..) => Some(realm.identity(land, other)),
+                    };
+                    let couple =
+                        !now.person().is_dead() && bound == Some(realm.identity(land, other));
+                    let shown = family(world, Some(&realm), person.id).partner;
+                    let words = if couple { "Partner" } else { "Was married to" };
+                    assert_eq!(shown, Some((words, other)), "{who}");
+                    couples += usize::from(couple);
+                }
+                let page = open(land, Selection::Person(person.id)).expect("a page");
+                for (land, to) in far(&page) {
+                    let there = open(land, to).expect("a page");
+                    assert_eq!(there.title, person.name());
+                }
+            }
+            let village = open(land, Selection::Village).expect("a page");
+            for (land, to) in far(&village) {
+                assert!(open(land, to).is_some());
+            }
+        }
+        assert!(crossed > 50 && couples > 0, "{crossed} {couples}");
     }
 }

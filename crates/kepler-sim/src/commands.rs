@@ -6,7 +6,7 @@
 //! large down to the maximum before logging it. A command with amount 0 is
 //! logged, does nothing, and is therefore never cited.
 //!
-//! Commands add up, so the ones still at work are kept in lists: droughts in
+//! Commands add up, so the ones still at work are kept in lists: held weather in
 //! the order they take effect, rain and gifts as [`Recent`]. The systems that
 //! cite them drop those whose effect has passed.
 
@@ -16,9 +16,10 @@ use crate::clock::{Tick, YEAR};
 use crate::events::EventKind;
 use crate::ids::EventId;
 use crate::ledger::{Food, Water};
-use crate::world::World;
+use crate::world::{Regime, World};
 
 pub const MAX_DROUGHT_YEARS: u32 = 100;
+pub const MAX_COLD_YEARS: u32 = 100;
 pub const MAX_RAIN_MM: u32 = 1_000;
 pub const MAX_GIFT_TONS: u32 = 10_000;
 /// Most rains or gifts remembered at once. Beyond that the smallest is no
@@ -33,12 +34,14 @@ pub enum Command {
     Rain { mm: u32 },
     /// Put this much grain into the village granary.
     GiftGrain { tons: u32 },
+    /// Hold the weather in its cold regime for this many years.
+    Cold { years: u32 },
 }
 
 impl Command {
     fn amount(self) -> u32 {
         match self {
-            Self::Drought { years } => years,
+            Self::Drought { years } | Self::Cold { years } => years,
             Self::Rain { mm } => mm,
             Self::GiftGrain { tons } => tons,
         }
@@ -56,6 +59,9 @@ impl Command {
             Self::GiftGrain { tons } => Self::GiftGrain {
                 tons: tons.min(MAX_GIFT_TONS),
             },
+            Self::Cold { years } => Self::Cold {
+                years: years.min(MAX_COLD_YEARS),
+            },
         }
     }
 
@@ -65,6 +71,7 @@ impl Command {
             Self::Drought { .. } => ("a drought", MAX_DROUGHT_YEARS, "years"),
             Self::Rain { .. } => ("rain", MAX_RAIN_MM, "mm"),
             Self::GiftGrain { .. } => ("a gift of grain", MAX_GIFT_TONS, "t"),
+            Self::Cold { .. } => ("a cold spell", MAX_COLD_YEARS, "years"),
         };
         if (1..=max).contains(&self.amount()) {
             Ok(())
@@ -77,10 +84,11 @@ impl Command {
     }
 }
 
-/// A drought command whose years are not over. They run one after the other:
-/// each holds the weather from the end of the one before it.
+/// A drought or cold command whose years are not over. They run one after the
+/// other: each holds the weather from the end of the one before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldDrought {
+pub struct HeldWeather {
+    pub regime: Regime,
     pub until: Tick,
     pub event: EventId,
 }
@@ -117,8 +125,21 @@ impl std::fmt::Display for Command {
             Self::Drought { years } => write!(f, "drought {years}"),
             Self::Rain { mm } => write!(f, "rain {mm}"),
             Self::GiftGrain { tons } => write!(f, "gift-grain {tons}"),
+            Self::Cold { years } => write!(f, "cold {years}"),
         }
     }
+}
+
+/// Hold the weather after whatever holds it already.
+fn hold(world: &mut World, regime: Regime, years: u32, event: EventId) {
+    let from = world.weather.held_until.unwrap_or(world.tick);
+    let until = from.max(world.tick) + Tick::from(years) * YEAR;
+    world.weather.held_until = Some(until);
+    world.weather.held.push(HeldWeather {
+        regime,
+        until,
+        event,
+    });
 }
 
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
@@ -127,16 +148,8 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let tick = world.tick;
     match command {
         _ if command.amount() == 0 => {}
-        Command::Drought { years } => {
-            let from = world
-                .weather
-                .drought_until
-                .unwrap_or(world.tick)
-                .max(world.tick);
-            let until = from + Tick::from(years) * YEAR;
-            world.weather.drought_until = Some(until);
-            world.weather.droughts.push(HeldDrought { until, event });
-        }
+        Command::Drought { years } => hold(world, Regime::Drought, years, event),
+        Command::Cold { years } => hold(world, Regime::Cold, years, event),
         Command::Rain { mm } => {
             let amount = i64::from(mm) * 1000;
             world
@@ -196,6 +209,7 @@ mod tests {
             Command::Drought { years: 0 },
             Command::Rain { mm: 0 },
             Command::GiftGrain { tons: 0 },
+            Command::Cold { years: 0 },
         ];
         let mut sim = Sim::new(1);
         for command in nothing {
@@ -203,9 +217,9 @@ mod tests {
             sim.apply(command);
         }
         let w = sim.world();
-        assert_eq!(w.commands.len(), 3);
-        assert_eq!(w.weather.drought_until, None);
-        assert!(w.weather.droughts.is_empty());
+        assert_eq!(w.commands.len(), 4);
+        assert_eq!(w.weather.held_until, None);
+        assert!(w.weather.held.is_empty());
         assert!(w.weather.rain_commands.is_empty() && w.economy.gifts.is_empty());
     }
 

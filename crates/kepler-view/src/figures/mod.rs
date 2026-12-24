@@ -6,8 +6,8 @@
 //! and the colours they wear. The row's number is the entity's `MeshTag`. The
 //! vertex shader poses the mesh, in the picture and in the shadows alike.
 //!
-//! A people is one folder of assets. Another land's people is another folder
-//! and another [`Figures`]; nothing here assumes how anybody looks.
+//! A people is one folder of assets, chosen by the homeland. All have the same
+//! bodies, motions and layers; what differs is build, skin and clothes.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::image::{
@@ -20,10 +20,29 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
+use kepler_sim::homeland::Homeland;
+
+use crate::bridge::Timeline;
+use crate::moving::{ArriveSet, on_arrival};
 use crate::scans::Scans;
 
-const VALLEY_FIGURES: &[u8] = include_bytes!("../../assets/people/valley/figures.bin");
-const VALLEY_MOTIONS: &[u8] = include_bytes!("../../assets/people/valley/motions.bin");
+/// Bodies and motions of a homeland's people.
+fn people_of(homeland: Homeland) -> [&'static [u8]; 2] {
+    macro_rules! people {
+        ($name:literal) => {
+            [
+                include_bytes!(concat!("../../assets/people/", $name, "/figures.bin")),
+                include_bytes!(concat!("../../assets/people/", $name, "/motions.bin")),
+            ]
+        };
+    }
+    match homeland {
+        Homeland::Valley => people!("valley"),
+        Homeland::Desert => people!("desert"),
+        Homeland::Woods => people!("woods"),
+        Homeland::Snow => people!("snow"),
+    }
+}
 
 /// Levels of detail, and the camera distance up to which each is shown, metres.
 pub const LEVELS: usize = 3;
@@ -87,7 +106,7 @@ impl Clip {
     }
 }
 
-/// The figures of the valley, in the order of the script.
+/// The figures every people has, in the order of the script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Body {
@@ -227,17 +246,19 @@ pub struct Figures {
 
 impl Figures {
     pub fn new(
+        homeland: Homeland,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<Skin>,
         buffers: &mut Assets<ShaderBuffer>,
         [colour, normal]: [Handle<Image>; 2],
     ) -> Result<Self, String> {
-        let (bodies, props) = read(VALLEY_FIGURES)?;
+        let [figures, motions] = people_of(homeland);
+        let (bodies, props) = read(figures)?;
         let wanted = BODIES * CLIPS * FRAMES * BONES * 24;
-        if VALLEY_MOTIONS.len() != wanted {
+        if motions.len() != wanted {
             return Err(format!("motions.bin should have {wanted} bytes"));
         }
-        let motions: Vec<u32> = VALLEY_MOTIONS
+        let motions: Vec<u32> = motions
             .as_chunks::<4>()
             .0
             .iter()
@@ -386,11 +407,13 @@ fn read(bytes: &[u8]) -> Result<Meshes, String> {
 fn load(
     mut commands: Commands,
     server: Res<AssetServer>,
+    timeline: Res<Timeline>,
     mut scans: ResMut<Scans>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Skin>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) -> Result {
+    let homeland = timeline.world().homeland;
     let images = ["people_colour", "people_normal"].map(|name| {
         let image = server
             .load_builder()
@@ -405,11 +428,12 @@ fn load(
                     ..default()
                 });
             })
-            .load(format!("people/valley/{name}.ktx2"));
+            .load(format!("people/{homeland}/{name}.ktx2"));
         scans.await_image(&image);
         image
     });
     commands.insert_resource(Figures::new(
+        homeland,
         &mut meshes,
         &mut materials,
         &mut buffers,
@@ -423,8 +447,8 @@ pub struct FiguresPlugin;
 impl Plugin for FiguresPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "figures.wesl");
-        app.add_plugins(MaterialPlugin::<Skin>::default())
-            .add_systems(Startup, load);
+        app.add_plugins(MaterialPlugin::<Skin>::default());
+        on_arrival(app, load.in_set(ArriveSet::Build));
     }
 }
 
@@ -434,25 +458,33 @@ mod tests {
 
     #[test]
     fn the_figures_on_disk_are_complete_and_get_coarser() {
-        let (bodies, props) = read(VALLEY_FIGURES).expect("figures.bin");
-        assert_eq!((bodies.len(), props.len()), (BODIES, 4));
-        for levels in &bodies {
-            let count = levels
-                .each_ref()
-                .map(|m| m.indices().map_or(0, |i| i.len() / 3));
-            assert!(count[0] < 12_000 && count[2] > 200, "{count:?}");
-            assert!(
-                count[0] > 2 * count[1] && count[1] > 2 * count[2],
-                "{count:?}"
-            );
+        for homeland in Homeland::ALL {
+            let (bodies, props) = read(people_of(homeland)[0]).expect("figures.bin");
+            assert_eq!((bodies.len(), props.len()), (BODIES, 4));
+            for levels in &bodies {
+                let count = levels
+                    .each_ref()
+                    .map(|m| m.indices().map_or(0, |i| i.len() / 3));
+                assert!(count[0] < 12_000 && count[2] > 200, "{homeland} {count:?}");
+                assert!(
+                    count[0] > 2 * count[1] && count[1] > 2 * count[2],
+                    "{homeland} {count:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn feet_stay_on_the_ground_in_every_motion_but_play() {
+        for homeland in Homeland::ALL {
+            soles_touch(people_of(homeland)[1]);
+        }
+    }
+
+    fn soles_touch(motions: &[u8]) {
         // The balls of the feet, through one round of the walk.
         let half = |i: usize| {
-            let bits = u16::from_le_bytes([VALLEY_MOTIONS[2 * i], VALLEY_MOTIONS[2 * i + 1]]);
+            let bits = u16::from_le_bytes([motions[2 * i], motions[2 * i + 1]]);
             let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
             let (exponent, rest) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023));
             let size = match exponent {
@@ -483,8 +515,9 @@ mod tests {
 
     #[test]
     fn short_or_foreign_data_is_refused() {
+        let [figures, _] = people_of(Homeland::Valley);
         assert!(read(b"KFIG").is_err());
         assert!(read(b"something else entirely").is_err());
-        assert!(read(&VALLEY_FIGURES[..VALLEY_FIGURES.len() / 2]).is_err());
+        assert!(read(&figures[..figures.len() / 2]).is_err());
     }
 }

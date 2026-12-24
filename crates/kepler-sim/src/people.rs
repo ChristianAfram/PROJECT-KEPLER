@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Tick, YEAR};
+use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,11 +24,25 @@ pub enum Occupation {
     Crafter,
     /// Too old to work.
     Elder,
+    /// Hunts and gathers in the forest; paid from the treasury, as are all who
+    /// fill the common store.
+    Hunter,
+    Fisher,
+    Herder,
 }
 
 impl Occupation {
     pub fn works(self) -> bool {
-        matches!(self, Self::Farmer | Self::Woodcutter | Self::Crafter)
+        matches!(self, Self::Woodcutter | Self::Crafter) || self.feeds()
+    }
+
+    /// Whether the work fills the common store. The rest sell theirs beyond the
+    /// map.
+    pub fn feeds(self) -> bool {
+        matches!(
+            self,
+            Self::Farmer | Self::Hunter | Self::Fisher | Self::Herder
+        )
     }
 }
 
@@ -42,6 +57,12 @@ pub enum Status {
     Dead {
         at: Tick,
     },
+    /// Took the road to another land and is entered there, if they arrived.
+    /// Also anybody who is known here only as kin of people from there.
+    Moved {
+        to: Homeland,
+        at: Tick,
+    },
 }
 
 /// Where a person is right now. The viewer turns this into a position.
@@ -52,6 +73,10 @@ pub enum Place {
     Forest,
     Workshop,
     Square,
+    /// On the river, or on its ice.
+    Shore,
+    /// With the herds.
+    Pasture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,8 +137,14 @@ impl Person {
         self.status == Status::Resident
     }
 
+    /// Alive and in the care of this land's register, at home or away. Who moved
+    /// to another land is alive there.
     pub fn is_alive(&self) -> bool {
-        !matches!(self.status, Status::Dead { .. })
+        matches!(self.status, Status::Resident | Status::Away { .. })
+    }
+
+    pub fn is_dead(&self) -> bool {
+        matches!(self.status, Status::Dead { .. })
     }
 
     /// Open events that explain why this person is doing badly, worst first.
@@ -138,7 +169,7 @@ pub enum HouseholdStatus {
     Away {
         since: Tick,
     },
-    /// Everybody died or moved into another household.
+    /// Everybody died, moved into another household or to another land.
     Dissolved {
         at: Tick,
     },
@@ -155,8 +186,9 @@ pub struct Household {
     pub plot: Option<u32>,
     pub founded: EventId,
 
-    /// Minutes worked since the economy last paid. Written by people, zeroed by
-    /// the economy.
+    /// Minutes worked since the economy last paid: for the common store, whether
+    /// on the fields or not, and for sale. Written by people, zeroed by the
+    /// economy.
     pub farm_minutes: i64,
     pub craft_minutes: i64,
 

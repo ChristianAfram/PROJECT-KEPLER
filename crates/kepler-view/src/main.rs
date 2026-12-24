@@ -4,18 +4,33 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
-use kepler_view::bridge::{install, world_at};
+use kepler_sim::Homeland;
+use kepler_view::bridge::{Moment, install, install_realm, realm_in, world_in};
 use kepler_view::camera::{Rig, View};
-use kepler_view::capture::Capture;
+use kepler_view::capture::{Capture, Tour};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::ui::Selection;
 
-/// Watch the valley live.
+/// Watch four lands live.
 #[derive(Parser)]
 struct Args {
-    /// Which valley.
+    /// Which world.
     #[arg(long, default_value_t = 7)]
     seed: u64,
+    /// The land to show first: valley, desert, woods or snow.
+    #[arg(long, default_value_t)]
+    land: Homeland,
+    /// Only that land, by itself: no other lands, no roads.
+    #[arg(long)]
+    alone: bool,
+    /// Visit these lands during the run, like desert,snow, and end in the last.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        requires = "frames",
+        conflicts_with = "alone"
+    )]
+    visit: Vec<Homeland>,
     /// Years to run headless before opening the window.
     #[arg(long, default_value_t = 0)]
     years: i64,
@@ -100,8 +115,12 @@ fn pair(text: &str) -> Result<[f32; 2], String> {
 
 fn main() -> AppExit {
     let args = Args::parse();
-    let day = [args.month, args.day];
-    let sim = world_at(args.seed, args.years, day, args.hour, args.rain);
+    let moment = Moment {
+        years: args.years,
+        date: [args.month, args.day],
+        hour: args.hour,
+        rain: args.rain,
+    };
     let mut view = match args.from {
         Outlook::Village => View::VILLAGE,
         Outlook::Valley => View::VALLEY,
@@ -150,7 +169,14 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    install(&mut app, sim, args.speed);
+    if args.alone {
+        let sim = world_in(args.land, args.seed, moment);
+        install(&mut app, sim, args.speed);
+    } else {
+        let realm = realm_in(args.land, args.seed, moment);
+        install_realm(&mut app, realm, args.land, args.speed);
+    }
+    app.insert_resource(Tour(args.visit));
     app.add_plugins(
         DefaultPlugins
             .set(window)

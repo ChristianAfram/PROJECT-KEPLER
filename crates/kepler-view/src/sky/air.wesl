@@ -18,7 +18,7 @@ struct Air {
     glow: vec4<f32>,       // haze about the sun, star turn
     mist: vec4<f32>,       // floor, depth, density per metre, height of the haze
     drift: vec4<f32>,      // wind, metres east and south; fall of rain; snow
-    weather: vec4<f32>,    // rain share, daylight, pixel size, unused
+    weather: vec4<f32>,    // rain share, daylight, pixel size, veil over the sky
     march: vec4<f32>,      // steps through the clouds, steps towards the sun
 }
 
@@ -206,9 +206,26 @@ fn layer(from_y: f32, to_y: f32, length_: f32, floor_: f32, depth: f32, thick: f
     return thick * length_ * mean;
 }
 
+// Whether every channel is a number; `x != x` may be optimised away.
+fn sound(c: vec4<f32>) -> bool {
+    return all((bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u));
+}
+
 @fragment
 fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var colour = textureSampleLevel(screen, clamped, in.uv, 0.0);
+    // One pixel that is no number would be smeared into a black cross by
+    // anti-aliasing: take what stands beside it.
+    if !sound(colour) {
+        let here = vec2<i32>(in.position.xy);
+        let most = vec2<i32>(textureDimensions(screen)) - 1;
+        colour = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        for (var i = 0; i < 4; i++) {
+            let step = vec2<i32>(select(-1, 1, i < 2), select(-1, 1, (i & 1) == 0));
+            let beside = textureLoad(screen, clamp(here + step, vec2<i32>(0), most), 0);
+            if sound(beside) { colour = beside; break; }
+        }
+    }
     let depth = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let through_pixel = air.forward.xyz + air.right.xyz * ndc.x + air.up.xyz * ndc.y;
@@ -225,6 +242,9 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         night *= mix(vec3<f32>(1.0), DEEP_BLUE, air.weather.y * smoothstep(0.02, 0.35, ray.y));
         var sky = (colour.rgb * night + stars(ray)) * cloud.a + cloud.rgb;
         sky = mix(sky, air.haze.rgb, low);
+        // Dust or thin cold air over the whole sky, thickest low down.
+        let dust = air.weather.w * (0.3 + 0.7 * exp(-max(ray.y, 0.0) * 6.0));
+        sky = mix(sky, air.haze.rgb * 1.08, dust);
         return vec4<f32>(sky, colour.a);
     }
 
@@ -236,8 +256,13 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Cloud shadows: look up the cloud that stands between here and the sun.
     if air.sunlit.w > 0.0 {
         let up = air.sun.xyz * (((BASE + TOP) * 0.4 - at.y) / max(air.sun.y, 0.08));
-        let here = map_at(at.xz + up.xz);
-        let body = footprint(here.r + 0.12 * (here.g - 0.45));
+        // Clouds thin out towards their rims, so their shade has no edge.
+        var body = 0.0;
+        for (var i = 0; i < 5; i++) {
+            let turn = f32(i) * 2.4;
+            let here = map_at(at.xz + up.xz + 62.0 * f32(i) * vec2<f32>(cos(turn), sin(turn)));
+            body += footprint(here.r + 0.12 * (here.g - 0.45)) * 0.2;
+        }
         rgb *= 1.0 - air.sunlit.w * smoothstep(0.0, 1.0, body);
     }
 

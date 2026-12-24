@@ -3,6 +3,9 @@
 //! sheaves stand on what has been reaped while the harvest goes on. Which field
 //! comes first is decoration: the nearest to the square.
 //!
+//! Its colours, and the earth banks of irrigated plots, are the land's row of
+//! `scans/biome.rs`.
+//!
 //! The surface is drawn by `fields.wesl`. Near the camera stalks stand on it, in
 //! small shared patches; far off it is the surface alone.
 
@@ -15,7 +18,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use kepler_sim::valley::{Field, Valley};
 use kepler_sim::world::{FieldStage, World};
@@ -24,6 +27,8 @@ use super::ground::{Snow, normal};
 use super::{Builder, apart, hash, srgb};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
+use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
+use crate::scans::biome::{self, Biome};
 use crate::scans::{self, Land, Scans};
 use crate::space;
 
@@ -344,6 +349,28 @@ fn stook() -> Mesh {
     mesh.build()
 }
 
+/// The land's colours of a field, as `fields.wesl` reads them.
+#[derive(Clone, Copy, Debug, ShaderType)]
+struct Plots {
+    soil_wet: Vec4,
+    soil_dry: Vec4,
+    margin: [Vec4; 3],
+    /// 1 where little banks cut the strips into basins.
+    basins: Vec4,
+}
+
+impl Plots {
+    fn of(plot: &biome::Plot) -> Self {
+        let colour = |c: [f32; 3]| Vec3::from(c).extend(0.0);
+        Self {
+            soil_wet: colour(plot.soil_wet),
+            soil_dry: colour(plot.soil_dry),
+            margin: plot.margin.map(colour),
+            basins: Vec4::splat(f32::from(u8::from(plot.basins))),
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 pub(super) struct FieldScans {
     #[uniform(100)]
@@ -353,6 +380,8 @@ pub(super) struct FieldScans {
     colour: Handle<Image>,
     #[texture(103, dimension = "2d_array")]
     normal: Handle<Image>,
+    #[uniform(104)]
+    plots: Plots,
 }
 
 impl MaterialExtension for FieldScans {
@@ -428,6 +457,7 @@ pub(super) fn spawn(
             // Loaded, with their sampler, by the scans.
             colour: server.load("textures/ground_colour.ktx2"),
             normal: server.load("textures/ground_normal.ktx2"),
+            plots: Plots::of(&Biome::of(timeline.world().homeland).plot),
         },
     });
     let kinds = [Blades::Green, Blades::Ripe, Blades::Stubble];
@@ -453,6 +483,7 @@ pub(super) fn spawn(
             },
             Mesh3d(meshes.add(Builder::default().build())),
             MeshMaterial3d(soil.clone()),
+            OfLand::of(&timeline),
         ));
     }
 }
@@ -507,6 +538,7 @@ pub(super) fn follow(
             let size = 1.1 + 0.3 * hash(order as i32, n as i32, 57);
             commands.spawn((
                 Stook(order),
+                OfLand::of(&timeline),
                 Mesh3d(kit.stook.clone()),
                 MeshMaterial3d(kit.straw.clone()),
                 Transform::from_translation(at)
@@ -537,7 +569,7 @@ pub(super) fn sow_near(
     camera: Query<&Transform, With<MainCamera>>,
     plots: Query<&Plot>,
     planted: Query<(Entity, &Stalks)>,
-    mut last: Local<Planted>,
+    mut last: Local<Visited<Planted>>,
     mut commands: Commands,
 ) {
     let Ok(camera) = camera.single() else {
@@ -546,6 +578,7 @@ pub(super) fn sow_near(
     let valley = timeline.valley();
     let season = Season::of(timeline.world(), timeline.date().month);
     let centre = before(camera);
+    let last = last.of(&timeline);
     let moved = last.at.is_none_or(|at| at.distance(centre) > PATCH_M * 1.5);
     let changed = last.season != Some(season);
     if !moved && !changed {
@@ -592,6 +625,7 @@ pub(super) fn sow_near(
             let at = place(valley, field, patch.local) + Vec3::Y * LIFT_M;
             commands.spawn((
                 Stalks(plot.order, n),
+                OfLand::of(&timeline),
                 Mesh3d(kit.stalks[&patch.kind][variant].clone()),
                 MeshMaterial3d(kit.leaves[&patch.kind].clone()),
                 Transform::from_translation(at)
@@ -648,8 +682,8 @@ pub(super) fn weather(
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "fields.wesl");
+    on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Soil>::default())
-        .add_systems(Startup, spawn)
         .add_systems(Update, (follow, sow_near, weather).in_set(Phase::Show));
 }
 

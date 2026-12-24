@@ -13,9 +13,12 @@ use crate::clock::Tick;
 use crate::world::World;
 
 pub mod agriculture;
+mod caravans;
+pub mod customs;
 pub mod demography;
 pub mod economy;
 pub mod hydrology;
+pub mod livings;
 pub mod migration;
 pub mod people;
 pub mod weather;
@@ -45,12 +48,14 @@ const fn schedule<S: System>() -> Scheduled {
 }
 
 /// Fixed for good: causes run before effects within one tick.
-pub const ORDER: [Scheduled; 7] = [
+pub const ORDER: [Scheduled; 9] = [
     schedule::<weather::Weather>(),
     schedule::<hydrology::Hydrology>(),
     schedule::<agriculture::Agriculture>(),
+    schedule::<livings::Livings>(),
     schedule::<economy::Economy>(),
     schedule::<people::People>(),
     schedule::<demography::Demography>(),
     schedule::<migration::Migration>(),
+    schedule::<customs::Customs>(),
 ];

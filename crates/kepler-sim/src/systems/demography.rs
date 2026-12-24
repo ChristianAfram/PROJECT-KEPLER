@@ -13,9 +13,12 @@
 //! - People away age and die by the background risk only (`Away`, approximate).
 //! - At 14 `CameOfAge`: usually a parent's trade, but Farmer if the fields went
 //!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
-//!   Farmer if there is already more than 1 farmer per 2.2 ha. At 62 `Retired`.
-//!   Causes: `origin`, plus `agriculture.last_sowing` if underworked fields
-//!   made a farmer of someone who would have become something else.
+//!   Farmer if there is already more than 1 farmer per 2.2 ha. The same goes for
+//!   the hands the homeland's other livings can use, underworked below half of
+//!   them; the trades themselves are the homeland's. At 62 `Retired`.
+//!   Causes: `origin`, plus `agriculture.last_sowing`, or the last season of the
+//!   living, if that made one of its people of someone who would have become
+//!   something else.
 //! - Births. Women 18-42 with a living, resident partner in the same household:
 //!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
 //!   100, zero from 500) and with health under 500; none within 20 months of the
@@ -23,7 +26,8 @@
 //! - Marriage. Unattached residents 18-45, opposite sex, ages within 10 years, not
 //!   siblings or parent and child, not of one household; less likely when the
 //!   store is short or either is hungry. `marry` puts them in a new home; no free
-//!   plot, no wedding. Causes: both `origin`s.
+//!   plot, no wedding. By custom they join his or her family's home instead,
+//!   while it has room. Causes: both `origin`s.
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
 //!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
@@ -37,6 +41,7 @@ use std::cmp::Reverse;
 use crate::clock::{MONTH, Tick};
 use crate::dice::Dice;
 use crate::events::{DeathReason, EventKind};
+use crate::homeland::Living;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::{MAX, Occupation, Person, Sex, Status};
@@ -70,8 +75,8 @@ const RETIREMENT_AGE: i32 = 62;
 const PARENT_TRADE_CHANCE: f64 = 0.8;
 /// Share of arable land under which the fields count as underworked.
 const UNDERWORKED_SHARE: f64 = 0.8;
-/// Hectares each farmer needs; no more farmers beyond that.
-const HA_PER_FARMER: f64 = 2.2;
+/// Share of the hands a living can use under which it counts as underworked.
+const SHORT_HANDED_SHARE: f64 = 0.5;
 
 /// Chance per month of a birth under the best conditions.
 const BIRTH_CHANCE: f64 = 1.0 / 50.0;
@@ -223,7 +228,7 @@ fn working_life(world: &mut World, dice: &mut Dice) {
     }
 }
 
-/// The trade, and the sowing to cite if underworked fields decided it.
+/// The trade, and what to cite if work that lacked hands decided it.
 fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Option<EventId>) {
     let p = world.person(id);
     let parents: Vec<Occupation> = [p.mother, p.father]
@@ -232,21 +237,29 @@ fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Op
         .map(|q| world.person(q).occupation)
         .filter(|o| o.works())
         .collect();
+    let trades = &world.homeland.profile().trades;
     let mut trade = if !parents.is_empty() && dice.chance(PARENT_TRADE_CHANCE) {
         *dice.pick(&parents)
     } else {
-        match dice.below(10) {
-            0..=5 => Occupation::Farmer,
-            6..=7 => Occupation::Woodcutter,
-            _ => Occupation::Crafter,
-        }
+        trades.nth(dice.below(10))
     };
 
     let arable = f64::from(world.land.arable_ha);
-    if world.workers(Occupation::Farmer) as f64 > arable / HA_PER_FARMER {
-        if trade == Occupation::Farmer {
-            trade = *dice.pick(&[Occupation::Woodcutter, Occupation::Crafter]);
-        }
+    let ha_per_farmer = world.homeland.profile().crop.ha_per_farmer.0;
+    let farmers_enough = world.workers(Occupation::Farmer) as f64 > arable / ha_per_farmer;
+    let no_room = match trade {
+        Occupation::Farmer => farmers_enough,
+        _ => crowded(world, trade),
+    };
+    if no_room {
+        trade = *dice.pick(trades.open);
+    }
+    if trades.open.contains(&trade)
+        && let Some((short, season)) = short_handed(world)
+    {
+        return (short, Some(season));
+    }
+    if farmers_enough {
         return (trade, None);
     }
     let farming = &world.agriculture;
@@ -259,6 +272,33 @@ fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Op
         }
         _ => (trade, None),
     }
+}
+
+fn hands(world: &World, living: &Living) -> f64 {
+    world.workers(living.trade) as f64 / living.hands
+}
+
+/// Whether a living besides the fields has all the hands it can use.
+fn crowded(world: &World, trade: Occupation) -> bool {
+    let livings = world.homeland.profile().livings.iter();
+    let mut of_trade = livings.filter(|l| l.trade == trade && l.hands > 0.0);
+    of_trade.any(|l| hands(world, l) >= 1.0)
+}
+
+/// The living besides the fields that lacks hands most, with its last season.
+fn short_handed(world: &World) -> Option<(Occupation, EventId)> {
+    let livings = world.homeland.profile().livings.iter();
+    let mut found: Option<(f64, Occupation, EventId)> = None;
+    for (living, stock) in livings.zip(&world.livings.stocks) {
+        let Some(season) = stock.last_won.filter(|_| living.hands > 0.0) else {
+            continue;
+        };
+        let manned = hands(world, living);
+        if manned < SHORT_HANDED_SHARE && found.is_none_or(|f| manned < f.0) {
+            found = Some((manned, living.trade, season));
+        }
+    }
+    found.map(|(_, trade, season)| (trade, season))
 }
 
 // ---- births ------------------------------------------------------------------
@@ -349,7 +389,7 @@ fn matches(world: &World, a: &Person, b: &Person) -> bool {
 
 fn marriages(world: &mut World, dice: &mut Dice) {
     for id in world.residents.clone() {
-        if world.free_plot().is_none() {
+        if world.customs.roof() == 0 && world.free_plot().is_none() {
             return;
         }
         let bride = world.person(id);
@@ -377,9 +417,21 @@ fn marriages(world: &mut World, dice: &mut Dice) {
         }
         let groom = groom.id;
         if dice.chance(chance) {
-            world.marry(groom, id, &causes);
+            let roof = shared_roof(world, groom, id);
+            world.marry(groom, id, roof, &causes);
         }
     }
+}
+
+/// The home, his or hers, in which custom has them live with the family. `None`
+/// if they are to found their own or there would be too many.
+fn shared_roof(world: &World, groom: PersonId, bride: PersonId) -> Option<HouseholdId> {
+    let room_for = |host: PersonId, guest: PersonId| {
+        let home = world.person(host).household;
+        let mouths = world.household(home).members.len() + world.movers(guest).len();
+        (mouths <= world.customs.roof()).then_some(home)
+    };
+    room_for(groom, bride).or_else(|| room_for(bride, groom))
 }
 
 // ---- orphans and lone elders -------------------------------------------------
@@ -483,7 +535,7 @@ fn left_alone_by(world: &World, home: HouseholdId, members: &[PersonId]) -> Vec<
         })
     };
     let child_gone = |q: &Person| {
-        q.is_alive() && !q.is_resident() && members.iter().any(|m| is_parent(world.person(*m), q))
+        !q.is_dead() && !q.is_resident() && members.iter().any(|m| is_parent(world.person(*m), q))
     };
     // The dead keep the household they died in; widowhood clears `partner`.
     let died_here = |q: &Person| match q.status {

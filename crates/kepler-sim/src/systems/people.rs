@@ -16,8 +16,15 @@
 //!   square or at home; Elders rest at home or on the square. Heavy rain (over
 //!   4 mm/h) keeps people at home, except farmers in Harvesting and crafters,
 //!   whose workshop is indoors. `weak` people stay home.
-//! - An hour of work is 60 minutes x health/1000. Farmers add it to
-//!   `agriculture.labour_minutes` and `household.farm_minutes`; the others to
+//! - Custom can change that (`customs::Form`): in the hot months nobody works from
+//!   13 to 15 and all go on until 20; in the frost work ends at 15 and people sit
+//!   together at home; or for three days after the time in which the year's food
+//!   comes in nobody works and all are on the square.
+//! - Hunters go to the Forest, fishers to the Shore, herders to the Pasture, like
+//!   woodcutters: not in heavy rain.
+//! - An hour of work is 60 minutes x health/1000. Those who fill the common store
+//!   add it to `household.farm_minutes` and to what their work goes into,
+//!   `agriculture.labour_minutes` or `livings.minutes`; the others to
 //!   `craft_minutes`.
 //! - Three meals a day, a third of `daily_need(age)` each (age as of midnight),
 //!   `Pantry -> Eaten`. A household whose pantry cannot cover the rest of the
@@ -35,17 +42,19 @@
 //! - Events with hysteresis: `WentHungry` at hunger 350, `HungerEnded` under 100,
 //!   `Weakened` at health 450, `Regained` over 600; the open one is stored in
 //!   `hungry` / `weak`. Causes: hungry from `household.short`, else what
-//!   `economy::why_hungry` says; weak from `hungry` (if none, `origin`: age).
+//!   `economy::why_hungry` says; weak from `hungry` (if none, `origin`: age);
+//!   both also from what came in since those and still left the store short.
 //!   `HungerEnded` cites the `HouseholdFed`, or the move to another household,
 //!   that came since; `Regained` the `HungerEnded` (or else the `HouseholdFed`);
 //!   both then their opening.
 
 use crate::clock::{DAY, Date, HOUR, Tick};
+use crate::customs::{CustomKind, Form};
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
-use crate::people::{Activity, MAX, Occupation, Place, daily_need};
-use crate::systems::{System, economy};
+use crate::people::{Activity, MAX, Occupation, Person, Place, daily_need};
+use crate::systems::{System, economy, livings};
 use crate::world::{FieldStage, World};
 
 /// Local hours at which the three meals are eaten.
@@ -56,6 +65,13 @@ const BEDTIME_HOUR: i64 = 21;
 const WAKE_HOUR: i64 = 5;
 /// Every this many days, the last one is a day of rest.
 const DAYS_PER_WEEK: i64 = 7;
+/// By custom: hours of rest in the heat, the hour at which work ends in the frost,
+/// and the days of the feast.
+const MIDDAY_HOURS: std::ops::Range<i64> = 13..15;
+const HEARTH_HOUR: i64 = 15;
+const FEAST_DAYS: i64 = 3;
+/// Running mean of the temperature from which people rest at midday, degrees C.
+const HOT_C: f64 = 24.0;
 /// Rain above this (micrometres per hour) keeps people at home.
 const HEAVY_RAIN_UM_H: i64 = 4_000;
 /// Minutes of work in an hour at full health.
@@ -88,7 +104,7 @@ const CEILING_LOSS_PER_YEAR: i32 = 6;
 /// The ceiling never sinks below this. Must exceed `REGAINED_AT`.
 const CEILING_FLOOR: i32 = 650;
 
-const HUNGRY_AT: i32 = 350;
+pub(crate) const HUNGRY_AT: i32 = 350;
 const FED_BELOW: i32 = 100;
 const WEAK_AT: i32 = 450;
 const REGAINED_AT: i32 = 600;
@@ -126,6 +142,31 @@ struct Hour {
     rest_day: bool,
     downpour: bool,
     stage: FieldStage,
+    /// What custom makes of this hour besides.
+    rest: Rest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    Usual,
+    /// No work in the worst of the heat, some in the evening.
+    Midday,
+    /// Work ends early; then everybody sits at home together.
+    Fireside,
+    /// No work; everybody is on the square.
+    Feast,
+}
+
+/// How people rest at present, if their custom has anything to say today.
+fn rest(world: &World, day_of_year: i64) -> Rest {
+    let in_store = world.homeland.profile().haul.closes;
+    let mean_c = world.weather.mean_c;
+    match world.customs.form(CustomKind::Rest) {
+        Form::MiddayRest if mean_c >= HOT_C => Rest::Midday,
+        Form::Fireside if mean_c < 0.0 => Rest::Fireside,
+        Form::Feast if (in_store..in_store + FEAST_DAYS).contains(&day_of_year) => Rest::Feast,
+        _ => Rest::Usual,
+    }
 }
 
 impl Hour {
@@ -141,6 +182,7 @@ impl Hour {
             rest_day: day.rem_euclid(DAYS_PER_WEEK) == DAYS_PER_WEEK - 1,
             downpour: world.weather.rain_um_h > HEAVY_RAIN_UM_H,
             stage: world.agriculture.stage,
+            rest: rest(world, i64::from(date.day_of_year())),
         }
     }
 }
@@ -211,6 +253,48 @@ fn serve_meal(world: &mut World, home: HouseholdId, meal: i64, midnight: Tick) {
     }
 }
 
+/// A day of people on the road, its three meals taken from `pack` grams that have
+/// to last `days_left` days, as at home: the same share for all up to what does no
+/// lasting harm, then children first. Returns what they ate.
+pub(crate) fn travel_day(
+    people: &mut [&mut Person],
+    pack: i64,
+    days_left: i64,
+    midnight: Tick,
+) -> i64 {
+    let daily = |p: &Person| daily_need(p.age(midnight));
+    let need: i64 = people.iter().map(|p| daily(p)).sum();
+    let ration = need.min(pack / days_left.max(1));
+    let mut eaten = 0;
+    for meal in 0..MEAL_HOURS.len() as i64 {
+        let (mut child_need, mut adult_need) = (0, 0);
+        for p in people.iter() {
+            if p.age(midnight) < ADULT_AGE {
+                child_need += third(daily(p), meal);
+            } else {
+                adult_need += third(daily(p), meal);
+            }
+        }
+        let need = child_need + adult_need;
+        let got = third(ration, meal).min(need);
+        let child_got = children_get(got, child_need, need);
+        let child_missed = shortfall(child_need, child_got);
+        let adult_missed = shortfall(adult_need, got - child_got);
+        for p in people.iter_mut() {
+            let age = p.age(midnight);
+            let missed = if age < ADULT_AGE {
+                child_missed
+            } else {
+                adult_missed
+            };
+            p.hunger = next_hunger(p.hunger, missed, meal);
+            p.health = next_health(p.health, p.hunger, age, meal);
+        }
+        eaten += got;
+    }
+    eaten
+}
+
 fn next_hunger(hunger: i32, missed_permille: i64, meal: i64) -> i32 {
     let target = (HUNGER_TARGET_SPAN * missed_permille / 1000).min(i64::from(MAX)) as i32;
     if hunger < target {
@@ -255,7 +339,11 @@ fn note_changes(world: &mut World, id: PersonId) {
     match person.hungry {
         None if hunger >= HUNGRY_AT => {
             let causes = match world.household(person.household).short {
-                Some(short) => vec![short],
+                Some(short) => {
+                    let mut causes = vec![short];
+                    causes.extend(economy::meagre_since(world, short));
+                    causes
+                }
                 None => economy::why_hungry(world, person.household),
             };
             let event = world.emit_person(EventKind::WentHungry, &causes, id);
@@ -279,7 +367,9 @@ fn note_changes(world: &mut World, id: PersonId) {
     match person.weak {
         None if health <= WEAK_AT => {
             let cause = person.hungry.unwrap_or(person.origin);
-            let event = world.emit_person(EventKind::Weakened, &[cause], id);
+            let mut causes = vec![cause];
+            causes.extend(economy::meagre_since(world, cause));
+            let event = world.emit_person(EventKind::Weakened, &causes, id);
             world.people[id.index()].weak = Some(event);
         }
         Some(opened) if health > REGAINED_AT => {
@@ -310,7 +400,8 @@ fn ended_by(
 }
 
 fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
-    let (mut farm, mut craft) = (0, 0);
+    // `away` is for the common store too, but not on the fields.
+    let (mut farm, mut away, mut craft) = (0, 0, 0);
     let household = &mut world.households[home.index()];
     for id in &household.members {
         let person = &mut world.people[id.index()];
@@ -326,14 +417,17 @@ fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
         person.activity = activity;
         if activity == Activity::Working {
             let minutes = MINUTES_PER_HOUR * i64::from(person.health) / i64::from(MAX);
-            if person.occupation == Occupation::Farmer {
-                farm += minutes;
-            } else {
-                craft += minutes;
+            match person.occupation {
+                Occupation::Farmer => farm += minutes,
+                Occupation::Hunter | Occupation::Fisher | Occupation::Herder => {
+                    livings::note_work(&mut world.livings, person.occupation, minutes);
+                    away += minutes;
+                }
+                _ => craft += minutes,
             }
         }
     }
-    household.farm_minutes += farm;
+    household.farm_minutes += farm + away;
     household.craft_minutes += craft;
     world.agriculture.labour_minutes += farm;
 }
@@ -357,7 +451,10 @@ fn routine(
     if let Some(workplace) = workplace(occupation, local, hour) {
         let exposed = match occupation {
             Occupation::Farmer => hour.stage != FieldStage::Harvesting,
-            Occupation::Woodcutter => true,
+            Occupation::Woodcutter
+            | Occupation::Hunter
+            | Occupation::Fisher
+            | Occupation::Herder => true,
             _ => false,
         };
         return if hour.downpour && exposed {
@@ -366,8 +463,13 @@ fn routine(
             (workplace, Activity::Working)
         };
     }
-    let out = goes_out && !hour.downpour;
+    let out = !hour.downpour && (goes_out || hour.rest == Rest::Feast);
+    let by_the_fire = hour.rest == Rest::Fireside && local >= HEARTH_HOUR;
+    let midday = hour.rest == Rest::Midday && MIDDAY_HOURS.contains(&local);
     match (occupation, out) {
+        (Occupation::Child, _) if by_the_fire => (Place::Home, Activity::Playing),
+        _ if by_the_fire => (Place::Home, Activity::Socialising),
+        _ if midday => (Place::Home, Activity::Resting),
         (Occupation::Child, true) => (Place::Square, Activity::Playing),
         (Occupation::Child, false) => (Place::Home, Activity::Playing),
         (_, true) => (Place::Square, Activity::Socialising),
@@ -378,7 +480,13 @@ fn routine(
 /// Where this occupation is due to work in this hour, if anywhere.
 fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
     let (start, end) = if hour.winter { (8, 16) } else { (7, 18) };
-    if !(start..end).contains(&local) {
+    let at_work = match hour.rest {
+        Rest::Usual => (start..end).contains(&local),
+        Rest::Midday => (start..end + 2).contains(&local) && !MIDDAY_HOURS.contains(&local),
+        Rest::Fireside => (start..end.min(HEARTH_HOUR)).contains(&local),
+        Rest::Feast => false,
+    };
+    if !at_work {
         return None;
     }
     let busy_fields = matches!(hour.stage, FieldStage::Sowing | FieldStage::Harvesting);
@@ -387,7 +495,9 @@ fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
     }
     match occupation {
         Occupation::Farmer => Some(Place::Fields),
-        Occupation::Woodcutter => Some(Place::Forest),
+        Occupation::Woodcutter | Occupation::Hunter => Some(Place::Forest),
+        Occupation::Fisher => Some(Place::Shore),
+        Occupation::Herder => Some(Place::Pasture),
         Occupation::Crafter => Some(Place::Workshop),
         Occupation::Child | Occupation::Elder => None,
     }
@@ -397,10 +507,11 @@ fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
 mod tests {
     use super::*;
     use crate::clock::{MONTH, YEAR};
+    use crate::customs::Tradition;
     use crate::valley::Valley;
 
     fn village() -> World {
-        World::found(5, &Valley::generate(5))
+        World::found(5, &Valley::generate(5), Tradition::Living)
     }
 
     fn set_pantry(world: &mut World, home: HouseholdId, grams: i64) {
@@ -431,6 +542,28 @@ mod tests {
 
     fn count(world: &World, kind: &EventKind) -> usize {
         world.events.iter().filter(|e| e.kind == *kind).count()
+    }
+
+    #[test]
+    fn a_day_on_the_road_is_like_a_day_at_home_with_the_same_food() {
+        for permille in [0, 400, 700, 1000] {
+            let mut world = village();
+            world.tick = DAY;
+            let home = world.households[0].id;
+            let members = world.household(home).members.clone();
+            let mut away: Vec<Person> = members.iter().map(|p| world.person(*p).clone()).collect();
+            let need = world.household_need(home);
+            let pack = need * permille / 1000 * 4;
+            let mut people: Vec<&mut Person> = away.iter_mut().collect();
+            let eaten = travel_day(&mut people, pack, 4, world.tick);
+            assert!((eaten - pack / 4).abs() <= 3, "{eaten} g of {pack}");
+            live_day(&mut world, permille);
+            for (p, id) in away.iter().zip(members) {
+                let at_home = world.person(id);
+                assert!((p.hunger - at_home.hunger).abs() <= 3, "{permille}");
+                assert!((p.health - at_home.health).abs() <= 3, "{permille}");
+            }
+        }
     }
 
     #[test]

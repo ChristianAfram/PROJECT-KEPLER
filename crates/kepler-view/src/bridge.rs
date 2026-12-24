@@ -30,9 +30,12 @@
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kepler_sim::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
-use kepler_sim::save::{Archive, Diff, TRUNK};
+use kepler_sim::road::Identity;
+use kepler_sim::save::{self, Archives, Diff, TRUNK};
 use kepler_sim::valley::Valley;
-use kepler_sim::{Command, EventId, Sim, World};
+use kepler_sim::{Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, World};
+
+use crate::moving::Leave;
 
 /// Multiples of the base rate: 1x is one sim minute per real second, which is
 /// one sim hour per real minute.
@@ -50,9 +53,48 @@ pub enum Phase {
     Show,
 }
 
+/// Threads for the lands of a realm. Worth starting only for a long span.
+const THREADS: usize = 4;
+
+/// What the timeline holds: a land by itself, or four on one clock, joined by
+/// roads.
+#[derive(Clone)]
+enum Held {
+    Land(Box<Sim>),
+    Realm(Box<Realm>),
+}
+
+impl Held {
+    fn worlds(&self) -> &[World] {
+        match self {
+            Self::Land(sim) => std::slice::from_ref(sim.world()),
+            Self::Realm(realm) => realm.lands(),
+        }
+    }
+
+    fn advance(&mut self, ticks: Tick) {
+        match self {
+            Self::Land(sim) => sim.advance(ticks),
+            Self::Realm(realm) if ticks >= DAY => realm.advance_on(THREADS, ticks),
+            Self::Realm(realm) => realm.advance(ticks),
+        }
+    }
+
+    fn apply(&mut self, land: Homeland, command: Command) -> EventId {
+        match self {
+            Self::Land(sim) => sim.apply(command),
+            Self::Realm(realm) => realm.apply(land, command),
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct Timeline {
-    sim: Sim,
+    held: Held,
+    /// Which of them is on screen, and how often that has changed.
+    shown: usize,
+    visit: u32,
+    /// Of the shown land.
     valley: Valley,
     speed: u32,
     /// Speed to return to after a pause.
@@ -67,10 +109,22 @@ impl Timeline {
         Self::new(sim)
     }
 
+    #[cfg(test)]
+    pub(crate) fn of_realm(realm: Realm) -> Self {
+        Self::holding(Held::Realm(Box::new(realm)), 0)
+    }
+
     fn new(sim: Sim) -> Self {
-        let valley = Valley::generate(sim.world().seed);
+        Self::holding(Held::Land(Box::new(sim)), 0)
+    }
+
+    fn holding(held: Held, shown: usize) -> Self {
+        let world = &held.worlds()[shown];
+        let valley = Valley::generate_in(world.homeland, world.seed);
         Self {
-            sim,
+            held,
+            shown,
+            visit: 0,
             valley,
             speed: 1,
             resume: 1,
@@ -78,8 +132,58 @@ impl Timeline {
         }
     }
 
+    /// The shown land.
     pub fn world(&self) -> &World {
-        self.sim.world()
+        &self.held.worlds()[self.shown]
+    }
+
+    /// The homelands held, one when there is only one.
+    pub fn lands(&self) -> impl Iterator<Item = Homeland> {
+        self.held.worlds().iter().map(|world| world.homeland)
+    }
+
+    pub fn shown(&self) -> Homeland {
+        self.world().homeland
+    }
+
+    pub fn world_of(&self, land: Homeland) -> Option<&World> {
+        let mut worlds = self.held.worlds().iter();
+        worlds.find(|world| world.homeland == land)
+    }
+
+    /// Who stands behind a number of the shown land's register.
+    pub fn identity(&self, id: PersonId) -> Identity {
+        let land = self.shown();
+        self.realm()
+            .map_or(Identity { land, id }, |realm| realm.identity(land, id))
+    }
+
+    /// The four lands together with the roads between them; `None` for a land by
+    /// itself.
+    pub fn realm(&self) -> Option<&Realm> {
+        match &self.held {
+            Held::Land(_) => None,
+            Held::Realm(realm) => Some(realm),
+        }
+    }
+
+    /// Put another land on screen. False if it is not held or already shown.
+    pub fn show(&mut self, land: Homeland) -> bool {
+        let Some(at) = self.lands().position(|held| held == land) else {
+            return false;
+        };
+        if at == self.shown {
+            return false;
+        }
+        self.shown = at;
+        self.visit += 1;
+        self.valley = Valley::generate_in(land, self.world().seed);
+        true
+    }
+
+    /// Changes with every successful [`Self::show`].
+    pub fn visit(&self) -> u32 {
+        self.visit
     }
 
     pub fn valley(&self) -> &Valley {
@@ -112,14 +216,14 @@ impl Timeline {
         self.speed = if self.speed == 0 { self.resume } else { 0 };
     }
 
-    /// An intervention: logged by the sim, visible as an event.
+    /// An intervention in the shown land: logged by the sim, visible as an event.
     pub fn command(&mut self, command: Command) -> EventId {
-        self.sim.apply(command)
+        self.held.apply(self.shown(), command)
     }
 
     /// Run the same systems at once, without drawing the time in between.
     pub fn skip(&mut self, ticks: Tick) {
-        self.sim.advance(ticks);
+        self.held.advance(ticks);
     }
 
     /// Let real time pass. Returns whether the world moved.
@@ -127,7 +231,7 @@ impl Timeline {
         self.carry += (real_seconds * f64::from(self.speed)).min(MAX_STEP);
         let whole = self.carry.floor();
         self.carry -= whole;
-        self.sim.advance(whole as Tick);
+        self.held.advance(whole as Tick);
         whole > 0.0
     }
 }
@@ -135,6 +239,13 @@ impl Timeline {
 /// Make `sim` the world this app shows.
 pub fn install(app: &mut App, sim: Sim, speed: u32) {
     let mut timeline = Timeline::new(sim);
+    timeline.set_speed(speed);
+    app.insert_resource(timeline);
+}
+
+/// Make the lands of `realm` the ones this app can show, `shown` first.
+pub fn install_realm(app: &mut App, realm: Realm, shown: Homeland, speed: u32) {
+    let mut timeline = Timeline::holding(Held::Realm(Box::new(realm)), shown as usize);
     timeline.set_speed(speed);
     app.insert_resource(timeline);
 }
@@ -151,17 +262,17 @@ fn flow(time: Res<Time<Real>>, mut timeline: ResMut<Timeline>) {
 
 /// Run condition: true once at the start and whenever the sim hour differs from
 /// last time, which is when people and weather can have changed.
-pub fn hour_passed(timeline: Res<Timeline>, last: Local<Option<Tick>>) -> bool {
+pub fn hour_passed(timeline: Res<Timeline>, last: Local<Option<(u32, Tick)>>) -> bool {
     changed_unit(&timeline, HOUR, last)
 }
 
 /// Like [`hour_passed`], for things that change with the day.
-pub fn day_passed(timeline: Res<Timeline>, last: Local<Option<Tick>>) -> bool {
+pub fn day_passed(timeline: Res<Timeline>, last: Local<Option<(u32, Tick)>>) -> bool {
     changed_unit(&timeline, DAY, last)
 }
 
-fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<Tick>>) -> bool {
-    let now = Some(timeline.world().tick.div_euclid(unit));
+fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<(u32, Tick)>>) -> bool {
+    let now = Some((timeline.visit, timeline.world().tick.div_euclid(unit)));
     std::mem::replace(&mut *last, now) != now
 }
 
@@ -195,8 +306,9 @@ impl WhatIf {
     }
 
     pub fn start(&mut self, timeline: &Timeline, command: Command, years: i64) {
-        let sim = timeline.sim.clone();
-        let task = AsyncComputeTaskPool::get().spawn(async move { explore(sim, command, years) });
+        let (held, land) = (timeline.held.clone(), timeline.shown());
+        let task =
+            AsyncComputeTaskPool::get().spawn(async move { explore(held, land, command, years) });
         self.running = Some(Running {
             command,
             years,
@@ -214,19 +326,45 @@ impl WhatIf {
     }
 }
 
-/// `None` only if the archive refuses its own branch, which would be a bug.
-fn explore(sim: Sim, command: Command, years: i64) -> Option<Diff> {
-    let mut archive = Archive::new(sim);
+/// What the command would change in `land`, its neighbours living along. `None`
+/// only if the archive refuses its own branch, which would be a bug.
+fn explore(held: Held, land: Homeland, command: Command, years: i64) -> Option<Diff> {
+    let ticks = years * YEAR;
+    match held {
+        Held::Land(sim) => {
+            let told = |sim: &mut Sim| {
+                sim.apply(command);
+            };
+            let both = compare::<World>(*sim, told, |sim| sim.advance(ticks))?;
+            both.diff(TRUNK, WHAT_IF)
+        }
+        Held::Realm(realm) => {
+            let told = |realm: &mut Realm| {
+                realm.apply(land, command);
+            };
+            let run = |realm: &mut Realm| realm.advance_on(THREADS, ticks);
+            compare::<Realm>(*realm, told, run)?.diff(TRUNK, WHAT_IF, land)
+        }
+    }
+    .ok()
+}
+
+fn compare<W: save::Timeline>(
+    start: W::Sim,
+    tell: impl Fn(&mut W::Sim),
+    run: impl Fn(&mut W::Sim),
+) -> Option<Archives<W>> {
+    let mut archive = Archives::<W>::new(start);
     archive.branch(TRUNK, WHAT_IF, None).ok()?;
     for name in [TRUNK, WHAT_IF] {
         let mut sim = archive.sim(name).ok()?;
         if name == WHAT_IF {
-            sim.apply(command);
+            tell(&mut sim);
         }
-        sim.advance_years(years);
+        run(&mut sim);
         archive.put(name, sim).ok()?;
     }
-    archive.diff(TRUNK, WHAT_IF).ok()
+    Some(archive)
 }
 
 fn collect(mut what_if: ResMut<WhatIf>) {
@@ -253,22 +391,65 @@ pub struct BridgePlugin;
 impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WhatIf>()
+            .add_systems(Leave, |mut what_if: ResMut<WhatIf>| what_if.clear())
             .configure_sets(Update, (Phase::Input, Phase::Time, Phase::Show).chain())
             .add_systems(Update, (flow, collect).in_set(Phase::Time));
     }
 }
 
-/// Bring a fresh world to a moment worth looking at: `years` in, on a day and at
-/// an hour, and if asked, on the next day it rains at that hour.
-pub fn world_at(seed: u64, years: i64, [month, day]: [i64; 2], hour: i64, rain: bool) -> Sim {
-    let mut sim = Sim::new(seed);
-    sim.advance(years * YEAR + (month - 1) * MONTH + (day - 1) * DAY + hour * HOUR);
-    let mut days = 0;
-    while rain && sim.world().weather.rain_um_h == 0 && days < 360 {
-        sim.advance(DAY);
-        days += 1;
+/// A moment worth looking at.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    pub years: i64,
+    /// Month and day, from 1.
+    pub date: [i64; 2],
+    pub hour: i64,
+    /// Or the next day it rains at that hour.
+    pub rain: bool,
+}
+
+impl Moment {
+    fn reach<S>(self, sim: &mut S, run: impl Fn(&mut S, Tick), dry: impl Fn(&S) -> bool) {
+        let [month, day] = self.date;
+        let days = self.years * YEAR + (month - 1) * MONTH + (day - 1) * DAY;
+        run(sim, days + self.hour * HOUR);
+        let mut days = 0;
+        while self.rain && dry(sim) && days < 360 {
+            run(sim, DAY);
+            days += 1;
+        }
     }
+}
+
+fn is_dry(world: &World) -> bool {
+    world.weather.rain_um_h == 0
+}
+
+/// `world_in` the valley.
+pub fn world_at(seed: u64, years: i64, date: [i64; 2], hour: i64, rain: bool) -> Sim {
+    let moment = Moment {
+        years,
+        date,
+        hour,
+        rain,
+    };
+    world_in(Homeland::Valley, seed, moment)
+}
+
+/// A land by itself, brought to a moment.
+pub fn world_in(homeland: Homeland, seed: u64, moment: Moment) -> Sim {
+    let mut sim = Sim::found(homeland, seed);
+    moment.reach(&mut sim, Sim::advance, |sim| is_dry(sim.world()));
     sim
+}
+
+/// The four lands and their roads, brought to a moment; the rain is that of
+/// `homeland`.
+pub fn realm_in(homeland: Homeland, seed: u64, moment: Moment) -> Realm {
+    let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+    let run = |realm: &mut Realm, ticks| realm.advance_on(THREADS, ticks);
+    moment.reach(&mut realm, run, |realm| is_dry(realm.land(homeland)));
+    realm
 }
 
 #[cfg(test)]
@@ -290,10 +471,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_held_land_can_be_shown() {
+        let mut t = Timeline::new(Sim::new(1));
+        assert_eq!(t.lands().collect::<Vec<_>>(), [Homeland::Valley]);
+        assert!(!t.show(Homeland::Desert) && !t.show(Homeland::Valley));
+        assert!(t.world_of(Homeland::Desert).is_none());
+        assert_eq!((t.visit(), t.shown()), (0, Homeland::Valley));
+
+        let realm = Realm::found(1, Tradition::Living, Roads::Open);
+        let mut t = Timeline::holding(Held::Realm(Box::new(realm)), 0);
+        assert!(t.show(Homeland::Snow) && !t.show(Homeland::Snow));
+        assert_eq!((t.visit(), t.shown()), (1, Homeland::Snow));
+        assert_eq!(t.valley().homeland, Homeland::Snow);
+        t.command(Command::Drought { years: 1 });
+        t.skip(DAY);
+        let commands = |land| t.world_of(land).map(|w| w.events.len());
+        assert!(commands(Homeland::Snow) > commands(Homeland::Desert));
+        assert!(
+            Homeland::ALL
+                .iter()
+                .all(|l| t.world_of(*l).is_some_and(|w| w.tick == DAY))
+        );
+    }
+
+    #[test]
     fn what_if_leaves_the_live_world_alone() {
         let sim = world_at(7, 2, [1, 1], 0, false);
         let before = sim.hash();
-        let diff = explore(sim.clone(), Command::Drought { years: 2 }, 3).expect("a diff");
+        let held = Held::Land(Box::new(sim.clone()));
+        let drought = Command::Drought { years: 2 };
+        let diff = explore(held, Homeland::Valley, drought, 3).expect("a diff");
         assert_eq!(sim.hash(), before);
         assert_eq!(diff.rows.len(), 36);
         assert!(
@@ -301,6 +508,20 @@ mod tests {
                 .iter()
                 .any(|r| r.a.granary_grams != r.b.granary_grams)
         );
+    }
+
+    /// A drought in one land is asked about there, and its neighbours feel it.
+    #[test]
+    fn what_if_knows_the_neighbours() {
+        let realm = Realm::found(7, Tradition::Living, Roads::Open);
+        let held = Held::Realm(Box::new(realm));
+        let drought = Command::Drought { years: 2 };
+        let of = |land| explore(held.clone(), land, drought, 3).expect("a diff");
+        for land in [Homeland::Valley, Homeland::Woods] {
+            let diff = of(land);
+            assert_eq!(diff.rows.len(), 36, "{land}");
+            assert!(diff.rows.iter().any(|r| r.a != r.b), "{land}");
+        }
     }
 
     /// The viewer's stop-and-go clock gives the same history as a headless run.

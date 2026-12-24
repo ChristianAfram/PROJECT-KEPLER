@@ -9,8 +9,9 @@
 //! - `grass`: blades near the camera.
 //!
 //! Where exactly a tree stands, or which field is sown or cut first, is
-//! decoration; how much is sown, grown and cut comes from the sim. Snow cover is
-//! not simulated: it is a tint shown while the sim's temperature is freezing.
+//! decoration; how much is sown, grown and cut comes from the sim. So does the snow
+//! that lies in the woods and the fells; the valley has none in the sim, and is
+//! whitened while its temperature is freezing.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};

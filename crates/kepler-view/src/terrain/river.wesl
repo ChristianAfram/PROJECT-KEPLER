@@ -18,6 +18,9 @@ struct Stream {
     speed: f32,
     rain: f32,
     snow: f32,
+    earth: vec3<f32>,
+    gravel: vec3<f32>,
+    lip: vec3<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> stream: Stream;
@@ -123,13 +126,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let earth = textureSample(colours, repeat, ground_at, EARTH).rgb / EARTH_MEAN;
     let relief = textureSample(normals, repeat, ground_at, GRAVEL).xyz * 2.0 - 1.0;
     let stony = smoothstep(-0.25, 0.2, waves(at * 0.21 + 7.0).z + 0.5 * fray);
-    var land = mix(vec3(0.120, 0.088, 0.056) * earth, vec3(0.200, 0.172, 0.132) * gravel, stony);
+    var land = mix(stream.earth * earth, stream.gravel * gravel, stony);
     // Slime below the water, wet stones beside it, a dark lip of turf above.
     land *= mix(vec3(1.0), vec3(0.62, 0.66, 0.48), smoothstep(0.0, 0.5, depth));
     let wet = max(1.0 - smoothstep(0.1, 1.5, beyond + 0.8 * fray), 0.6 * stream.rain);
     land *= 1.0 - 0.42 * wet;
     let lip = smoothstep(1.6, 3.2, beyond + 1.6 * fray);
-    land = mix(land, vec3(0.050, 0.044, 0.022) * earth, lip * 0.75);
+    land = mix(land, stream.lip * earth, lip * 0.75);
     land = mix(land, vec3(0.60, 0.63, 0.69), 0.85 * smoothstep(0.1, 0.6, stream.snow) * smoothstep(0.4, 1.6, beyond));
 
     // What of the bed still shows, looking through more water at a slant.

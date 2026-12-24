@@ -44,8 +44,10 @@ enum Kind {
     Drought,
     Rain,
     Grain,
+    Cold,
 }
 
+/// Those that have a button. Cold can only be ordered from the command line.
 const KINDS: [Kind; 3] = [Kind::Drought, Kind::Rain, Kind::Grain];
 
 /// Smallest, largest, step and starting amount.
@@ -62,6 +64,7 @@ impl Kind {
             Self::Drought => "Drought",
             Self::Rain => "Rain",
             Self::Grain => "Gift of grain",
+            Self::Cold => "Cold",
         }
     }
 
@@ -71,12 +74,13 @@ impl Kind {
             Self::Drought => "drought",
             Self::Rain => "rain",
             Self::Grain => "grain",
+            Self::Cold => "cold",
         }
     }
 
     fn limits(self) -> Limits {
         let (min, max, step, start) = match self {
-            Self::Drought => (1, 5, 1, 3),
+            Self::Drought | Self::Cold => (1, 5, 1, 3),
             Self::Rain => (20, 200, 20, 60),
             Self::Grain => (5, 100, 5, 20),
         };
@@ -90,8 +94,8 @@ impl Kind {
 
     fn amount_text(self, amount: u32) -> String {
         match self {
-            Self::Drought if amount == 1 => "1 year".into(),
-            Self::Drought => format!("{amount} years"),
+            Self::Drought | Self::Cold if amount == 1 => "1 year".into(),
+            Self::Drought | Self::Cold => format!("{amount} years"),
             Self::Rain => format!("{amount} mm"),
             Self::Grain => format!("{amount} t"),
         }
@@ -102,6 +106,7 @@ impl Kind {
             Self::Drought => Command::Drought { years: amount },
             Self::Rain => Command::Rain { mm: amount },
             Self::Grain => Command::GiftGrain { tons: amount },
+            Self::Cold => Command::Cold { years: amount },
         }
     }
 }
@@ -111,6 +116,7 @@ fn kind_of(command: Command) -> Kind {
         Command::Drought { .. } => Kind::Drought,
         Command::Rain { .. } => Kind::Rain,
         Command::GiftGrain { .. } => Kind::Grain,
+        Command::Cold { .. } => Kind::Cold,
     }
 }
 
@@ -218,7 +224,7 @@ fn table(a: Outcome, b: Outcome) -> [Line; 6] {
         line("Grain in the granary, t", a.granary_t, b.granary_t, true),
         line("Price of grain, p a kg", a.price, b.price, false),
         line("Died of hunger", a.starved, b.starved, false),
-        line("Left the valley", a.left, b.left, false),
+        line("Moved away", a.left, b.left, false),
         line("Arrived", a.arrived, b.arrived, true),
     ]
 }
@@ -266,7 +272,7 @@ fn verdict(years: i64, a: Outcome, b: Outcome) -> String {
         |words| format!("{words} than"),
     );
     format!(
-        "Over {years} years the sim counts {totals}; the valley ends with {residents} if left alone."
+        "Over {years} years the sim counts {totals}; the village ends with {residents} if left alone."
     )
 }
 
@@ -279,6 +285,7 @@ fn what_was_tried(command: Command) -> String {
         Command::Drought { years } => format!("A {years} year drought"),
         Command::Rain { mm } => format!("{mm} mm of extra rain"),
         Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
+        Command::Cold { years } => format!("A {years} year cold"),
     }
 }
 
@@ -649,7 +656,7 @@ fn spawn_running(commands: &mut Commands, holder: Entity) {
         ChildOf(body),
     ));
     commands.spawn((
-        label("Your valley is untouched.", theme::BODY, theme::QUIET),
+        label("Your world is untouched.", theme::BODY, theme::QUIET),
         ChildOf(body),
     ));
 }
@@ -669,7 +676,7 @@ fn spawn_result(
         ChildOf(head),
     ));
     let note = format!(
-        "{}, tried on a copy of {}. Your valley is untouched.",
+        "{}, tried on a copy of {}. Your world is untouched.",
         what_was_tried(result.command),
         date_text(result.from)
     );
@@ -935,7 +942,7 @@ mod tests {
         assert_eq!(
             verdict(5, a, b),
             "Over 5 years the sim counts 3 more deaths from hunger and 24 more people leaving; \
-             the valley ends with 60 fewer residents than if left alone."
+             the village ends with 60 fewer residents than if left alone."
         );
         assert!(verdict(5, a, a).contains("no difference"));
         let fuller = Outcome {

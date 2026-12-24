@@ -6,10 +6,10 @@ attribution required. We name them anyway: `scripts/textures.py` lists each one 
 `people/` is built by `scripts/people.py`. Bodies, skins, hair, beard and boots are from the MakeHuman
 community (static.makehumancommunity.org), licence CC0: the system assets, and from the CC0 packs
 "hair bun brown" by rehmanpolanski, "beard sigmund" by grinsegold and "ankle boots" by toigo. The
-fabrics are Poly Haven scans, CC0. The clothes and motions are our own.
+fabrics are Poly Haven scans, CC0. The clothes and motions are our own. Each homeland has its folder.
 
-`foliage/leaves.ktx2` is composed by `scripts/foliage.py` from ambientCG (ambientcg.com) LeafSet001,
-012, 016, 019 and 024 and Poly Haven's bark_brown_02, all CC0.
+`foliage/leaves*.ktx2` are composed by `scripts/foliage.py` from ambientCG (ambientcg.com) LeafSet001,
+012, 016, 019 and 024 and Poly Haven's bark_brown_02, all CC0. The desert's and the woods' also use palm_tree_bark.
 
 `grass/tufts.ktx2` is photographed by `scripts/grass.py` from Poly Haven's plant models
 grass_medium_01, grass_medium_02, dandelion_01, nettle_plant, weed_plant_02, celandine_01,

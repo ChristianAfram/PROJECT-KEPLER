@@ -17,8 +17,9 @@ use kepler_sim::ledger::Food;
 use kepler_sim::world::{BASE_PRICE, MonthRow, Regime, StoreBand};
 use kepler_sim::{Event, EventKind, World};
 
-use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
+use super::{Active, Selection, Slot, button, date_text, label, lands, panel, theme};
 use crate::bridge::{Phase, SPEEDS, Timeline};
+use crate::moving::{Leave, Travel, forget};
 use crate::sky::{snowiness, sun_direction};
 
 /// Cloud cover above which the sky reads as cloudy.
@@ -108,7 +109,7 @@ fn season_text(season: Season) -> &'static str {
 fn sky_text(world: &World) -> (&'static str, Color) {
     let weather = &world.weather;
     let raining = weather.rain_um_h > 0;
-    let snow = snowiness(weather.temperature_c) >= 0.5;
+    let snow = snowiness(world.homeland, weather.temperature_c) >= 0.5;
     let sun = sun_direction(world.tick as f64).y > 0.0;
     match (weather.regime == Regime::Drought, raining) {
         (true, true) if snow => ("snow in drought", theme::BAD),
@@ -272,7 +273,9 @@ fn summary<'a>(span: &str, events: impl Iterator<Item = &'a Event>) -> String {
             // Deaths far away are not the valley's.
             EventKind::Died { .. } if !event.approximate => died += people,
             EventKind::Left { .. } => left += people,
-            EventKind::Arrived { .. } | EventKind::Returned { .. } => came += people,
+            EventKind::Arrived { .. } | EventKind::Returned { .. } | EventKind::Settled { .. } => {
+                came += people;
+            }
             EventKind::HarvestDone { grams, .. } => *harvest.get_or_insert(0) += grams,
             _ => {}
         }
@@ -337,7 +340,7 @@ fn spawn_vital(commands: &mut Commands, parent: Entity, vital: Vital) {
     ));
 }
 
-fn spawn_top(commands: &mut Commands, slot: Entity) {
+fn spawn_top(commands: &mut Commands, slot: Entity, timeline: &Timeline) {
     // The slot lays out in a row; a growing column lets the panel fill it.
     let stretch = commands
         .spawn((
@@ -359,31 +362,69 @@ fn spawn_top(commands: &mut Commands, slot: Entity) {
             ChildOf(bar),
         ))
         .id();
+    if timeline.lands().count() > 1 {
+        spawn_when_stacked(commands, bar, line);
+        lands::spawn(commands, line, timeline);
+    } else {
+        commands.spawn((
+            row(22.0),
+            children![
+                (
+                    row(14.0),
+                    children![
+                        text(Field::Date, theme::TITLE),
+                        text(Field::Hour, theme::TITLE),
+                        text(Field::Season, theme::BODY),
+                    ]
+                ),
+                (
+                    row(8.0),
+                    children![
+                        text(Field::Sky, theme::BODY),
+                        text(Field::Temperature, theme::BODY),
+                    ]
+                ),
+            ],
+            ChildOf(line),
+        ));
+    }
+    let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
+    for vital in VITALS {
+        spawn_vital(commands, vitals, vital);
+    }
+}
+
+/// With several lands their buttons need room: the date and the weather go on
+/// two lines then, in a bar of the same height.
+fn spawn_when_stacked(commands: &mut Commands, bar: Entity, line: Entity) {
+    commands
+        .entity(bar)
+        .entry::<Node>()
+        .and_modify(|mut node| node.padding = UiRect::axes(px(12), px(8)));
     commands.spawn((
-        row(22.0),
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
         children![
             (
                 row(14.0),
                 children![
                     text(Field::Date, theme::TITLE),
                     text(Field::Hour, theme::TITLE),
-                    text(Field::Season, theme::BODY),
                 ]
             ),
             (
-                row(8.0),
+                row(10.0),
                 children![
-                    text(Field::Sky, theme::BODY),
-                    text(Field::Temperature, theme::BODY),
+                    text(Field::Season, theme::SMALL),
+                    text(Field::Sky, theme::SMALL),
+                    text(Field::Temperature, theme::SMALL),
                 ]
             ),
         ],
         ChildOf(line),
     ));
-    let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
-    for vital in VITALS {
-        spawn_vital(commands, vitals, vital);
-    }
 }
 
 fn spawn_speed(commands: &mut Commands, parent: Entity, speed: u32) {
@@ -484,10 +525,10 @@ fn spawn_bottom(commands: &mut Commands, slot: Entity) {
     }
 }
 
-fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
+fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, &Slot)>) {
     for (entity, slot) in &slots {
         match slot {
-            Slot::Top => spawn_top(&mut commands, entity),
+            Slot::Top => spawn_top(&mut commands, entity, &timeline),
             Slot::Bottom => spawn_bottom(&mut commands, entity),
             _ => {}
         }
@@ -561,6 +602,15 @@ pub struct TimePlugin;
 impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Report>()
+            .init_resource::<Travel>()
+            .add_systems(Leave, forget::<Report>)
+            .add_systems(
+                Update,
+                (
+                    lands::keys.in_set(Phase::Input),
+                    lands::mark.in_set(Phase::Show),
+                ),
+            )
             .add_systems(Startup, spawn)
             .add_systems(Update, keys.in_set(Phase::Input))
             .add_systems(
@@ -579,6 +629,7 @@ mod tests {
     use super::*;
     use kepler_sim::Sim;
     use kepler_sim::clock::HOUR;
+    use kepler_sim::{Homeland, Realm};
 
     #[test]
     fn dates_read_as_words() {
@@ -722,47 +773,49 @@ mod tests {
 
     #[test]
     fn a_skip_reports_what_became_of_the_residents() {
-        let mut sim = Sim::new(7);
+        let mut realm = Realm::found(7, Default::default(), Default::default());
         for _ in 0..40 {
-            let (seen, before) = (sim.world().events.len(), sim.world().residents.len());
-            sim.advance(YEAR);
-            let world = sim.world();
-            let words = summary("1 year on", world.events.iter().skip(seen));
-            let number = |of: &str| -> i64 {
-                let mut before = words.split([' ', ',']).filter(|w| !w.is_empty());
-                let mut last = "0";
-                before
-                    .find_map(|w| {
-                        let found = (w == of).then_some(last);
-                        last = w;
-                        found
-                    })
-                    .map_or(0, |n| n.parse().expect("a number"))
-            };
-            let change = number("born") - number("died") - number("left") + number("arrived");
-            let now = world.residents.len() as i64;
-            assert_eq!(now - before as i64, change, "{words}");
+            let before = realm.clone();
+            realm.advance_on(4, YEAR);
+            for (world, before) in realm.lands().iter().zip(before.lands()) {
+                let seen = before.events.len();
+                let words = summary("1 year on", world.events.iter().skip(seen));
+                let number = |of: &str| -> i64 {
+                    let mut before = words.split([' ', ',']).filter(|w| !w.is_empty());
+                    let mut last = "0";
+                    before
+                        .find_map(|w| {
+                            let found = (w == of).then_some(last);
+                            last = w;
+                            found
+                        })
+                        .map_or(0, |n| n.parse().expect("a number"))
+                };
+                let change = number("born") - number("died") - number("left") + number("arrived");
+                let grown = world.residents.len() as i64 - before.residents.len() as i64;
+                assert_eq!(grown, change, "{}: {words}", world.homeland);
+            }
         }
     }
 
     #[test]
     fn the_words_for_the_sky_agree_with_the_picture() {
-        let mut sim = Sim::new(7);
-        let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..(YEAR / HOUR) {
-            sim.advance(HOUR);
-            let world = sim.world();
-            let (words, _) = sky_text(world);
-            seen.insert(words);
-            let up = sun_direction(world.tick as f64).y > 0.0;
-            assert!(words != "sun" || up, "{}", date_text(world.tick));
-            assert!(words != "rain" || snowiness(world.weather.temperature_c) < 0.5);
+        for land in Homeland::ALL {
+            let mut sim = Sim::found(land, 7);
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..(3 * YEAR / HOUR) {
+                sim.advance(HOUR);
+                let world = sim.world();
+                let (words, _) = sky_text(world);
+                seen.insert(words);
+                let up = sun_direction(world.tick as f64).y > 0.0;
+                assert!(words != "sun" || up, "{}", date_text(world.tick));
+                let snowy = snowiness(land, world.weather.temperature_c) >= 0.5;
+                assert!(words != "rain" || !snowy);
+            }
+            assert!(["sun", "clear", "rain"].iter().all(|w| seen.contains(w)));
+            assert_eq!(seen.contains("snow"), land != Homeland::Desert, "{land}");
         }
-        assert!(
-            ["sun", "clear", "rain", "snow"]
-                .iter()
-                .all(|w| seen.contains(w))
-        );
     }
 
     #[test]

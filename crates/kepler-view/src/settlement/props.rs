@@ -7,6 +7,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use bevy::prelude::*;
 
 use super::mesh::{Shell, Surf, hash, noise};
+use super::{desert, snow, woods};
 use crate::scans::Scan;
 
 /// Length of one fence panel.
@@ -39,24 +40,26 @@ pub enum Prop {
     Weeds,
     Sacks,
     ChoppingBlock,
+    // The oasis.
+    MudWall,
+    BrokenMudWall,
+    Jars,
+    PalmShade,
+    Brush,
+    Drift,
+    // The clearing.
+    RailFence,
+    BrokenRailFence,
+    Stump,
+    // Below the fells.
+    StoneWall,
+    BrokenStoneWall,
+    FishRack,
+    Boat,
+    PeatStack,
 }
 
 impl Prop {
-    pub const ALL: [Self; 12] = [
-        Self::Barrel,
-        Self::Crate,
-        Self::Woodstack,
-        Self::Haycock,
-        Self::Bench,
-        Self::Trough,
-        Self::VegBed,
-        Self::Fence,
-        Self::BrokenFence,
-        Self::Weeds,
-        Self::Sacks,
-        Self::ChoppingBlock,
-    ];
-
     /// Radius of the ground it covers.
     pub fn radius(self) -> f32 {
         match self {
@@ -66,7 +69,31 @@ impl Prop {
             Self::Woodstack | Self::Trough => 1.1,
             Self::Haycock => 1.3,
             Self::VegBed => 1.5,
+            Self::MudWall | Self::BrokenMudWall => PANEL_M * 0.5,
+            Self::RailFence | Self::BrokenRailFence => PANEL_M * 0.5,
+            Self::StoneWall | Self::BrokenStoneWall => PANEL_M * 0.5,
+            Self::Jars => 0.6,
+            Self::Stump | Self::Brush | Self::Drift => 0.9,
+            Self::PeatStack => 1.0,
+            Self::PalmShade => 1.6,
+            Self::FishRack => 1.7,
+            Self::Boat => 1.5,
         }
+    }
+
+    /// Whether it draws the bounds of a plot, and so is seen from farther off.
+    pub fn bounds(self) -> bool {
+        matches!(
+            self,
+            Self::Fence
+                | Self::BrokenFence
+                | Self::MudWall
+                | Self::BrokenMudWall
+                | Self::RailFence
+                | Self::BrokenRailFence
+                | Self::StoneWall
+                | Self::BrokenStoneWall
+        )
     }
 
     pub fn shell(self) -> Shell {
@@ -84,6 +111,20 @@ impl Prop {
             Self::Weeds => weeds(&mut s),
             Self::Sacks => sacks(&mut s),
             Self::ChoppingBlock => chopping_block(&mut s),
+            Self::MudWall => desert::mud_wall(&mut s, false),
+            Self::BrokenMudWall => desert::mud_wall(&mut s, true),
+            Self::Jars => desert::jars(&mut s),
+            Self::PalmShade => desert::palm_shade(&mut s),
+            Self::Brush => desert::brush(&mut s),
+            Self::Drift => desert::drift(&mut s),
+            Self::RailFence => woods::rail_fence(&mut s, false),
+            Self::BrokenRailFence => woods::rail_fence(&mut s, true),
+            Self::Stump => woods::stump(&mut s),
+            Self::StoneWall => snow::stone_wall(&mut s, false),
+            Self::BrokenStoneWall => snow::stone_wall(&mut s, true),
+            Self::FishRack => snow::fish_rack(&mut s),
+            Self::Boat => snow::boat(&mut s),
+            Self::PeatStack => snow::peat_stack(&mut s),
         }
         s
     }
@@ -265,7 +306,7 @@ fn trough(s: &mut Shell) {
 }
 
 /// A tuft of blades, or a rosette of leaves when `broad`.
-fn tuft(
+pub(super) fn tuft(
     s: &mut Shell,
     at: Vec3,
     tall: f32,

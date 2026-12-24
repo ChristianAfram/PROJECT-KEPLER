@@ -88,6 +88,19 @@ accounts! {
         CarriedOut: Sink,
         /// The village store.
         Granary: Stock,
+        /// Game killed in the forest.
+        Hunted: Source,
+        /// Nuts, berries and honey from the forest.
+        Gathered: Source,
+        Fished: Source,
+        /// Animals of the herds, once slaughtered.
+        Slaughtered: Source,
+        /// Picked from the palms.
+        Dates: Source,
+        /// Grain that caravans from beyond the map sold to the village.
+        Bought: Source,
+        /// The road to other lands: what it was given, less what it brought.
+        Road: External,
     } per_household Pantry
 }
 
@@ -108,6 +121,10 @@ accounts! {
         Soil: Stock,
         Groundwater: Stock,
         River: Stock,
+        /// Melt and springs from mountains beyond the map.
+        Mountains: Source,
+        /// Snow that lies until the thaw.
+        Snowpack: Stock,
     }
 }
 
@@ -119,7 +136,30 @@ accounts! {
         Hinterland: External,
         /// The village treasury: takes in grain sales, pays out farm wages.
         Treasury: Stock,
+        /// The road to other lands: what it was given, less what it brought.
+        Road: External,
     } per_household Purse
+}
+
+accounts! {
+    /// Food on the road between lands, grams.
+    RoadFood {
+        /// All lands together, as the other side of their `Food::Road`.
+        Lands: External,
+        /// On the backs of animals and people, now.
+        Carried: Stock,
+        /// By travellers.
+        Eaten: Sink,
+    }
+}
+
+accounts! {
+    /// Money on the road between lands, pence.
+    RoadMoney {
+        /// All lands together, as the other side of their `Money::Road`.
+        Lands: External,
+        Carried: Stock,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +206,32 @@ impl<A: Account> Book<A> {
         *self.cell(from) -= moved;
         *self.cell(to) += moved;
         moved
+    }
+
+    /// Give a book from an older save the accounts added since, all of them new
+    /// and empty. Accounts are only ever added at the end.
+    pub(crate) fn add_new_accounts(&mut self) {
+        if self.fixed.len() < A::FIXED.len() {
+            self.fixed.resize(A::FIXED.len(), 0);
+        }
+    }
+
+    /// For loading: every account is there, and no stock is below
+    /// nothing. `transfer` keeps it so.
+    pub(crate) fn is_possible(&self) -> bool {
+        self.fixed.len() == A::FIXED.len()
+            && self.households.iter().all(|held| *held >= 0)
+            && A::FIXED
+                .iter()
+                .all(|a| a.role() != Role::Stock || self.balance(*a) >= 0)
+    }
+
+    /// What `transfer` refuses, for tests.
+    #[cfg(test)]
+    pub(crate) fn overdraw(&mut self, from: A, to: A) {
+        let all = self.balance(from) + 1;
+        *self.cell(from) -= all;
+        *self.cell(to) += all;
     }
 
     fn cell(&mut self, account: A) -> &mut i64 {

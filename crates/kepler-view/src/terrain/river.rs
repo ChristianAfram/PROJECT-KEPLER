@@ -14,6 +14,8 @@ use kepler_sim::world::RiverBand;
 use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
+use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
+use crate::scans::biome::{Biome, Shore};
 use crate::space;
 
 /// Water width at the normal level, at the source and at the mouth, metres.
@@ -51,12 +53,17 @@ struct Stream {
     rain: f32,
     /// Snow lying on the shore, 0..=1.
     snow: f32,
+    /// The land's shore: bare earth, stones and the edge of what grows.
+    earth: Vec3,
+    gravel: Vec3,
+    lip: Vec3,
 }
 
 impl Stream {
-    fn new(level_mm: i32, band: RiverBand, rain_um_h: i32, snow: u8) -> Self {
+    fn new(shore: &Shore, level_mm: i32, band: RiverBand, rain_um_h: i32, snow: u8) -> Self {
         let high = smooth(NORMAL_MM, 2.0 * NORMAL_MM, level_mm as f32);
-        let clear = srgb(0.17, 0.22, 0.18);
+        let [r, g, b] = shore.deep;
+        let clear = srgb(r, g, b);
         let silt = srgb(0.40, 0.32, 0.22);
         let muddy = if band == RiverBand::Flood {
             1.0
@@ -69,6 +76,9 @@ impl Stream {
             speed: 0.7 + 1.6 * high,
             rain: smooth(0.0, 1_500.0, rain_um_h as f32),
             snow: f32::from(snow) / 8.0,
+            earth: Vec3::from(shore.earth),
+            gravel: Vec3::from(shore.gravel),
+            lip: Vec3::from(shore.lip),
         }
     }
 }
@@ -201,6 +211,7 @@ pub(super) fn level(timeline: &Timeline) -> i32 {
 fn stream(timeline: &Timeline, snow: &Snow) -> Stream {
     let world = timeline.world();
     Stream::new(
+        &Biome::of(world.homeland).shore,
         level(timeline),
         world.hydrology.river_band,
         world.weather.rain_um_h as i32,
@@ -232,13 +243,14 @@ fn spawn(
             },
         })),
         NotShadowCaster,
+        OfLand::of(&timeline),
     ));
 }
 
 fn follow(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
-    mut shown: Local<Option<i32>>,
+    mut shown: Local<Visited<Option<i32>>>,
     river: Single<(&Mesh3d, &MeshMaterial3d<Water>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
@@ -253,7 +265,7 @@ fn follow(
         water.extension.stream = now;
     }
     let level = level(&timeline);
-    if shown.replace(level) != Some(level)
+    if shown.of(&timeline).replace(level) != Some(level)
         && let Some(mut mesh) = meshes.get_mut(&mesh.0)
     {
         let valley = timeline.valley();
@@ -263,8 +275,8 @@ fn follow(
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "river.wesl");
+    on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Water>::default())
-        .add_systems(Startup, spawn)
         .add_systems(Update, follow.run_if(hour_passed).in_set(Phase::Show));
 }
 
@@ -281,8 +293,9 @@ mod tests {
 
     #[test]
     fn a_flood_is_brown_fast_and_opaque() {
-        let calm = Stream::new(700, RiverBand::Normal, 0, 0);
-        let flood = Stream::new(1_900, RiverBand::Flood, 2_000, 0);
+        let shore = Biome::of(kepler_sim::Homeland::Valley).shore;
+        let calm = Stream::new(&shore, 700, RiverBand::Normal, 0, 0);
+        let flood = Stream::new(&shore, 1_900, RiverBand::Flood, 2_000, 0);
         assert!(flood.murk > 3.0 * calm.murk && flood.speed > calm.speed);
         assert!(flood.deep.x > flood.deep.z && calm.deep.y > calm.deep.x);
         assert!(flood.rain > 0.9 && calm.rain == 0.0);

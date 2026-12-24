@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
-**Next action:** PR #5: CI green, then merge it. On `kepler/m2`: customs (34); on `m2/view` (realism + m2): the look of the four lands (35 to 37), then clothes per people by the orchestrator, then one PR for milestone 2 and step 3 (ADR 0003). For a human: H1, H2.
+**Milestone:** 0, 1 and the realistic look (ADR 0002) are done and merged into `main` (PR #2 to #5). Now: milestone 2, peoples of many lands (ADR 0003).
+**Next action:** milestone 2 is complete on `kepler/m2` and in review as a PR. Get its CI green, merge it into `main`. After that only what needs a human is left: H1 and H2, commands in `docs/PERFORMANCE.md`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -45,11 +45,20 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | Gate | Result |
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
-| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s; result of the next CI run decides |
+| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s. CI on 1787b22: 600 frames in 45 minutes, pass |
 | V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
 | `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
+
+## Gates of milestone 2 (run by the orchestrator after the review's findings were fixed)
+| Gate | Result |
+|---|---|
+| L1, L2, L4 | pass: 16 of 16 in `tests/gates.rs`, 4 of 4 in `tests/customs.rs`, 2 of 2 in `tests/valley_unchanged.rs` |
+| L3 | pass: 14 of 14 in `tests/realm.rs`; hunger deaths 1421 with roads, 1928 without (seeds 1 to 10), 4311 and 4881 on seeds 11 to 40 |
+| `bench --years 100` | 4.7 s for the valley, 9.4 s for all lands (limit 60 s) |
+| Broken on purpose | 11 changes to the code; 6 passed unnoticed before the review, all are caught now |
+| Viewer | 113 unit tests, land change against a headless realm, watching changes nothing |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -87,7 +96,13 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | done: 4 homelands, suite re-run green by the orchestrator, on `kepler/m2` |
 | 32 | independent review of the realism branch | opus | medium | 2 medium, 5 low; 6 fixed, rebuild hitch left |
 | 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
-| 34 | M2 step 2: customs that change by causes | opus | high | running |
-| 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | running |
-| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | running |
-| 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | running |
+| 34 | M2 step 2: customs that change by causes | opus | high | done: six customs, gate L2; its wording for sharing was corrected after measuring, see GATES |
+| 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | merged: sand, moss, heath, wind-shaped snow; desert from high up looked like camouflage, see 39 |
+| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | merged: palms, spruce and birch, dwarf scrub; shrubs of the snow land look like cushions up close |
+| 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | merged: mud brick, logs, turf; gables of the snow land too alike |
+| 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | L3 pass, first design failed point 5 and was changed; lands outside the gate's seeds can still fall below 50 |
+| 39 | Orchestrator: cloud shadows without cut-out edges (they were the camouflage), snow on turf, guard against pixels that are no number | - | - | done |
+| 40 | M2 viewer: change the shown land while it runs (`lands/switch`) | sonnet | medium | merged: one mechanism for all modules; a change stalls the frame 0.6 to 1.2 s behind a dark panel |
+| 41 | independent review of M2, the simulation half | opus | medium | 8 findings, 2 high (saves that would not load, marriages across lands); fixed or stated in `STATUS.md` |
+| 42 | Orchestrator: the realm behind the viewer, causes and people linked across lands, what is on the road | - | - | done |
+| 43 | independent review of M2, the viewer half | opus | medium | 9 findings, 1 high (moved families called dissolved); all fixed |

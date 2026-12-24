@@ -9,6 +9,8 @@
 //!   layer and metres per repeat. The vertex colour multiplies the scan.
 //!
 //! Neither needs tangents.
+//!
+//! What differs between the homelands is one table, [`biome::Biome`].
 
 use std::path::PathBuf;
 
@@ -22,7 +24,13 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::shader::{ShaderRef, load_shader_library};
 
+use crate::bridge::Timeline;
+use crate::moving::{ArriveSet, on_arrival};
 use crate::worn::Worn;
+
+pub mod biome;
+
+use biome::{Biome, Ground};
 
 /// Layers of the building set, in the order of `scripts/textures.py`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,6 +48,8 @@ pub enum Scan {
     Tiles,
     Bark,
     Chips,
+    Turf,
+    Mud,
 }
 
 /// The second uv of a [`Built`] vertex.
@@ -80,6 +90,15 @@ pub struct LandScans {
     #[texture(105)]
     #[sampler(106)]
     worn: Handle<Image>,
+    #[uniform(107)]
+    ground: Ground,
+    /// The land's own scans; the ground set again where it has none.
+    #[texture(108, dimension = "2d_array")]
+    own_colour: Handle<Image>,
+    #[texture(109, dimension = "2d_array")]
+    own_normal: Handle<Image>,
+    #[texture(110, dimension = "2d_array")]
+    own_arm: Handle<Image>,
 }
 
 impl MaterialExtension for LandScans {
@@ -110,7 +129,8 @@ impl MaterialExtension for BuiltScans {
 pub type Land = ExtendedMaterial<StandardMaterial, LandScans>;
 pub type Built = ExtendedMaterial<StandardMaterial, BuiltScans>;
 
-/// The one material of each kind, ready before any `Startup` system.
+/// The one material of each kind of the shown land, ready before any `Startup`
+/// system.
 #[derive(Resource)]
 pub struct Scans {
     pub land: Handle<Land>,
@@ -141,6 +161,7 @@ impl Scans {
 fn load(
     server: Res<AssetServer>,
     worn: Res<Worn>,
+    timeline: Option<Res<Timeline>>,
     adapter: Option<Res<RenderAdapterInfo>>,
     mut commands: Commands,
     mut lands: ResMut<Assets<Land>>,
@@ -177,14 +198,30 @@ fn load(
         reflectance: 0.35,
         ..default()
     };
+    let biome = Biome::of(timeline.map_or_else(Default::default, |t| t.world().homeland));
+    let ground = [
+        array("ground_colour"),
+        array("ground_normal"),
+        array("ground_arm"),
+    ];
+    let own = match biome.own {
+        Some(name) => ["colour", "normal", "arm"].map(|map| array(&format!("{name}_{map}"))),
+        None => ground.clone(),
+    };
+    let [colour, normal, arm] = ground;
+    let [own_colour, own_normal, own_arm] = own;
     let land = lands.add(Land {
         base: base.clone(),
         extension: LandScans {
             season,
-            colour: array("ground_colour"),
-            normal: array("ground_normal"),
-            arm: array("ground_arm"),
+            colour,
+            normal,
+            arm,
             worn: worn.image.clone(),
+            ground: biome.ground(),
+            own_colour,
+            own_normal,
+            own_arm,
         },
     });
     let built = builts.add(Built {
@@ -227,7 +264,10 @@ impl Plugin for ScansPlugin {
         app.add_plugins((
             MaterialPlugin::<Land>::default(),
             MaterialPlugin::<Built>::default(),
-        ))
-        .add_systems(PreStartup, (crate::worn::load, load).chain());
+        ));
+        on_arrival(
+            app,
+            (crate::worn::load, load).chain().in_set(ArriveSet::Scans),
+        );
     }
 }

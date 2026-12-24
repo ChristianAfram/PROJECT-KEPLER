@@ -24,6 +24,7 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use kepler_sim::clock::{DAY, HOUR, Tick};
+use kepler_sim::homeland::Homeland;
 use kepler_sim::people::{Activity, Occupation, Person, Place, Sex, Status};
 use kepler_sim::valley::{Field, Valley};
 use kepler_sim::{PersonId, World};
@@ -31,6 +32,7 @@ use kepler_sim::{PersonId, World};
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::camera::Rig;
 use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::space;
 
 /// Metres walked per sim minute when there is time to spare.
@@ -41,6 +43,10 @@ const LONGEST_WALK: f64 = 30.0;
 const ROAD_M: f32 = 400.0;
 /// River further from the square than this is never in anybody's way, metres.
 const RIVER_REACH_M: f32 = 8_000.0;
+/// Fishers go no further than this from the square, metres.
+const SHORE_REACH_M: f32 = 1_200.0;
+/// From the middle of the river to dry ground, metres.
+const BANK_M: f32 = 40.0;
 
 /// Camera distance up to which people have their true size; beyond it they grow
 /// a little, so that they do not drown in the grass.
@@ -269,15 +275,45 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
                 outdoors(yard(2.4, 7.0, 11.0), outward)
             }
         }
-        Place::Fields => match valley.fields.get(id as usize % valley.fields.len().max(1)) {
-            Some(field) => {
-                let across = jitter(id, day, 5) * 0.8 - 0.4;
-                let along = jitter(id, hour, 6) * 0.8 - 0.4;
-                let at = in_field(field, across, along);
-                outdoors(at, toward(at, in_field(field, across, 0.6)))
+        Place::Shore => {
+            let banks: Vec<_> = valley
+                .river
+                .iter()
+                .zip(valley.river.iter().skip(1))
+                .filter(|(p, _)| distance(**p, valley.square) < SHORE_REACH_M)
+                .collect();
+            match banks.get((jitter(id, day, 13) * banks.len() as f32) as usize) {
+                Some(&(a, b)) => {
+                    let (along, t) = (toward(*a, *b), jitter(id, hour, 14));
+                    let water = [a[0] + along[0] * t, a[1] + along[1] * t];
+                    // On the village's side, with their eyes on the water.
+                    let mut across = [-along[1], along[0]];
+                    let side = toward(water, valley.square);
+                    if across[0] * side[0] + across[1] * side[1] < 0.0 {
+                        across = across.map(|v| -v);
+                    }
+                    let at = polar(
+                        water,
+                        across[1].atan2(across[0]),
+                        BANK_M + 6.0 * jitter(id, hour, 15),
+                    );
+                    outdoors(at, toward(at, water))
+                }
+                None => outdoors(yard(2.4, 7.0, 11.0), outward),
             }
-            None => outdoors(yard(2.4, 7.0, 11.0), outward),
-        },
+        }
+        // No pasture is drawn yet; the open fields are the nearest thing.
+        Place::Fields | Place::Pasture => {
+            match valley.fields.get(id as usize % valley.fields.len().max(1)) {
+                Some(field) => {
+                    let across = jitter(id, day, 5) * 0.8 - 0.4;
+                    let along = jitter(id, hour, 6) * 0.8 - 0.4;
+                    let at = in_field(field, across, along);
+                    outdoors(at, toward(at, in_field(field, across, 0.6)))
+                }
+                None => outdoors(yard(2.4, 7.0, 11.0), outward),
+            }
+        }
         Place::Forest => {
             let sites = &valley.forest_sites;
             let site = sites.get(id as usize % sites.len().max(1));
@@ -391,8 +427,10 @@ fn body(person: &Person, age: i32) -> Body {
         Occupation::Child => Body::Girl,
         Occupation::Elder if man => Body::Grandfather,
         Occupation::Elder => Body::Grandmother,
-        Occupation::Farmer if man => Body::Farmer,
-        Occupation::Woodcutter if man => Body::Woodcutter,
+        // Who lives off herds and nets wears what farmers wear, hunters what
+        // woodcutters do.
+        Occupation::Farmer | Occupation::Herder | Occupation::Fisher if man => Body::Farmer,
+        Occupation::Woodcutter | Occupation::Hunter if man => Body::Woodcutter,
         Occupation::Crafter if man => Body::Crafter,
         Occupation::Crafter => Body::Weaver,
         _ if age < 28 => Body::Maid,
@@ -400,36 +438,136 @@ fn body(person: &Person, age: i32) -> Body {
     }
 }
 
-/// Clothes in what the valley can dye: walnut, madder, woad, weld, and the grey
-/// and brown of undyed wool. The same person always wears the same.
-fn dress(person: &Person, age: i32) -> Dress {
-    const COATS: [[f32; 3]; 8] = [
-        [0.36, 0.27, 0.19],
-        [0.27, 0.23, 0.20],
-        [0.44, 0.38, 0.30],
-        [0.36, 0.22, 0.18],
-        [0.25, 0.28, 0.31],
-        [0.34, 0.32, 0.23],
-        [0.45, 0.43, 0.39],
-        [0.21, 0.19, 0.18],
-    ];
-    const LOWERS: [[f32; 3]; 6] = [
-        [0.29, 0.25, 0.21],
-        [0.26, 0.29, 0.33],
-        [0.42, 0.37, 0.30],
-        [0.33, 0.21, 0.18],
-        [0.33, 0.33, 0.31],
-        [0.22, 0.20, 0.18],
-    ];
-    const HAIRS: [[f32; 3]; 5] = [
+type Dyes = &'static [[f32; 3]];
+
+/// What a people can dye and how their hair grows: coats, skirts and breeches,
+/// hats with bands and head cloths, hair.
+fn dyes(homeland: Homeland) -> [Dyes; 4] {
+    const FAIR: Dyes = &[
         [0.17, 0.12, 0.09],
         [0.28, 0.20, 0.13],
         [0.40, 0.29, 0.18],
         [0.50, 0.40, 0.26],
         [0.33, 0.18, 0.10],
     ];
-    let id = person.id.0;
-    let pick = |colours: &[[f32; 3]], salt| {
+    match homeland {
+        // Walnut, madder, woad, weld, and the grey and brown of undyed wool.
+        Homeland::Valley => {
+            const COATS: Dyes = &[
+                [0.36, 0.27, 0.19],
+                [0.27, 0.23, 0.20],
+                [0.44, 0.38, 0.30],
+                [0.36, 0.22, 0.18],
+                [0.25, 0.28, 0.31],
+                [0.34, 0.32, 0.23],
+                [0.45, 0.43, 0.39],
+                [0.21, 0.19, 0.18],
+            ];
+            const LOWERS: Dyes = &[
+                [0.29, 0.25, 0.21],
+                [0.26, 0.29, 0.33],
+                [0.42, 0.37, 0.30],
+                [0.33, 0.21, 0.18],
+                [0.33, 0.33, 0.31],
+                [0.22, 0.20, 0.18],
+            ];
+            [COATS, LOWERS, COATS, FAIR]
+        }
+        // Bleached and sand-coloured robes, some in indigo or ochre.
+        Homeland::Desert => [
+            &[
+                [0.68, 0.64, 0.56],
+                [0.60, 0.53, 0.43],
+                [0.17, 0.22, 0.36],
+                [0.52, 0.42, 0.29],
+                [0.64, 0.60, 0.53],
+                [0.23, 0.29, 0.40],
+                [0.47, 0.31, 0.20],
+            ],
+            &[
+                [0.35, 0.24, 0.18],
+                [0.20, 0.24, 0.34],
+                [0.48, 0.36, 0.22],
+                [0.28, 0.23, 0.20],
+            ],
+            &[
+                [0.70, 0.67, 0.60],
+                [0.13, 0.17, 0.32],
+                [0.56, 0.37, 0.17],
+                [0.62, 0.56, 0.46],
+                [0.42, 0.17, 0.13],
+                [0.20, 0.27, 0.42],
+            ],
+            &[[0.09, 0.07, 0.06], [0.12, 0.09, 0.07], [0.17, 0.12, 0.09]],
+        ],
+        // Dark wool over white linen, with bands of madder red.
+        Homeland::Woods => [
+            &[
+                [0.18, 0.22, 0.17],
+                [0.22, 0.18, 0.15],
+                [0.17, 0.20, 0.27],
+                [0.38, 0.15, 0.12],
+                [0.28, 0.25, 0.20],
+            ],
+            &[
+                [0.26, 0.22, 0.18],
+                [0.33, 0.31, 0.27],
+                [0.20, 0.23, 0.20],
+                [0.24, 0.20, 0.18],
+            ],
+            &[
+                [0.52, 0.12, 0.10],
+                [0.46, 0.15, 0.10],
+                [0.56, 0.17, 0.11],
+                [0.60, 0.55, 0.45],
+                [0.42, 0.11, 0.12],
+            ],
+            &[
+                [0.40, 0.29, 0.18],
+                [0.55, 0.45, 0.30],
+                [0.60, 0.51, 0.36],
+                [0.30, 0.21, 0.14],
+                [0.42, 0.22, 0.12],
+            ],
+        ],
+        // Heavy blue and brown wool, with bands of red and yellow.
+        Homeland::Snow => [
+            &[
+                [0.13, 0.19, 0.34],
+                [0.16, 0.22, 0.36],
+                [0.24, 0.20, 0.17],
+                [0.11, 0.15, 0.26],
+                [0.33, 0.30, 0.26],
+                [0.38, 0.14, 0.12],
+            ],
+            &[
+                [0.22, 0.19, 0.17],
+                [0.14, 0.17, 0.26],
+                [0.36, 0.33, 0.29],
+                [0.36, 0.15, 0.12],
+            ],
+            &[
+                [0.60, 0.12, 0.09],
+                [0.65, 0.45, 0.12],
+                [0.55, 0.13, 0.10],
+                [0.62, 0.36, 0.11],
+            ],
+            &[
+                [0.12, 0.09, 0.07],
+                [0.20, 0.14, 0.10],
+                [0.34, 0.25, 0.16],
+                [0.50, 0.40, 0.27],
+            ],
+        ],
+    }
+}
+
+/// The same person always wears the same. `who` is their number in the land they
+/// are from, which they keep wherever they move.
+fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
+    let [coats, lowers, hats, hairs] = dyes(homeland);
+    let id = who;
+    let pick = |colours: Dyes, salt| {
         let at = (jitter(id, 0, salt) * colours.len() as f32) as usize;
         let [r, g, b] = colours[at.min(colours.len() - 1)];
         // No two vats of dye come out alike.
@@ -439,10 +577,10 @@ fn dress(person: &Person, age: i32) -> Dress {
     let grey = ((age - MIDDLE_AGED) as f32 / 25.0 + jitter(id, 0, 26) * 0.4 - 0.2).clamp(0.0, 1.0);
     Dress {
         body: body(person, age),
-        coat: pick(&COATS, 20),
-        lower: pick(&LOWERS, 22),
-        hat: pick(&COATS, 28),
-        hair: pick(&HAIRS, 24).mix(&Color::srgb(0.66, 0.65, 0.62), grey),
+        coat: pick(coats, 20),
+        lower: pick(lowers, 22),
+        hat: pick(hats, 28),
+        hair: pick(hairs, 24).mix(&Color::srgb(0.66, 0.65, 0.62), grey),
         pale: match (person.hungry.is_some(), person.weak.is_some()) {
             (_, true) => 1.0,
             (true, false) => 0.6,
@@ -452,8 +590,8 @@ fn dress(person: &Person, age: i32) -> Dress {
 }
 
 /// Width and height against the body's own.
-fn build(person: &Person, age: i32) -> Vec2 {
-    let vary = |salt| jitter(person.id.0, 0, salt) * 2.0 - 1.0;
+fn build(person: &Person, who: u32, age: i32) -> Vec2 {
+    let vary = |salt| jitter(who, 0, salt) * 2.0 - 1.0;
     let mut height = 1.0 + TALLER * vary(30);
     if person.occupation == Occupation::Child {
         // From a metre short of the portrait's size to a little above it.
@@ -512,7 +650,7 @@ fn follow(
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
     leavers: Query<(Entity, &Leaving)>,
-    mut started: Local<bool>,
+    mut started: Local<Visited<bool>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
     let tick: Tick = world.tick;
@@ -520,13 +658,18 @@ fn follow(
     // Walks date from the change of hour, however late the frame comes.
     let start = (hour * HOUR) as f64;
     shown.0.resize(world.people.len(), None);
+    let started = started.of(&timeline);
 
     for &id in &world.residents {
         let person = world.person(id);
         let home = home_of(world, valley, person);
         let goal = spot(valley, person, home, hour);
         let age = person.age(tick);
-        let (dress, size) = (dress(person, age), build(person, age));
+        let who = timeline.identity(id).id.0;
+        let (dress, size) = (
+            dress(person, who, age, world.homeland),
+            build(person, who, age),
+        );
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
             if goal.at != figure.goal.at {
@@ -579,6 +722,7 @@ fn follow(
         let entity = commands
             .spawn((
                 PersonMark(id),
+                OfLand::of(&timeline),
                 figure,
                 Motion::new(id),
                 Mesh3d(figures.mesh(dress.body, 0.0).clone()),
@@ -601,7 +745,7 @@ fn follow(
         }
         let Some(entity) = entry.take() else { continue };
         match (person.status, people.get(entity)) {
-            (Status::Away { .. }, Ok(figure)) => {
+            (Status::Away { .. } | Status::Moved { .. }, Ok(figure)) => {
                 let (from, _) = figure.walk.at(start);
                 let far = [
                     from[0] + river.road[0] * ROAD_M,
@@ -803,8 +947,9 @@ pub struct CrowdPlugin;
 
 impl Plugin for CrowdPlugin {
     fn build(&self, app: &mut App) {
+        on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Shown>()
-            .add_systems(Startup, setup)
+            .add_systems(Leave, forget::<Shown>)
             .add_systems(
                 Update,
                 (follow.run_if(hour_passed), animate)
@@ -817,7 +962,7 @@ impl Plugin for CrowdPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::world_at;
+    use crate::bridge::{world_at, world_in};
     use crate::camera::View;
     use crate::figures::Skin;
     use bevy::asset::AssetPlugin;
@@ -838,6 +983,15 @@ mod tests {
                 (id, spot(valley, person, home, hour))
             })
             .collect()
+    }
+
+    fn moment(date: [i64; 2]) -> crate::bridge::Moment {
+        crate::bridge::Moment {
+            years: 1,
+            date,
+            hour: 10,
+            rain: false,
+        }
     }
 
     #[test]
@@ -867,6 +1021,60 @@ mod tests {
             }
         }
         assert!(checked > 50, "only {checked} field workers seen");
+    }
+
+    #[test]
+    fn nobody_wears_the_body_of_another_sex() {
+        let women = [
+            Body::Farmwife,
+            Body::Maid,
+            Body::Weaver,
+            Body::Grandmother,
+            Body::Girl,
+        ];
+        for homeland in Homeland::ALL {
+            let sim = world_in(homeland, 7, moment([5, 1]));
+            let world = sim.world();
+            for &id in &world.residents {
+                let person = world.person(id);
+                let body = body(person, person.age(world.tick));
+                assert_eq!(
+                    women.contains(&body),
+                    person.sex == Sex::Female,
+                    "{homeland}: {:?} as {body:?}",
+                    person.occupation
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fishers_stand_on_the_bank() {
+        let mut checked = 0;
+        for homeland in Homeland::ALL {
+            let t = Timeline::of(world_in(homeland, 7, moment([7, 1])));
+            for (id, spot) in spots(&t, t.world().tick / HOUR) {
+                if t.world().person(id).place != Place::Shore {
+                    continue;
+                }
+                checked += 1;
+                let far = t
+                    .valley()
+                    .river
+                    .windows(2)
+                    .map(|s| {
+                        let (along, to) = (toward(s[0], s[1]), toward(s[0], spot.at));
+                        let length = along[0] * along[0] + along[1] * along[1];
+                        let t = (along[0] * to[0] + along[1] * to[1]) / length.max(1.0);
+                        let t = t.clamp(0.0, 1.0);
+                        distance(to, [along[0] * t, along[1] * t])
+                    })
+                    .fold(f32::MAX, f32::min);
+                // A bend may bring another reach a little nearer.
+                assert!((BANK_M * 0.8..BANK_M + 7.0).contains(&far), "{id}: {far} m");
+            }
+        }
+        assert!(checked > 5, "only {checked} fishers seen");
     }
 
     #[test]
@@ -903,6 +1111,7 @@ mod tests {
     ) -> Result {
         let images = [Handle::default(), Handle::default()];
         commands.insert_resource(Figures::new(
+            Homeland::Valley,
             &mut meshes,
             &mut materials,
             &mut buffers,
@@ -919,16 +1128,24 @@ mod tests {
         for &id in &world.residents {
             let person = world.person(id);
             let age = person.age(world.tick);
-            let first = dress(person, age);
-            assert_eq!(first, dress(person, age), "{id} looks different every time");
+            let first = dress(person, id.0, age, Homeland::Valley);
+            assert_eq!(
+                first,
+                dress(person, id.0, age, Homeland::Valley),
+                "{id} looks different every time"
+            );
             hats.insert(first.body as u8);
             let child = matches!(first.body, Body::Boy | Body::Girl);
             assert_eq!(child, person.occupation == Occupation::Child);
 
             let mut worse = person.clone();
             worse.hungry = Some(kepler_sim::EventId(0));
-            assert!(dress(&worse, age).pale > dress(person, age).pale || person.hungry.is_some());
-            assert!(build(&worse, age).x <= build(person, age).x);
+            assert!(
+                dress(&worse, id.0, age, Homeland::Valley).pale
+                    > dress(person, id.0, age, Homeland::Valley).pale
+                    || person.hungry.is_some()
+            );
+            assert!(build(&worse, id.0, age).x <= build(person, id.0, age).x);
         }
         assert_eq!(hats.len(), 10, "every body is in use: {hats:?}");
     }

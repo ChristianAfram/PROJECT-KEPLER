@@ -8,12 +8,13 @@ use bevy::camera::primitives::Aabb;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use super::impostor::Frame;
+use super::impostor::Picture;
 use super::material::Greenery;
-use super::tree::{LODS, VARIANTS, Variant};
-use super::{CHANGES_M, Planted, Tree, range};
+use super::tree::{LODS, Variant};
+use super::{Planted, Stock, Tree, range};
 use super::{impostor, tree};
 use crate::camera::MainCamera;
+use crate::moving::OfLand;
 use crate::space;
 
 /// Side of a square of far pictures drawn as one mesh, metres.
@@ -38,10 +39,14 @@ type Cell = (i32, i32);
 #[derive(Resource)]
 pub(super) struct Woods {
     /// Meshes of each variant, nearest level first, without the picture.
-    levels: Vec<Vec<Handle<Mesh>>>,
+    levels: Vec<(Variant, Vec<Handle<Mesh>>)>,
+    /// Where the levels give way in this land.
+    changes: [(f32, f32); LODS],
     cells: HashMap<Cell, Vec<Plant>>,
     standing: HashMap<(Cell, usize), Vec<Entity>>,
     filled: bool,
+    /// The visit its plants are of.
+    pub(super) of: OfLand,
 }
 
 fn cell_of(at: Vec3, size: f32) -> Cell {
@@ -57,11 +62,6 @@ fn sorted(plants: &[Plant], size: f32) -> HashMap<Cell, Vec<Plant>> {
     cells
 }
 
-/// How far a level of detail is seen, metres.
-fn reach(lod: usize) -> f32 {
-    CHANGES_M[lod].0 + CHANGES_M[lod].1
-}
-
 /// Metres from the eye to the nearest plant a cell could hold.
 fn gap(eye: Vec3, cell: Cell, plants: &[Plant]) -> f32 {
     let low = Vec2::new(cell.0 as f32, cell.1 as f32) * CELL_M;
@@ -75,22 +75,36 @@ fn gap(eye: Vec3, cell: Cell, plants: &[Plant]) -> f32 {
 }
 
 impl Woods {
-    pub fn new(plants: &[Plant], skeletons: &[tree::Skeleton], meshes: &mut Assets<Mesh>) -> Self {
-        let levels = VARIANTS
-            .into_iter()
-            .map(|v| {
-                let grown = &skeletons[v as usize];
-                (0..levels_of(v))
+    pub fn new(
+        plants: &[Plant],
+        stock: &Stock,
+        changes: [(f32, f32); LODS],
+        meshes: &mut Assets<Mesh>,
+    ) -> Self {
+        let levels = stock
+            .variants
+            .iter()
+            .zip(&stock.skeletons)
+            .map(|(&v, grown)| {
+                let of = (0..levels_of(v))
                     .map(|lod| meshes.add(tree::mesh(grown, lod).build()))
-                    .collect()
+                    .collect();
+                (v, of)
             })
             .collect();
         Self {
             levels,
+            changes,
             cells: sorted(plants, CELL_M),
             standing: HashMap::new(),
             filled: false,
+            of: OfLand::default(),
         }
+    }
+
+    /// How far a level of detail is seen, metres.
+    fn reach(&self, lod: usize) -> f32 {
+        self.changes[lod].0 + self.changes[lod].1
     }
 
     /// What must be standing for an eye here, nearest first.
@@ -101,7 +115,7 @@ impl Woods {
             .flat_map(|(&cell, plants)| {
                 let away = gap(eye, cell, plants);
                 (0..LODS)
-                    .filter(move |&lod| away < reach(lod) + beyond)
+                    .filter(move |&lod| away < self.reach(lod) + beyond)
                     .map(move |lod| (away, (cell, lod)))
             })
             .collect();
@@ -110,13 +124,9 @@ impl Woods {
     }
 }
 
-/// Grown levels of detail a variant has. Stumps are too small for the last.
+/// Grown levels of detail a variant has. Small things are too small for the last.
 pub(super) fn levels_of(variant: Variant) -> usize {
-    if impostor::layer_of(variant).is_some() {
-        LODS
-    } else {
-        2
-    }
+    if variant.pictured() { LODS } else { 2 }
 }
 
 /// Bring the plants that came near and take away those left behind.
@@ -129,8 +139,10 @@ pub(super) fn stream(
     let eye = camera.translation;
     let woods = &mut *woods;
     let cells = &woods.cells;
+    let changes = woods.changes;
     woods.standing.retain(|(cell, lod), entities| {
-        let stays = gap(eye, *cell, &cells[cell]) < reach(*lod) + LATE_M;
+        let reach = changes[*lod].0 + changes[*lod].1;
+        let stays = gap(eye, *cell, &cells[cell]) < reach + LATE_M;
         if !stays {
             for entity in entities.drain(..) {
                 commands.entity(entity).despawn();
@@ -150,12 +162,14 @@ pub(super) fn stream(
         let entities: Vec<_> = woods.cells[&cell]
             .iter()
             .filter_map(|plant| {
-                let mesh = woods.levels[plant.variant as usize].get(lod)?;
+                let (_, of) = woods.levels.iter().find(|l| l.0 == plant.variant)?;
+                let mesh = of.get(lod)?;
                 let entity = commands.spawn((
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(planted.0.clone()),
                     plant.transform,
-                    range(lod),
+                    range(&woods.changes, lod),
+                    woods.of,
                 ));
                 Some(entity.id())
             })
@@ -169,8 +183,8 @@ pub(super) fn stream(
 /// shader folds away those whose grown plant is near enough to be seen.
 pub(super) fn pictures(
     plants: &[Plant],
-    skeletons: &[tree::Skeleton],
-    frames: &[Frame],
+    stock: &Stock,
+    frames: &[Option<Picture>],
 ) -> Vec<(Mesh, Aabb, Transform)> {
     sorted(plants, TILE_M)
         .into_iter()
@@ -179,17 +193,14 @@ pub(super) fn pictures(
             let mut tile = tree::Wood::default();
             let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
             for plant in &plants {
-                let v = plant.variant as usize;
+                let Some(v) = stock.index(plant.variant) else {
+                    continue;
+                };
                 let root = plant.transform.translation - origin;
                 let scale = plant.transform.scale;
-                if let Some(reach) = impostor::picture_at(
-                    &mut tile,
-                    &skeletons[v],
-                    plant.variant,
-                    frames[v],
-                    root,
-                    scale,
-                ) {
+                if let Some(picture) = frames[v] {
+                    let skeleton = &stock.skeletons[v];
+                    let reach = impostor::picture_at(&mut tile, skeleton, picture, root, scale);
                     low = low.min(root - reach);
                     high = high.max(root + Vec3::Y * 2.0 * reach + reach);
                 }
@@ -207,6 +218,7 @@ pub(super) fn spawn_pictures(
     tiles: Vec<(Mesh, Aabb, Transform)>,
     meshes: &mut Assets<Mesh>,
     material: &Handle<Greenery>,
+    of: OfLand,
 ) {
     for (mesh, bounds, transform) in tiles {
         commands.spawn((
@@ -215,6 +227,7 @@ pub(super) fn spawn_pictures(
             transform,
             bounds,
             NotShadowCaster,
+            of,
         ));
     }
 }
@@ -240,42 +253,50 @@ mod tests {
 
     #[test]
     fn every_level_stands_wherever_it_can_be_seen() {
-        let valley = Valley::generate(7);
-        let plants: Vec<_> = super::super::plant(&valley)
-            .iter()
-            .map(|t| placed(&valley, t))
-            .collect();
-        let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
-        let woods = Woods::new(&plants, &skeletons, &mut Assets::default());
-        let mut most = 0;
-        for eye in [
-            Vec3::new(0.0, 2.0, 0.0),
-            Vec3::new(1_900.0, 40.0, 2_000.0),
-            Vec3::new(-300.0, 400.0, 500.0),
-        ] {
-            let wanted = woods.wanted(eye, 0.0);
-            for plant in &plants {
-                let away = plant.transform.translation.distance(eye);
-                for lod in (0..levels_of(plant.variant)).filter(|&l| away < reach(l)) {
-                    let cell = cell_of(plant.transform.translation, CELL_M);
-                    assert!(wanted.contains(&(cell, lod)), "{away} m, level {lod}");
+        for land in kepler_sim::Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let plants: Vec<_> = super::super::plant(&valley)
+                .iter()
+                .map(|t| placed(&valley, t))
+                .collect();
+            let flora = super::super::flora::of(land);
+            let stock = Stock::grow(flora.variants);
+            let woods = Woods::new(&plants, &stock, flora.changes_m, &mut Assets::default());
+            let mut most = 0;
+            for eye in [
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(1_900.0, 40.0, 2_000.0),
+                Vec3::new(-300.0, 400.0, 500.0),
+            ] {
+                let wanted = woods.wanted(eye, 0.0);
+                for plant in &plants {
+                    let away = plant.transform.translation.distance(eye);
+                    let near = |l: &usize| away < woods.reach(*l);
+                    for lod in (0..levels_of(plant.variant)).filter(near) {
+                        let cell = cell_of(plant.transform.translation, CELL_M);
+                        assert!(wanted.contains(&(cell, lod)), "{away} m, level {lod}");
+                    }
                 }
+                // Small plants have no third level.
+                let entities: usize = wanted
+                    .iter()
+                    .map(|(c, lod)| {
+                        let seen = |p: &&Plant| *lod < levels_of(p.variant);
+                        woods.cells[c].iter().filter(seen).count()
+                    })
+                    .sum();
+                most = most.max(entities);
             }
-            let entities: usize = wanted.iter().map(|(c, _)| woods.cells[c].len()).sum();
-            most = most.max(entities);
+            let (_, frames) = impostor::bake(&stock);
+            let tiles = pictures(&plants, &stock, &frames).len();
+            println!(
+                "{land}: {} plants: at most {most} entities, {tiles} tiles",
+                plants.len()
+            );
+            assert!(most <= 3_300 && tiles < 200, "{land}: {most}");
+            // From high above only the pictures are left.
+            let above = Vec3::new(0.0, 3_000.0, 0.0);
+            assert!(woods.wanted(above, LATE_M).is_empty());
         }
-        let (_, frames) = impostor::bake(&skeletons);
-        let tiles = pictures(&plants, &skeletons, &frames).len();
-        println!(
-            "{} plants: at most {most} entities, {tiles} tiles",
-            plants.len()
-        );
-        assert!(most < 12_000 && tiles < 200);
-        // From high above only the pictures are left.
-        assert!(
-            woods
-                .wanted(Vec3::new(0.0, 3_000.0, 0.0), LATE_M)
-                .is_empty()
-        );
     }
 }

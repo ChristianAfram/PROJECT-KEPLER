@@ -15,7 +15,7 @@ import bevy_pbr::render::{
 };
 
 import kepler_view::scans::meadow::{
-    noise, lum, breadth, patches, turned, meadow, growth,
+    noise, lum, breadth, patches, turned, meadow, growth, turf,
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
 };
 
@@ -28,6 +28,8 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
+    shrub: vec3<f32>,
+    land: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> look: Look;
@@ -42,6 +44,7 @@ const FLOWER: i32 = 1;
 const STALK: i32 = 2;
 const WEED: i32 = 3;
 const FERN: i32 = 4;
+const SHRUB: i32 = 5;
 
 // How far the leaves of a plant face away from the slope they stand on.
 const LEAN: f32 = 0.55;
@@ -60,7 +63,13 @@ fn ground_colour(at: vec2<f32>) -> vec3<f32> {
     let broad = breadth(at);
     let patchy = patches(aerial(at, NEAR_REPEAT_M), aerial(turned(at), WIDE_REPEAT_M), broad);
     let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry);
-    let colour = growth(grass, at, 0.0, 0.0, FINEST_M, look.tint);
+    var colour = grass;
+    let land = i32(look.land);
+    // As in land.wesl: heath and desert have their own.
+    if land == 0 || land == 2 {
+        colour = growth(grass, at, 0.0, 0.0, FINEST_M, look.tint);
+    }
+    colour = turf(land, colour, at, FINEST_M);
     return mix(colour, vec3(0.250, 0.212, 0.105), 0.6 * look.snow) * (1.0 - 0.3 * look.wet);
 }
 
@@ -74,6 +83,7 @@ fn stature(kind: i32, tone: f32) -> f32 {
         case 2: { return step(tone, look.stems) * mix(1.0, look.vigour, 0.4); }
         case 3: { return (0.35 + 0.65 * look.vigour) * mix(0.15, 1.0, open); }
         case 4: { return (0.45 + 0.55 * look.vigour) * mix(0.1, 1.0, open); }
+        case 5: { return mix(0.45, 1.0, open); }
         default: {
             // Snow buries the grass except for some stalks.
             let buried = mix(open * open, 1.0, step(0.92, tone) * 0.7);
@@ -190,6 +200,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         albedo = mix(blossom, albedo, select(max(leaf, 0.65), leaf, kind == FLOWER));
     } else if kind == FERN {
         albedo = mix(picture.rgb * 1.4 * look.tint, under * detail, look.snow);
+    } else if kind == SHRUB {
+        // Its leaves and twigs as photographed, in the shrub's own colour.
+        albedo = mix(look.shrub * clamp(detail, 0.45, 1.7), under, 0.55 * look.snow);
     } else if kind == STALK {
         albedo = mix(under, vec3(0.30, 0.23, 0.11), 0.65);
     }
@@ -203,7 +216,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     pbr.material.base_color = vec4(albedo, 1.0);
-    pbr.N = normalize(in.world_normal);
+    // Normals that point apart can cancel out between two corners.
+    pbr.N = normalize(in.world_normal + vec3(0.0, 0.001, 0.0));
     pbr.world_normal = pbr.N;
 
     var out: FragmentOutput;

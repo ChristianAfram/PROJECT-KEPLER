@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::valley::Valley;
 
-use crate::settlement::plan;
+use crate::settlement::{plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
 pub const SPAN_M: f32 = 2_048.0;
@@ -116,9 +116,12 @@ impl Worn {
         let disc = |worn: &mut Self, channel, at: Vec2, r: f32| {
             worn.mark(channel, at - r, at + r, |p| r - p.distance(at));
         };
-        disc(self, COBBLES, valley.square.into(), plan::SQUARE_R);
+        let ways = ways(valley.homeland);
+        // Only the valley paves its square; elsewhere feet just wear it bare.
+        let square = if ways.paved { COBBLES } else { YARD };
+        disc(self, square, valley.square.into(), plan::SQUARE_R);
         let shops = valley.workshops.iter().map(|at| (at, 7.5));
-        let homes = valley.homes.iter().take(built).map(|at| (at, 6.5));
+        let homes = valley.homes.iter().take(built).map(|at| (at, ways.yard_m));
         for (at, r) in shops.chain(homes) {
             disc(self, YARD, Vec2::from(*at), r);
         }
@@ -168,25 +171,37 @@ pub(crate) fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_sim::Homeland;
 
     #[test]
     fn the_map_knows_the_square_the_lanes_the_yards_and_the_fields() {
-        let valley = Valley::generate(7);
-        let mut images = Assets::default();
-        let mut worn = Worn::new(&valley, &mut images);
-        worn.follow(&valley, 10, &mut images);
-        assert!(worn.at(valley.square)[COBBLES] > 0.9);
-        assert!(worn.at(valley.homes[3])[YARD] > 0.9);
-        assert!(worn.at(valley.homes[40])[YARD] < 0.5, "not built yet");
-        assert!(worn.at(plan::doorstep(&valley, 3))[LANE] > 0.5);
-        let beside = plan::polar(valley.square, 2_000.0, 1.0);
-        assert_eq!(worn.at(beside), [0.0; 4]);
-        let inside = valley
-            .fields
-            .iter()
-            .filter(|f| plan::distance(f.centre, valley.square) < SPAN_M * 0.5);
-        for field in inside {
-            assert!(worn.at(field.centre)[FIELD] > 0.9);
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let mut images = Assets::default();
+            let mut worn = Worn::new(&valley, &mut images);
+            worn.follow(&valley, 10, &mut images);
+            let paved = land == Homeland::Valley;
+            let square = worn.at(valley.square);
+            assert_eq!(square[COBBLES] > 0.9, paved, "{land}");
+            assert!(paved || square[YARD] > 0.9, "{land}");
+            assert!(worn.at(valley.homes[3])[YARD] > 0.9, "{land}");
+            assert!(
+                worn.at(valley.homes[40])[YARD] < 0.5,
+                "{land}: not built yet"
+            );
+            assert!(
+                worn.at(plan::doorstep(&valley, 3))[LANE] > 0.5,
+                "{land}: no lane"
+            );
+            let beside = plan::polar(valley.square, 2_000.0, 1.0);
+            assert_eq!(worn.at(beside), [0.0; 4], "{land}");
+            let inside = valley
+                .fields
+                .iter()
+                .filter(|f| plan::distance(f.centre, valley.square) < SPAN_M * 0.5);
+            for field in inside {
+                assert!(worn.at(field.centre)[FIELD] > 0.9, "{land}");
+            }
         }
     }
 }

@@ -23,6 +23,9 @@ pub const BARN_HALF: Vec2 = Vec2::new(5.8, 3.9);
 pub const LAMP_HEIGHT: f32 = 3.3;
 pub const WORKSHOP_CHIMNEY: Vec3 = Vec3::new(-3.0, 6.0, -1.7);
 
+/// Width, depth and wall height of a workshop.
+pub(super) const SHOP: (f32, f32, f32) = (8.4, 5.4, 2.5);
+
 const SHINGLE: Surf = Surf::new(Scan::Shingles, 2.1, [0.55, 0.49, 0.45]);
 const BOARDS: Surf = Surf::new(Scan::Planks, 2.0, [1.9, 1.7, 1.45]);
 const PALE: Surf = Surf::new(Scan::Planks, 1.5, [4.2, 3.8, 3.0]);
@@ -32,7 +35,7 @@ const GRAIN: Surf = Surf::new(Scan::Chips, 0.8, [6.2, 7.0, 6.5]);
 const WATER: Surf = Surf::new(Scan::Clay, 2.0, [0.08, 0.14, 0.18]);
 
 /// Upright boards with their gaps along a wall, from `v0` to `v1(u)`.
-fn boarding(s: &mut Shell, w: &Wall, v0: f32, v1: impl Fn(f32) -> f32, surf: Surf) {
+pub(super) fn boarding(s: &mut Shell, w: &Wall, v0: f32, v1: impl Fn(f32) -> f32, surf: Surf) {
     let n = (w.length / 0.26).round() as i32;
     let each = w.length / n as f32;
     for k in 0..n {
@@ -52,7 +55,7 @@ fn age(seed: f32) -> Age {
 /// An open-fronted shed: a forge for `kind` 0, a woodwright's benches for 1.
 pub fn workshop(kind: usize) -> Shell {
     let mut s = Shell::default();
-    let (w, d, high) = (8.4, 5.4, 2.5);
+    let (w, d, high) = SHOP;
     let walls = Wall::around(w, d);
     for wall_at in [1, 2, 3] {
         let side = &walls[wall_at];
@@ -154,6 +157,14 @@ pub fn workshop(kind: usize) -> Shell {
     }
     .build(&mut s);
 
+    fittings(&mut s, kind, WORKSHOP_CHIMNEY, RUBBLE, DRESSED);
+    s
+}
+
+/// What a workshop is for, and what lies about it: the same in every land but
+/// for the stone of its hearth and the place of its smoke.
+pub(super) fn fittings(s: &mut Shell, kind: usize, chimney: Vec3, stone: Surf, cap: Surf) {
+    let (w, _, _) = SHOP;
     // A bench with tools along the back.
     s.block(
         Vec3::new(0.4, 0.82, -2.4),
@@ -188,13 +199,12 @@ pub fn workshop(kind: usize) -> Shell {
             IRON,
         );
     }
-    let chimney = WORKSHOP_CHIMNEY;
     if kind == 0 {
         // Hearth, hood and stack of the forge, and the anvil on its stump.
         s.block(
             Vec3::new(-3.7, -0.2, -2.55),
             Vec3::new(-2.2, 0.8, -1.2),
-            RUBBLE,
+            stone,
         );
         s.block(
             Vec3::new(-3.4, 0.8, -2.2),
@@ -204,20 +214,20 @@ pub fn workshop(kind: usize) -> Shell {
         s.block(
             Vec3::new(-3.6, 1.8, -2.55),
             Vec3::new(-2.4, 2.5, -1.4),
-            RUBBLE.shade(0.6),
+            stone.shade(0.6),
         );
         s.block(
             Vec3::new(chimney.x - 0.4, 2.4, chimney.z - 0.4),
             Vec3::new(chimney.x + 0.4, chimney.y - 0.1, chimney.z + 0.4),
-            RUBBLE,
+            stone,
         );
         s.block(
             Vec3::new(chimney.x - 0.5, chimney.y - 0.1, chimney.z - 0.5),
             Vec3::new(chimney.x + 0.5, chimney.y, chimney.z + 0.5),
-            DRESSED,
+            cap,
         );
         props::log(
-            &mut s,
+            s,
             Vec3::new(-1.4, -0.1, -0.4),
             Vec3::new(-1.4, 0.55, -0.4),
             0.3,
@@ -232,12 +242,12 @@ pub fn workshop(kind: usize) -> Shell {
             Vec3::new(-0.95, 0.8, -0.32),
             IRON,
         );
-        props::barrel(&mut s, Vec3::new(-2.0, 0.0, -0.9));
+        props::barrel(s, Vec3::new(-2.0, 0.0, -0.9));
     } else {
         s.block(
             Vec3::new(chimney.x - 0.3, 2.4, chimney.z - 0.3),
             Vec3::new(chimney.x + 0.3, chimney.y, chimney.z + 0.3),
-            RUBBLE,
+            stone,
         );
         // A trunk on two horses, half sawn into boards.
         for x in [-2.8, -0.6] {
@@ -253,7 +263,7 @@ pub fn workshop(kind: usize) -> Shell {
             }
         }
         props::log(
-            &mut s,
+            s,
             Vec3::new(-3.4, 0.95, 0.3),
             Vec3::new(0.2, 0.93, 0.25),
             0.24,
@@ -275,16 +285,15 @@ pub fn workshop(kind: usize) -> Shell {
         .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
     s.place(&pile, side);
     for (x, z) in [(3.6, 1.9), (3.0, 2.3), (-4.8, 2.2)] {
-        props::barrel(&mut s, Vec3::new(x, -0.05, z));
+        props::barrel(s, Vec3::new(x, -0.05, z));
     }
-    props::crate_box(&mut s, Vec3::new(-4.9, -0.05, 1.2), 0.75);
-    props::crate_box(&mut s, Vec3::new(-4.8, 0.7, 1.15), 0.5);
+    props::crate_box(s, Vec3::new(-4.9, -0.05, 1.2), 0.75);
+    props::crate_box(s, Vec3::new(-4.8, 0.7, 1.15), 0.5);
     let mut cart = Shell::default();
     props::cart(&mut cart);
     let parked = Transform::from_xyz(-5.3, 0.0, -1.3)
         .with_rotation(Quat::from_rotation_y(1.35 + kind as f32 * 0.3));
     s.place(&cart, parked);
-    s
 }
 
 /// The great barn: stone below, weathered boards above, under thatch.
@@ -522,10 +531,10 @@ pub fn crib() -> Shell {
     s
 }
 
-/// The grain itself, one metre high; the viewer scales it to the store.
-pub fn grain() -> Shell {
+/// The grain itself, one metre high; the viewer scales it to the store. `2x` by
+/// `2z` metres across, `full` metres when the store is full.
+pub fn heap(Vec2 { x, y: z }: Vec2, full: f32) -> Shell {
     let mut s = Shell::default();
-    let (x, z) = (CRIB_HALF.x - 0.28, CRIB_HALF.y - 0.28);
     // Its sides are laid out as if full height, so that a full crib is unstretched.
     const ACROSS: usize = 14;
     const UP: usize = 26;
@@ -536,15 +545,15 @@ pub fn grain() -> Shell {
                 let u = w.length * i as f32 / ACROSS as f32;
                 let v = j as f32 / UP as f32;
                 // Lumpy and streaked, as poured grain and ears lie.
-                let lump = noise(u * 2.3 + side as f32 * 9.0, v * STORE_HEIGHT * 2.3);
-                let settled = noise(u * 0.6, v * STORE_HEIGHT * 3.6 + side as f32);
+                let lump = noise(u * 2.3 + side as f32 * 9.0, v * full * 2.3);
+                let settled = noise(u * 0.6, v * full * 3.6 + side as f32);
                 let shade = 0.85 + 0.35 * lump + 0.2 * settled;
                 let inward = if i == 0 || i == ACROSS {
                     0.0
                 } else {
                     0.07 * lump
                 };
-                let uv = Vec2::new(u, v * STORE_HEIGHT);
+                let uv = Vec2::new(u, v * full);
                 ids.push(s.vertex(w.at(u, v * 0.93, inward), w.out, uv, GRAIN.shade(shade)));
             }
         }
