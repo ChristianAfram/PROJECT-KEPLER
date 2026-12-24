@@ -1,6 +1,10 @@
 //! The heightmap as one rectilinear grid: fine near the village, coarse far off.
 //! Being one grid, there are no seams between the levels of detail. It carries
 //! what each point is made of; `scans/land.wesl` draws it from that.
+//!
+//! In a land where nothing grows far from the river, the first weight is not
+//! forest floor but how bare the point is, and rock is what rises above the
+//! village's floor.
 
 use bevy::prelude::*;
 use kepler_sim::clock::Date;
@@ -8,6 +12,7 @@ use kepler_sim::valley::{SIZE_M, Valley};
 
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
 use crate::bridge::{Phase, Timeline, day_passed};
+use crate::scans::biome::Biome;
 use crate::scans::{Built, Land, Scans, Season, land_weights};
 use crate::space;
 
@@ -18,6 +23,10 @@ const MIDDLE_M: f32 = 14_000.0;
 pub(super) const CELLS_M: [f32; 3] = [30.0, 110.0, 160.0];
 /// Cells per side of one mesh, so that what is out of view is not drawn.
 const CHUNK: usize = 64;
+/// Half the width of the ragged edge of the watered ground, metres, and how
+/// far above the village's floor bare hills begin.
+const EDGE_M: f32 = 14.0;
+const HILL_M: (f32, f32) = (45.0, 110.0);
 /// How far the walls at the edge of the map reach down, metres.
 const SKIRT_M: f32 = 600.0;
 
@@ -66,28 +75,42 @@ fn weights(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32) -> [f32; 4] {
     land_weights(forest, rock, damp, snow.clamp(0.0, 1.0))
 }
 
+/// What a point is made of where the land is bare beyond `green_m` of the river.
+fn bare_weights(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32, green_m: f32) -> [f32; 4] {
+    let edge = river_m + 45.0 * noise(p, 260.0, 4) + 16.0 * noise(p, 55.0, 5);
+    let bare = smooth(green_m - EDGE_M, green_m + EDGE_M, edge);
+    let rise = valley.height_at(p) - valley.height_at(valley.square) + 14.0 * noise(p, 210.0, 6);
+    let rock = smooth(0.09, 0.2, slope).max(smooth(HILL_M.0, HILL_M.1, rise)) * bare;
+    let damp = 1.0 - smooth(20.0, 75.0, river_m + 12.0 * noise(p, 340.0, 2));
+    land_weights(bare, rock, damp, 0.0)
+}
+
 /// Coarse distance to the river for each point of a column of the grid.
 struct RiverRows<'a> {
     near: Vec<&'a [f32; 2]>,
+    /// Farther than this, the river is just far.
+    reach: f32,
 }
 
 impl<'a> RiverRows<'a> {
     const REACH_M: f32 = 500.0;
 
     fn around(valley: &'a Valley, x: f32) -> Self {
+        let green = valley.homeland.profile().terrain.green_half;
+        let reach = green.map_or(Self::REACH_M, |half| half + Self::REACH_M);
         let near = valley
             .river
             .iter()
-            .filter(|p| (p[0] - x).abs() < Self::REACH_M)
+            .filter(|p| (p[0] - x).abs() < reach)
             .collect();
-        Self { near }
+        Self { near, reach }
     }
 
     fn distance(&self, p: [f32; 2]) -> f32 {
         self.near
             .iter()
             .map(|r| apart(**r, p))
-            .fold(Self::REACH_M, f32::min)
+            .fold(self.reach, f32::min)
     }
 }
 
@@ -108,11 +131,12 @@ fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
                 (x - valley.square[0]).abs() <= NEAR_M && (y - valley.square[1]).abs() <= NEAR_M;
             let n = normal(valley, p, if near { CELLS_M[0] } else { CELLS_M[1] });
             let slope = (n.x.hypot(n.z)) / n.y;
-            mesh.weighted(
-                space::ground(valley, p),
-                n,
-                weights(valley, p, slope, column.distance(p)),
-            );
+            let river_m = column.distance(p);
+            let made_of = match valley.homeland.profile().terrain.green_half {
+                Some(green) => bare_weights(valley, p, slope, river_m, green),
+                None => weights(valley, p, slope, river_m),
+            };
+            mesh.weighted(space::ground(valley, p), n, made_of);
         }
     }
     let wide = xs.len() as u32;
@@ -169,29 +193,12 @@ pub(super) fn spawn(
     ));
 }
 
-/// How grass changes through the year: a multiplier on the summer meadow of
-/// the ground's and the fields' shaders.
-fn month_tint(month: u8) -> Vec3 {
-    let tint = |r, g, b| Vec3::new(r, g, b);
-    match month {
-        1 | 2 => tint(1.15, 0.90, 1.20),
-        3 => tint(1.15, 0.98, 1.05),
-        4 => tint(1.05, 1.10, 0.90),
-        5 => tint(0.92, 1.12, 0.92),
-        6 => tint(1.0, 1.04, 0.95),
-        7 => tint(1.14, 1.02, 0.95),
-        8 => tint(1.20, 1.00, 0.95),
-        9 => tint(1.22, 0.98, 0.90),
-        10 => tint(1.30, 0.93, 0.90),
-        11 => tint(1.28, 0.91, 1.05),
-        _ => tint(1.18, 0.89, 1.20),
-    }
-}
-
 /// Snow cover the weather calls for, 0..=8. The sim has no snow of its own.
-fn snow_wanted(date: Date, temperature_c: f64) -> u8 {
-    let winter = !(4..=10).contains(&date.month);
-    if !winter || temperature_c > 0.5 {
+fn snow_wanted(biome: &Biome, date: Date, temperature_c: f64) -> u8 {
+    let Some((first, last)) = biome.snowless else {
+        return 0;
+    };
+    if (first..=last).contains(&date.month) || temperature_c > 0.5 {
         return 0;
     }
     (2.0 - temperature_c * 1.5).clamp(0.0, 8.0) as u8
@@ -215,14 +222,18 @@ pub(super) fn follow(
 ) {
     let world = timeline.world();
     let date = timeline.date();
-    let wanted = snow_wanted(date, world.weather.temperature_c);
+    let biome = Biome::of(world.homeland);
+    let wanted = snow_wanted(biome, date, world.weather.temperature_c);
     let day = world.tick.div_euclid(kepler_sim::clock::DAY);
     let snow = lying(*last, day, wanted);
     *last = Some((day, snow));
-    let soil = world.hydrology.soil_permille as f32;
+    let parched = match biome.dry_by_river {
+        Some((dry, moist)) => smooth(dry, moist, super::river::level(&timeline) as f32),
+        None => smooth(130.0, 450.0, world.hydrology.soil_permille as f32),
+    };
     let look = Look {
         month: date.month,
-        dry: (8.0 * (1.0 - smooth(130.0, 450.0, soil))).round() as u8,
+        dry: (8.0 * (1.0 - parched)).round() as u8,
         snow,
     };
     shown.set_if_neq(look);
@@ -238,7 +249,7 @@ pub(super) fn dress(
     mut builts: ResMut<Assets<Built>>,
 ) {
     let season = Season {
-        tint: month_tint(look.month),
+        tint: Biome::of(timeline.world().homeland).tint(look.month),
         dry: f32::from(look.dry) / 8.0,
         snow: f32::from(look.snow) / 8.0,
         wet: smooth(0.0, 1_500.0, timeline.world().weather.rain_um_h as f32),
@@ -272,6 +283,7 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_sim::Homeland;
 
     #[test]
     fn grid_lines_cover_the_map_and_are_fine_at_the_village() {
@@ -289,11 +301,28 @@ mod tests {
 
     #[test]
     fn it_snows_only_when_freezing_in_winter() {
+        let valley = Biome::of(Homeland::Valley);
         let january = Date::at(0);
-        assert_eq!(snow_wanted(january, 4.0), 0);
-        assert!(snow_wanted(january, -3.0) > snow_wanted(january, 0.0));
+        assert_eq!(snow_wanted(valley, january, 4.0), 0);
+        assert!(snow_wanted(valley, january, -3.0) > snow_wanted(valley, january, 0.0));
         let july = Date::at(6 * kepler_sim::clock::MONTH);
-        assert_eq!(snow_wanted(july, -3.0), 0);
+        assert_eq!(snow_wanted(valley, july, -3.0), 0);
+    }
+
+    #[test]
+    fn each_land_snows_by_its_own_year() {
+        let april = Date::at(3 * kepler_sim::clock::MONTH);
+        assert_eq!(snow_wanted(Biome::of(Homeland::Valley), april, -2.0), 0);
+        assert!(snow_wanted(Biome::of(Homeland::Snow), april, -2.0) > 0);
+        assert_eq!(snow_wanted(Biome::of(Homeland::Desert), Date::at(0), -5.0), 0);
+    }
+
+    #[test]
+    fn the_watered_ground_ends_at_the_edge_of_the_green() {
+        let valley = Valley::generate_in(Homeland::Desert, 7);
+        let at = valley.square;
+        assert_eq!(bare_weights(&valley, at, 0.0, 700.0, 950.0)[0], 0.0);
+        assert_eq!(bare_weights(&valley, at, 0.0, 1_200.0, 950.0)[0], 1.0);
     }
 
     #[test]
@@ -331,7 +360,7 @@ mod tests {
         let built = world.resource::<Assets<Built>>().get(&scans.built).unwrap();
         for season in [land.extension.season, built.extension.season] {
             assert_eq!((season.snow, season.dry), (1.0, 0.5));
-            assert_eq!(season.tint, month_tint(1));
+            assert_eq!(season.tint, Biome::of(Homeland::Valley).tint(1));
         }
     }
 }

@@ -9,6 +9,8 @@
 //!   layer and metres per repeat. The vertex colour multiplies the scan.
 //!
 //! Neither needs tangents.
+//!
+//! What differs between the homelands is one table, [`biome::Biome`].
 
 use std::path::PathBuf;
 
@@ -21,7 +23,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::{ShaderRef, load_shader_library};
 
+use crate::bridge::Timeline;
 use crate::worn::Worn;
+
+pub mod biome;
+
+use biome::{Biome, Ground};
 
 /// Layers of the building set, in the order of `scripts/textures.py`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -79,6 +86,15 @@ pub struct LandScans {
     #[texture(105)]
     #[sampler(106)]
     worn: Handle<Image>,
+    #[uniform(107)]
+    ground: Ground,
+    /// The land's own scans; the ground set again where it has none.
+    #[texture(108, dimension = "2d_array")]
+    own_colour: Handle<Image>,
+    #[texture(109, dimension = "2d_array")]
+    own_normal: Handle<Image>,
+    #[texture(110, dimension = "2d_array")]
+    own_arm: Handle<Image>,
 }
 
 impl MaterialExtension for LandScans {
@@ -140,6 +156,7 @@ impl Scans {
 fn load(
     server: Res<AssetServer>,
     worn: Res<Worn>,
+    timeline: Option<Res<Timeline>>,
     mut commands: Commands,
     mut lands: ResMut<Assets<Land>>,
     mut builts: ResMut<Assets<Built>>,
@@ -171,14 +188,30 @@ fn load(
         reflectance: 0.35,
         ..default()
     };
+    let biome = Biome::of(timeline.map_or_else(Default::default, |t| t.world().homeland));
+    let ground = [
+        array("ground_colour"),
+        array("ground_normal"),
+        array("ground_arm"),
+    ];
+    let own = match biome.own {
+        Some(name) => ["colour", "normal", "arm"].map(|map| array(&format!("{name}_{map}"))),
+        None => ground.clone(),
+    };
+    let [colour, normal, arm] = ground;
+    let [own_colour, own_normal, own_arm] = own;
     let land = lands.add(Land {
         base: base.clone(),
         extension: LandScans {
             season,
-            colour: array("ground_colour"),
-            normal: array("ground_normal"),
-            arm: array("ground_arm"),
+            colour,
+            normal,
+            arm,
             worn: worn.image.clone(),
+            ground: biome.ground(),
+            own_colour,
+            own_normal,
+            own_arm,
         },
     });
     let built = builts.add(Built {

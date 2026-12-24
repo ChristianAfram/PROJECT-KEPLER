@@ -7,7 +7,8 @@
 //! the far edge never shows, and take their colour from the same ground scans,
 //! month tint, dryness and snow as the ground under them. Their height and bloom
 //! follow the sim's month. The wind is decoration: it only blows harder while
-//! the sim says it rains.
+//! the sim says it rains. What a land grows, and how much, is its row of
+//! `scans/biome.rs`.
 
 use std::collections::HashMap;
 
@@ -22,6 +23,7 @@ use bevy::shader::ShaderRef;
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::quality::Setting;
+use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
 use crate::settlement::plan::Square;
 use crate::space;
@@ -64,6 +66,9 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
+    /// The colour of the low shrubs, and which land this is.
+    shrub: Vec3,
+    land: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -181,15 +186,17 @@ fn wanted(
     cells.into_iter().map(|c| c.1).collect()
 }
 
-fn look(season: Season, month: u8, rain_um_h: f32) -> Look {
+fn look(biome: &Biome, season: Season, month: u8, rain_um_h: f32) -> Look {
     let m = usize::from(month.clamp(1, 12)) - 1;
     Look {
         tint: season.tint,
         dry: season.dry,
         snow: season.snow,
         wet: season.wet,
-        vigour: VIGOUR[m],
-        bloom: BLOOM[m],
+        vigour: VIGOUR[m] * biome.flora.vigour,
+        bloom: BLOOM[m] * biome.flora.bloom,
+        shrub: Vec3::from(biome.flora.shrub_colour),
+        land: biome.id(),
         stems: STEMS[m],
         wind: WIND.0 + WIND.1 * super::smooth(0.0, 1_500.0, rain_um_h),
     }
@@ -245,6 +252,7 @@ fn blow(
         return;
     };
     let now = look(
+        Biome::of(timeline.world().homeland),
         land.extension.season,
         timeline.date().month,
         timeline.world().weather.rain_um_h as f32,
@@ -420,8 +428,9 @@ mod tests {
 
     #[test]
     fn june_is_taller_than_january_and_has_flowers() {
-        let june = look(Season::default(), 6, 0.0);
-        let january = look(Season::default(), 1, 2_000.0);
+        let valley = Biome::of(kepler_sim::Homeland::Valley);
+        let june = look(valley, Season::default(), 6, 0.0);
+        let january = look(valley, Season::default(), 1, 2_000.0);
         assert!(june.vigour > 2.0 * january.vigour);
         assert!(june.bloom > 0.9 && january.bloom == 0.0);
         assert!(january.wind > june.wind);

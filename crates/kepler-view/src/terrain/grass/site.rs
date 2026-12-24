@@ -1,10 +1,13 @@
 //! What may grow where: the meadow, the fringes of worn ground, the foot of
-//! walls, the river's bank and the forest floor.
+//! walls, the river's bank and the forest floor. A land with low shrubs has
+//! them in its open ground; one that is bare away from the river has them as a
+//! rim of thorn at the edge of the green, and nothing beyond.
 
 use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
 
 use crate::settlement::plan::{self, Shape};
+use crate::scans::biome::{Biome, Flora};
 use crate::space;
 use crate::terrain::{ground, river};
 use crate::worn::{self, Worn};
@@ -21,6 +24,10 @@ const RAGGED_M: f32 = 1.4;
 const REEDS_M: f32 = 7.0;
 /// Weeds stand this far out from a wall, metres.
 pub const WALL_BAND_M: f32 = 0.75;
+/// Width of the rim of thorn on either side of the edge of the green, metres,
+/// and of the patches in which low shrubs stand together.
+const RIM_M: f32 = 110.0;
+const CLUMP_M: f32 = 11.0;
 /// Nothing grows this close to the barn and the grain column.
 const STORE_CLEAR_M: f32 = 8.0;
 
@@ -36,6 +43,10 @@ pub enum Growth {
     },
     Bank,
     Woodland,
+    /// Low woody shrubs, `thick` the share of spots that have one.
+    Scrub {
+        thick: f32,
+    },
 }
 
 /// The footprint of a building.
@@ -132,6 +143,10 @@ pub struct Site<'a> {
     pub blocks: Vec<Block>,
     fields: Vec<&'a Field>,
     keep_clear: [[f32; 2]; 2],
+    flora: &'static Flora,
+    /// How far from the river anything grows, and the river's points that can
+    /// be that near to this patch.
+    green: Option<(f32, Vec<[f32; 2]>)>,
 }
 
 impl<'a> Site<'a> {
@@ -160,6 +175,12 @@ impl<'a> Site<'a> {
                 .filter(|f| near(f.centre, Vec2::from(f.size).length()))
                 .collect(),
             keep_clear: store,
+            flora: &Biome::of(valley.homeland).flora,
+            green: valley.homeland.profile().terrain.green_half.map(|half| {
+                let points = valley.river.iter().copied();
+                let near = |p: &[f32; 2]| plan::distance(*p, centre) < half + RIM_M + reach + 200.0;
+                (half, points.filter(near).collect())
+            }),
         }
     }
 
@@ -185,6 +206,15 @@ impl<'a> Site<'a> {
         {
             return None;
         }
+        // Beyond the watered ground there is only the thorn at its rim.
+        if let Some(beyond) = self.beyond_green(p)
+            && beyond > -0.5 * RIM_M
+        {
+            let thick = 1.0 - super::super::smooth(0.0, RIM_M, beyond.abs());
+            return (thick > 0.0).then_some(Growth::Scrub {
+                thick: self.flora.shrubs * thick,
+            });
+        }
         let (_, rock) = super::super::cover_shares(self.valley, p);
         if rock > 0.45 {
             return None;
@@ -205,6 +235,34 @@ impl<'a> Site<'a> {
         Some(Growth::Meadow {
             thick: (1.0 - forest) * (1.0 - rock),
         })
+    }
+
+    /// Metres beyond the edge of the watered ground, where the land has one.
+    fn beyond_green(&self, p: [f32; 2]) -> Option<f32> {
+        let (half, river) = self.green.as_ref()?;
+        let near = river.iter().map(|r| plan::distance(*r, p));
+        let edge = 45.0 * super::super::noise(p, 90.0, 47);
+        Some(near.fold(*half + 2.0 * RIM_M, f32::min) - half + edge)
+    }
+
+    /// The same growth as this land has it: thinner or thicker grass, and here
+    /// and there a shrub or a fern.
+    pub fn cultivated(&self, growth: Growth, p: [f32; 2]) -> Growth {
+        let Growth::Meadow { thick } = growth else {
+            return growth;
+        };
+        // Shrubs stand together. Where the green has an edge they keep to it.
+        let clump = super::super::noise(p, CLUMP_M, 49);
+        let spot = super::super::hash((p[0] * 8.0) as i32, (p[1] * 8.0) as i32, 50);
+        if self.green.is_none() && clump > 0.15 && spot < 3.0 * self.flora.shrubs {
+            return Growth::Scrub { thick: 1.0 };
+        }
+        if clump < -0.15 && spot < 3.0 * self.flora.ferns {
+            return Growth::Woodland;
+        }
+        Growth::Meadow {
+            thick: thick * self.flora.meadow,
+        }
     }
 
     /// Whether weeds may stand at the foot of a wall here.

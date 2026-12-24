@@ -12,6 +12,8 @@
 //!   haze. Mist on cool mornings is decoration keyed to the sim's temperature.
 //! - Weather changes ease over a second or two of real time; night is lifted as
 //!   the speed rises so that days do not strobe.
+//! - How dusty, clear or misty the air of a land is stands in `scans/biome.rs`;
+//!   where it never snows, what falls in frost is drawn as rain.
 
 mod air;
 mod noise;
@@ -35,6 +37,7 @@ use bevy::render::view::ColorGrading;
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::quality::Setting;
+use crate::scans::biome::Biome;
 use air::Air;
 use sun::{Look, elevation_deg, smooth};
 
@@ -50,8 +53,6 @@ const RACING: (f32, f32) = (5.0, 100.0);
 const HAZE_CLEAR: f32 = 2.2e-5;
 const HAZE_CLOUD: f32 = 1.6e-5;
 const HAZE_RAIN: f32 = 3.0e-4;
-/// The haze thins with height over this many metres.
-const HAZE_HEIGHT: f32 = 500.0;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
 /// land to suit a valley that is looked at from tens of kilometres away.
 const AIR_STRETCH: f32 = 11.0;
@@ -105,7 +106,13 @@ fn ease(time: Res<Time<Real>>, timeline: Res<Timeline>, mut mood: ResMut<Mood>) 
     mood.started = true;
     mood.cloud = mood.cloud.lerp(weather.cloud as f32, t);
     mood.rain_um_h = mood.rain_um_h.lerp(weather.rain_um_h as f32, t);
-    mood.snow = mood.snow.lerp(rain::snowiness(weather.temperature_c), t);
+    let may_snow = Biome::of(timeline.world().homeland).snowless.is_some();
+    let snowing = if may_snow {
+        rain::snowiness(weather.temperature_c)
+    } else {
+        0.0
+    };
+    mood.snow = mood.snow.lerp(snowing, t);
     let racing = smooth(RACING.0, RACING.1, timeline.speed() as f32);
     mood.racing = mood.racing.lerp(racing, t);
     let rate = RAIN_FALL.lerp(SNOW_FALL, mood.snow);
@@ -270,11 +277,13 @@ fn air(
     let sheet = smooth(SHEET.0, SHEET.1, mood.cloud);
     let (sunlit, above, below) = cloud_light(towards_sun, &look, sheet, rain);
     let haze = haze_density(mood.cloud, mood.rain_um_h) * (1.0 + 0.25 * look.golden * (1.0 - grey));
-    let haze = haze.min(HAZE_MOST / rig.distance());
+    let land = Biome::of(timeline.world().homeland).air;
+    let haze = (haze * land.haze).min(HAZE_MOST * land.haze.max(1.0).sqrt() / rig.distance());
     let glow = Vec3::new(0.22, 0.13, 0.05) * (look.golden + 0.15 * look.day) * (1.0 - grey);
     let hour = (now.rem_euclid(1_440.0) / 60.0) as f32;
     let temperature = timeline.world().weather.temperature_c as f32;
-    let mist = MIST_MOST * mistiness(hour, temperature, rain);
+    let mist = MIST_MOST * mistiness(hour, temperature, rain) * land.mist;
+    let horizon_colour = horizon(&look, mood.cloud) * Vec3::from(land.horizon);
     let wind = |speed: f32| (now * f64::from(speed)).rem_euclid(MAP_M) as f32;
     let tan_up = (lens.fov * 0.5).tan();
     let height = camera
@@ -296,11 +305,11 @@ fn air(
         above: above.extend((1.0 - look.day).powi(3) * (1.0 - grey)),
         below: below.extend(rain),
         // Rain takes the brightness out of the distance.
-        haze: (horizon(&look, mood.cloud) * (1.0 - 0.22 * rain)).extend(haze),
+        haze: (horizon_colour * (1.0 - 0.22 * rain)).extend(haze),
         glow: glow.extend(turn),
-        mist: Vec4::new(MIST_FLOOR, MIST_DEPTH, mist, HAZE_HEIGHT),
+        mist: Vec4::new(MIST_FLOOR, MIST_DEPTH, mist, land.haze_height),
         drift: Vec4::new(wind(WIND.x), wind(WIND.y), mood.fallen, mood.snow),
-        weather: Vec4::new(rain, mood.daylight, lens.fov / height, 0.0),
+        weather: Vec4::new(rain, mood.daylight, lens.fov / height, land.veil * mood.daylight),
         // Set by `air`, from the quality level.
         march: air.march,
     };

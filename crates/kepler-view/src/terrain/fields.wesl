@@ -15,6 +15,17 @@ struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var repeat: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var normals: texture_2d_array<f32>;
 
+struct Plots {
+    soil_wet: vec4<f32>,
+    soil_dry: vec4<f32>,
+    margin: array<vec4<f32>, 3>,
+    basins: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> plots: Plots;
+// Length of one watered basin, metres.
+const BASIN_M: f32 = 9.0;
+
 // As in fields.rs; a field's strips are stretched to fill it evenly.
 const STRIP_M: f32 = 8.0;
 const MARGIN_M: f32 = 2.0;
@@ -90,7 +101,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let b = textureSample(colours, repeat, uv * 0.71 + 0.37, SOIL_LAYER).rgb;
     let grain = mix(a, b, k) / SOIL_MEAN;
     let n = textureSample(normals, repeat, uv, SOIL_LAYER).xyz * 2.0 - 1.0;
-    var soil = mix(vec3(0.098, 0.066, 0.043), vec3(0.225, 0.172, 0.115), season.dry)
+    var soil = mix(plots.soil_wet.rgb, plots.soil_dry.rgb, season.dry)
         * (0.35 + 0.65 * grain) * (0.75 + 0.5 * broad) * (0.85 + 0.3 * patchy);
 
     var s = Surface(soil, 0.0, 0.93);
@@ -159,14 +170,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let gutter = (1.0 - smoothstep(0.02, 0.09, min(part, 1.0 - part))) * seen(1.0, footprint);
     s.colour *= 1.0 - 0.3 * gutter * (1.0 - 0.5 * cover);
     s.tilt += cos(part * 3.14159) * 0.22 * (1.0 - 0.5 * cover);
+    // Irrigated plots: low banks of earth round basins that take the water in
+    // turn, some still dark from it.
+    var along_tilt = 0.0;
+    if plots.basins.x > 0.5 {
+        let v = local.y / BASIN_M + 0.06 * (noise(vec2(across, local.y / 31.0)) - 0.5);
+        let apart = vec2(min(part, 1.0 - part) * STRIP_M, min(fract(v), 1.0 - fract(v)) * BASIN_M);
+        let ragged = 0.25 * (fine - 0.5);
+        let bank = (1.0 - smoothstep(0.25, 0.6, min(apart.x, apart.y) + ragged)) * seen(1.2, footprint);
+        let water = step(0.62, hash(vec2(floor(across), floor(v) + tone * 53.0))) * (1.0 - season.dry);
+        s.colour *= 1.0 - 0.3 * water * (1.0 - 0.7 * cover);
+        let earth = mix(plots.margin[0].rgb, plots.margin[1].rgb, clump) * (0.75 + 0.5 * fine);
+        s.colour = mix(s.colour, earth, bank * (1.0 - 0.35 * cover));
+        // Up one side of a bank and down the other.
+        let near = 1.0 - smoothstep(vec2(0.0), vec2(0.7), apart);
+        s.tilt += near.x * select(0.5, -0.5, part < 0.5);
+        along_tilt = near.y * select(0.5, -0.5, fract(v) < 0.5);
+    }
 
     // Grass creeping in from the margins.
     let edge = min(min(local.x, size.x - local.x), min(local.y, size.y - local.y)) - MARGIN_M;
     let ragged = edge + 1.6 * (noise(at / 2.3) - 0.5) + 0.7 * (fine - 0.5);
     let grassy = 1.0 - smoothstep(0.05, 0.8, ragged);
-    var grass = mix(vec3(0.110, 0.140, 0.045), vec3(0.250, 0.210, 0.090), smoothstep(0.5, 0.8, clump))
+    var grass = mix(plots.margin[0].rgb, plots.margin[1].rgb, smoothstep(0.5, 0.8, clump))
         * season.tint * (0.7 + 0.6 * fine);
-    grass = mix(grass, vec3(0.300, 0.225, 0.095), season.dry * 0.7);
+    grass = mix(grass, plots.margin[2].rgb, season.dry * 0.7);
     s.colour = mix(s.colour, grass, grassy);
     s.tilt *= 1.0 - grassy;
 
@@ -186,7 +214,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let east = vec3(cos(angle), 0.0, -sin(angle));
     let north = vec3(-sin(angle), 0.0, -cos(angle));
     let up = normalize(in.world_normal);
-    pbr.N = normalize(up + east * s.tilt + north * 0.2 * (clump - 0.5) * cover
+    pbr.N = normalize(up + east * s.tilt + north * (0.2 * (clump - 0.5) * cover + along_tilt * (1.0 - grassy))
         + vec3(1.0, 0.0, 0.0) * tilt.x + vec3(0.0, 0.0, -1.0) * tilt.y);
 
     pbr.material.base_color = vec4(s.colour, 1.0);
