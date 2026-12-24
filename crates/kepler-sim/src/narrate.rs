@@ -346,10 +346,12 @@ fn food_won(source: FoodSource, grams: i64, permille: i32) -> String {
     let (food, share) = (tonnes(grams), percent(permille));
     match source {
         FoodSource::Game => {
-            format!("the hunters brought in {food} of game, leaving {share} of what the woods hold")
+            let left = left(permille, "the woods");
+            format!("the hunters brought in {food} of game, leaving {left}")
         }
         FoodSource::Fish => {
-            format!("the fishers landed {food} of fish, leaving {share} of what the water holds")
+            let left = left(permille, "the water");
+            format!("the fishers landed {food} of fish, leaving {left}")
         }
         FoodSource::Herd => format!(
             "the herders slaughtered animals for {food} of food, keeping {share} of a full herd"
@@ -538,6 +540,14 @@ fn millimetres(um: i64) -> String {
 }
 
 /// Permille to percent, one decimal.
+/// What a hunt leaves alive. A river that falls can hold more fish than it feeds.
+fn left(permille: i32, place: &str) -> String {
+    match permille {
+        ..=1000 => format!("{} of what {place} can feed", percent(permille)),
+        _ => format!("more than {place} can feed"),
+    }
+}
+
 fn percent(permille: i32) -> String {
     format!("{:.1}%", f64::from(permille) / 10.0)
 }
@@ -549,6 +559,12 @@ mod tests {
     use crate::customs::{CustomKind, Tradition};
     use crate::homeland::Homeland;
     use crate::valley::Valley;
+
+    #[test]
+    fn no_share_of_what_a_place_can_feed_is_above_the_whole() {
+        assert_eq!(left(763, "the water"), "76.3% of what the water can feed");
+        assert_eq!(left(1140, "the water"), "more than the water can feed");
+    }
 
     #[test]
     fn large_numbers_are_grouped() {

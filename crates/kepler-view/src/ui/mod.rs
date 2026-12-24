@@ -100,7 +100,7 @@ pub mod theme {
     /// Second in rank, but on the bare picture.
     pub const SOFT: Color = Color::srgb(0.82, 0.80, 0.76);
     pub const GOOD: Color = Color::srgb(0.56, 0.78, 0.50);
-    pub const BAD: Color = Color::srgb(0.91, 0.45, 0.36);
+    pub const BAD: Color = Color::srgb(1.0, 0.56, 0.45);
     pub const RAIN: Color = Color::srgb(0.47, 0.68, 0.90);
 
     pub const SMALL: f32 = 12.0;
