@@ -51,6 +51,13 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | H1, H2 | needs-human |
 | `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
 
+## Gates of milestone 2 (run by the orchestrator on 677d3aa)
+| Gate | Result |
+|---|---|
+| L1, L2, L4 | pass: 16 of 16 in `tests/gates.rs`, 4 of 4 in `tests/customs.rs`, 2 of 2 in `tests/valley_unchanged.rs` |
+| L3 | pass: 11 of 11 in `tests/realm.rs`; hunger deaths 1382 with roads, 1928 without (seeds 1 to 10), 4238 and 4881 on seeds 11 to 40 |
+| `bench --land all` | 100 years in 17 s with the machine busy, 8 s idle (limit 60 s) |
+
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
 |---|---|---|---|---|
