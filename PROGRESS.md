@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
-**Next action:** PR #5: CI green, then merge it into `main`. On `m2/view` (realism + m2 + people per land, customs merged): merge `lands/ground`, `lands/plants`, `lands/homes` (35 to 37) one at a time. On `kepler/m2`: four lands in one world (38, gate L3). Then the viewer for a realm, an independent review, one PR for milestone 2. For a human: H1, H2.
+**Milestone:** 0, 1 and the realistic look (ADR 0002) are done and merged into `main` (PR #2 to #5). Now: milestone 2, peoples of many lands (ADR 0003).
+**Next action:** `m2/view` holds `main` and every picture of the four lands (34 to 37, 39). On `kepler/m2`: four lands in one world (38, gate L3). When it is in: run L1 to L4 again, merge it into `m2/view`, let the viewer show a realm, an independent review, one PR for milestone 2 from `kepler/m2`. For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -45,7 +45,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | Gate | Result |
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
-| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s; result of the next CI run decides |
+| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s. CI on 1787b22: 600 frames in 45 minutes, pass |
 | V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
