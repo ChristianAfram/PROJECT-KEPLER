@@ -31,6 +31,7 @@ mod works;
 mod yard;
 
 pub use lands::{Ways, ways};
+pub(crate) use props::{SHAFT_M, WHEEL_M, bundle, cart_load, handcart, handcart_wheels, signpost};
 
 use std::collections::BTreeMap;
 

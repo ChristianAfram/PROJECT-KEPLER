@@ -550,3 +550,270 @@ pub fn cart(s: &mut Shell) {
         );
     }
 }
+
+// What goes on the road, see `crate::road`. A handcart is pulled from between
+// its shafts towards +x, its axle above the origin.
+
+/// Height of a handcart's axle and reach of its wheels, metres.
+pub const WHEEL_M: f32 = 0.5;
+/// How far before the axle whoever pulls it walks, metres.
+pub const SHAFT_M: f32 = 1.75;
+/// How far a wheel stands from the middle of the cart, metres.
+const WHEEL_OUT_M: f32 = 0.66;
+
+const IRON: Surf = Surf::new(Scan::Planks, 1.0, [0.22, 0.2, 0.19]);
+const BURLAP: Surf = Surf::new(Scan::Thatch, 0.45, [1.55, 1.45, 1.2]);
+const BLANKET: Surf = Surf::new(Scan::Thatch, 0.3, [0.75, 0.55, 0.45]);
+const CORD: Surf = Surf::new(Scan::Planks, 0.5, [0.45, 0.36, 0.26]);
+
+/// Both wheels and the axle, to turn about the z axis.
+pub fn handcart_wheels() -> Shell {
+    let mut s = Shell::default();
+    for z in [-WHEEL_OUT_M, WHEEL_OUT_M] {
+        let hub = Vec3::Z * z;
+        let rim = |k: usize, r: f32| {
+            let a = k as f32 / 16.0 * TAU;
+            hub + Vec3::new(a.cos(), a.sin(), 0.0) * r
+        };
+        for k in 0..16 {
+            let felloe = WOOD.shade(0.5 + 0.12 * hash(k as i32, 3));
+            s.beam(
+                rim(k, 0.455),
+                rim(k + 1, 0.455),
+                0.065,
+                0.06,
+                Vec3::Z,
+                felloe,
+            );
+            s.beam(
+                rim(k, 0.495),
+                rim(k + 1, 0.495),
+                0.016,
+                0.062,
+                Vec3::Z,
+                IRON,
+            );
+        }
+        for k in 0..6 {
+            let spoke = k as f32 / 6.0 * TAU;
+            let out = hub + Vec3::new(spoke.cos(), spoke.sin(), 0.0) * 0.44;
+            s.beam(hub, out, 0.04, 0.032, Vec3::Z, WOOD.shade(0.7));
+        }
+        let half = Vec3::Z * 0.09;
+        log(&mut s, hub - half, hub + half, 0.085);
+    }
+    log(&mut s, Vec3::Z * -WHEEL_OUT_M, Vec3::Z * WHEEL_OUT_M, 0.035);
+    s
+}
+
+/// The bed, sides and shafts.
+pub fn handcart() -> Shell {
+    let mut s = Shell::default();
+    let plank = |k: i32| GREY_WOOD.shade(0.55 + 0.2 * hash(k, 11));
+    for k in 0..6 {
+        let z = -0.475 + 0.19 * k as f32;
+        s.block(
+            Vec3::new(-0.72, 0.58, z - 0.088),
+            Vec3::new(0.62, 0.62, z + 0.088),
+            plank(k),
+        );
+    }
+    for z in [-0.52, 0.52] {
+        for (k, y) in [0.7, 0.86].into_iter().enumerate() {
+            s.block(
+                Vec3::new(-0.72, y - 0.06, z - 0.018),
+                Vec3::new(0.62, y + 0.06, z + 0.018),
+                plank(k as i32 + 7),
+            );
+        }
+        for x in [-0.69, -0.05, 0.59] {
+            s.block(
+                Vec3::new(x - 0.028, 0.52, z - 0.034),
+                Vec3::new(x + 0.028, 0.95, z + 0.034),
+                WOOD.shade(0.6),
+            );
+        }
+        s.beam(
+            Vec3::new(-0.72, 0.55, z * 0.78),
+            Vec3::new(0.62, 0.55, z * 0.78),
+            0.07,
+            0.07,
+            Vec3::Z,
+            WOOD.shade(0.6),
+        );
+        // The shafts, rising to the hands.
+        s.beam(
+            Vec3::new(0.5, 0.57, z * 0.78),
+            Vec3::new(SHAFT_M + 0.32, 0.9, z * 0.66),
+            0.055,
+            0.05,
+            Vec3::Z,
+            WOOD.shade(0.8),
+        );
+    }
+    for x in [-0.72, 0.62] {
+        s.block(
+            Vec3::new(x - 0.018, 0.62, -0.5),
+            Vec3::new(x + 0.018, 0.86, 0.5),
+            plank(13),
+        );
+    }
+    // The bar that is leant into.
+    log(
+        &mut s,
+        Vec3::new(SHAFT_M + 0.26, 0.9, -0.36),
+        Vec3::new(SHAFT_M + 0.26, 0.9, 0.36),
+        0.028,
+    );
+    s
+}
+
+/// A full sack standing or lying, its neck tied.
+fn sack(s: &mut Shell, foot: Vec3, turn: Quat, size: f32, tint: f32) {
+    let mut one = Shell::default();
+    let belly = [
+        (0.001, 0.0),
+        (0.13, 0.01),
+        (0.19, 0.08),
+        (0.2, 0.22),
+        (0.17, 0.35),
+        (0.1, 0.43),
+        (0.045, 0.47),
+        (0.075, 0.53),
+        (0.001, 0.52),
+    ];
+    one.lathe(Vec3::ZERO, &belly, 9, BURLAP.shade(tint));
+    one.lathe(Vec3::ZERO, &[(0.052, 0.45), (0.052, 0.49)], 9, CORD);
+    s.place(
+        &one,
+        Transform::from_translation(foot)
+            .with_rotation(turn)
+            .with_scale(Vec3::splat(size)),
+    );
+}
+
+/// What lies in a cart that is `level` quarters full.
+pub fn cart_load(level: u8) -> Shell {
+    let mut s = Shell::default();
+    let lying = Quat::from_rotation_z(FRAC_PI_2);
+    let spots = [
+        (-0.14, 0.82, -0.25),
+        (-0.14, 0.82, 0.22),
+        (0.45, 0.82, -0.02),
+        (0.5, 0.82, -0.31),
+        (0.52, 0.82, 0.3),
+        (-0.05, 1.1, -0.04),
+        (-0.5, 0.82, -0.02),
+        (0.38, 1.08, 0.18),
+    ];
+    for (k, (x, y, z)) in spots.into_iter().take(2 * usize::from(level)).enumerate() {
+        let k = k as i32;
+        let yaw = Quat::from_rotation_y((hash(k, 5) - 0.5) * 0.7);
+        let at = Vec3::new(x, y - 0.03, z);
+        sack(&mut s, at, yaw * lying, 0.95, 0.8 + 0.35 * hash(k, 6));
+    }
+    s
+}
+
+/// What somebody of a travelling family carries on their back, about the
+/// shoulder blades: a sack for kind 0, a roll of bedding under a small one for 1.
+pub fn bundle(kind: usize) -> Shell {
+    let mut s = Shell::default();
+    if kind == 0 {
+        sack(
+            &mut s,
+            Vec3::new(0.0, -0.27, 0.03),
+            Quat::IDENTITY,
+            0.95,
+            0.85,
+        );
+    } else {
+        let mut roll = Shell::default();
+        let round = [
+            (0.001, -0.28),
+            (0.1, -0.27),
+            (0.11, 0.0),
+            (0.1, 0.27),
+            (0.001, 0.28),
+        ];
+        roll.lathe(Vec3::ZERO, &round, 10, BLANKET);
+        for y in [-0.17, 0.17] {
+            roll.lathe(
+                Vec3::ZERO,
+                &[(0.113, y - 0.012), (0.113, y + 0.012)],
+                10,
+                CORD,
+            );
+        }
+        let across =
+            Transform::from_xyz(0.0, 0.17, 0.02).with_rotation(Quat::from_rotation_z(FRAC_PI_2));
+        s.place(&roll, across);
+        sack(&mut s, Vec3::new(0.0, -0.3, 0.0), Quat::IDENTITY, 0.78, 0.7);
+    }
+    s
+}
+
+/// A weathered post with a board that points towards +x.
+pub fn signpost() -> Shell {
+    let mut s = Shell::default();
+    let post = GREY_WOOD.shade(0.55);
+    s.cuboid(
+        Vec3::new(0.0, 0.8, 0.0),
+        Vec3::new(0.13, 1.9, 0.13),
+        Quat::from_rotation_y(0.12),
+        post,
+    );
+    log(
+        &mut s,
+        Vec3::new(0.0, 1.74, 0.0),
+        Vec3::new(0.0, 1.8, 0.0),
+        0.09,
+    );
+    let board = WOOD.shade(0.6);
+    let (low, high) = (1.38, 1.58);
+    for z in [0.078, 0.11] {
+        let at = |x: f32, y: f32| Vec3::new(x, y, z);
+        let mut face = [
+            at(-0.12, low),
+            at(0.68, low),
+            at(0.82, 1.48),
+            at(0.68, high),
+            at(-0.12, high),
+        ];
+        if z < 0.09 {
+            face.reverse();
+        }
+        s.face(face, board);
+    }
+    let edge = [
+        (-0.12, low),
+        (0.68, low),
+        (0.82, 1.48),
+        (0.68, high),
+        (-0.12, high),
+    ];
+    for k in 0..edge.len() {
+        let (a, b) = (edge[k], edge[(k + 1) % edge.len()]);
+        s.face(
+            [
+                Vec3::new(a.0, a.1, 0.11),
+                Vec3::new(a.0, a.1, 0.078),
+                Vec3::new(b.0, b.1, 0.078),
+                Vec3::new(b.0, b.1, 0.11),
+            ],
+            board.shade(0.8),
+        );
+    }
+    // Stones that hold it up.
+    for k in 0..6 {
+        let angle = k as f32 / 6.0 * TAU + hash(k, 2);
+        let size = 0.13 + 0.1 * hash(k, 4);
+        s.cuboid(
+            Vec3::new(angle.cos() * 0.17, size * 0.2, angle.sin() * 0.17),
+            Vec3::new(size, size * 0.6, size * 0.8),
+            Quat::from_rotation_y(angle) * Quat::from_rotation_z(0.2),
+            Surf::new(Scan::OldStone, 0.8, [1.1, 1.05, 1.0]),
+        );
+    }
+    s
+}
