@@ -118,7 +118,13 @@ jobs:
           files=$(find dist -name '*.tar.gz' -o -name '*.zip')
           test "$(wc -w <<< "$files")" = 2
           sha256sum $files | sed 's|dist/.*/||' > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" $files SHA256SUMS.txt \
-            --title "KEPLER ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE.md --verify-tag
+          # A tag made on GitHub's page comes with a release that is still empty.
+          words=(--title "KEPLER ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE.md --verify-tag)
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $files SHA256SUMS.txt --clobber
+            gh release edit "$GITHUB_REF_NAME" "${words[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" $files SHA256SUMS.txt "${words[@]}"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

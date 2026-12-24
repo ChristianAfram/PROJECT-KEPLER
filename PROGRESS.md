@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
-**Next action:** PR #7: when `ci` and `release` are green, mark it ready, merge, tag `v1.0.0`, look at the published downloads. If Windows fails to start again, read `started.log` in the job's output.
+**Milestone:** 0 to 3 are merged into `main` (PR #7, 24 December). Version 1.0 waits for its tag.
+**Next action:** blocker B3, the human makes the tag `v1.0.0`; the `release` workflow then builds and publishes. Look at the published downloads. After that only the `needs-human` rows of `STATUS.md` are left: H1 speed, H2 feel, H3 sound, H4 play.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
