@@ -470,6 +470,8 @@ pub fn ask(page: &mut Page, world: &World, asked: Deed) {
                 return;
             };
             question.push(Block::Heading(format!("Whisper to {}", known.given)));
+            // Above the choices, where it is seen without scrolling.
+            question.push(Block::Cancel);
             if let Some(idea) = world.works.idea {
                 question.push(Block::Note(format!(
                     "{} already wants a {}.",
@@ -486,7 +488,6 @@ pub fn ask(page: &mut Page, world: &World, asked: Deed) {
                 title: capital(work.title().into()),
                 about: good_for(work),
             }));
-            question.push(Block::Cancel);
         }
         Deed::Heal(_) | Deed::Look(..) => return,
     }
