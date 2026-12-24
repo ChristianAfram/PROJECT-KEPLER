@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "kepler-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "kepler-sim",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "kepler-sim"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "noise",
@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "kepler-view"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bevy",
  "clap",

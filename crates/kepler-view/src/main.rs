@@ -1,3 +1,6 @@
+// A double click on Windows should open the game and not a console as well.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 use bevy::prelude::*;
@@ -124,8 +127,22 @@ fn pair(text: &str) -> Result<[f32; 2], String> {
     Ok([number(east)?, number(north)?])
 }
 
+/// Without a console a crash would go unseen: keep what it said.
+fn keep_crashes() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        let home = kepler_view::notebook::home();
+        let words = format!("KEPLER {}\n{why}\n", env!("CARGO_PKG_VERSION"));
+        // Nothing more can be done if this fails as well.
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::write(home.join("crash.txt"), words);
+        usual(why);
+    }));
+}
+
 fn main() -> AppExit {
     let args = Args::parse();
+    keep_crashes();
     let moment = Moment {
         years: args.years,
         date: [args.month, args.day],
