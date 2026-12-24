@@ -20,7 +20,7 @@ use kepler_sim::Homeland;
 
 use crate::bridge::{Phase, Timeline};
 use crate::scans::Scans;
-use crate::ui::{label, theme};
+use crate::ui::{Selection, label, theme};
 
 /// Builds what belongs to the shown land.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -71,15 +71,22 @@ impl<T: Default> Visited<T> {
     }
 }
 
-/// The land the player asked for.
+/// The land the player asked for, and what to look into there.
 #[derive(Resource, Default)]
 pub struct Travel {
     to: Option<Homeland>,
+    then: Selection,
 }
 
 impl Travel {
     pub fn to(&mut self, land: Homeland) {
+        self.see(land, Selection::None);
+    }
+
+    /// Follow a link into another land.
+    pub fn see(&mut self, land: Homeland, then: Selection) {
         self.to = Some(land);
+        self.then = then;
     }
 }
 
@@ -197,6 +204,11 @@ fn go(world: &mut World) {
         }
     }
     let _ = world.try_run_schedule(Arrive);
+    // After `Leave`, which clears what was selected in the old land.
+    let then = std::mem::take(&mut world.resource_mut::<Travel>().then);
+    if then != Selection::None {
+        world.insert_resource(then);
+    }
     cover(world, land, AFTER);
 }
 

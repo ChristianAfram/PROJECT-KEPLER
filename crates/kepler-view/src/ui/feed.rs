@@ -24,11 +24,12 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::narrate::describe;
-use kepler_sim::{Event, EventId, EventKind, World};
+use kepler_sim::{Event, EventId, EventKind, Far, World};
 
 use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::Leave;
+use crate::moving::Travel;
 
 /// Rows remembered.
 const KEEP: usize = 200;
@@ -309,7 +310,7 @@ fn people(n: usize) -> String {
 }
 
 /// The line for several events of one group. Says only what their kinds say.
-fn group_text(group: Group, events: usize, heads: usize) -> String {
+fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String {
     match group {
         Group::Short => format!("{events} households went short of food"),
         Group::WorkScarce => {
@@ -329,17 +330,11 @@ fn group_text(group: Group, events: usize, heads: usize) -> String {
                 LeaveReason::Hunger => "because of hunger",
                 LeaveReason::NoWork => "because there was no work",
             };
-            format!(
-                "{events} households, {}, left the valley {why}",
-                people(heads)
-            )
+            format!("{events} households, {}, left {place} {why}", people(heads))
         }
-        Group::Arrived => format!(
-            "{events} households, {}, arrived in the valley",
-            people(heads)
-        ),
+        Group::Arrived => format!("{events} households, {}, arrived in {place}", people(heads)),
         Group::Returned => format!(
-            "{events} households, {}, returned to the valley",
+            "{events} households, {}, returned to {place}",
             people(heads)
         ),
     }
@@ -354,11 +349,13 @@ fn sentence(world: &World, event: &Event) -> String {
 }
 
 fn row_text(world: &World, row: &Row) -> Option<String> {
+    let place = world.homeland.profile().place;
     match row.class.group {
         Some(group) if row.events > 1 => {
-            let mut words = group_text(group, row.events, row.people);
+            let mut words = group_text(group, row.events, row.people, place);
+
             if row.approximate {
-                words += ", away from the valley (approximate)";
+                words += &format!(", away from {place} (approximate)");
             }
             Some(words)
         }
@@ -366,18 +363,32 @@ fn row_text(world: &World, row: &Row) -> Option<String> {
     }
 }
 
-/// The line of causes under an event, nearest first, ending at a root. The
-/// event itself is not part of it.
-fn causes(world: &World, id: EventId) -> Vec<EventId> {
-    if let Some(chain) = world.events.chain_to_outside_force(id) {
-        return chain.into_iter().skip(1).collect();
+/// The line of causes under an event of the shown land, nearest first, ending at
+/// a root. It may lead through other lands. The event itself is not part of it.
+fn causes(timeline: &Timeline, id: EventId) -> Vec<Far> {
+    let here = |event| Far {
+        land: timeline.shown(),
+        event,
+    };
+    if let Some(realm) = timeline.realm() {
+        if let Some(chain) = realm.chain_to_outside_force(here(id)) {
+            return chain.into_iter().skip(1).collect();
+        }
+        let first_cause = |at: &Far| realm.causes(*at).first().copied();
+        return std::iter::successors(first_cause(&here(id)), first_cause).collect();
     }
-    let first_cause = |id: &EventId| world.events.get(*id)?.causes.first().copied();
-    std::iter::successors(first_cause(&id), first_cause).collect()
+    let events = &timeline.world().events;
+    if let Some(chain) = events.chain_to_outside_force(id) {
+        return chain.into_iter().skip(1).map(here).collect();
+    }
+    let first_cause = |id: &EventId| events.get(*id)?.causes.first().copied();
+    std::iter::successors(first_cause(&id), first_cause)
+        .map(here)
+        .collect()
 }
 
 /// A chain cut to fit: the nearest causes, how many were left out, the root end.
-fn cut(chain: &[EventId]) -> (&[EventId], usize, &[EventId]) {
+fn cut<T>(chain: &[T]) -> (&[T], usize, &[T]) {
     if chain.len() <= MAX_STEPS {
         return (chain, 0, &[]);
     }
@@ -398,7 +409,7 @@ struct FilterButton(Filter);
 struct RowButton(EventId);
 
 #[derive(Component)]
-struct StepButton(EventId);
+struct StepButton(Far);
 
 /// The part of a row that lights up under the pointer.
 #[derive(Component)]
@@ -551,9 +562,20 @@ fn open_row(
     };
 }
 
-fn open_step(click: On<Activate>, steps: Query<&StepButton>, mut selection: ResMut<Selection>) {
-    if let Ok(&StepButton(id)) = steps.get(click.entity) {
-        *selection = Selection::Event(id);
+fn open_step(
+    click: On<Activate>,
+    steps: Query<&StepButton>,
+    timeline: Res<Timeline>,
+    mut travel: ResMut<Travel>,
+    mut selection: ResMut<Selection>,
+) {
+    let Ok(&StepButton(at)) = steps.get(click.entity) else {
+        return;
+    };
+    if at.land == timeline.shown() {
+        *selection = Selection::Event(at.event);
+    } else {
+        travel.see(at.land, Selection::Event(at.event));
     }
 }
 
@@ -613,18 +635,28 @@ fn spawn_note(commands: &mut Commands, parent: Entity, words: String) {
     ));
 }
 
-fn spawn_step(commands: &mut Commands, parent: Entity, world: &World, id: EventId) {
-    let Some(event) = world.events.get(id) else {
+fn spawn_step(commands: &mut Commands, parent: Entity, timeline: &Timeline, at: Far) {
+    let Some(world) = timeline.world_of(at.land) else {
         return;
     };
-    let lead = if event.causes.is_empty() {
-        "it began on"
+    let Some(event) = world.events.get(at.event) else {
+        return;
+    };
+    let wherever = if at.land == timeline.shown() {
+        String::new()
     } else {
-        "because, on"
+        format!("in {} ", at.land.profile().place)
+    };
+    let lead = if event.causes.is_empty() && event.kind.far_cause().is_none() {
+        format!("it began {wherever}on")
+    } else if wherever.is_empty() {
+        "because, on".to_string()
+    } else {
+        format!("because, {wherever}on")
     };
     commands.spawn((
         Button,
-        StepButton(id),
+        StepButton(at),
         Node {
             flex_shrink: 0.0,
             ..default()
@@ -650,7 +682,8 @@ fn spawn_step(commands: &mut Commands, parent: Entity, world: &World, id: EventI
 }
 
 /// The reason for a row, walked out of the cause graph.
-fn spawn_why(commands: &mut Commands, parent: Entity, world: &World, row: &Row) {
+fn spawn_why(commands: &mut Commands, parent: Entity, timeline: &Timeline, row: &Row) {
+    let world = timeline.world();
     let block = commands
         .spawn((
             Node {
@@ -670,30 +703,32 @@ fn spawn_why(commands: &mut Commands, parent: Entity, world: &World, row: &Row) 
         let words = format!("The first of them: {}", sentence(world, event));
         spawn_note(commands, block, words);
     }
-    let chain = causes(world, row.first);
+    let chain = causes(timeline, row.first);
     if chain.is_empty() {
         let words = "Nothing came before this.".to_string();
         spawn_note(commands, block, words);
         return;
     }
-    if event.causes.len() > 1 {
-        let words = format!("One of {} lines of causes:", event.causes.len());
+    let lines = event.causes.len() + usize::from(event.kind.far_cause().is_some());
+    if lines > 1 {
+        let words = format!("One of {lines} lines of causes:");
         spawn_note(commands, block, words);
     }
     let (near, skipped, root) = cut(&chain);
     for id in near {
-        spawn_step(commands, block, world, *id);
+        spawn_step(commands, block, timeline, *id);
     }
     if skipped > 0 {
         let words = format!("... {skipped} more steps in between ...");
         spawn_note(commands, block, words);
     }
     for id in root {
-        spawn_step(commands, block, world, *id);
+        spawn_step(commands, block, timeline, *id);
     }
 }
 
-fn spawn_list(commands: &mut Commands, list: Entity, world: &World, built: &Built) {
+fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built: &Built) {
+    let world = timeline.world();
     if built.rows.is_empty() {
         spawn_note(commands, list, "Nothing of this kind lately.".into());
     }
@@ -713,7 +748,7 @@ fn spawn_list(commands: &mut Commands, list: Entity, world: &World, built: &Buil
         }
         spawn_row(commands, list, world, row);
         if built.open == Some(row.first) {
-            spawn_why(commands, list, world, row);
+            spawn_why(commands, list, timeline, row);
         }
     }
     if built.older {
@@ -759,9 +794,13 @@ fn follow(
     match *selection {
         Selection::Event(id) => {
             // A step of the open chain keeps that chain open.
+            let at = Far {
+                land: timeline.shown(),
+                event: id,
+            };
             let within = feed
                 .open
-                .is_some_and(|open| open == id || causes(timeline.world(), open).contains(&id));
+                .is_some_and(|open| open == id || causes(&timeline, open).contains(&at));
             if !within {
                 feed.reveal(id);
                 if feed.anchor == Some(id) {
@@ -799,7 +838,7 @@ fn refresh(
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
-    spawn_list(&mut commands, list, timeline.world(), &view);
+    spawn_list(&mut commands, list, &timeline, &view);
     feed.built = Some(view);
 }
 
@@ -879,6 +918,7 @@ impl Plugin for FeedPlugin {
             limit: PAGE,
             ..default()
         })
+        .init_resource::<Travel>()
         .add_systems(Startup, spawn)
         .add_systems(Leave, leave)
         .add_systems(
@@ -898,7 +938,9 @@ impl Plugin for FeedPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::realm_in;
     use crate::bridge::world_at;
+    use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
     use kepler_sim::{Command, Sim};
 
@@ -935,7 +977,7 @@ mod tests {
         }
         assert!(classify(&EventKind::WentHungry).is_none());
         assert_eq!(
-            group_text(Group::Short, 5, 0),
+            group_text(Group::Short, 5, 0, "the valley"),
             "5 households went short of food"
         );
     }
@@ -958,12 +1000,40 @@ mod tests {
     #[test]
     fn every_chain_ends_at_a_root() {
         let sim = crisis();
-        let world = sim.world();
+        let timeline = Timeline::of(sim);
+        let world = timeline.world();
         for row in &fed(world).rows {
-            let chain = causes(world, row.first);
-            let last = chain.last().copied().unwrap_or(row.first);
+            let chain = causes(&timeline, row.first);
+            let last = chain.last().map_or(row.first, |at| at.event);
             assert!(world.events.get(last).expect("event").causes.is_empty());
         }
+    }
+
+    /// Families and caravans come because of what happened where they are from.
+    #[test]
+    fn chains_lead_through_other_lands() {
+        let moment = crate::bridge::Moment {
+            years: 6,
+            date: [1, 1],
+            hour: 0,
+            rain: false,
+        };
+        let mut timeline = Timeline::of_realm(realm_in(Homeland::Valley, 5, moment));
+        let mut over_a_border = 0;
+        for land in Homeland::ALL {
+            timeline.show(land);
+            for row in &fed(timeline.world()).rows {
+                let chain = causes(&timeline, row.first);
+                let last = chain.last().copied().unwrap_or(Far {
+                    land,
+                    event: row.first,
+                });
+                let realm = timeline.realm().expect("four lands");
+                assert!(realm.causes(last).is_empty(), "{land}: {last}");
+                over_a_border += usize::from(chain.iter().any(|at| at.land != land));
+            }
+        }
+        assert!(over_a_border > 10, "{over_a_border}");
     }
 
     #[test]
@@ -1015,9 +1085,12 @@ mod tests {
         let steps = count::<StepButton>(&mut app);
         assert!((1..=MAX_STEPS).contains(&steps), "{steps}");
 
-        let step = causes(app.world().resource::<Timeline>().world(), row)[0];
+        let step = causes(app.world().resource::<Timeline>(), row)[0];
         click::<StepButton>(&mut app, |b| b.0 == step);
-        assert_eq!(*app.world().resource::<Selection>(), Selection::Event(step));
+        assert_eq!(
+            *app.world().resource::<Selection>(),
+            Selection::Event(step.event)
+        );
         assert_eq!(app.world().resource::<Feed>().open, Some(row));
 
         click::<RowButton>(&mut app, |b| b.0 == row);

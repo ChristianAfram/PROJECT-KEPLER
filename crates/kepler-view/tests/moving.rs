@@ -11,8 +11,8 @@ use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::render::storage::ShaderBuffer;
 use bevy::time::TimeUpdateStrategy;
 use bevy::winit::WinitPlugin;
-use kepler_sim::{Homeland, Sim};
-use kepler_view::bridge::{Timeline, install_lands};
+use kepler_sim::{Homeland, Realm, Roads, Tradition};
+use kepler_view::bridge::{Timeline, install_realm};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::Capture;
 use kepler_view::crowd::PersonMark;
@@ -32,13 +32,8 @@ fn viewer(speed: u32) -> App {
     let mut app = App::new();
     // As a graphics card would say, so that the scans load and can be counted.
     app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::all()));
-    let sims = Homeland::ALL.map(|land| Sim::found(land, 3));
-    assert!(install_lands(
-        &mut app,
-        sims.into(),
-        Homeland::Valley,
-        speed
-    ));
+    let realm = Realm::found(3, Tradition::Living, Roads::Open);
+    install_realm(&mut app, realm, Homeland::Valley, speed);
     app.add_plugins(
         DefaultPlugins
             .set(render)
@@ -165,6 +160,11 @@ fn moving_about_changes_no_history() {
         app.world_mut().resource_mut::<Travel>().to(land);
         settle(&mut app);
     }
+    // A link into another land opens there what it leads to.
+    let mut travel = app.world_mut().resource_mut::<Travel>();
+    travel.see(Homeland::Valley, Selection::Village);
+    settle(&mut app);
+    assert_eq!(*app.world().resource::<Selection>(), Selection::Village);
     // Asked directly, without the panel going up first.
     assert!(
         app.world_mut()
@@ -178,11 +178,8 @@ fn moving_about_changes_no_history() {
     let timeline = app.world().resource::<Timeline>();
     let tick = timeline.world().tick;
     assert!(tick > 1_440, "time passed: {tick}");
-    for land in Homeland::ALL {
-        let seen = timeline.world_of(land).expect("held");
-        let mut headless = Sim::found(land, 3);
-        headless.advance(tick);
-        assert_eq!(seen.tick, tick, "{land}");
-        assert_eq!(seen.hash(), headless.hash(), "{land}");
-    }
+    let mut headless = Realm::found(3, Tradition::Living, Roads::Open);
+    headless.advance(tick);
+    let seen = timeline.realm().expect("four lands");
+    assert_eq!(seen.hash(), headless.hash());
 }

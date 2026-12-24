@@ -17,12 +17,13 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
+use kepler_sim::Homeland;
 use kepler_sim::clock::{HOUR, Tick};
 
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
-use crate::moving::Leave;
+use crate::moving::{Leave, Travel};
 use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
 
@@ -100,7 +101,11 @@ struct CloseButton;
 struct MoreButton;
 /// A line that selects something.
 #[derive(Component)]
-struct Link(Selection);
+struct Link {
+    /// Another land to go to first.
+    land: Option<Homeland>,
+    to: Selection,
+}
 /// The part of a link that lights up under the pointer.
 #[derive(Component)]
 struct Face;
@@ -216,18 +221,27 @@ fn spawn_link(
     list: Entity,
     lead: Option<&str>,
     words: &str,
+    land: Option<Homeland>,
     to: Selection,
 ) {
     // No `Hovered` on the button itself: the shared paint would fill every line.
     let link = commands
         .spawn((
             Button,
-            Link(to),
+            Link { land, to },
             fixed(),
             observe(
-                |click: On<Activate>, links: Query<&Link>, mut selection: ResMut<Selection>| {
-                    if let Ok(link) = links.get(click.entity) {
-                        *selection = link.0;
+                |click: On<Activate>,
+                 links: Query<&Link>,
+                 mut travel: ResMut<Travel>,
+                 mut selection: ResMut<Selection>| {
+                    match links.get(click.entity) {
+                        Ok(&Link { land: None, to }) => *selection = to,
+                        Ok(&Link {
+                            land: Some(land),
+                            to,
+                        }) => travel.see(land, to),
+                        Err(_) => {}
                     }
                 },
             ),
@@ -285,8 +299,14 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             ));
         }
         Block::Link { lead, words, to } => {
-            spawn_link(commands, list, lead.as_deref(), words, *to);
+            spawn_link(commands, list, lead.as_deref(), words, None, *to);
         }
+        Block::FarLink {
+            lead,
+            words,
+            land,
+            to,
+        } => spawn_link(commands, list, Some(lead), words, Some(*land), *to),
         Block::Fact { name, value, tone } => {
             commands.spawn((
                 Node {
@@ -437,10 +457,19 @@ fn refresh(
     let elsewhere = shown.key.is_none_or(|k| k.selection != key.selection);
     shown.key = Some(key);
     shown.index.update(&world.events);
+    if let Some(realm) = timeline.realm() {
+        shown.index.update_afar(realm, world.homeland);
+    }
     if elsewhere {
         scroll.y = 0.0;
     }
-    let page = pages::page(world, &shown.index, key.selection, key.limit);
+    let page = pages::page(
+        world,
+        timeline.realm(),
+        &shown.index,
+        key.selection,
+        key.limit,
+    );
     if page == shown.page {
         return;
     }
@@ -516,6 +545,7 @@ impl Plugin for InspectorPlugin {
             ..default()
         })
         .init_resource::<History>()
+        .init_resource::<Travel>()
         .init_resource::<Following>()
         .add_systems(Leave, leave)
         .add_systems(Startup, spawn)
@@ -602,10 +632,10 @@ mod tests {
         let person = app.world().resource::<Timeline>().world().residents[0];
         select(&mut app, Selection::Person(person));
         assert!(shown::<FollowButton>(&mut app));
-        click::<Link>(&mut app, |l| matches!(l.0, Selection::Household(_)));
+        click::<Link>(&mut app, |l| matches!(l.to, Selection::Household(_)));
         let home = selection(&app);
         assert!(matches!(home, Selection::Household(_)));
-        click::<Link>(&mut app, |l| matches!(l.0, Selection::Event(_)));
+        click::<Link>(&mut app, |l| matches!(l.to, Selection::Event(_)));
 
         click::<BackButton>(&mut app, |_| true);
         assert_eq!(selection(&app), home);
@@ -661,7 +691,7 @@ mod tests {
             let mut links = world.query::<&Link>();
             links
                 .iter(world)
-                .filter(|l| matches!(l.0, Selection::Event(EventId(_))))
+                .filter(|l| matches!(l.to, Selection::Event(EventId(_))))
                 .count()
         };
         let before = events(&mut app);

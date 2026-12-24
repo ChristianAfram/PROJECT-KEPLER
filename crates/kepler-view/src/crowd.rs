@@ -980,6 +980,15 @@ mod tests {
             .collect()
     }
 
+    fn moment(date: [i64; 2]) -> crate::bridge::Moment {
+        crate::bridge::Moment {
+            years: 1,
+            date,
+            hour: 10,
+            rain: false,
+        }
+    }
+
     #[test]
     fn targets_are_stable_for_a_person_and_an_hour() {
         let (a, b) = (timeline(10), timeline(10));
@@ -1019,7 +1028,7 @@ mod tests {
             Body::Girl,
         ];
         for homeland in Homeland::ALL {
-            let sim = world_in(homeland, 7, 1, [5, 1], 10, false);
+            let sim = world_in(homeland, 7, moment([5, 1]));
             let world = sim.world();
             for &id in &world.residents {
                 let person = world.person(id);
@@ -1038,7 +1047,7 @@ mod tests {
     fn fishers_stand_on_the_bank() {
         let mut checked = 0;
         for homeland in Homeland::ALL {
-            let t = Timeline::of(world_in(homeland, 7, 1, [7, 1], 10, false));
+            let t = Timeline::of(world_in(homeland, 7, moment([7, 1])));
             for (id, spot) in spots(&t, t.world().tick / HOUR) {
                 if t.world().person(id).place != Place::Shore {
                     continue;

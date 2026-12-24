@@ -15,8 +15,9 @@ Software rendering says nothing about a real GPU. Both checks below need the pla
     ./target/release/kepler-view --width 1920 --height 1080 --years 5 --hour 10 --speed 25 --frames 3600
     ./target/release/kepler-view --width 1920 --height 1080 --years 5 --hour 10 --speed 25 --frames 3600 --from valley
 
-These run with `--quality auto` (also `low`, `medium`, `high`, `ultra`; F2 in the window, F5 with `--all-lands`); the
-log says which level they ended on. Add `--quality ultra` to measure the full picture.
+These run with `--quality auto` (also `low`, `medium`, `high`, `ultra`; F5 in the window, F2 with `--alone`); the
+log says which level they ended on. Add `--quality ultra` to measure the full picture, and
+`--land desert`, `--land woods` or `--land snow` to start in another land: all four have to pass.
 The last log lines give the average and the slowest frames, and which passes cost the GPU most. Pass: at least 60 fps on average and
 99 % within 16.7 ms, both times. While it runs, in a second terminal (Fedora):
 

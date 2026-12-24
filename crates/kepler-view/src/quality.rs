@@ -1,5 +1,5 @@
 //! How much the picture costs: four levels and a governor that picks one from
-//! measured frame times. F2 cycles automatic and the four.
+//! measured frame times. F5 cycles automatic and the four, F2 for a land by itself.
 //!
 //! [`Quality::levers`] is the one table of what a level sets; the camera, the
 //! sky and the grass read it from [`Setting`]. Nothing here touches the sim.

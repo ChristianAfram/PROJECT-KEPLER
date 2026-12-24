@@ -224,7 +224,7 @@ fn table(a: Outcome, b: Outcome) -> [Line; 6] {
         line("Grain in the granary, t", a.granary_t, b.granary_t, true),
         line("Price of grain, p a kg", a.price, b.price, false),
         line("Died of hunger", a.starved, b.starved, false),
-        line("Left the valley", a.left, b.left, false),
+        line("Moved away", a.left, b.left, false),
         line("Arrived", a.arrived, b.arrived, true),
     ]
 }
@@ -272,7 +272,7 @@ fn verdict(years: i64, a: Outcome, b: Outcome) -> String {
         |words| format!("{words} than"),
     );
     format!(
-        "Over {years} years the sim counts {totals}; the valley ends with {residents} if left alone."
+        "Over {years} years the sim counts {totals}; the village ends with {residents} if left alone."
     )
 }
 
@@ -656,7 +656,7 @@ fn spawn_running(commands: &mut Commands, holder: Entity) {
         ChildOf(body),
     ));
     commands.spawn((
-        label("Your valley is untouched.", theme::BODY, theme::QUIET),
+        label("Your world is untouched.", theme::BODY, theme::QUIET),
         ChildOf(body),
     ));
 }
@@ -676,7 +676,7 @@ fn spawn_result(
         ChildOf(head),
     ));
     let note = format!(
-        "{}, tried on a copy of {}. Your valley is untouched.",
+        "{}, tried on a copy of {}. Your world is untouched.",
         what_was_tried(result.command),
         date_text(result.from)
     );
@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(
             verdict(5, a, b),
             "Over 5 years the sim counts 3 more deaths from hunger and 24 more people leaving; \
-             the valley ends with 60 fewer residents than if left alone."
+             the village ends with 60 fewer residents than if left alone."
         );
         assert!(verdict(5, a, a).contains("no difference"));
         let fuller = Outcome {
