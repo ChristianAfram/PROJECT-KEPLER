@@ -32,7 +32,7 @@ character models; realistic people are in (`figures/`, `scripts/people.py`).
 **Asked by the human, for later:** people will live in different places (desert, woods, snow), and each
 place forms its own civilisation with its own looks, clothes and way of gathering. Nothing may assume
 that all people look like the valley's: `scripts/people.py` has one entry and one asset folder per people.
-The human lifted the never-build list on 24 December 2026. This is milestone 2, after the realistic look.
+The human lifted the never-build list on 24 December 2026. This is milestone 2, after the realistic look: `docs/adr/0003-peoples-of-many-lands.md`.
 
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
