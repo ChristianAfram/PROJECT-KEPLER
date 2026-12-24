@@ -37,7 +37,7 @@ World files default to `world.kepler`. A year is 360 days.
 | L1 Every land lives | G1 to G4b and G6 to G8 pass in all four homelands with the numbers above, read as in the table below. G5 holds for each. | `cargo test -p kepler-sim --test gates`, `kepler-cli bench --land snow` |
 | L2 Customs differ | Seeds 1..=10, 100 years, read as in the list below. | `cargo test -p kepler-sim --test customs`, `cargo test -p kepler-sim --lib customs` |
 | L3 The road loses nothing | Food, money and people on the road are in the ledgers until they arrive. | step 3 |
-| L4 The valley is as it was | Events, people, households, ledgers, months and maps of valley worlds equal digests recorded before homelands existed: seeds 1..=5, and seed 7 with commands, over 50 years. | `cargo test -p kepler-sim --test valley_unchanged` |
+| L4 The valley is as it was | Events, people, households, ledgers, months and maps of valley worlds equal digests recorded before homelands existed: seeds 1..=5, and seed 7 with commands, over 50 years. Since customs change, which rightly makes another history, these worlds are founded with `--customs fixed`: the ways of that time. | `cargo test -p kepler-sim --test valley_unchanged` |
 
 What L1 means in each land (written before the lands were balanced):
 
@@ -52,20 +52,22 @@ What L2 asks (written before the customs were built). Every homeland is founded 
 - For each seed no two of the four homelands have the same set of customs in force after 100 years.
 - The cause walk from every custom in force ends in weather, a command or the founding in that land. Every change cites something that happened since the custom before it was set, at most 15 years earlier.
 - No custom is changed within 5 years of being set, and they hold 10 years or more on average. In each homeland at least two seeds end differently.
-- Every form that is reached moves the number it is about by at least 5 % the way it should, against the same world with customs fixed: food in store, households short, people to a house, arrivals, hours worked in its season, or the wild stock.
+- Every form that is reached moves the number it is about by at least 5 % the way it should, against the same world with customs fixed: food in store, people killed by hunger, people to a house, arrivals, hours worked in its season, or the wild stock.
+  Corrected after the first measurement: sharing was to be judged by households short. That number has no fixed sign, as the dead are no longer short and a shared shortage touches more homes. Sharing is judged by hunger deaths instead, and has to pass in all four lands.
 
 ## Command line
 
-    new --seed 7 [--land valley|desert|woods|snow] [--force]   found a world
+    new --seed 7 [--land valley|desert|woods|snow] [--customs living|fixed] [--force]   found a world
     run --years 50 [--days N] [--branch NAME|all]
     do drought 3 | do rain 60 | do gift-grain 20 | do cold 3   [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
-    why <e123 | death | migration> [--full] [--branch NAME]
+    customs [--branch NAME]                                     every change of a custom
+    why <e123 | death | migration | custom> [--full] [--branch NAME]
     branch <name> [--from main] [--at-year 10]
     diff <a> <b>
     save <file> | load <file>
     bench [--years 100] [--seed 1] [--land valley]
 
 All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
-`why death` and `why migration` explain the latest such event that hunger or lack of work caused.
+`why death` and `why migration` explain the latest such event that hunger or lack of work caused, `why custom` all customs in force.

@@ -15,7 +15,8 @@
 | Game, fish, herds | real | Finite stocks that eat feed, breed, starve in long winters and can be overused. One number per kind for the whole land: `approximate` |
 | Nuts and honey, dates | real | Ripen by warmth and water, picked in season, the rest rots |
 | Caravans | approximate | Paid from the treasury and logged, but they come from beyond the map, on time, with a full load at a fixed price |
-| Customs that differ by land | planned | Step 2 of ADR 0003 |
+| Customs that change: sharing, stores, hearth, newcomers, rest, sparing | real | Every people starts alike; what it lives through moves its ways, each change with its causes and an effect on the numbers. `--customs fixed` holds them still |
+| How a custom changes | approximate | The village as a whole changes its ways, by counting the years that spoke for and against. No single person holds, argues or teaches a custom. The weights are chosen, not measured |
 | Fields, sowing, harvest | real | One crop, all fields share one growth value |
 | Economy: price, wages, rations, relief | real | One granary, one good |
 | The world outside the valley | approximate | Buys grain and craft without limit at a fixed price, sells goods, sends settlers |
