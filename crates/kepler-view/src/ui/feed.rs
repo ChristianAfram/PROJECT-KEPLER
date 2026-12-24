@@ -643,7 +643,7 @@ fn fold(
     }
     for (mut fill, mut edge, mut shade) in &mut bodies {
         (fill.0, *shade) = if folded {
-            (theme::PANEL.with_alpha(0.46), BoxShadow::default())
+            (theme::PANEL.with_alpha(0.78), BoxShadow::default())
         } else {
             (theme::PANEL, look::shade())
         };

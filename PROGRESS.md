@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
-**Next action:** the reviews' findings are fixed and the interface redesigned ("premium" is the human's wish of 24 December). The picture agent (row 51, branch `m3/film`) is still at work; merge it, look at before and after, run gates P1 to P8, push, PR to `main`, CI and the `release` workflow green, merge, tag `v1.0.0`.
+**Next action:** everything is merged on `kepler/m3`, the reviews' findings are fixed, interface and picture are redone ("premium" is the human's wish of 24 December). Run gates P1 to P8, push, PR to `main`, CI and the `release` workflow green, merge, tag `v1.0.0`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -114,6 +114,6 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 48 | M3 tracks, travellers, map | sonnet | medium | merged; families and caravans equal the sim for 5 years |
 | 49 | independent review of M3, the sim half | opus | medium | 13 findings, all real: the release job failed on Linux, stories credited the wrong ending, a licence was missing |
 | 50 | independent review of M3, the viewer half | opus | medium | 15 findings, all real: "Go on" did nothing, the map broke at other sizes, a held key went back in time |
-| 51 | M3 picture, opening shots, arrival, camera | opus | high | running |
+| 51 | M3 picture, opening shots, arrival, camera | opus | high | merged; normals of the ground, houses and people had been read as colours, so mornings were nearly black |
 | 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
 | 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |

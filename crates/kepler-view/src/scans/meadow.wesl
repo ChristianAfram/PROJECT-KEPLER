@@ -69,8 +69,8 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     let small = detail(at, 6.0, f);
     let tuft = detail(at, 1.3, f);
     var c = vec3(0.128, 0.150, 0.061);
-    c = mix(c, vec3(0.200, 0.194, 0.088), smoothstep(0.42, 0.72, patchy + 0.25 * (mid - 0.5)));
-    c = mix(c, vec3(0.082, 0.128, 0.042), smoothstep(0.55, 0.85, broad * 0.5 + mid * 0.6 - 0.05));
+    c = mix(c, vec3(0.176, 0.178, 0.080), smoothstep(0.34, 0.82, patchy + 0.25 * (mid - 0.5)));
+    c = mix(c, vec3(0.092, 0.132, 0.046), smoothstep(0.48, 0.90, broad * 0.5 + mid * 0.6 - 0.05));
     // Clover in roundish colonies, its flowers paling it a little.
     let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
     c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
@@ -78,12 +78,13 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     if plain < 0.5 { stands = standing(at); }
     c *= mix(vec3(1.0), vec3(0.56, 0.68, 0.56), 0.85 * smoothstep(0.50, 0.66, stands));
     c = mix(c, vec3(0.215, 0.200, 0.102), 0.6 * smoothstep(0.47, 0.32, stands));
-    let straw = smoothstep(0.52, 0.8, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
-    c = mix(c, vec3(0.300, 0.245, 0.110), straw * 0.75);
+    let straw = smoothstep(0.50, 0.92, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
+    // Straw is told apart from near by; from afar it only warms the green.
+    c = mix(c, vec3(0.270, 0.228, 0.105), straw * mix(0.70, 0.32, smoothstep(0.05, 0.5, f)));
     let bare = smoothstep(0.70, 0.82, detail(at + 13.0, 3.7, f) * 0.6 + small * 0.4);
     c *= tint;
     // Earth keeps its colour whatever the month does to the grass.
-    c = mix(c, vec3(0.125, 0.092, 0.055), bare * 0.65);
+    c = mix(c, vec3(0.125, 0.092, 0.055), bare * mix(0.60, 0.35, smoothstep(0.05, 0.5, f)));
     let parched = clamp(dry * (0.75 + 0.9 * (broad - 0.35)) + 0.3 * dry * (mid - 0.5), 0.0, 1.0);
     c = mix(c, vec3(0.250, 0.212, 0.105), parched * 0.75);
     // The grain of blades and tufts, gone before it aliases.

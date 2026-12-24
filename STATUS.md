@@ -64,5 +64,8 @@
 | Tracks, travellers, signposts | approximate | Who is under way, how many and how full their carts are is the sim's. The course of the tracks, the pace, the 3 to 6 drivers and where along the way a figure walks are drawn. Travellers wear the clothes of the land on screen and carry no lights |
 | Map | approximate | Every journey and its share of the way is the sim's, which knows ways as days only: where the lands lie and how the ways bend is drawn |
 | Chronicle | real | Read from the log and the month rows, every number and named person cited. "It began after" gives the most telling cause within eight links, not the only one. What ended a hunger is told only where the log shows it, in about six of ten. A command "played a part in" all that descends from it. Ten-year counts leave out deaths away |
+| Title, first views, flight on arrival | approximate | The places and the weather are the sim's, the view is composed. Behind the title it is always evening. The flight is left out with "less motion" |
+| Mist, reeds, riverside thickets, patches and dips in the pasture | approximate | Decoration. Mist follows hour and weather, reeds the river's level |
+| How it moves: flight, camera, fades | needs-human | Seen as single pictures only, on a machine without a graphics card |
 | Interface size | real | Grows with the window and never beyond the room there is, so in a small window the larger sizes look alike |
 | Aims | real | Measured from the state. No reward but the notice |
