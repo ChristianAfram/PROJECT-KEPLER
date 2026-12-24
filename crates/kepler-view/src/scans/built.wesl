@@ -1,6 +1,7 @@
 // Anything built: one scan per face. See scans/mod.rs for the inputs.
 
 import bevy_pbr::render::{
+    mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
@@ -70,6 +71,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = mix(max(arm.g, 0.3), 0.3, wet * 0.6);
     pbr.material.metallic = 0.0;
     pbr.diffuse_occlusion *= arm.r;
+
+    // Shadows are looked up a little off the face: a wall uneven by a few
+    // centimetres would otherwise throw torn patches of shade on itself.
+    let away = distance(p, view.world_position);
+    pbr.world_position = vec4(p + N * (0.03 + 0.0015 * min(away, 100.0)), 1.0);
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
