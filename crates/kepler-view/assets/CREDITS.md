@@ -2,3 +2,8 @@
 
 Every scan in `textures/` is from Poly Haven (polyhaven.com), licence CC0: free for any use, no
 attribution required. We name them anyway: `scripts/textures.py` lists each one and rebuilds the files.
+
+`people/` is built by `scripts/people.py`. Bodies, skins, hair, beard and boots are from the MakeHuman
+community (static.makehumancommunity.org), licence CC0: the system assets, and from the CC0 packs
+"hair bun brown" by rehmanpolanski, "beard sigmund" by grinsegold and "ankle boots" by toigo. The
+fabrics are Poly Haven scans, CC0. The clothes and motions are our own.

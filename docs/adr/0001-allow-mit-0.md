@@ -1,6 +1,6 @@
 # ADR 0001: allow the MIT-0 licence
 
-Status: proposed (needs the human; not acted on)
+Status: accepted (the human gave full control in writing, 24 December 2026)
 
 ## Context
 CLAUDE.md locks the viewer to Bevy and lists the licences we may depend on. The two rules collide:

@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`, PR #4.
-**Next action:** merge the realism agents 25 to 29 one at a time as they finish, see below. For a human: B1, H1, H2.
+**Next action:** merge the realism agents 25 to 29 one at a time as they finish, see below. For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -26,8 +26,13 @@
 The human rejected the stylised look on 23 December 2026 and wants realism. Core done: `scans/`
 (scanned ground and building materials), `worn.rs` (lanes, square, yards and fields as a map).
 Order: agents 25 to 29 in worktrees `../wt/r-*`, merge one at a time, then water, people's colours,
-review, new pictures in `docs/screens/`, PR ready. People stay simple figures: character models are
-on the never-build list.
+review, new pictures in `docs/screens/`, PR ready. The human lifted the ban on
+character models; realistic people are in (`figures/`, `scripts/people.py`).
+
+**Asked by the human, for later:** people will live in different places (desert, woods, snow), and each
+place forms its own civilisation with its own looks, clothes and way of gathering. Nothing may assume
+that all people look like the valley's: `scripts/people.py` has one entry and one asset folder per people.
+The human lifted the never-build list on 24 December 2026. This is milestone 2, after the realistic look.
 
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
@@ -45,7 +50,7 @@ on the never-build list.
 | V3 | pass: `docs/screens/`, looked at and corrected (night, grass, haze) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
-| `cargo deny` | red on MIT-0 only, B1 |
+| `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -79,3 +84,4 @@ on the never-build list.
 | 27 | realism: trees | sonnet | medium | running |
 | 28 | realism: buildings | sonnet | medium | running |
 | 29 | realism: sky, light, post and camera | sonnet | medium | running |
+| 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
