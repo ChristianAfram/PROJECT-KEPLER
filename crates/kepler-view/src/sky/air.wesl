@@ -239,8 +239,13 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Cloud shadows: look up the cloud that stands between here and the sun.
     if air.sunlit.w > 0.0 {
         let up = air.sun.xyz * (((BASE + TOP) * 0.4 - at.y) / max(air.sun.y, 0.08));
-        let here = map_at(at.xz + up.xz);
-        let body = footprint(here.r + 0.12 * (here.g - 0.45));
+        // Clouds thin out towards their rims, so their shade has no edge.
+        var body = 0.0;
+        for (var i = 0; i < 5; i++) {
+            let turn = f32(i) * 2.4;
+            let here = map_at(at.xz + up.xz + 62.0 * f32(i) * vec2<f32>(cos(turn), sin(turn)));
+            body += footprint(here.r + 0.12 * (here.g - 0.45)) * 0.2;
+        }
         rgb *= 1.0 - air.sunlit.w * smoothstep(0.0, 1.0, body);
     }
 

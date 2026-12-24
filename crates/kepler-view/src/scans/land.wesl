@@ -273,8 +273,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // Sand seas among the gravel plains.
             // Drawn out along the wind, their edges soft.
             let drawn = vec2(at.x * 0.86 + at.y * 0.51, (at.y * 0.86 - at.x * 0.51) * 2.2);
-            let dunes = smoothstep(0.44, 0.64, noise(drawn / 3100.0 + 8.0) * 0.7 + noise(drawn / 900.0) * 0.3
-                + 0.08 * (detail(at, 90.0, footprint) - 0.5));
+            // Sand drifts out over the gravel for hundreds of metres, in streaks.
+            let streaks = noise(vec2(drawn.x / 700.0, drawn.y / 230.0) + 3.0);
+            let dunes = smoothstep(0.24, 0.80, noise(drawn / 3100.0 + 8.0) * 0.66 + noise(drawn / 900.0) * 0.17
+                + streaks * 0.17 + 0.10 * (detail(at, 90.0, footprint) - 0.5));
             alt = forest * dunes;
             forest -= alt;
         }
