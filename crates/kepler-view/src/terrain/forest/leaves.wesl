@@ -45,6 +45,9 @@ const BROWN: f32 = 9.0;
 const BLOSSOM: f32 = 10.0;
 const BARK: f32 = 13.0;
 
+// More than either array has layers, to pack the layer and the kind in one number.
+const LAYERS: f32 = 64.0;
+
 const WOOD: f32 = 0.0;
 const BROADLEAF: f32 = 1.0;
 const EVERGREEN: f32 = 2.0;
@@ -108,7 +111,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     if kind == WOOD {
         out.world = (model * vec4(local, 1.0)).xyz;
         out.world = sway(out.world, origin, local, 0.0, time);
-        out.data = vec2(layer + 16.0 * kind, 1.0);
+        out.data = vec2(layer + LAYERS * kind, 1.0);
         out.colour = vec4(colour.rgb, -1.0);
         return out;
     }
@@ -154,7 +157,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         } else {
             target_colour *= 1.12;
         }
-        out.data = vec2(layer + 16.0 * kind, 1.0);
+        out.data = vec2(layer + LAYERS * kind, 1.0);
         out.colour = vec4(target_colour, 0.0);
         return out;
     }
@@ -169,7 +172,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         layer = BLOSSOM;
         recolour.a = 0.0;
     }
-    out.data = vec2(layer + 16.0 * kind, colour.r);
+    out.data = vec2(layer + LAYERS * kind, colour.r);
     out.colour = recolour;
     return out;
 }
@@ -231,8 +234,8 @@ struct Texel { colour: vec4<f32>, layer: f32, kind: f32 }
 // The scan under a fragment; discards what the leaves leave open.
 fn texel(uv: vec2<f32>, packed: f32) -> Texel {
     let all = floor(packed + 0.5);
-    let kind = floor(all / 16.0);
-    let layer = i32(all - 16.0 * kind);
+    let kind = floor(all / LAYERS);
+    let layer = i32(all - LAYERS * kind);
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     var out: Texel;
