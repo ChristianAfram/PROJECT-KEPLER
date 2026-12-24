@@ -173,9 +173,11 @@ fn load(
     let anisotropy = if software { 1 } else { 8 };
     let mut images = Vec::new();
     let mut array = |name: &str| -> Handle<Image> {
+        let is_srgb = is_colour(name);
         let image = server
             .load_builder()
             .with_settings(move |settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = is_srgb;
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
                     address_mode_v: ImageAddressMode::Repeat,
@@ -240,6 +242,12 @@ fn load(
     });
 }
 
+/// Whether a scan holds colours. The others hold numbers: read as colours, level
+/// ground would lean to one side and every hollow be too dark.
+fn is_colour(name: &str) -> bool {
+    name.ends_with("_colour")
+}
+
 /// Where the scans are: next to the program when it was shipped, or in the
 /// source tree it was built from.
 pub fn asset_plugin() -> AssetPlugin {
@@ -269,5 +277,27 @@ impl Plugin for ScansPlugin {
             app,
             (crate::worn::load, load).chain().in_set(ArriveSet::Scans),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_is_read_as_what_its_file_says_it_holds() {
+        /// VK_FORMAT_BC7_SRGB_BLOCK.
+        const COLOURS: u32 = 146;
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/textures");
+        let mut seen = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            let format = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+            assert_eq!(is_colour(&name), format == COLOURS, "{name}");
+            seen += 1;
+        }
+        assert!(seen >= 15);
     }
 }
