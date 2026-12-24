@@ -20,11 +20,13 @@ use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, Progress};
 use kepler_sim::clock::{DAY, Date, MONTH, Tick};
 use kepler_sim::{EventId, Homeland, World};
 
+use super::map::Map;
 use super::{Active, PointerOnUi, Selection, button, date_text, label, panel, theme};
 use crate::bridge::worlds::{Here, Worlds};
 use crate::bridge::{Phase, Timeline};
-use crate::keys::{Act, Keys};
+use crate::keys::{Act, Clicked, Keys};
 use crate::moving::Travel;
+use crate::notebook::Lines;
 use crate::screen::{Screen, playing};
 
 /// Entries built at first, and added with each step down.
@@ -166,6 +168,16 @@ fn chosen(here: &Here, aim: Aim) -> Option<Tick> {
         .ok()
 }
 
+/// The world was taken back to `now`: nothing can have been read or chosen later.
+pub(crate) fn forget_after(notes: &mut Lines, now: Tick) {
+    for (key, value) in notes.iter_mut() {
+        let dated = key == READ || key.starts_with(AIM);
+        if dated && value.parse::<Tick>().is_ok_and(|at| at > now) {
+            *value = now.to_string();
+        }
+    }
+}
+
 /// The morning of the day before.
 fn day_before(tick: Tick) -> Tick {
     ((tick.div_euclid(DAY) - 1) * DAY).max(0)
@@ -220,6 +232,7 @@ fn consult(screen: Option<Res<Screen>>, timeline: Res<Timeline>, mut annals: Res
 fn keys(
     input: Option<Res<ButtonInput<KeyCode>>>,
     keys: Option<Res<Keys>>,
+    clicked: Option<Res<Clicked>>,
     book: ResMut<Book>,
     annals: Res<Annals>,
     here: Res<Here>,
@@ -227,14 +240,15 @@ fn keys(
 ) {
     let Some(input) = input else { return };
     let key = keys.map_or(Act::Chronicle.usual(), |k| k.of(Act::Chronicle));
+    let toggle = input.just_pressed(key) || clicked.is_some_and(|c| c.0 == Some(Act::Chronicle));
     let book = book.into_inner();
     if !book.open {
-        if input.just_pressed(key) {
+        if toggle {
             wanted.0.push(Want::Open);
         }
         return;
     }
-    if input.just_pressed(key) || input.just_pressed(KeyCode::Escape) {
+    if toggle || input.just_pressed(KeyCode::Escape) {
         wanted.0.push(Want::Close);
         return;
     }
@@ -340,16 +354,24 @@ fn shield(
         Act::Away,
         Act::Village,
         Act::Wide,
-        Act::Follow,
-        Act::Map,
     ];
     let moved = moves.map(|act| keys.as_ref().map_or(act.usual(), |k| k.of(act)));
+    let follow = keys
+        .as_ref()
+        .map_or(Act::Follow.usual(), |k| k.of(Act::Follow));
     use KeyCode::*;
-    let own = [
-        Escape, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Enter, Backspace, Tab,
-    ];
-    for key in own.into_iter().chain(moved) {
-        input.reset(key);
+    // Heard once however long they are held, here and by whoever comes after.
+    let once = [Escape, Enter, Backspace, Tab, follow];
+    for key in once {
+        input.clear_just_pressed(key);
+    }
+    // The camera asks whether its keys are held, so it must not see them at all.
+    // Forgotten each frame, a held one also steps on down the list.
+    let steps = [ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown];
+    for key in steps.into_iter().chain(moved) {
+        if !once.contains(&key) {
+            input.reset(key);
+        }
     }
 }
 
@@ -357,6 +379,7 @@ fn act(
     mut commands: Commands,
     mut wanted: ResMut<Wanted>,
     mut book: ResMut<Book>,
+    mut map: ResMut<Map>,
     timeline: Res<Timeline>,
     mut here: ResMut<Here>,
     mut worlds: Option<ResMut<Worlds>>,
@@ -364,6 +387,10 @@ fn act(
     mut selection: ResMut<Selection>,
     pages: Query<Entity, With<Page>>,
 ) {
+    // The map was opened over the page: one gives way to the other.
+    if book.open && map.open {
+        wanted.0.push(Want::Close);
+    }
     for want in std::mem::take(&mut wanted.0) {
         let mut close = false;
         match want {
@@ -371,6 +398,7 @@ fn act(
                 if book.open {
                     continue;
                 }
+                map.close();
                 book.open = true;
                 book.limit = PAGE;
                 book.cursor = None;
@@ -480,7 +508,8 @@ fn spawn_page(commands: &mut Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
-            GlobalZIndex(50),
+            // Below the menus.
+            GlobalZIndex(40),
         ))
         .id();
     let leaf = commands.spawn((panel(), ChildOf(root))).id();
@@ -1041,7 +1070,7 @@ fn announce(
             ..default()
         },
         Pickable::IGNORE,
-        GlobalZIndex(40),
+        GlobalZIndex(30),
         children![(
             button(notice.words),
             BorderColor::all(theme::ACTIVE),
@@ -1060,6 +1089,7 @@ impl Plugin for ChroniclePlugin {
             .init_resource::<Watch>()
             .init_resource::<Here>()
             .init_resource::<Travel>()
+            .init_resource::<Map>()
             .init_resource::<Selection>()
             .init_resource::<PointerOnUi>()
             .add_systems(
@@ -1400,5 +1430,110 @@ mod tests {
                 .until_s
                 .is_none_or(|u| u > 0.0)
         );
+    }
+
+    /// The system says again and again that a held key goes down.
+    fn hold(app: &mut App, key: KeyCode, frames: usize) {
+        for _ in 0..frames {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.clear();
+            input.press(key);
+            app.update();
+        }
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        input.reset_all();
+        app.update();
+    }
+
+    #[test]
+    fn a_held_key_is_one_press() {
+        let (mut app, folder) = kept_app("held");
+        *app.world_mut().resource_mut::<Selection>() = Selection::Village;
+        press(&mut app, KeyCode::KeyC);
+        press(&mut app, KeyCode::ArrowDown);
+        hold(&mut app, KeyCode::Backspace, 6);
+        assert!(app.world().resource::<Book>().asking.is_some());
+        assert!(!app.world().resource::<Worlds>().is_opening());
+        assert!(open(&app));
+        hold(&mut app, KeyCode::Escape, 6);
+        assert!(!open(&app));
+        assert_eq!(*app.world().resource::<Selection>(), Selection::Village);
+        assert_eq!(screen(&app), Screen::Playing);
+
+        // Down the list a held key goes on, and never moves the camera.
+        press(&mut app, KeyCode::KeyC);
+        hold(&mut app, KeyCode::ArrowDown, 4);
+        assert_eq!(app.world().resource::<Book>().cursor, Some(3));
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert!(app.world().resource::<Worlds>().is_opening());
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[test]
+    fn the_chronicle_and_the_map_give_way_to_each_other() {
+        use crate::ui::map::{Map, MapPlugin};
+        let mut app = app();
+        app.init_resource::<Assets<Image>>().add_plugins(MapPlugin);
+        app.update();
+        let up = |app: &App| (open(app), app.world().resource::<Map>().open);
+        for (key, wanted) in [
+            (KeyCode::KeyC, (true, false)),
+            (KeyCode::KeyM, (false, true)),
+            (KeyCode::KeyC, (true, false)),
+            (KeyCode::KeyM, (false, true)),
+            (KeyCode::KeyM, (false, false)),
+        ] {
+            press(&mut app, key);
+            assert_eq!(up(&app), wanted, "after {key:?}");
+            assert_eq!(count::<Page>(&mut app), usize::from(wanted.0));
+        }
+        assert!(app.world().resource::<Here>().notes.contains_key(READ));
+    }
+
+    #[test]
+    fn under_a_menu_the_pages_lie_below_and_hear_nothing() {
+        use crate::ui::map::{Map, MapPlugin};
+        /// The layer of the menus, `ui/menu/view.rs`.
+        const MENUS: i32 = 50;
+        let mut app = app();
+        app.init_resource::<Assets<Image>>().add_plugins(MapPlugin);
+        app.update();
+        for page in [KeyCode::KeyC, KeyCode::KeyM] {
+            press(&mut app, page);
+            let world = app.world_mut();
+            let mut layers = world.query::<&GlobalZIndex>();
+            let layers: Vec<_> = layers.iter(world).map(|z| z.0).collect();
+            assert!(!layers.is_empty() && layers.iter().all(|z| *z < MENUS));
+            *app.world_mut().resource_mut::<Screen>() = Screen::Paused;
+            for key in [
+                KeyCode::ArrowDown,
+                KeyCode::Tab,
+                KeyCode::Escape,
+                KeyCode::KeyC,
+                KeyCode::KeyM,
+            ] {
+                press(&mut app, key);
+            }
+            *app.world_mut().resource_mut::<Screen>() = Screen::Playing;
+            app.update();
+            let map_up = app.world().resource::<Map>().open;
+            assert_eq!(
+                (open(&app), map_up),
+                (page == KeyCode::KeyC, page == KeyCode::KeyM)
+            );
+            assert_eq!(app.world().resource::<Book>().cursor, None);
+        }
+    }
+
+    #[test]
+    fn its_button_in_the_top_bar_opens_it() {
+        use crate::keys::Clicked;
+        let mut app = app();
+        app.insert_resource(Clicked(Some(Act::Chronicle)));
+        app.update();
+        app.insert_resource(Clicked(None));
+        app.update();
+        assert!(open(&app));
     }
 }

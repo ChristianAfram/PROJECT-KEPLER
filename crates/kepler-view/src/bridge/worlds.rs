@@ -28,6 +28,7 @@ use super::{Held, THREADS, Timeline};
 use crate::notebook::{self, Lines};
 use crate::screen::Screen;
 use crate::settings::Settings;
+use crate::ui::chronicle;
 
 const ENDING: &str = "kepler";
 const NOTE: &str = "note.";
@@ -157,12 +158,19 @@ impl Failure {
     }
 }
 
+struct Saving {
+    task: Task<Result<(), Failure>>,
+    path: PathBuf,
+    /// The played world itself, not a copy of it.
+    played: bool,
+}
+
 #[derive(Resource)]
 pub struct Worlds {
     folder: PathBuf,
     opening: Option<Opening>,
     ready: Option<Box<Opened>>,
-    saving: Option<Task<Result<(), Failure>>>,
+    saving: Option<Saving>,
     /// Save once more as soon as the running save is through.
     again: bool,
     /// Leave the program once everything is on disk.
@@ -171,8 +179,12 @@ pub struct Worlds {
     unsaved_s: f32,
     /// Shown by the menus until they take it.
     pub failure: Option<Failure>,
-    /// Counts saves that are through, for a notice.
+    /// `failure` is that the played world could not be saved.
+    refused: bool,
+    /// Counts saves that are through, copies too, for a notice.
     pub saves: u32,
+    /// The file the last of them wrote.
+    last: Option<PathBuf>,
 }
 
 impl Default for Worlds {
@@ -192,7 +204,9 @@ impl Worlds {
             leaving: false,
             unsaved_s: 0.0,
             failure: None,
+            refused: false,
             saves: 0,
+            last: None,
         }
     }
 
@@ -243,6 +257,11 @@ impl Worlds {
         self.saving.is_some()
     }
 
+    /// The file of the last save that is through.
+    pub fn last_saved(&self) -> Option<&Path> {
+        self.last.as_deref()
+    }
+
     /// Found a world, let its past pass, and play it.
     pub fn found(&mut self, wish: Founding) {
         let path = self.free_path(&wish.name);
@@ -283,10 +302,7 @@ impl Worlds {
         self.start("Opening the save before".into(), move |_| {
             let opened = read(&backup_of(&path), &path)?;
             // Only now that the backup has proved sound.
-            if path.exists() {
-                fs::rename(&path, with_ending(&path, ".damaged")).map_err(Failure::new)?;
-            }
-            fs::copy(backup_of(&path), &path).map_err(Failure::new)?;
+            restore(&path).map_err(Failure::new)?;
             Ok(opened)
         });
     }
@@ -295,8 +311,8 @@ impl Worlds {
     /// on disk as a world of their own.
     pub fn go_back(&mut self, timeline: &Timeline, here: &Here, tick: Tick) {
         let year = timeline.date().year;
-        let (now, was) = (Snapshot::of(timeline, here), here.clone());
-        let other = format!("{} until year {year}", here.name);
+        let (now, mut was) = (Snapshot::of(timeline, here), here.clone());
+        let other = with_end(&here.name, &format!(" until year {year}"));
         let other_path = self.free_path(&other);
         self.start("Going back".into(), move |done| {
             if was.is_kept() {
@@ -307,6 +323,7 @@ impl Worlds {
             tell(done, 1, 3);
             let shown = now.shown;
             let held = now.held.back_to(tick).map_err(Failure::new)?;
+            chronicle::forget_after(&mut was.notes, held.worlds()[0].tick);
             tell(done, 1, 1);
             Ok(Opened {
                 timeline: Timeline::holding(held, shown),
@@ -327,6 +344,7 @@ impl Worlds {
         let told = done.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move { work(&told) });
         self.failure = None;
+        self.refused = false;
         self.opening = Some(Opening { task, words, done });
     }
 
@@ -340,7 +358,7 @@ impl Worlds {
             return;
         }
         self.unsaved_s = 0.0;
-        self.write(Snapshot::of(timeline, here), path);
+        self.write(Snapshot::of(timeline, here), path, true);
     }
 
     /// Keep a copy under another name; the played world stays the one it is.
@@ -351,12 +369,13 @@ impl Worlds {
         let mut copy = Snapshot::of(timeline, here);
         copy.name = tidy(name);
         let path = self.free_path(name);
-        self.write(copy, path);
+        self.write(copy, path, false);
     }
 
-    fn write(&mut self, snapshot: Snapshot, path: PathBuf) {
-        let task = AsyncComputeTaskPool::get().spawn(async move { snapshot.write(&path) });
-        self.saving = Some(task);
+    fn write(&mut self, snapshot: Snapshot, path: PathBuf, played: bool) {
+        let to = path.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move { snapshot.write(&to) });
+        self.saving = Some(Saving { task, path, played });
     }
 
     /// Put a world aside: out of the list, into the folder `removed`.
@@ -544,6 +563,36 @@ fn read(file: &Path, path: &Path) -> Result<Opened, Failure> {
     })
 }
 
+/// Put the backup of a damaged world in its place and the damaged file aside.
+/// Until the last step the damaged one stays where it is, and that step is one:
+/// at every moment there is a file at `path`, so the world stays in the list.
+fn restore(path: &Path) -> std::io::Result<()> {
+    let half = with_ending(path, ".restored.tmp");
+    let aside = (1..)
+        .map(|n| match n {
+            1 => with_ending(path, ".damaged"),
+            n => with_ending(path, &format!(".damaged-{n}")),
+        })
+        .find(|aside| !aside.exists())
+        .expect("numbers do not run out");
+    let put_aside = || {
+        // A second name takes no room; not every file system knows them.
+        fs::hard_link(path, &aside).or_else(|_| fs::copy(path, &aside).map(|_| ()))
+    };
+    let done = fs::copy(backup_of(path), &half)
+        .and_then(|_| fs::OpenOptions::new().write(true).open(&half)?.sync_all())
+        .and_then(|()| if path.exists() { put_aside() } else { Ok(()) })
+        .and_then(|()| fs::rename(&half, path));
+    if done.is_err() {
+        // The damaged file is still at `path`.
+        let _ = fs::remove_file(&half);
+        if path.exists() {
+            let _ = fs::remove_file(&aside);
+        }
+    }
+    done
+}
+
 fn tell(done: &AtomicU32, part: i64, whole: i64) {
     done.store((part * 1000 / whole.max(1)) as u32, Ordering::Relaxed);
 }
@@ -578,6 +627,13 @@ fn tidy(name: &str) -> String {
     } else {
         name
     }
+}
+
+/// `name` with `end` after it, shortened itself if both are too long.
+pub(crate) fn with_end(name: &str, end: &str) -> String {
+    let room = NAME_LENGTH.saturating_sub(end.chars().count());
+    let name: String = tidy(name).chars().take(room).collect();
+    format!("{}{end}", name.trim_end())
 }
 
 /// A name every file system takes: letters, digits, spaces and hyphens.
@@ -625,22 +681,32 @@ fn collect(
             Err(failure) => {
                 warn!("no world was opened: {}", failure.words);
                 w.failure = Some(failure);
+                w.refused = false;
             }
         }
         worlds.set_changed();
         return;
     }
-    if let Some(done) = w.saving.as_mut().and_then(|t| block_on(poll_once(t))) {
-        w.saving = None;
+    let saved = w.saving.as_mut();
+    if let Some(done) = saved.and_then(|s| block_on(poll_once(&mut s.task))) {
+        let Saving { path, played, .. } = w.saving.take().expect("it was just asked");
         match done {
-            Ok(()) => w.saves += 1,
+            Ok(()) => {
+                w.saves += 1;
+                w.last = Some(path);
+                if played {
+                    w.refused = false;
+                }
+            }
             Err(failure) => {
                 warn!("the world was not saved: {}", failure.words);
                 w.failure = Some(failure);
+                w.refused = played;
                 // Leaving now would lose the world; the player may still choose
                 // to close the window again.
                 w.leaving = false;
-                w.again = false;
+                // After a copy the world itself may still be saved.
+                w.again &= !played;
             }
         }
         if std::mem::take(&mut w.again) {
@@ -682,7 +748,7 @@ fn close(
     mut exit: MessageWriter<AppExit>,
 ) {
     for _ in asked.read() {
-        let refused = worlds.failure.is_some();
+        let refused = worlds.refused && worlds.failure.is_some();
         if worlds.leaving || refused || !here.is_kept() {
             exit.write(AppExit::Success);
         } else {
@@ -706,4 +772,198 @@ pub fn install_file(app: &mut App, path: &Path, speed: u32) -> Result<(), String
     app.insert_resource(opened.timeline)
         .insert_resource(opened.here);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kepler_sim::Command;
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A world called `name`, played and kept in a folder of its own.
+    fn app(test: &str, name: &str) -> (App, Folder) {
+        let folder = std::env::temp_dir().join(format!("kepler-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let realm = Realm::found(1, Tradition::Living, Roads::Open);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Timeline::of_realm(realm))
+            .insert_resource(Worlds::at(folder.clone()))
+            .add_plugins(plugin);
+        app.world_mut().resource_mut::<Worlds>().found(Founding {
+            name: name.into(),
+            seed: 7,
+            first: Homeland::Valley,
+            past: 0,
+        });
+        rest(&mut app);
+        (app, Folder(folder))
+    }
+
+    /// Run until nothing is on its way, stepping into what is ready.
+    fn rest(app: &mut App) {
+        for _ in 0..20_000 {
+            app.update();
+            if app.world().resource::<Worlds>().is_ready() {
+                step_in(app.world_mut());
+                app.update();
+                app.update();
+            }
+            let worlds = app.world().resource::<Worlds>();
+            if !worlds.is_opening() && !worlds.is_saving() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("it never came to rest");
+    }
+
+    fn ask(app: &mut App, what: impl FnOnce(&mut Worlds, &Timeline, &Here)) {
+        app.world_mut()
+            .resource_scope(|world, mut worlds: Mut<Worlds>| {
+                what(&mut worlds, world.resource(), world.resource());
+            });
+    }
+
+    fn close_window(app: &mut App) -> bool {
+        let window = Entity::PLACEHOLDER;
+        app.world_mut()
+            .write_message(WindowCloseRequested { window });
+        app.update();
+        gone(app)
+    }
+
+    fn gone(app: &App) -> bool {
+        !app.world().resource::<Messages<AppExit>>().is_empty()
+    }
+
+    fn tick(app: &App) -> Tick {
+        app.world().resource::<Timeline>().world().tick
+    }
+
+    fn list(app: &App) -> Vec<Entry> {
+        app.world().resource::<Worlds>().list()
+    }
+
+    #[test]
+    fn only_a_refused_save_lets_the_window_close_unsaved() {
+        let (mut app, folder) = app("refused", "Door");
+        let kept = list(&app).remove(0);
+        let torn = folder.0.join("torn.kepler");
+        let fail_to_open = |app: &mut App| {
+            fs::write(&torn, "not a world").unwrap();
+            ask(app, |worlds, _, _| worlds.open(&torn));
+            rest(app);
+            fs::remove_file(&torn).unwrap();
+            assert!(app.world().resource::<Worlds>().failure.is_some());
+        };
+
+        // The save of the played world fails, is read and closed; then
+        // something else fails.
+        let aside = folder.0.with_extension("aside");
+        let _ = fs::remove_dir_all(&aside);
+        fs::rename(&folder.0, &aside).unwrap();
+        fs::write(&folder.0, "in the way").unwrap();
+        ask(&mut app, |worlds, t, here| worlds.save(t, here));
+        rest(&mut app);
+        assert!(app.world().resource::<Worlds>().failure.is_some());
+        // So does a copy.
+        app.world_mut().resource_mut::<Worlds>().failure = None;
+        ask(&mut app, |worlds, t, here| {
+            worlds.save_copy(t, here, "Copy")
+        });
+        rest(&mut app);
+        assert!(app.world().resource::<Worlds>().failure.is_some());
+        fs::remove_file(&folder.0).unwrap();
+        fs::rename(&aside, &folder.0).unwrap();
+        fail_to_open(&mut app);
+
+        app.world_mut().resource_mut::<Timeline>().skip(1_000);
+        let now = tick(&app);
+        assert!(!close_window(&mut app), "it closed without saving");
+        rest(&mut app);
+        assert!(gone(&app));
+        let saved = list(&app).into_iter().find(|e| e.path == kept.path);
+        assert_eq!(saved.unwrap().card.unwrap().tick, now);
+    }
+
+    #[test]
+    fn a_refused_save_closes_when_asked_again() {
+        let (mut app, folder) = app("again", "Door");
+        fs::remove_dir_all(&folder.0).unwrap();
+        fs::write(&folder.0, "in the way").unwrap();
+        assert!(!close_window(&mut app));
+        rest(&mut app);
+        assert!(!gone(&app));
+        assert!(close_window(&mut app));
+        fs::remove_file(&folder.0).unwrap();
+    }
+
+    #[test]
+    fn going_back_takes_the_notes_along_and_names_the_years_since() {
+        let long = "The long and winding tale of the valley";
+        let (mut app, _folder) = app("notes", long);
+        app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+        let then = tick(&app) - 5 * HOUR;
+        let notes = &mut app.world_mut().resource_mut::<Here>().notes;
+        for (key, value) in [
+            ("read", (then + 60).to_string()),
+            ("aim.crowded", (then + 7).to_string()),
+            ("aim.no-hunger", "12".into()),
+            ("hints", "110000".into()),
+        ] {
+            notes.insert(key.into(), value);
+        }
+        ask(&mut app, |worlds, t, here| worlds.go_back(t, here, then));
+        rest(&mut app);
+        assert_eq!(tick(&app), then);
+        let notes = &app.world().resource::<Here>().notes;
+        assert_eq!(notes["read"], then.to_string());
+        assert_eq!(notes["aim.crowded"], then.to_string());
+        assert_eq!(
+            (&*notes["aim.no-hunger"], &*notes["hints"]),
+            ("12", "110000")
+        );
+
+        let worlds = list(&app);
+        let since = worlds.iter().find(|e| e.name != long).unwrap();
+        assert!(since.name.starts_with("The long and"), "{}", since.name);
+        assert!(since.name.ends_with(" until year 2"), "{}", since.name);
+        assert!(since.name.chars().count() <= NAME_LENGTH);
+        assert_eq!(
+            since.card.as_ref().unwrap().notes["read"],
+            (then + 60).to_string()
+        );
+    }
+
+    #[test]
+    fn opening_a_backup_never_loses_a_file() {
+        let (mut app, folder) = app("backup", "Glass");
+        ask(&mut app, |worlds, t, here| worlds.save(t, here));
+        rest(&mut app);
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::Rain { mm: 5 });
+        let path = list(&app).remove(0).path;
+        let good = fs::read(backup_of(&path)).unwrap();
+        let older = with_ending(&path, ".damaged");
+        fs::write(&older, "older").unwrap();
+        fs::write(&path, "torn").unwrap();
+        ask(&mut app, |worlds, _, _| worlds.open_backup(&path));
+        rest(&mut app);
+        assert_eq!(app.world().resource::<Worlds>().failure, None);
+        assert_eq!(fs::read(&older).unwrap(), b"older");
+        let torn = fs::read_dir(&folder.0)
+            .unwrap()
+            .filter(|f| fs::read(f.as_ref().unwrap().path()).unwrap() == b"torn");
+        assert_eq!(torn.count(), 1);
+        assert_eq!(fs::read(backup_of(&path)).unwrap(), good);
+    }
 }

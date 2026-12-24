@@ -1,9 +1,10 @@
 //! Going along with somebody, and taking pictures.
 
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use kepler_sim::PersonId;
 
 use crate::bridge::{Phase, Timeline};
@@ -139,29 +140,54 @@ fn take(
         Some((0, was_bare)) => {
             shutter.waiting = None;
             let path = free_path(&timeline);
-            let file = path.file_name().unwrap_or_default();
-            let words = format!("Picture kept: pictures/{}", file.to_string_lossy());
-            if let Err(why) = std::fs::create_dir_all(pictures()) {
-                warn!("no picture was kept: {why}");
-            } else {
-                commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path))
-                    .observe(
-                        move |_: On<ScreenshotCaptured>,
-                              time: Res<Time<Real>>,
-                              mut bare: ResMut<Bare>,
-                              mut told: ResMut<Told>| {
-                            bare.0 = was_bare;
-                            told.tell(words.clone(), time.elapsed_secs_f64());
-                        },
-                    );
-                return;
-            }
-            bare.0 = was_bare;
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(taken(path, was_bare));
         }
         Some((frames, was_bare)) => shutter.waiting = Some((frames - 1, was_bare)),
     }
+}
+
+/// Keep the picture that was taken and tell what became of it.
+fn taken(
+    path: PathBuf,
+    was_bare: bool,
+) -> impl FnMut(On<ScreenshotCaptured>, Res<Time<Real>>, ResMut<Bare>, ResMut<Told>) {
+    move |shot, time, mut bare, mut told| {
+        bare.0 = was_bare;
+        let words = match keep(&shot.image, &path) {
+            Ok(()) => {
+                let file = path.file_name().unwrap_or_default();
+                format!("Picture kept: pictures/{}", file.to_string_lossy())
+            }
+            Err(why) => {
+                warn!("no picture was kept: {why}");
+                format!("The picture could not be kept: {why}")
+            }
+        };
+        told.tell(words, time.elapsed_secs_f64());
+    }
+}
+
+/// Either the whole picture is on disk afterwards or nothing.
+fn keep(image: &Image, path: &Path) -> Result<(), String> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+    }
+    let picture = image.clone().try_into_dynamic();
+    // Without the fourth channel, which is not see-through but brightness.
+    let picture = picture.map_err(|why| why.to_string())?.to_rgb8();
+    let kept = picture.save(path).map_err(|why| why.to_string());
+    // A full disk may show only now.
+    let kept = kept.and_then(|()| {
+        let file = File::options().write(true).open(path);
+        file.and_then(|f| f.sync_all())
+            .map_err(|why| why.to_string())
+    });
+    if kept.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    kept
 }
 
 fn pictures() -> PathBuf {
@@ -288,5 +314,50 @@ mod tests {
         press(&mut app, KeyCode::KeyG);
         press(&mut app, KeyCode::KeyG);
         assert_eq!(along(&app), None);
+    }
+
+    #[test]
+    fn a_picture_is_said_to_be_kept_only_when_it_is() {
+        let (mut app, _) = app();
+        app.update();
+        let folder = std::env::temp_dir().join(format!("kepler-picture-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let mut shoot = |path: &Path| {
+            app.insert_resource(Bare(true));
+            let entity = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .entity_mut(entity)
+                .observe(taken(path.into(), false));
+            let image = Image::default();
+            app.world_mut()
+                .trigger(ScreenshotCaptured { entity, image });
+            assert!(!app.world().resource::<Bare>().0, "the panels are back");
+            app.update();
+            let world = app.world_mut();
+            let mut texts = world.query::<&Text>();
+            let words: Vec<_> = texts.iter(world).map(|t| t.0.clone()).collect();
+            words.join(" ")
+        };
+        let good = folder.join("pictures/one.png");
+        assert_eq!(shoot(&good), "Picture kept: pictures/one.png");
+        assert!(fs::metadata(&good).unwrap().len() > 0);
+
+        // A file stands where the folder should be.
+        let words = shoot(&good.join("two.png"));
+        assert!(
+            words.starts_with("The picture could not be kept: "),
+            "{words}"
+        );
+        // A folder stands where the file should be.
+        let words = shoot(&{
+            let taken = folder.join("three.png");
+            fs::create_dir_all(&taken).unwrap();
+            taken
+        });
+        assert!(
+            words.starts_with("The picture could not be kept: "),
+            "{words}"
+        );
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

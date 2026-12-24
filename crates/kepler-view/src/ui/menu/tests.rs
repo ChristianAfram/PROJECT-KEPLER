@@ -641,23 +641,28 @@ fn the_focus_is_seen_and_every_button_is_reached_by_keys() {
     let mut game = Game::on(Screen::Title);
     for what in [Do::NewWorld, Do::Worlds, Do::Settings, Do::Help, Do::Quit] {
         game.walk_to(what);
-        // An entry has a bar before it, which only the chosen one shows.
-        let mut bar = |what| {
-            let entity = game.find(what).unwrap();
-            let world = game.app.world();
-            let bar = world.get::<Children>(entity).unwrap()[0];
-            world.get::<BackgroundColor>(bar).unwrap().0.alpha()
-        };
-        assert!(bar(what) > 0.0);
-        let other = if what == Do::Quit { Do::Help } else { Do::Quit };
-        assert!(bar(other) < bar(what));
+        // The bar before the entry lights up, and before no other.
+        game.pass(5);
+        game.update();
+        let world = game.app.world_mut();
+        let mut entries = world.query::<(&Do, &Children)>();
+        let lit: Vec<Do> = entries
+            .iter(world)
+            .filter(|(_, parts)| {
+                let bar = world.get::<BackgroundColor>(parts[0]);
+                bar.is_some_and(|bar| bar.0.alpha() > 0.9)
+            })
+            .map(|(what, _)| *what)
+            .collect();
+        assert_eq!(lit, [what]);
     }
-    game.walk_to(Do::Settings);
-    game.key(KeyCode::Enter);
-    let entity = game.app.world().resource::<InputFocus>().get().unwrap();
+    // On the pages it is a ring about the button.
+    game.press(Do::Settings);
+    game.walk_to(Do::Fullscreen);
+    let entity = game.find(Do::Fullscreen).unwrap();
     let ring = game.app.world().get::<Outline>(entity).unwrap();
     assert_ne!(ring.color, Color::NONE);
-    game.key(KeyCode::Escape);
+    game.press(Do::Back);
     game.walk_to(Do::Quit);
     game.key(KeyCode::ArrowUp);
     assert_eq!(game.focused(), Some(Do::Help));
@@ -670,4 +675,183 @@ fn the_focus_is_seen_and_every_button_is_reached_by_keys() {
     game.walk_to(Do::Quit);
     game.key(KeyCode::Enter);
     assert!(game.exits() > 0);
+}
+
+#[test]
+fn go_on_goes_on() {
+    let mut game = Game::on(Screen::Playing);
+    game.pause();
+    game.press(Do::GoOn);
+    assert_eq!((game.screen(), game.page()), (Screen::Playing, None));
+}
+
+/// Everything a button could have changed.
+fn state(game: &mut Game) -> String {
+    let (screen, page, exits) = (game.screen(), game.page(), game.exits());
+    let world = game.app.world();
+    let (menu, worlds) = (world.resource::<Menu>(), world.resource::<Worlds>());
+    let list: Vec<_> = worlds.list().into_iter().map(|e| e.path).collect();
+    format!(
+        "{screen:?} {page:?} {exits} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {:?} {list:?}",
+        world.resource::<Settings>(),
+        world.resource::<Keys>(),
+        menu.draft,
+        menu.confirm,
+        menu.waiting,
+        menu.then,
+        menu.notice,
+        worlds.saves,
+        worlds.is_opening(),
+        worlds.is_saving(),
+        worlds.failure,
+    )
+}
+
+/// Make sure that `what` is not already the case.
+fn unlike(game: &mut Game, what: Do) {
+    let world = game.app.world_mut();
+    match what {
+        Do::Land(land) => {
+            let other = Homeland::ALL.into_iter().find(|l| *l != land).unwrap();
+            world.resource_mut::<Menu>().draft.land = other;
+        }
+        Do::Past(past) => world.resource_mut::<Menu>().draft.past = 1 - past.min(1),
+        Do::Picture(quality) => {
+            let other = [None, Some(Quality::Low)];
+            let other = other.into_iter().find(|q| *q != quality).unwrap();
+            world.resource_mut::<Settings>().quality = other;
+        }
+        Do::Volume(voice, _) => world.resource_mut::<Settings>().set_volume(voice, 50),
+        Do::UsualKeys => {
+            let mut keys = world.resource_mut::<Keys>();
+            keys.give(Act::Map, KeyCode::KeyN).unwrap();
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_button_of_any_page_is_dead() {
+    let failure = |game: &mut Game| {
+        game.app.world_mut().resource_mut::<Worlds>().failure =
+            Some(crate::bridge::worlds::Failure {
+                words: "Torn".into(),
+                backup_of: Some(game.folder.join("world-a.kepler")),
+            });
+        game.update();
+        game.update();
+    };
+    // Where to start, whether the world is kept, and the way to the page.
+    let pages: [(Screen, bool, &[Do]); 12] = [
+        (Screen::Title, false, &[]),
+        (Screen::Title, false, &[Do::NewWorld]),
+        (Screen::Title, false, &[Do::Worlds]),
+        (Screen::Title, false, &[Do::Worlds, Do::Remove(0)]),
+        (Screen::Title, false, &[Do::Settings]),
+        (Screen::Title, false, &[Do::Settings, Do::KeysPage]),
+        (Screen::Title, false, &[Do::Help]),
+        (Screen::Title, false, &[Do::OpenBackup]),
+        (Screen::Playing, false, &[]),
+        (Screen::Playing, false, &[Do::CopyAs]),
+        (Screen::Title, true, &[]),
+        (Screen::Title, true, &[Do::Worlds]),
+    ];
+    let mut pressed = std::collections::HashSet::new();
+    for (screen, kept, way) in pages {
+        let open = || {
+            let mut game = Game::on(screen);
+            if kept {
+                game.found("Kept");
+            } else {
+                fs::create_dir_all(&game.folder).unwrap();
+                fs::write(game.folder.join("world-a.kepler"), "not a world").unwrap();
+                game.app.world_mut().resource_mut::<Menu>().edits += 1;
+                game.update();
+            }
+            if game.screen() == Screen::Playing {
+                game.pause();
+            }
+            for step in way {
+                match step {
+                    Do::OpenBackup => failure(&mut game),
+                    step => game.press(*step),
+                }
+            }
+            game
+        };
+        let mut game = open();
+        let world = game.app.world_mut();
+        let all: Vec<Do> = world.query::<&Do>().iter(world).copied().collect();
+        assert!(!all.is_empty(), "{way:?}");
+        for what in all {
+            let mut game = open();
+            unlike(&mut game, what);
+            let before = state(&mut game);
+            game.press(what);
+            assert_ne!(state(&mut game), before, "{what:?} on {way:?} is dead");
+            pressed.insert(format!("{what:?}"));
+        }
+    }
+    for what in ["Continue", "GoOn", "Save", "RemoveNow(0)", "OpenBackup"] {
+        assert!(pressed.contains(what), "{what} was on no page");
+    }
+}
+
+#[test]
+fn a_copy_is_no_save_of_the_played_world() {
+    let mut game = Game::on(Screen::Title);
+    game.found("Mine");
+    game.pause();
+    game.pass(130);
+    game.update();
+    assert!(game.texts().contains("Saved 2 minutes ago"));
+    game.press(Do::CopyAs);
+    // Even one of the same name.
+    game.app.world_mut().resource_mut::<Menu>().draft.copy = "Mine".into();
+    game.press(Do::CopyNow);
+    game.settle();
+    assert_eq!(game.worlds().list().len(), 2);
+    assert!(
+        game.texts().contains("Saved 2 minutes ago"),
+        "{}",
+        game.texts()
+    );
+    game.press(Do::Save);
+    game.settle();
+    assert!(game.texts().contains("Saved less than a minute ago"));
+}
+
+#[test]
+fn nothing_is_played_on_once_the_world_is_being_left() {
+    for by_key in [true, false] {
+        let mut game = Game::on(Screen::Title);
+        game.found("Left");
+        game.app
+            .world_mut()
+            .resource_mut::<Timeline>()
+            .skip(5 * kepler_sim::clock::YEAR);
+        game.pause();
+        let (leave, on) = (
+            game.find(Do::ToTitle).unwrap(),
+            game.find(Do::GoOn).unwrap(),
+        );
+        game.app.world_mut().trigger(Activate { entity: leave });
+        game.update();
+        if by_key {
+            game.send(KeyCode::Escape, Key::Escape, ButtonState::Pressed);
+        } else if game.app.world().get_entity(on).is_ok() {
+            game.app.world_mut().trigger(Activate { entity: on });
+        } else {
+            game.app.world_mut().resource_mut::<Menu>().queue = vec![Do::GoOn];
+        }
+        for _ in 0..20_000 {
+            game.update();
+            assert_ne!(game.screen(), Screen::Playing, "by key: {by_key}");
+            if game.screen() == Screen::Title {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(game.screen(), Screen::Title);
+    }
 }
