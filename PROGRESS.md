@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0, 1 and the realistic look (ADR 0002) are done and merged into `main` (PR #2 to #5). Now: milestone 2, peoples of many lands (ADR 0003).
-**Next action:** milestone 2 is complete on `kepler/m2` and in review as a PR. Get its CI green, merge it into `main`. After that only what needs a human is left: H1 and H2, commands in `docs/PERFORMANCE.md`.
+**Milestone:** 0, 1, the realistic look (ADR 0002) and milestone 2, peoples of many lands (ADR 0003), are merged into `main` (PR #2 to #6).
+**Next action:** see that CI on `main` is green; PR #6 was merged while its long check, tests and gate V2, was still running. Then only what needs a human is left: H1 and H2, commands in `docs/PERFORMANCE.md`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -58,6 +58,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | L3 | pass: 14 of 14 in `tests/realm.rs`; hunger deaths 1421 with roads, 1928 without (seeds 1 to 10), 4311 and 4881 on seeds 11 to 40 |
 | `bench --years 100` | 4.7 s for the valley, 9.4 s for all lands (limit 60 s) |
 | Broken on purpose | 11 changes to the code; 6 passed unnoticed before the review, all are caught now |
+| V2, longer | 600 frames through all four lands on this machine: no error, no panic, land changes stall 0.5 to 0.9 s |
 | Viewer | 113 unit tests, land change against a headless realm, watching changes nothing |
 
 ## Spawn log
