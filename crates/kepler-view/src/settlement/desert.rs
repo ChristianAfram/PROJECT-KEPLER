@@ -25,7 +25,7 @@ const EARTHS: [[f32; 3]; 4] = [
     [2.35, 2.2, 2.45],
 ];
 /// Sun-cracked mud, bare where the plaster has fallen.
-const BARE_MUD: Surf = Surf::new(Scan::Mud, 1.6, [1.5, 1.45, 1.6]);
+const BARE_MUD: Surf = Surf::new(Scan::Mud, 1.6, [2.6, 2.4, 2.45]);
 const PALM: Surf = Surf::new(Scan::Bark, 0.9, [1.5, 1.35, 1.2]);
 const PALM_WOOD: Surf = Surf::new(Scan::Planks, 1.4, [2.6, 2.1, 1.5]);
 const FROND: Surf = Surf::new(Scan::Reed, 1.3, [1.0, 1.1, 0.75]);
@@ -219,7 +219,8 @@ impl Room {
                     Vec3::new(x, roof - 1.4, -z),
                     Vec3::new(-x, roof - 1.4, -z),
                 ],
-                ATTIC,
+                // Fallen earth fills the room.
+                BARE_MUD.shade(0.4),
             );
             for k in 0..4 {
                 let at = -x * 0.7 + x * 0.4 * k as f32;
@@ -351,7 +352,8 @@ fn oven(body: &mut Shell, foot: Vec3, lived: bool) {
         (0.13, 1.2),
         (0.08, 1.2),
     ];
-    body.lathe(foot, &dome, 9, BARE_MUD.shade(1.15));
+    let clay = Surf::new(Scan::Clay, 1.2, EARTHS[2]);
+    body.lathe(foot, &dome, 9, clay);
     let z = foot.z + 0.755;
     let p = |x: f32, y: f32, out: f32| Vec3::new(foot.x + x, y, z + out);
     body.face(
@@ -1118,14 +1120,14 @@ pub fn brush(s: &mut Shell) {
         let side = Vec3::X * (0.03 + 0.05 * r(7));
         s.leaf(
             [at - along * 0.4 - side, at - along * 0.4 + side, end],
-            FROND.shade(0.55 + 0.6 * r(8)),
+            FROND.shade(1.0 + 0.8 * r(8)),
         );
     }
 }
 
 /// Sand blown into a heap against whatever nobody sweeps.
 pub fn drift(s: &mut Shell) {
-    let sand = Surf::new(Scan::Clay, 1.0, [2.9, 3.6, 5.0]);
+    let sand = Surf::new(Scan::Clay, 1.0, [2.7, 2.9, 3.4]);
     let n = 8;
     s.sheet(
         (n, 4),

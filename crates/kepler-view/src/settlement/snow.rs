@@ -39,10 +39,10 @@ const PEAT: Surf = Surf::new(Scan::Chips, 0.7, [0.55, 0.6, 0.75]);
 const WATER: Surf = Surf::new(Scan::Clay, 2.0, [0.08, 0.14, 0.18]);
 
 /// Eaves above the ground, and how steep the turf lies.
-const EAVE_M: f32 = 1.35;
-const PITCH: f32 = 46.0;
+const EAVE_M: f32 = 1.25;
+const PITCH: f32 = 37.0;
 /// How far a turf bank spreads out from the wall it keeps warm.
-const BANK_M: f32 = 0.7;
+const BANK_M: f32 = 1.0;
 const DOOR_M: f32 = 1.72;
 
 pub const WORKSHOP_SMOKE: Vec3 = Vec3::new(-3.0, 5.0, -1.7);
@@ -547,7 +547,7 @@ fn shed(body: &mut Shell, shape: Shape) {
             let z = near + (far - 0.15 - near) * t;
             let lump = 0.07 * noise(x * 2.0, z * 2.0);
             (
-                Vec3::new(x, 1.6 - 0.6 * t + lump, z),
+                Vec3::new(x, 1.45 - 0.55 * t + lump, z),
                 Vec3::splat(1.0 + 2.0 * lump),
             )
         },
@@ -578,7 +578,7 @@ pub fn house(shape: Shape) -> House {
             window(&mut near, &mut glass, &w, mid, 0.8, pane, ruin);
         }
         // A light in the gable.
-        if i != chosen && i < 2 && unit.gable(mid) > 2.5 {
+        if i != chosen && i < 2 && unit.gable(mid) > 2.45 {
             pane += 3;
             window(&mut near, &mut glass, &w, mid, 1.65, pane, ruin);
         }
