@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
-**Next action:** wave 1 is merged and the powers have buttons. Reviews (rows 49, 50) are running on `kepler/m3`; fix what they find, run gates P1 to P8, push, PR to `main`, CI and the `release` workflow green, merge, tag `v1.0.0`.
+**Next action:** the reviews' findings are fixed and the interface redesigned ("premium" is the human's wish of 24 December). The picture agent (row 51, branch `m3/film`) is still at work; merge it, look at before and after, run gates P1 to P8, push, PR to `main`, CI and the `release` workflow green, merge, tag `v1.0.0`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -112,5 +112,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 46 | M3 new powers in the sim, save version | opus | high | merged; open stores cut hunger deaths from 192 to 25 over 10 seeds |
 | 47 | M3 chronicle and aims | sonnet | medium | merged; 1.07 to 1.17 entries a land and year; one button without a place on the page, fixed |
 | 48 | M3 tracks, travellers, map | sonnet | medium | merged; families and caravans equal the sim for 5 years |
-| 49 | independent review of M3, the sim half | opus | medium | running |
-| 50 | independent review of M3, the viewer half | opus | medium | running |
+| 49 | independent review of M3, the sim half | opus | medium | 13 findings, all real: the release job failed on Linux, stories credited the wrong ending, a licence was missing |
+| 50 | independent review of M3, the viewer half | opus | medium | 15 findings, all real: "Go on" did nothing, the map broke at other sizes, a held key went back in time |
+| 51 | M3 picture, opening shots, arrival, camera | opus | high | running |
+| 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
+| 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |
