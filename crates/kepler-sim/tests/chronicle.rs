@@ -8,7 +8,9 @@ use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, of_realm, of_worl
 use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::{DeathReason, LeaveReason};
 use kepler_sim::save::{RealmArchive, TRUNK};
-use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, World};
+use kepler_sim::{
+    Command, Event, EventId, EventKind, Homeland, Realm, Roads, Sim, Tradition, World,
+};
 
 const YEARS: i64 = 50;
 
@@ -176,6 +178,202 @@ fn every_number_of_a_hunger_is_the_logs() {
         }
     }
     assert!(seen > 100, "only {seen} hungers to check");
+}
+
+fn of_hunger(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Died {
+            reason: DeathReason::Starvation | DeathReason::Weakness,
+            ..
+        }
+    )
+}
+
+#[test]
+fn nobody_who_dies_of_hunger_is_left_out() {
+    let mut late = 0;
+    for (run, entries) in chronicles() {
+        for world in run.realm.lands() {
+            let hungers: Vec<_> = entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Hunger && e.land == world.homeland)
+                .collect();
+            for death in world.events.iter().filter(|e| of_hunger(&e.kind)) {
+                let told = |e: &&&Entry| (e.tick..=e.until).contains(&death.tick);
+                assert!(
+                    hungers.iter().any(|e| told(&e)),
+                    "seed {} {}: {} is in no story",
+                    run.seed,
+                    world.homeland,
+                    death.id
+                );
+            }
+            late += hungers
+                .iter()
+                .filter(|e| e.text.contains("food came too late"))
+                .count();
+        }
+    }
+    assert!(late > 0, "nobody died after all had been fed");
+}
+
+fn makes_better(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::HungerEnded
+            | EventKind::HouseholdFed
+            | EventKind::GranaryRecovered { .. }
+            | EventKind::PriceFell { .. }
+            | EventKind::WorkReturned
+    )
+}
+
+/// Whether `relief` lies behind `from` with nothing but betterment on the way.
+fn eased_by(world: &World, from: EventId, relief: EventId) -> bool {
+    let event = world.events.get(from).expect("logged");
+    from == relief
+        || makes_better(&event.kind) && event.causes.iter().any(|c| eased_by(world, *c, relief))
+}
+
+/// If an ended hunger says what ended it, it is right. Returns whether it does.
+fn ending_is_true(world: &World, entry: &Entry) -> bool {
+    const MOST: Tick = 60 * DAY;
+    let Some((_, how)) = entry.text.split_once(" It ended ") else {
+        return false;
+    };
+    if entry.going || how.starts_with("only when") {
+        return false;
+    }
+    let what = format!(
+        "{} seed {}: {} {}",
+        entry.land, world.seed, entry.title, entry.text
+    );
+    let get = |id: EventId| world.events.get(id).expect("logged");
+    let credited = get(entry.causes.last().expect("a cause").event);
+    let last = *entry.events.last().expect("an end");
+    assert!(
+        eased_by(world, last, credited.id),
+        "{what}: no cause of the end"
+    );
+    assert!(credited.tick >= entry.tick, "{what}: before it began");
+    let cites_sowing = |e: &Event| {
+        let mut causes = e.causes.iter();
+        causes.any(|c| matches!(get(*c).kind, EventKind::FieldsSown { .. }))
+    };
+    let fits = match how {
+        "with the player's gift of grain." => {
+            matches!(credited.kind, EventKind::Command(Command::GiftGrain { .. }))
+        }
+        "with the player's gift of silver." => {
+            matches!(credited.kind, EventKind::Command(Command::GiftMoney { .. }))
+        }
+        "thanks to the stores the player opened." => {
+            assert!(matches!(
+                credited.kind,
+                EventKind::Command(Command::OpenStores { .. })
+            ));
+            return true;
+        }
+        "when a caravan brought grain." => matches!(
+            credited.kind,
+            EventKind::CaravanSold { .. } | EventKind::CaravanCame { .. }
+        ),
+        "with the harvest." => matches!(credited.kind, EventKind::HarvestDone { .. }),
+        "as the new harvest came in." => cites_sowing(credited),
+        "when food came in from the wild and the herds." => {
+            matches!(credited.kind, EventKind::FoodWon { .. })
+        }
+        "when work paid for food again." => credited.kind == EventKind::WorkReturned,
+        _ => panic!("{what}: unknown words"),
+    };
+    assert!(fits, "{what}: {credited:?}");
+    let days = (entry.until - credited.tick) / DAY;
+    assert!(
+        entry.until - credited.tick <= MOST,
+        "{what}: {days} days before"
+    );
+    let blamed = world.events.iter().find(|e| {
+        !makes_better(&e.kind)
+            && e.id < last
+            && e.causes.contains(&credited.id)
+            && matches!(
+                e.kind,
+                EventKind::GranaryLow { .. }
+                    | EventKind::GranaryEmpty
+                    | EventKind::HouseholdShort { .. }
+                    | EventKind::WentHungry
+            )
+    });
+    assert!(blamed.is_none(), "{what}: brought {blamed:?} too");
+    true
+}
+
+#[test]
+fn a_hunger_ends_with_what_ended_it_or_says_nothing_of_it() {
+    let mut told = 0;
+    for (run, entries) in chronicles() {
+        for entry in entries.iter().filter(|e| e.kind == EntryKind::Hunger) {
+            told += usize::from(ending_is_true(run.realm.land(entry.land), entry));
+        }
+    }
+    assert!(told > 50, "only {told} ends are explained");
+}
+
+/// Stories of hunger over by the end, `after` ticks into a drought of three years.
+fn relieved(land: Homeland, seed: u64, after: Tick, command: Command) -> (Sim, Vec<Entry>) {
+    let mut sim = Sim::found(land, seed);
+    sim.advance(4 * YEAR);
+    sim.apply(Command::Drought { years: 3 });
+    sim.advance(after);
+    sim.apply(command);
+    sim.advance(4 * YEAR);
+    let mut entries = of_world(sim.world());
+    entries.retain(|e| e.kind == EntryKind::Hunger && !e.going);
+    (sim, entries)
+}
+
+#[test]
+fn an_order_is_thanked_for_the_end_of_a_hunger_only_if_it_brought_it() {
+    let stores = Command::OpenStores { months: 6 };
+    let (sim, entries) = relieved(Homeland::Valley, 1, 480 * DAY, stores);
+    let long = entries.iter().max_by_key(|e| e.until - e.tick);
+    let long = long.expect("a hunger of years");
+    assert!(ending_is_true(sim.world(), long), "{}", long.text);
+    assert!(
+        long.text.ends_with("the new harvest came in."),
+        "{}",
+        long.text
+    );
+
+    let orders = [
+        (
+            Command::OpenStores { months: 24 },
+            "stores the player opened",
+        ),
+        (Command::GiftGrain { tons: 60 }, "gift of grain"),
+    ];
+    for (command, words) in orders {
+        let thanked: usize = std::thread::scope(|s| {
+            let runs = Homeland::ALL.map(|land| {
+                s.spawn(move || {
+                    let mut thanked = 0;
+                    for seed in 1..=10 {
+                        let (sim, entries) = relieved(land, seed, 480 * DAY, command);
+                        for entry in entries {
+                            let told = ending_is_true(sim.world(), &entry);
+                            thanked += usize::from(told && entry.text.contains(words));
+                        }
+                    }
+                    thanked
+                })
+            });
+            let runs = runs.into_iter().map(|r| r.join());
+            runs.map(|r| r.expect("a run panicked")).sum()
+        });
+        println!("{command}: thanked {thanked} times");
+        assert!(thanked > 0, "{command} is never thanked");
+    }
 }
 
 #[test]

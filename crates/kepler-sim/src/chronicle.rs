@@ -34,6 +34,8 @@ const HUNGER_OVER: Tick = 6 * MONTH;
 const HUNGER_DEATHS: usize = 1;
 const HUNGER_LEFT: usize = 5;
 const HUNGER_SHARE: usize = 10;
+/// What came in ends a hunger within this long, or something else did.
+const RELIEF_FELT: Tick = 2 * MONTH;
 /// A drought or cold this long is a hard one.
 const LONG_SPELL: Tick = 6 * MONTH;
 /// Deaths by hunger that make a winter a killing one.
@@ -168,8 +170,11 @@ impl Chronicler {
 struct Hunger {
     first: EventId,
     since: Tick,
-    /// When the last of the hungry stopped being so, and what did it.
+    /// When the last of the hungry stopped being so, and what did it; or, if
+    /// hunger had worn somebody down too far by then, their death.
     over: Option<(Tick, EventId)>,
+    /// Whether it was over with such a death.
+    too_late: bool,
     deaths: Vec<(Tick, EventId)>,
     left: Vec<(Tick, EventId, usize)>,
     peak: usize,
@@ -412,12 +417,14 @@ impl Reading {
                     first: id,
                     since: tick,
                     over: None,
+                    too_late: false,
                     deaths: Vec::new(),
                     left: Vec::new(),
                     peak: 0,
                     title: None,
                 });
                 hunger.over = None;
+                hunger.too_late = false;
                 hunger.peak = hunger.peak.max(hungry);
                 self.weigh_hunger();
             }
@@ -435,6 +442,10 @@ impl Reading {
                 if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                     if let Some(hunger) = &mut self.hunger {
                         hunger.deaths.push((tick, id));
+                        if self.hungry.is_empty() {
+                            hunger.over = Some((tick, id));
+                            hunger.too_late = true;
+                        }
                         self.weigh_hunger();
                     }
                     self.winter_death(id);
@@ -1110,19 +1121,90 @@ fn beginning(event: &Event) -> Option<(u8, &'static str)> {
     })
 }
 
-fn relief(event: &Event) -> Option<(u8, &'static str)> {
+fn relief(event: &Event) -> Option<&'static str> {
     Some(match &event.kind {
-        EventKind::Command(Command::GiftGrain { .. }) => (0, "with the player's gift of grain"),
-        EventKind::Command(Command::OpenStores { .. }) => (0, "when the player opened the stores"),
-        EventKind::Command(Command::GiftMoney { .. }) => (0, "with the player's gift of silver"),
+        EventKind::Command(Command::GiftGrain { .. }) => "with the player's gift of grain",
+        EventKind::Command(Command::OpenStores { .. }) => "thanks to the stores the player opened",
+        EventKind::Command(Command::GiftMoney { .. }) => "with the player's gift of silver",
         EventKind::CaravanSold { grams: 1.., .. } | EventKind::CaravanCame { .. } => {
-            (1, "when a caravan brought grain")
+            "when a caravan brought grain"
         }
-        EventKind::HarvestDone { .. } => (2, "with the harvest"),
-        EventKind::FoodWon { .. } => (3, "when food came in from the wild and the herds"),
-        EventKind::WorkReturned => (4, "when work paid for food again"),
+        EventKind::HarvestDone { .. } => "with the harvest",
+        EventKind::FoodWon { .. } => "when food came in from the wild and the herds",
+        EventKind::WorkReturned => "when work paid for food again",
         _ => return None,
     })
+}
+
+/// What ended a hunger that began at `since`, if the log can tell: the latest
+/// relief among the causes of `end`. Only what itself made things better is
+/// followed back. Behind the trouble that was ended lies what brought it about.
+fn ended_by(world: &World, end: &Event, since: Tick) -> Option<(EventId, &'static str)> {
+    let better = |k: &EventKind| {
+        matches!(
+            k,
+            EventKind::HungerEnded
+                | EventKind::HouseholdFed
+                | EventKind::GranaryRecovered { .. }
+                | EventKind::PriceFell { .. }
+                | EventKind::WorkReturned
+        )
+    };
+    let mut seen = BTreeSet::from([end.id]);
+    let mut todo = vec![end];
+    let mut found: Option<(EventId, &'static str)> = None;
+    while let Some(event) = todo.pop() {
+        // A crop has no event of its own until all of it is in. While it comes in,
+        // what it betters cites the sowing.
+        let crop = |c: &EventId| {
+            let cause = world.events.get(*c);
+            cause.is_some_and(|c| matches!(c.kind, EventKind::FieldsSown { .. }))
+        };
+        let ripe = better(&event.kind) && event.causes.iter().any(crop);
+        let words = relief(event).or(ripe.then_some("as the new harvest came in"));
+        if let Some(words) = words
+            && found.is_none_or(|(latest, _)| event.id > latest)
+            && helped(world, event, end)
+        {
+            found = Some((event.id, words));
+        }
+        if !better(&event.kind) {
+            continue;
+        }
+        let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+        for cause in causes.filter(|c| c.tick >= since) {
+            if seen.insert(cause.id) {
+                todo.push(cause);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `relief`, a cause of `end`, can be said to have brought it. Stores
+/// are cited by whom they feed at the time. Anything else must have come lately,
+/// and food must not have been too little: then it is cited by trouble as well.
+fn helped(world: &World, relief: &Event, end: &Event) -> bool {
+    if matches!(relief.kind, EventKind::Command(Command::OpenStores { .. })) {
+        return true;
+    }
+    let trouble = |e: &Event| {
+        matches!(
+            e.kind,
+            EventKind::GranaryLow { .. }
+                | EventKind::GranaryEmpty
+                | EventKind::PriceRose { .. }
+                | EventKind::HouseholdShort { .. }
+                | EventKind::WorkScarce
+                | EventKind::WentHungry
+                | EventKind::Weakened
+        ) && e.causes.contains(&relief.id)
+    };
+    let after = relief.id.index() + 1..end.id.index();
+    end.tick - relief.tick <= RELIEF_FELT
+        && !after
+            .filter_map(|n| world.events.get(EventId(n as u32)))
+            .any(trouble)
 }
 
 fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Entry {
@@ -1173,19 +1255,16 @@ fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Ent
 
     if going {
         text += " It is not over yet.";
-    } else if let Some((_, last)) = hunger.over {
-        let how = behind(world, last, since, relief);
-        match (world.events.get(last).map(|e| &e.kind), how) {
-            (Some(EventKind::Died { .. } | EventKind::Left { .. }), _) => {
-                text += " It ended only when the last of the hungry had died or gone.";
-            }
-            (_, Some((event, words))) => {
-                causes.push(here(world, event));
-                text += &format!(" It ended {words}.");
-            }
-            _ => {}
+    } else if let Some(last) = hunger.over.and_then(|(_, id)| world.events.get(id)) {
+        if hunger.too_late {
+            text += " For the last to die, food came too late.";
+        } else if matches!(last.kind, EventKind::Died { .. } | EventKind::Left { .. }) {
+            text += " It ended only when the last of the hungry had died or gone.";
+        } else if let Some((event, words)) = ended_by(world, last, since) {
+            causes.push(here(world, event));
+            text += &format!(" It ended {words}.");
         }
-        events.push(last);
+        events.push(last.id);
     }
     // The first to go hungry is what a click should show; no event twice.
     let mut seen = BTreeSet::new();
