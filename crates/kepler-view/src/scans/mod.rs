@@ -73,6 +73,8 @@ pub struct Season {
     pub snow: f32,
     /// Rain on every surface, 0..=1.
     pub wet: f32,
+    /// 1 at the lowest quality, where the ground goes without its finer shapes.
+    pub plain: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]

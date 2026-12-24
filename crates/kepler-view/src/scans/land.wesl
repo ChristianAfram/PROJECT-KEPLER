@@ -14,7 +14,7 @@ import kepler_view::scans::meadow::{
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
 };
 
-struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
+struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> season: Season;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var colours: texture_2d_array<f32>;
@@ -342,7 +342,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wa = max(a - c, 0.0001);
     let wb = max(b - c, 0.0);
 
-    var grass = meadow(at, footprint, broad, patchy, season.tint, season.dry);
+    var grass = meadow(at, footprint, broad, patchy, season.tint, season.dry, season.plain);
     if land == VALLEY || land == WOODS {
         grass = growth(grass, at, steep, made_of.b, footprint, season.tint);
     }
@@ -430,14 +430,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     // Tussocks and dips, for the low sun to rake over.
-    if open > 0.05 {
+    if open > 0.05 && season.plain < 0.5 {
         for (var i = 0; i < 2; i++) {
             let metres = select(9.7, 2.1, i == 0);
             let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / metres));
             if seen <= 0.0 { continue; }
             let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / metres + 7.0);
             let back = vec2(lump.y * 0.8 + lump.z * 0.6, lump.z * 0.8 - lump.y * 0.6);
-            relief += vec2(-back.x, back.y) * select(0.10, 0.17, i == 0) * seen;
+            relief += vec2(-back.x, back.y) * select(0.05, 0.11, i == 0) * seen;
             colour *= 1.0 + 0.30 * (lump.x - 0.5) * seen;
         }
     }

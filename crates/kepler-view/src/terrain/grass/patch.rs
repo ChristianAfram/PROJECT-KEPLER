@@ -602,7 +602,7 @@ pub fn build(site: &Site, tier: Tier, cell: (i32, i32), reach_share: f32) -> Opt
 /// far as this (the shader has room for no more) and stand so far apart.
 const REEDS_M: f32 = 1_500.0;
 const REEDS_SEEN_M: f32 = 980.0;
-const REEDS_STEP_M: f32 = 1.6;
+const REEDS_STEP_M: f32 = 1.0;
 
 /// The belts of reeds on both banks in one mesh, for eyes too far off for the
 /// patches: a river between bare shores would be a ruled line. `banks` are the
@@ -634,7 +634,7 @@ pub fn reeds(site: &Site, banks: &[([f32; 2], f32)], clear: Vec2) -> Option<(Mes
                 let away = half + row + dice.between(0.0, 2.6);
                 let p = (at + side * j.signum() as f32 * away).to_array();
                 // Tall stands, thin stretches and landing places.
-                let thick = 0.35 + 0.9 * noise(p, 34.0, 207) + 0.5 * noise(p, 9.0, 208);
+                let thick = 0.6 + 1.1 * noise(p, 34.0, 207) + 0.5 * noise(p, 9.0, 208);
                 if dice.roll() > thick || site.too_bare_for_reeds(p) {
                     continue;
                 }
@@ -646,7 +646,7 @@ pub fn reeds(site: &Site, banks: &[([f32; 2], f32)], clear: Vec2) -> Option<(Mes
                     tone: dice.roll(),
                     kind: Kind::Reed,
                 };
-                let height = dice.between(0.8, 1.5) + 0.7 * thick.min(1.0);
+                let height = dice.between(0.8, 1.5) + 0.8 * thick.min(1.0);
                 let tile = dice.pick([Tile::Reedy, Tile::Reedy, Tile::Tall]);
                 let turn = (b - a).to_angle() + dice.between(-0.5, 0.5);
                 out.card(&plant, tile, height, -turn, dice.lean(0.12));

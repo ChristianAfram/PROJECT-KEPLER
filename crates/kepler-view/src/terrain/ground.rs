@@ -14,6 +14,7 @@ use kepler_sim::valley::{SIZE_M, Valley};
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
 use crate::bridge::{Phase, Timeline, day_passed};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
+use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
 use crate::scans::{Built, Land, Scans, Season, land_weights};
 use crate::space;
@@ -270,6 +271,7 @@ pub(super) fn follow(
 pub(super) fn dress(
     look: Res<Look>,
     timeline: Res<Timeline>,
+    setting: Res<Setting>,
     scans: Res<Scans>,
     mut lands: ResMut<Assets<Land>>,
     mut builts: ResMut<Assets<Built>>,
@@ -279,6 +281,7 @@ pub(super) fn dress(
         dry: f32::from(look.dry) / 8.0,
         snow: f32::from(look.snow) / 8.0,
         wet: smooth(0.0, 1_500.0, timeline.world().weather.rain_um_h as f32),
+        plain: f32::from(setting.level() == Quality::Low),
     };
     if lands
         .get(&scans.land)
@@ -373,6 +376,7 @@ mod tests {
             .init_asset::<bevy::shader::Shader>()
             .add_plugins(crate::scans::ScansPlugin)
             .init_resource::<Look>()
+            .init_resource::<Setting>()
             .add_systems(Update, dress);
         crate::bridge::install(&mut app, kepler_sim::Sim::new(1), 0);
         app.update();

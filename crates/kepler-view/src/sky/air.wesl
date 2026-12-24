@@ -227,13 +227,15 @@ fn mist(ray: vec3<f32>, distance: f32, noise: f32) -> f32 {
         to = min(to, (top - air.eye.y) / ray.y);
     }
     if to <= from_ { return 0.0; }
-    let stride = (to - from_) / f32(MIST_STEPS);
+    // The lowest quality takes one look, as few as there can be.
+    let steps = select(MIST_STEPS, 1, air.march.x < 13.0);
+    let stride = (to - from_) / f32(steps);
     var banks = 0.0;
-    for (var i = 0; i < MIST_STEPS; i++) {
+    for (var i = 0; i < steps; i++) {
         let p = air.eye.xz + ray.xz * (from_ + stride * (f32(i) + noise));
         banks += textureSampleLevel(cloud_map, repeat, (p + air.drift.xy * 0.2) / BANKS_M, 0.0).g;
     }
-    let thick = air.mist.z * mix(0.45, 1.5, smoothstep(0.3, 0.62, banks / f32(MIST_STEPS)));
+    let thick = air.mist.z * mix(0.45, 1.5, smoothstep(0.3, 0.62, banks / f32(steps)));
     return layer(air.eye.y + ray.y * from_, air.eye.y + ray.y * to, to - from_, air.mist.x, depth, thick);
 }
 
@@ -271,8 +273,10 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if depth <= 0.0 {
         let cloud = clouds(ray, interleaved_noise(in.position.xy, air.forward.w));
         // Haze on the lowest sky, so that land and sky meet softly.
-        // Rain stands higher against the sky than dry haze.
-        let low = exp(-max(ray.y, 0.0) * mix(28.0, 9.0, air.weather.x)) * clamp(air.haze.w * 30000.0, 0.0, mix(0.4, 0.85, air.weather.x));
+        // Under a closed sheet it stands higher, or far hills would be paler
+        // than the sky behind them.
+        let closed = max(air.weather.x, 0.9 * air.sun.w);
+        let low = exp(-max(ray.y, 0.0) * mix(28.0, 6.0, closed)) * clamp(air.haze.w * 30000.0, 0.0, mix(0.4, 0.97, closed));
         // The moonlit air is kept blue-black; the land stays readable.
         var night = mix(NIGHT_SKY, vec3<f32>(1.0), air.weather.y);
         // Deeper blue overhead by day, against the warm light on the land.

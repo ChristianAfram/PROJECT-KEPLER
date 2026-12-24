@@ -23,7 +23,7 @@ use bevy::shader::ShaderRef;
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
-use crate::quality::Setting;
+use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
 use crate::settlement::plan::{Bridge, Square};
@@ -67,6 +67,7 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
+    plain: f32,
     /// The colour of the low shrubs, and which land this is.
     shrub: Vec3,
     land: f32,
@@ -194,6 +195,7 @@ fn look(biome: &Biome, season: Season, month: u8, rain_um_h: f32) -> Look {
         dry: season.dry,
         snow: season.snow,
         wet: season.wet,
+        plain: season.plain,
         vigour: VIGOUR[m] * biome.flora.vigour,
         bloom: BLOOM[m] * biome.flora.bloom,
         shrub: Vec3::from(biome.flora.shrub_colour),
@@ -376,16 +378,22 @@ fn reeds(
     timeline: Res<Timeline>,
     worn: Res<Worn>,
     meadow: Res<Meadow>,
-    mut standing: Local<Visited<Option<i32>>>,
+    mut standing: Local<Visited<Option<(i32, bool)>>>,
+    setting: Res<Setting>,
     old: Query<Entity, With<Reeds>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    // The lowest quality goes without them.
+    let wanted = setting.level() != Quality::Low;
     let level = super::river::level(&timeline) / REEDS_STEP_MM * REEDS_STEP_MM;
-    if standing.of(&timeline).replace(level) == Some(level) {
+    if standing.of(&timeline).replace((level, wanted)) == Some((level, wanted)) {
         return;
     }
     for entity in &old {
         commands.entity(entity).despawn();
+    }
+    if !wanted {
+        return;
     }
     let valley = timeline.valley();
     let banks: Vec<_> = super::river::reaches(valley, level)

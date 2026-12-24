@@ -333,7 +333,7 @@ fn air(
         above: above.extend((1.0 - look.day).powi(3) * (1.0 - grey)),
         below: below.extend(rain),
         // Rain takes the brightness out of the distance.
-        haze: (horizon_colour * (1.0 - 0.22 * rain)).extend(haze),
+        haze: (horizon_colour * (1.0 - 0.34 * rain)).extend(haze),
         glow: glow.extend(turn),
         mist: Vec4::new(river + MIST_OVER_M, MIST_DEPTH, mist, land.haze_height),
         drift: Vec4::new(wind(WIND.x), wind(WIND.y), mood.fallen, mood.snow),

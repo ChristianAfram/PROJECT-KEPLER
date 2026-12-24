@@ -28,6 +28,7 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
+    plain: f32,
     shrub: vec3<f32>,
     land: f32,
 }
@@ -63,7 +64,7 @@ fn aerial(at: vec2<f32>, metres: f32) -> vec3<f32> {
 fn ground_colour(at: vec2<f32>) -> vec3<f32> {
     let broad = breadth(at);
     let patchy = patches(aerial(at, NEAR_REPEAT_M), aerial(turned(at), WIDE_REPEAT_M), broad);
-    let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry);
+    let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry, look.plain);
     var colour = grass;
     let land = i32(look.land);
     // As in land.wesl: heath and desert have their own.
@@ -226,7 +227,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Under a low sun half of the leaning ones would be black against the rest.
     var upright = 0.001;
     if lights.n_directional_lights > 0u {
-        upright = mix(1.8, 0.1, smoothstep(0.1, 0.7, lights.directional_lights[0].direction_to_light.y));
+        upright = mix(6.0, 0.1, smoothstep(0.1, 0.75, lights.directional_lights[0].direction_to_light.y));
     }
     pbr.N = normalize(normalize(in.world_normal) + vec3(0.0, upright, 0.0));
     pbr.world_normal = pbr.N;

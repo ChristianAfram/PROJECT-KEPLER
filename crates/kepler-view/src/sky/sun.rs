@@ -20,7 +20,7 @@ const EV100: [(f32, f32); 6] = [
     (0.0, 9.8),
     (6.0, 11.4),
     (18.0, 12.7),
-    (40.0, 13.5),
+    (40.0, 13.7),
 ];
 /// Exposure steps opened under a full overcast, as the eye would.
 const OVERCAST_EV: f32 = 1.0;
@@ -135,7 +135,7 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
     let evening = smooth(0.3, -0.3, sun.x);
     // A grey sky is only as bright as the sun behind it is high.
     let behind = (sun.y / 0.75).clamp(0.08, 1.0);
-    let glow = Vec3::new(1.0, 0.89, 0.83).lerp(Vec3::new(1.0, 0.86, 0.68), evening);
+    let glow = Vec3::new(1.0, 0.89, 0.83).lerp(Vec3::new(1.0, 0.83, 0.68), evening);
     let warm = Vec3::ONE.lerp(glow, golden);
     let fill_colour = Vec3::new(0.34, 0.52, 1.0)
         .lerp(Vec3::new(0.55, 0.7, 1.0), day)
@@ -147,7 +147,7 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
         sun_lux: SUNLIGHT * (1.0 - OVERCAST_LOSS * grey),
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
         saturation: SATURATION
-            .lerp(1.02, golden)
+            .lerp(0.96, golden)
             .lerp(0.9, grey * day)
             .lerp(0.6, night),
         temperature: -0.025 * golden * (1.0 - grey) - 0.02 * grey * day,

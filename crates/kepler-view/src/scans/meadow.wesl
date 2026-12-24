@@ -64,7 +64,7 @@ fn standing(at: vec2<f32>) -> f32 {
 }
 
 // Grass of every kind in one place: fresh, yellowing, clover, straw and bare.
-fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32) -> vec3<f32> {
+fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32, plain: f32) -> vec3<f32> {
     let mid = detail(at, 23.0, f);
     let small = detail(at, 6.0, f);
     let tuft = detail(at, 1.3, f);
@@ -74,7 +74,8 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     // Clover in roundish colonies, its flowers paling it a little.
     let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
     c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
-    let stands = standing(at);
+    var stands = 0.485;
+    if plain < 0.5 { stands = standing(at); }
     c *= mix(vec3(1.0), vec3(0.56, 0.68, 0.56), 0.85 * smoothstep(0.50, 0.66, stands));
     c = mix(c, vec3(0.215, 0.200, 0.102), 0.6 * smoothstep(0.47, 0.32, stands));
     let straw = smoothstep(0.52, 0.8, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
