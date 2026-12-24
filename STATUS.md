@@ -8,7 +8,7 @@
 | Ledgers for food, water, money, people | real | Double entry, enforced by types |
 | Event graph and `why` | real | |
 | Commands: drought, cold, fair weather, rain, grain, money, open stores, settlers | real | Logged with their consequences. What is given is entered in the ledgers as a gift |
-| Fever | approximate | A seeded draw each day decides who falls ill, by the season's severity; nobody infects anybody. Age, hunger and health decide who dies. Severity 1, 2 and 3 kill about 1.7, 5 and 13 % of a village |
+| Fever | approximate | The player chooses the severity. One draw per person and fever decides whether it strikes them, on which of 30 days and for how long; nobody infects anybody. Severity, age, hunger and health set the risk of dying. Severity 1, 2 and 3 kill 1.7 to 1.9, 5.7 to 5.9 and 13.8 to 14.9 % of a village, by land, over 40 seeds in each |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
 | Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
 | Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
@@ -63,5 +63,5 @@
 | How it plays (H4) | needs-human | Menus were clicked and typed through on a virtual screen, not by a person |
 | Tracks, travellers, signposts | approximate | Who is under way, how many and how full their carts are is the sim's. The course of the tracks, the pace, the 3 to 6 drivers and where along the way a figure walks are drawn. Travellers wear the clothes of the land on screen and carry no lights |
 | Map | approximate | Every journey and its share of the way is the sim's, which knows ways as days only: where the lands lie and how the ways bend is drawn |
-| Chronicle | real | Read from the log and the month rows, every number and named person cited. "It began after" gives the most telling cause within eight links, not the only one. A command "played a part in" all that descends from it. Ten-year counts leave out deaths away |
+| Chronicle | real | Read from the log and the month rows, every number and named person cited. "It began after" gives the most telling cause within eight links, not the only one. What ended a hunger is told only where the log shows it, in about six of ten. A command "played a part in" all that descends from it. Ten-year counts leave out deaths away |
 | Aims | real | Measured from the state. No reward but the notice |
