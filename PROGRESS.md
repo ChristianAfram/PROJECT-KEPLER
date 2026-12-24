@@ -88,3 +88,6 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 32 | independent review of the realism branch | opus | medium | 2 medium, 5 low; 6 fixed, rebuild hitch left |
 | 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
 | 34 | M2 step 2: customs that change by causes | opus | high | running |
+| 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | running |
+| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | running |
+| 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | running |
