@@ -81,7 +81,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 24 | review of M1 | opus | medium | 12 findings |
 | 25 | realism: ground and fields | sonnet | medium | running |
 | 26 | realism: grass | sonnet | medium | running |
-| 27 | realism: trees | sonnet | medium | running |
-| 28 | realism: buildings | sonnet | medium | running |
+| 27 | realism: trees | sonnet | medium | pass; merged |
+| 28 | realism: buildings | sonnet | medium | pass; merged |
 | 29 | realism: sky, light, post and camera | sonnet | medium | running |
 | 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
