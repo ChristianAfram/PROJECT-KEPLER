@@ -723,8 +723,7 @@ impl Reading {
     }
 
     fn family(&mut self, world: &World, event: &Event, origin: Far) {
-        // One person alone is not yet a family.
-        if event.people.len() < 2 {
+        if !is_family(event) {
             return;
         }
         let first = self.from.insert(origin.land);
@@ -1039,6 +1038,20 @@ impl Reading {
             entries.push(order_entry(world, order, now, true));
         }
     }
+}
+
+/// One person alone is not yet a family.
+fn is_family(event: &Event) -> bool {
+    event.people.len() >= 2
+}
+
+/// Whether a family has come over the road into a land that none of them lived in
+/// before. Those who come home are told as that.
+fn family_moved(world: &World, event: &Event) -> bool {
+    let known = |p: &PersonId| world.events.history(*p).first() < Some(&event.id);
+    matches!(event.kind, EventKind::Settled { .. })
+        && is_family(event)
+        && !event.people.iter().any(known)
 }
 
 fn here(world: &World, event: EventId) -> Far {
@@ -1766,7 +1779,7 @@ impl Aim {
             Self::Crowded => "300 people live in one land.",
             Self::OldVillage => "A village is 100 years old.",
             Self::FourStrong => "All four lands hold more than 150 people at once.",
-            Self::Wanderers => "10 families move from one land to another.",
+            Self::Wanderers => "10 families settle in a land new to them.",
             Self::NewWays => "Every custom of one land changes at least once.",
             Self::LeftAlone => "50 years pass without a command of yours.",
         }
@@ -1837,15 +1850,14 @@ impl Aim {
             Self::Wanderers => {
                 let mut moved: Vec<Tick> = lands
                     .iter()
-                    .flat_map(|w| since_tick(w, since))
-                    .filter(|e| matches!(e.kind, EventKind::Settled { .. }))
+                    .flat_map(|w| since_tick(w, since).filter(|e| family_moved(w, e)))
                     .map(|e| e.tick)
                     .collect();
                 moved.sort_unstable();
                 let count = moved.len().min(FAMILIES);
                 Progress {
                     part: share(count as i64, FAMILIES as i64),
-                    words: format!("{count} of {FAMILIES} families have moved."),
+                    words: format!("{count} of {FAMILIES} families have settled in a new land."),
                     reached: moved.get(FAMILIES - 1).copied(),
                 }
             }

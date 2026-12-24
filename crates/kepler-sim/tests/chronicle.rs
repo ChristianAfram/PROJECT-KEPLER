@@ -741,3 +741,44 @@ fn a_crowd_is_counted_where_it_is() {
     assert_eq!(Aim::NewWays.progress(&roads_closed, 0).part, 0.0);
     assert_eq!(Aim::Crowded.progress(&roads_closed, 0).reached, None);
 }
+
+#[test]
+fn only_families_new_to_a_land_count_as_families_that_moved() {
+    let (mut alone, mut home) = (0, 0);
+    for run in runs() {
+        let mut moved: Vec<Tick> = Vec::new();
+        for world in run.realm.lands() {
+            let settled = |e: &&Event| matches!(e.kind, EventKind::Settled { .. });
+            for event in world.events.iter().filter(settled) {
+                let lived_here = |p| {
+                    let earlier = world.events.iter().take_while(|e| e.id < event.id);
+                    earlier.filter(|e| e.people.contains(p)).count() > 0
+                };
+                if event.people.len() < 2 {
+                    alone += 1;
+                } else if event.people.iter().any(lived_here) {
+                    home += 1;
+                } else {
+                    moved.push(event.tick);
+                }
+            }
+        }
+        moved.sort_unstable();
+        let aim = Aim::Wanderers.progress(&run.realm, 0);
+        assert_eq!(aim.reached, moved.get(9).copied(), "seed {}", run.seed);
+        // Within an evening or two of play.
+        let year = aim.reached.expect("reached in 50 years") / YEAR + 1;
+        println!("seed {}: ten families by year {year}", run.seed);
+        assert!(year <= 25, "seed {}: only in year {year}", run.seed);
+        // Chosen late, only those who come from then on are counted.
+        let since = moved[moved.len() - 5];
+        let rest = moved.iter().filter(|t| **t >= since).count().min(10);
+        let aim = Aim::Wanderers.progress(&run.realm, since);
+        assert!(
+            aim.words.starts_with(&format!("{rest} of 10")),
+            "{}",
+            aim.words
+        );
+    }
+    assert!(alone > 0 && home > 0, "{alone} alone, {home} came home");
+}
