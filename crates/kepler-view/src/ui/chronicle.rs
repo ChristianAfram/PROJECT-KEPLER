@@ -860,6 +860,7 @@ fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView,
         commands.spawn((
             Button,
             asks(Want::Ask(entry.land, event)),
+            Node::default(),
             children![(
                 Face,
                 Hovered::default(),
@@ -1119,6 +1120,20 @@ mod tests {
         finish(app)
     }
 
+    /// With a world that is kept in a folder of its own.
+    fn kept_app(name: &str) -> (App, std::path::PathBuf) {
+        let folder =
+            std::env::temp_dir().join(format!("kepler-chronicle-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = folder.join("then.kepler");
+        std::fs::write(&path, RealmArchive::new(realm()).to_bytes()).expect("written");
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Worlds::at(folder.clone()));
+        install_file(&mut app, &path, 0).expect("opens");
+        (finish(app), folder)
+    }
+
     /// Press a key for one frame.
     fn press(app: &mut App, key: KeyCode) {
         let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -1274,17 +1289,25 @@ mod tests {
         assert_eq!(count::<NoticeBox>(&mut app), 0, "a skip announces nothing");
     }
 
+    /// Without a node of its own a button cannot be laid out, seen or clicked.
+    #[test]
+    fn every_part_of_the_page_has_a_place_on_it() {
+        let (mut app, folder) = kept_app("parts");
+        press(&mut app, KeyCode::KeyC);
+        let world = app.world_mut();
+        let mut parts = world.query_filtered::<&ChildOf, With<Node>>();
+        let lost = parts
+            .iter(world)
+            .filter(|part| !world.entity(part.parent()).contains::<Node>())
+            .count();
+        assert_eq!(lost, 0);
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert!(world.query::<&Button>().iter(world).len() > 20);
+    }
+
     #[test]
     fn going_back_asks_once_more() {
-        let folder = std::env::temp_dir().join(format!("kepler-chronicle-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("a folder");
-        let path = folder.join("then.kepler");
-        std::fs::write(&path, RealmArchive::new(realm()).to_bytes()).expect("written");
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(Worlds::at(folder.clone()));
-        install_file(&mut app, &path, 0).expect("opens");
-        let mut app = finish(app);
+        let (mut app, folder) = kept_app("back");
 
         press(&mut app, KeyCode::KeyC);
         click(&mut app, |w| matches!(w, Want::Ask(..)));
