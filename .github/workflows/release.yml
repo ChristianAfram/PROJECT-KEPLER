@@ -1,0 +1,124 @@
+# Gate P8: the downloads. Builds both, starts each from a strange folder, and on
+# a version tag offers them as a release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/package.py, scripts/licences.py]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An older system, so that its C library is not newer than the player's.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Build and run dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
+            mesa-vulkan-drivers libvulkan1 xvfb
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }} -p kepler-view -p kepler-cli
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/package.py ${{ matrix.target }} dist
+      - name: It starts from another folder and draws 60 frames
+        run: |
+          stage="$RUNNER_TEMP/elsewhere"
+          mkdir -p "$stage/unpacked" "$stage/home"
+          if [ "$RUNNER_OS" = Linux ]; then
+            tar -xzf dist/*.tar.gz -C "$stage/unpacked"
+            show="xvfb-run -a -s '-screen 0 640x360x24'"
+          else
+            7z x -y -o"$stage/unpacked" dist/*.zip > /dev/null
+            show=""
+          fi
+          cd "$stage"
+          export KEPLER_HOME="$stage/home"
+          # Not `ls`: it fails when one of the two names is missing, and one always is.
+          game=$(find unpacked -mindepth 2 -maxdepth 2 -type f \( -name kepler -o -name kepler.exe \))
+          cli=$(find unpacked -mindepth 2 -maxdepth 2 -type f \( -name kepler-cli -o -name kepler-cli.exe \))
+          test -x "$game"
+          test -x "$cli"
+          test -s unpacked/*/LICENCES.txt
+          "$cli" --file small.kepler new --seed 7 --land all
+          "$cli" --file small.kepler run --days 40
+          eval $show '"$game"' --world small.kepler --width 640 --height 360 --quality low \
+            --frames 60 --shot started.png > started.log 2>&1 || { cat started.log; cat home/crash.txt; exit 1; }
+          grep -a "60 frames" started.log
+          test -s started.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-started
+          path: ${{ runner.temp }}/elsewhere/started.*
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag names the version that was built
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: x86_64-*
+      - run: |
+          files=$(find dist -name '*.tar.gz' -o -name '*.zip')
+          test "$(wc -w <<< "$files")" = 2
+          sha256sum $files | sed 's|dist/.*/||' > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" $files SHA256SUMS.txt \
+            --title "KEPLER ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

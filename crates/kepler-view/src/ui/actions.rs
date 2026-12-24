@@ -1,7 +1,7 @@
 //! Interventions and the "what if" comparison.
 //!
-//! Fills `Slot::Corner`. Folded it is one button, "Change something". Unfolded it
-//! has a row each for a drought, rain and a gift of grain, with a stepper for the
+//! Fills `Slot::Corner`. Folded it is one button, "Powers". Unfolded it
+//! has a button for every power, a line about the chosen one and a stepper for its
 //! amount. "Do it" sends the command to the live world and selects its event.
 //! "What if?" hands the same command to [`WhatIf`], which runs two copies of the
 //! valley ahead by the chosen horizon and leaves the live one alone.
@@ -18,6 +18,7 @@ use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
+use super::look::{Bare, Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline, WhatIf, WhatIfResult};
 
@@ -31,7 +32,7 @@ const RESULT_WIDTH: f32 = 520.0;
 /// Height of the result's lower edge above the corner slot's, clearing the time bar.
 const RESULT_BOTTOM: f32 = 130.0;
 /// Where the corner slot starts, from the left of the screen.
-const SLOT_LEFT: f32 = 10.0;
+const SLOT_LEFT: f32 = 16.0;
 const CHART: UVec2 = UVec2::new(240, 80);
 const LABEL_COLUMN: f32 = 194.0;
 const NUMBER_COLUMN: f32 = 100.0;
@@ -45,10 +46,31 @@ enum Kind {
     Rain,
     Grain,
     Cold,
+    Fair,
+    Stores,
+    Silver,
+    Settlers,
+    Fever,
 }
 
-/// Those that have a button. Cold can only be ordered from the command line.
-const KINDS: [Kind; 3] = [Kind::Drought, Kind::Rain, Kind::Grain];
+/// All powers, in the order of the enum.
+const KINDS: [Kind; 9] = [
+    Kind::Drought,
+    Kind::Rain,
+    Kind::Grain,
+    Kind::Cold,
+    Kind::Fair,
+    Kind::Stores,
+    Kind::Silver,
+    Kind::Settlers,
+    Kind::Fever,
+];
+/// How they lie on the panel: the sky, what comes, what is given.
+const ROWS: [[Kind; 3]; 3] = [
+    [Kind::Fair, Kind::Rain, Kind::Drought],
+    [Kind::Cold, Kind::Fever, Kind::Settlers],
+    [Kind::Grain, Kind::Silver, Kind::Stores],
+];
 
 /// Smallest, largest, step and starting amount.
 struct Limits {
@@ -65,6 +87,55 @@ impl Kind {
             Self::Rain => "Rain",
             Self::Grain => "Gift of grain",
             Self::Cold => "Cold",
+            Self::Fair => "Fair weather",
+            Self::Stores => "Open stores",
+            Self::Silver => "Gift of silver",
+            Self::Settlers => "Settlers",
+            Self::Fever => "Fever",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Drought => Icon::Drought,
+            Self::Rain => Icon::Rain,
+            Self::Grain => Icon::Grain,
+            Self::Cold => Icon::Snow,
+            Self::Fair => Icon::Sun,
+            Self::Stores => Icon::Stores,
+            Self::Silver => Icon::Coin,
+            Self::Settlers => Icon::Settlers,
+            Self::Fever => Icon::Fever,
+        }
+    }
+
+    /// What it does, for who has never tried it.
+    fn about(self) -> &'static str {
+        match self {
+            Self::Drought => "Dry weather for years. Rivers sink and fields fail.",
+            Self::Rain => "One great rain now. It can save a dry field or drown a wet one.",
+            Self::Grain => "Grain for the common store, from nowhere and for nothing.",
+            Self::Cold => "Cold years: long winters, wet and short summers.",
+            Self::Fair => "The kindest weather this land knows, for years.",
+            Self::Stores => "Who cannot pay is fed from the common store. It empties sooner.",
+            Self::Silver => "Silver for every household alike. It buys food while there is some.",
+            Self::Settlers => "Families from far away, as many as find an empty house.",
+            Self::Fever => "Weeks of illness. The old, the small and the hungry die first.",
+        }
+    }
+
+    /// The head of what a look ahead found.
+    fn supposed(self) -> &'static str {
+        match self {
+            Self::Stores => "If the stores are opened",
+            Self::Settlers => "If the settlers come",
+            Self::Drought => "If the drought comes",
+            Self::Rain => "If the rain comes",
+            Self::Grain => "If the grain comes",
+            Self::Cold => "If the cold comes",
+            Self::Fair => "If the weather is fair",
+            Self::Silver => "If the silver comes",
+            Self::Fever => "If the fever comes",
         }
     }
 
@@ -75,14 +146,23 @@ impl Kind {
             Self::Rain => "rain",
             Self::Grain => "grain",
             Self::Cold => "cold",
+            Self::Fair => "fair weather",
+            Self::Stores => "open stores",
+            Self::Silver => "silver",
+            Self::Settlers => "settlers",
+            Self::Fever => "fever",
         }
     }
 
     fn limits(self) -> Limits {
         let (min, max, step, start) = match self {
-            Self::Drought | Self::Cold => (1, 5, 1, 3),
+            Self::Drought | Self::Cold | Self::Fair => (1, 5, 1, 3),
             Self::Rain => (20, 200, 20, 60),
             Self::Grain => (5, 100, 5, 20),
+            Self::Stores => (1, 24, 1, 6),
+            Self::Silver => (1_000, 20_000, 1_000, 5_000),
+            Self::Settlers => (1, 10, 1, 4),
+            Self::Fever => (1, 3, 1, 1),
         };
         Limits {
             min,
@@ -94,10 +174,16 @@ impl Kind {
 
     fn amount_text(self, amount: u32) -> String {
         match self {
-            Self::Drought | Self::Cold if amount == 1 => "1 year".into(),
-            Self::Drought | Self::Cold => format!("{amount} years"),
+            Self::Drought | Self::Cold | Self::Fair if amount == 1 => "1 year".into(),
+            Self::Drought | Self::Cold | Self::Fair => format!("{amount} years"),
             Self::Rain => format!("{amount} mm"),
             Self::Grain => format!("{amount} t"),
+            Self::Stores if amount == 1 => "1 month".into(),
+            Self::Stores => format!("{amount} months"),
+            Self::Silver => format!("{amount} pounds"),
+            Self::Settlers if amount == 1 => "1 household".into(),
+            Self::Settlers => format!("{amount} households"),
+            Self::Fever => format!("severity {amount}"),
         }
     }
 
@@ -107,6 +193,11 @@ impl Kind {
             Self::Rain => Command::Rain { mm: amount },
             Self::Grain => Command::GiftGrain { tons: amount },
             Self::Cold => Command::Cold { years: amount },
+            Self::Fair => Command::Fair { years: amount },
+            Self::Stores => Command::OpenStores { months: amount },
+            Self::Silver => Command::GiftMoney { pounds: amount },
+            Self::Settlers => Command::Settlers { households: amount },
+            Self::Fever => Command::Fever { severity: amount },
         }
     }
 }
@@ -117,6 +208,11 @@ fn kind_of(command: Command) -> Kind {
         Command::Rain { .. } => Kind::Rain,
         Command::GiftGrain { .. } => Kind::Grain,
         Command::Cold { .. } => Kind::Cold,
+        Command::Fair { .. } => Kind::Fair,
+        Command::OpenStores { .. } => Kind::Stores,
+        Command::GiftMoney { .. } => Kind::Silver,
+        Command::Settlers { .. } => Kind::Settlers,
+        Command::Fever { .. } => Kind::Fever,
     }
 }
 
@@ -133,15 +229,31 @@ fn stepped(kind: Kind, amount: u32, up: bool) -> u32 {
 
 #[derive(Resource, Debug)]
 struct Choices {
+    chosen: Kind,
     /// In the order of [`KINDS`].
-    amounts: [u32; 3],
+    amounts: [u32; KINDS.len()],
     horizon: i64,
     open: bool,
+}
+
+impl Choices {
+    fn amount(&self) -> u32 {
+        self.amounts[self.chosen as usize]
+    }
+
+    fn command(&self) -> Command {
+        self.chosen.command(self.amount())
+    }
+
+    fn step(&mut self, up: bool) {
+        self.amounts[self.chosen as usize] = stepped(self.chosen, self.amount(), up);
+    }
 }
 
 impl Default for Choices {
     fn default() -> Self {
         Self {
+            chosen: Kind::Drought,
             amounts: KINDS.map(|kind| kind.limits().start),
             horizon: START_HORIZON,
             open: false,
@@ -277,7 +389,7 @@ fn verdict(years: i64, a: Outcome, b: Outcome) -> String {
 }
 
 fn title(kind: Kind, years: i64) -> String {
-    format!("If the {} comes, {years} years on", kind.noun())
+    format!("{}, {years} years on", kind.supposed())
 }
 
 fn what_was_tried(command: Command) -> String {
@@ -286,6 +398,11 @@ fn what_was_tried(command: Command) -> String {
         Command::Rain { mm } => format!("{mm} mm of extra rain"),
         Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
         Command::Cold { years } => format!("A {years} year cold"),
+        Command::Fair { years } => format!("A {years} year spell of fair weather"),
+        Command::OpenStores { months } => format!("A {months} month opening of the stores"),
+        Command::GiftMoney { pounds } => format!("A gift of {pounds} pounds of silver"),
+        Command::Settlers { households } => format!("A {households} household party of settlers"),
+        Command::Fever { severity } => format!("A fever of severity {severity}"),
     }
 }
 
@@ -298,7 +415,13 @@ struct Folded;
 struct Unfolded;
 
 #[derive(Component)]
-struct AmountText(Kind);
+struct AmountText;
+
+#[derive(Component)]
+struct AboutText;
+
+#[derive(Component)]
+struct KindButton(Kind);
 
 #[derive(Component)]
 struct HorizonButton(i64);
@@ -351,76 +474,134 @@ fn words(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (label(text, size, color), TextLayout::no_wrap())
 }
 
-fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>) {
-    move |_, mut choices| choices.open = open
+fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>, ResMut<Selection>) {
+    move |_, mut choices, mut selection| {
+        choices.open = open;
+        if open {
+            selection.set_if_neq(Selection::None);
+        }
+    }
+}
+
+/// The powers and what is told of a selection stand at the same side: the one
+/// asked for last has the room.
+fn give_way(selection: Res<Selection>, mut choices: ResMut<Choices>) {
+    if choices.open && *selection != Selection::None {
+        choices.open = false;
+    }
 }
 
 fn spawn_folded(commands: &mut Commands, slot: Entity) {
-    let body = commands.spawn((Folded, panel(), ChildOf(slot))).id();
-    let line = commands.spawn((row(10.0), ChildOf(body))).id();
+    let pill = commands.spawn((Folded, panel(), ChildOf(slot))).id();
+    commands
+        .entity(pill)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.align_self = AlignSelf::FlexStart;
+            node.padding = UiRect::all(px(6));
+            node.border_radius = BorderRadius::all(px(14));
+        });
     commands.spawn((
-        small_button("Change something", 150.0),
+        Button,
+        Hovered::default(),
+        Bare,
+        Tip("Nine ways to touch this land", None),
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(9),
+            padding: UiRect::axes(px(10), px(4)),
+            border_radius: BorderRadius::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        children![
+            icon(Icon::Powers, 20.0, theme::INK),
+            words("Powers", theme::BODY, theme::INK),
+        ],
         observe(fold(true)),
-        ChildOf(line),
-    ));
-    commands.spawn((
-        words("drought, rain or grain", theme::SMALL, theme::QUIET),
-        ChildOf(line),
+        ChildOf(pill),
     ));
 }
 
-fn spawn_stepper(commands: &mut Commands, line: Entity, kind: Kind) {
+fn spawn_kinds(commands: &mut Commands, body: Entity) {
+    for kinds in ROWS {
+        let line = commands.spawn((row(6.0), ChildOf(body))).id();
+        for kind in kinds {
+            commands.spawn((
+                Button,
+                Hovered::default(),
+                KindButton(kind),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(3),
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    padding: UiRect::axes(px(2), px(7)),
+                    border_radius: BorderRadius::all(px(8)),
+                    ..default()
+                },
+                BackgroundColor(theme::BUTTON),
+                children![
+                    icon(kind.icon(), 22.0, theme::INK),
+                    words(kind.name(), theme::SMALL, theme::INK),
+                ],
+                observe(move |_: On<Activate>, mut choices: ResMut<Choices>| {
+                    choices.chosen = kind;
+                }),
+                ChildOf(line),
+            ));
+        }
+    }
+}
+
+/// The chosen power: how much of it, and the two things one can do with it.
+fn spawn_chosen(commands: &mut Commands, body: Entity) {
+    commands.spawn((
+        Node {
+            // Two lines, so that nothing jumps when another is chosen.
+            min_height: px(34),
+            ..default()
+        },
+        children![(AboutText, label("", theme::SMALL, theme::INK))],
+        ChildOf(body),
+    ));
+    let line = commands.spawn((row(6.0), ChildOf(body))).id();
     let stepper = commands.spawn((row(2.0), ChildOf(line))).id();
-    let step = |up: bool| {
-        observe(move |_: On<Activate>, mut choices: ResMut<Choices>| {
-            let amount = &mut choices.amounts[kind as usize];
-            *amount = stepped(kind, *amount, up);
-        })
-    };
-    commands.spawn((small_button("-", 20.0), step(false), ChildOf(stepper)));
+    let step =
+        |up: bool| observe(move |_: On<Activate>, mut choices: ResMut<Choices>| choices.step(up));
+    commands.spawn((small_button("-", 22.0), step(false), ChildOf(stepper)));
     commands.spawn((
         Node {
             justify_content: JustifyContent::Center,
-            ..sized(60.0)
+            ..sized(112.0)
         },
-        children![(AmountText(kind), words("", theme::BODY, theme::INK))],
+        children![(AmountText, words("", theme::BODY, theme::INK))],
         ChildOf(stepper),
     ));
-    commands.spawn((small_button("+", 20.0), step(true), ChildOf(stepper)));
-}
-
-fn spawn_action(commands: &mut Commands, body: Entity, kind: Kind) {
-    let line = commands.spawn((row(3.0), ChildOf(body))).id();
+    commands.spawn((small_button("+", 22.0), step(true), ChildOf(stepper)));
     commands.spawn((
-        sized(108.0),
-        children![words(kind.name(), theme::BODY, theme::INK)],
-        ChildOf(line),
-    ));
-    spawn_stepper(commands, line, kind);
-    commands.spawn((
-        small_button("Do it", 46.0),
+        small_button("Do it", 60.0),
         observe(
-            move |_: On<Activate>,
-                  choices: Res<Choices>,
-                  mut timeline: ResMut<Timeline>,
-                  mut what_if: ResMut<WhatIf>,
-                  mut selection: ResMut<Selection>| {
+            |_: On<Activate>,
+             choices: Res<Choices>,
+             mut timeline: ResMut<Timeline>,
+             mut what_if: ResMut<WhatIf>,
+             mut selection: ResMut<Selection>| {
                 what_if.clear();
-                let command = kind.command(choices.amounts[kind as usize]);
-                *selection = Selection::Event(timeline.command(command));
+                *selection = Selection::Event(timeline.command(choices.command()));
             },
         ),
         ChildOf(line),
     ));
     commands.spawn((
-        small_button("What if?", 66.0),
+        small_button("What if?", 74.0),
         observe(
-            move |_: On<Activate>,
-                  choices: Res<Choices>,
-                  timeline: Res<Timeline>,
-                  mut what_if: ResMut<WhatIf>| {
-                let command = kind.command(choices.amounts[kind as usize]);
-                what_if.start(&timeline, command, choices.horizon);
+            |_: On<Activate>,
+             choices: Res<Choices>,
+             timeline: Res<Timeline>,
+             mut what_if: ResMut<WhatIf>| {
+                what_if.start(&timeline, choices.command(), choices.horizon);
             },
         ),
         ChildOf(line),
@@ -435,8 +616,8 @@ fn spawn_unfolded(commands: &mut Commands, slot: Entity) {
         .and_modify(|mut node| {
             node.display = Display::None;
             node.width = px(ROWS_WIDTH);
-            node.padding = UiRect::all(px(8));
-            node.row_gap = px(5);
+            node.padding = UiRect::all(px(12));
+            node.row_gap = px(7);
         });
     let head = commands
         .spawn((
@@ -444,18 +625,17 @@ fn spawn_unfolded(commands: &mut Commands, slot: Entity) {
                 justify_content: JustifyContent::SpaceBetween,
                 ..row(8.0)
             },
-            children![label("Change something", theme::TITLE, theme::INK)],
+            children![label("Powers", theme::TITLE, theme::INK)],
             ChildOf(body),
         ))
         .id();
     commands.spawn((
-        small_button("Close", 50.0),
+        icon_button(Icon::Close, 16.0),
         observe(fold(false)),
         ChildOf(head),
     ));
-    for kind in KINDS {
-        spawn_action(commands, body, kind);
-    }
+    spawn_kinds(commands, body);
+    spawn_chosen(commands, body);
     let ahead = commands.spawn((row(4.0), ChildOf(body))).id();
     commands.spawn((
         words("Look ahead", theme::SMALL, theme::QUIET),
@@ -670,7 +850,7 @@ fn spawn_result(
     let kind = kind_of(result.command);
     let (body, head) = spawn_result_panel(commands, holder, title(kind, result.years));
     commands.spawn((
-        small_button("Close", 50.0),
+        icon_button(Icon::Close, 16.0),
         CloseResult,
         observe(|_: On<Activate>, mut what_if: ResMut<WhatIf>| what_if.result = None),
         ChildOf(head),
@@ -727,7 +907,9 @@ fn show_choices(
     choices: Res<Choices>,
     mut folded: Query<&mut Node, (With<Folded>, Without<Unfolded>)>,
     mut unfolded: Query<&mut Node, With<Unfolded>>,
-    mut amounts: Query<(&AmountText, &mut Text)>,
+    mut amounts: Query<&mut Text, (With<AmountText>, Without<AboutText>)>,
+    mut abouts: Query<&mut Text, With<AboutText>>,
+    kinds: Query<(Entity, &KindButton)>,
     horizons: Query<(Entity, &HorizonButton)>,
 ) {
     let shown = |show: bool| if show { Display::Flex } else { Display::None };
@@ -737,11 +919,16 @@ fn show_choices(
     for mut node in &mut unfolded {
         node.display = shown(choices.open);
     }
-    for (amount, mut text) in &mut amounts {
-        text.0 = amount.0.amount_text(choices.amounts[amount.0 as usize]);
+    for mut text in &mut amounts {
+        text.0 = choices.chosen.amount_text(choices.amount());
     }
-    for (entity, button) in &horizons {
-        if button.0 == choices.horizon {
+    for mut text in &mut abouts {
+        text.0 = choices.chosen.about().into();
+    }
+    let horizons = horizons.iter().map(|(e, b)| (e, b.0 == choices.horizon));
+    let kinds = kinds.iter().map(|(e, b)| (e, b.0 == choices.chosen));
+    for (entity, active) in horizons.chain(kinds) {
+        if active {
             commands.entity(entity).insert(Active);
         } else {
             commands.entity(entity).remove::<Active>();
@@ -782,7 +969,11 @@ impl Plugin for ActionsPlugin {
             .add_systems(
                 Update,
                 (
-                    show_choices.run_if(resource_changed::<Choices>),
+                    (
+                        give_way.run_if(resource_changed::<Selection>),
+                        show_choices.run_if(resource_changed::<Choices>),
+                    )
+                        .chain(),
                     show_result.run_if(resource_changed::<WhatIf>),
                     tick_dots,
                 )
@@ -848,28 +1039,28 @@ mod tests {
         }
         let mut app = app();
         (0..9).for_each(|_| click(&mut app, "+", 0));
-        assert_eq!(app.world().resource::<Choices>().amounts, [5, 60, 20]);
+        assert_eq!(app.world().resource::<Choices>().amounts[0], 5);
     }
 
     #[test]
-    fn each_row_sends_its_command_and_selects_it() {
+    fn every_power_has_a_button_that_sends_its_command_and_selects_it() {
+        let laid = ROWS.concat();
+        for (at, kind) in KINDS.into_iter().enumerate() {
+            assert_eq!(kind as usize, at, "the amounts are found by this number");
+            assert_eq!(laid.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
+        }
         let mut app = app();
-        click(&mut app, "+", 1);
-        let expected = [
-            Command::Drought { years: 3 },
-            Command::Rain { mm: 80 },
-            Command::GiftGrain { tons: 20 },
-        ];
-        for (row, command) in expected.into_iter().enumerate() {
-            click(&mut app, "Do it", row);
-            let logged = *app
-                .world()
-                .resource::<Timeline>()
-                .world()
-                .commands
-                .last()
-                .unwrap();
+        for kind in KINDS {
+            click(&mut app, kind.name(), 0);
+            click(&mut app, "+", 0);
+            let raised = stepped(kind, kind.limits().start, true);
+            let command = kind.command(raised);
+            assert_eq!(command.check(), Ok(()), "{kind:?}");
+            click(&mut app, "Do it", 0);
+            let commands = &app.world().resource::<Timeline>().world().commands;
+            let logged = *commands.last().unwrap();
             assert_eq!(logged.command, command);
+            assert_eq!(kind_of(command), kind);
             assert_eq!(
                 *app.world().resource::<Selection>(),
                 Selection::Event(logged.event)
@@ -899,7 +1090,7 @@ mod tests {
         click(&mut app, "Do it", 0);
         assert!(app.world().resource::<WhatIf>().result.is_none());
         click(&mut app, "What if?", 0);
-        click(&mut app, "Do it", 1);
+        click(&mut app, "Do it", 0);
         assert!(!app.world().resource::<WhatIf>().is_running());
     }
 

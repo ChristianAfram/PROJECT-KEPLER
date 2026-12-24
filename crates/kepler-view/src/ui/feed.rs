@@ -26,7 +26,8 @@ use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Event, EventId, EventKind, Far, World};
 
-use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
+use super::look::{self, Bare, Icon, Tip, icon, on_picture};
+use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::Leave;
 use crate::moving::Travel;
@@ -35,6 +36,8 @@ use crate::moving::Travel;
 const KEEP: usize = 200;
 /// Rows built at first, and added by each "show older".
 const PAGE: usize = 40;
+/// Rows shown while the list is folded.
+const LATEST: usize = 4;
 /// Causes shown under a row before the middle of the chain is left out.
 const MAX_STEPS: usize = 6;
 /// Of those, how many come from the root end when the chain is cut.
@@ -146,7 +149,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::Left { reason } => class(Tone::Moving, Filter::People, Some(Group::Left(*reason))),
         K::Arrived { .. } => class(Tone::Moving, Filter::People, Some(Group::Arrived)),
         K::Returned { .. } => class(Tone::Moving, Filter::People, Some(Group::Returned)),
-        K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } => {
+        K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } | K::SettlersCame { .. } => {
             class(Tone::Moving, Filter::People, None)
         }
         K::Command(_) => class(Tone::Player, Filter::Player, None),
@@ -162,7 +165,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Regained
         | K::CameOfAge { .. }
         | K::Retired
-        | K::WayShown { .. } => None,
+        | K::WayShown { .. }
+        | K::FellIll
+        | K::Recovered => None,
     }
 }
 
@@ -192,6 +197,8 @@ struct Feed {
     /// While held, the newest row on screen.
     anchor: Option<EventId>,
     built: Option<Built>,
+    /// Only the latest news, until the player wants more or opens a row.
+    folded: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -253,8 +260,19 @@ impl Feed {
             .filter(move |row| filter == Filter::All || row.class.topic == filter)
     }
 
+    fn is_folded(&self) -> bool {
+        self.folded && self.open.is_none()
+    }
+
     /// What should be on screen.
     fn view(&self) -> Built {
+        if self.is_folded() {
+            return Built {
+                rows: self.rows.iter().rev().take(LATEST).copied().collect(),
+                open: None,
+                older: false,
+            };
+        }
         let anchor = self.anchor;
         let mut from_anchor = self
             .matching()
@@ -269,6 +287,9 @@ impl Feed {
 
     /// Entries that arrived while the list was held.
     fn newer(&self) -> usize {
+        if self.is_folded() {
+            return 0;
+        }
         self.anchor.map_or(0, |newest| {
             self.matching().take_while(|row| row.first > newest).count()
         })
@@ -279,6 +300,17 @@ impl Feed {
         self.limit = PAGE;
         self.anchor = None;
         self.open = None;
+    }
+
+    /// Unfold the causes of a row, or fold them again. The latest rows show what
+    /// the filter hides, so it must not hide the one that was asked about.
+    fn turn(&mut self, id: EventId) -> bool {
+        let opens = self.open != Some(id);
+        if opens && !self.matching().any(|row| row.first == id) {
+            self.choose(Filter::All);
+        }
+        self.open = opens.then_some(id);
+        opens
     }
 
     /// Unfold the row of an event chosen elsewhere, if it has one.
@@ -324,6 +356,7 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             DeathReason::Weakness => format!("{events} people died weakened by hunger"),
             DeathReason::OldAge => format!("{events} people died of old age"),
             DeathReason::Misfortune => format!("{events} people died of misfortune"),
+            DeathReason::Fever => format!("{events} people died of the fever"),
         },
         Group::Left(reason) => {
             let why = match reason {
@@ -399,6 +432,17 @@ fn cut<T>(chain: &[T]) -> (&[T], usize, &[T]) {
 
 // ---- building --------------------------------------------------------------
 
+/// Everything of the feed.
+#[derive(Component)]
+struct Body;
+
+/// Folds and unfolds.
+#[derive(Component)]
+struct Head;
+
+#[derive(Component)]
+struct FilterBar;
+
 #[derive(Component)]
 struct List;
 
@@ -456,6 +500,7 @@ fn scroll_to_top(lists: &mut Query<&mut ScrollPosition, With<List>>) {
 fn spawn_filters(commands: &mut Commands, parent: Entity) {
     let bar = commands
         .spawn((
+            FilterBar,
             Node {
                 column_gap: px(4),
                 flex_shrink: 0.0,
@@ -516,16 +561,63 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Right) else {
         return;
     };
-    let body = commands.spawn((panel(), ChildOf(slot))).id();
-    commands
-        .entity(body)
-        .entry::<Node>()
-        .and_modify(|mut node| {
-            node.width = percent(100);
-            node.min_height = px(0);
-        });
+    let body = commands
+        .spawn((
+            Body,
+            Node {
+                width: percent(100),
+                min_height: px(0),
+                flex_shrink: 1.0,
+                padding: UiRect::all(px(14)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(12)),
+                ..column(theme::GAP)
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            BoxShadow::default(),
+            ChildOf(slot),
+        ))
+        .id();
     commands.spawn((
-        label("What happened", theme::TITLE, theme::INK),
+        Head,
+        Button,
+        Hovered::default(),
+        Tip("All of it, or only the latest", None),
+        Bare,
+        Node {
+            align_items: AlignItems::Center,
+            align_self: AlignSelf::FlexStart,
+            column_gap: px(8),
+            padding: UiRect::axes(px(8), px(4)),
+            margin: UiRect::horizontal(px(-8)),
+            border_radius: BorderRadius::all(px(7)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(theme::BUTTON),
+        children![
+            icon(Icon::List, 18.0, theme::INK),
+            (
+                label("What happened", theme::TITLE, theme::INK),
+                on_picture()
+            ),
+        ],
+        observe(
+            |_: On<Activate>,
+             mut feed: ResMut<Feed>,
+             mut selection: ResMut<Selection>,
+             mut lists: Query<&mut ScrollPosition, With<List>>| {
+                feed.folded = !feed.is_folded();
+                if feed.folded {
+                    feed.anchor = None;
+                    scroll_to_top(&mut lists);
+                    if feed.open.take().is_some() {
+                        *selection = Selection::None;
+                    }
+                }
+            },
+        ),
         ChildOf(body),
     ));
     spawn_filters(&mut commands, body);
@@ -543,7 +635,36 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     ));
 }
 
-/// Unfold a row and select its event, or fold it away again.
+type Look = (
+    &'static mut BackgroundColor,
+    &'static mut BorderColor,
+    &'static mut BoxShadow,
+);
+
+/// Folded there are no filters, and the picture shows through.
+fn fold(
+    feed: Res<Feed>,
+    mut was: Local<Option<bool>>,
+    mut bodies: Query<Look, With<Body>>,
+    mut filters: Query<&mut Node, With<FilterBar>>,
+) {
+    let folded = feed.is_folded();
+    if was.replace(folded) == Some(folded) {
+        return;
+    }
+    for (mut fill, mut edge, mut shade) in &mut bodies {
+        (fill.0, *shade) = if folded {
+            (theme::PANEL.with_alpha(0.78), BoxShadow::default())
+        } else {
+            (theme::PANEL, look::shade())
+        };
+        *edge = BorderColor::all(theme::EDGE);
+    }
+    for mut node in &mut filters {
+        node.display = if folded { Display::None } else { Display::Flex };
+    }
+}
+
 fn open_row(
     click: On<Activate>,
     rows: Query<&RowButton>,
@@ -553,12 +674,10 @@ fn open_row(
     let Ok(&RowButton(id)) = rows.get(click.entity) else {
         return;
     };
-    let closing = feed.open == Some(id);
-    feed.open = (!closing).then_some(id);
-    *selection = if closing {
-        Selection::None
-    } else {
+    *selection = if feed.turn(id) {
         Selection::Event(id)
+    } else {
+        Selection::None
     };
 }
 
@@ -616,7 +735,10 @@ fn spawn_row(commands: &mut Commands, parent: Entity, world: &World, row: &Row) 
                     },
                     BackgroundColor(row.class.tone.color()),
                 ),
-                (wrapping(), children![label(words, theme::BODY, theme::INK)]),
+                (
+                    wrapping(),
+                    children![(label(words, theme::BODY, theme::INK), on_picture())]
+                ),
             ]
         )],
         observe(open_row),
@@ -737,7 +859,8 @@ fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built:
         let this = row.tick.div_euclid(DAY);
         if day.replace(this) != Some(this) {
             commands.spawn((
-                label(date_text(row.tick), theme::SMALL, theme::QUIET),
+                label(date_text(row.tick), theme::SMALL, theme::SOFT),
+                on_picture(),
                 Node {
                     margin: UiRect::top(px(4)),
                     flex_shrink: 0.0,
@@ -916,6 +1039,7 @@ impl Plugin for FeedPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Feed {
             limit: PAGE,
+            folded: true,
             ..default()
         })
         .init_resource::<Travel>()
@@ -927,7 +1051,7 @@ impl Plugin for FeedPlugin {
                 read.run_if(resource_changed::<Timeline>),
                 follow.run_if(resource_changed::<Selection>),
                 refresh,
-                (show_newer, mark_filter, light),
+                (show_newer, mark_filter, light, fold),
             )
                 .chain()
                 .in_set(Phase::Show),
@@ -998,6 +1122,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_row_opens_whatever_the_filter_was() {
+        let mut feed = fed(crisis().world());
+        feed.folded = true;
+        let latest = feed.view().rows;
+        for (filter, _) in FILTERS {
+            for row in &latest {
+                feed.choose(filter);
+                assert!(feed.turn(row.first));
+                let view = feed.view();
+                assert_eq!(view.open, Some(row.first));
+                assert!(view.rows.iter().any(|r| r.first == row.first));
+                assert!(!feed.turn(row.first));
+            }
+        }
+    }
+
+    #[test]
     fn every_chain_ends_at_a_root() {
         let sim = crisis();
         let timeline = Timeline::of(sim);
@@ -1057,6 +1198,12 @@ mod tests {
         app
     }
 
+    fn unfolded() -> App {
+        let mut app = app();
+        click::<Head>(&mut app, |_| true);
+        app
+    }
+
     fn click<C: Component>(app: &mut App, wanted: impl Fn(&C) -> bool) {
         let world = app.world_mut();
         let entity = world
@@ -1075,8 +1222,28 @@ mod tests {
     }
 
     #[test]
-    fn clicks_open_close_filter_and_page() {
+    fn folded_it_shows_the_latest_until_more_is_asked_for() {
         let mut app = app();
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+        let newest = app.world().resource::<Feed>().rows.back().unwrap().first;
+        click::<RowButton>(&mut app, |b| b.0 == newest);
+        assert!(count::<RowButton>(&mut app) > LATEST, "with its causes");
+        click::<RowButton>(&mut app, |b| b.0 == newest);
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+        // It keeps up by itself.
+        app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+        app.update();
+        let view = app.world().resource::<Feed>().view();
+        assert!(view.rows[0].first > newest);
+        click::<Head>(&mut app, |_| true);
+        assert_eq!(count::<RowButton>(&mut app), PAGE);
+        click::<Head>(&mut app, |_| true);
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+    }
+
+    #[test]
+    fn clicks_open_close_filter_and_page() {
+        let mut app = unfolded();
         assert_eq!(count::<RowButton>(&mut app), PAGE);
 
         let row = app.world().resource::<Feed>().view().rows[3].first;
@@ -1108,7 +1275,7 @@ mod tests {
 
     #[test]
     fn a_held_list_stays_put_and_offers_the_newer_entries() {
-        let mut app = app();
+        let mut app = unfolded();
         let top = app.world().resource::<Feed>().view().rows[0].first;
         let world = app.world_mut();
         world
@@ -1129,7 +1296,7 @@ mod tests {
     #[test]
     fn an_open_chain_survives_ten_years() {
         for filter in [Filter::All, Filter::Food] {
-            let mut app = app();
+            let mut app = unfolded();
             click::<FilterButton>(&mut app, |b| b.0 == filter);
             let row = app.world().resource::<Feed>().view().rows[0].first;
             click::<RowButton>(&mut app, |b| b.0 == row);

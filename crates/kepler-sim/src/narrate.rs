@@ -64,6 +64,12 @@ fn sentence(world: &World, event: &Event) -> String {
             Regime::Cold if !event.causes.is_empty() => {
                 format!("Cold was imposed on {}", place(world))
             }
+            Regime::Normal | Regime::Wet if event.causes.len() > 1 => {
+                "the fair weather was kept up".to_string()
+            }
+            Regime::Normal | Regime::Wet if !event.causes.is_empty() => {
+                format!("Fair weather was given to {}", place(world))
+            }
             Regime::Cold => "the weather turned cold".to_string(),
             Regime::Drought => "the rains failed: drought".to_string(),
             Regime::Dry => "the weather turned dry".to_string(),
@@ -143,7 +149,12 @@ fn sentence(world: &World, event: &Event) -> String {
 
         EventKind::WentHungry => format!("{} went hungry", who(world, event)),
         EventKind::HungerEnded => format!("{} stopped going hungry", who(world, event)),
-        EventKind::Weakened => format!("{} grew weak from hunger", who(world, event)),
+        EventKind::Weakened => {
+            let first = event.causes.first().and_then(|c| world.events.get(*c));
+            let of_fever = first.is_some_and(|e| e.kind == EventKind::FellIll);
+            let what = if of_fever { "fever" } else { "hunger" };
+            format!("{} grew weak from {what}", who(world, event))
+        }
         EventKind::Regained => format!("{} regained strength", who(world, event)),
 
         EventKind::Born => {
@@ -201,6 +212,7 @@ fn sentence(world: &World, event: &Event) -> String {
                 DeathReason::Weakness => format!("{who} died weakened by hunger"),
                 DeathReason::OldAge => format!("{who} died of old age"),
                 DeathReason::Misfortune => format!("{who} died of misfortune"),
+                DeathReason::Fever => format!("{who} died of the fever"),
             }
         }
 
@@ -239,8 +251,9 @@ fn sentence(world: &World, event: &Event) -> String {
             permille,
         } => stock_turned(*source, *band, *permille),
         EventKind::CaravanCame { grams, pence } => format!(
-            "a caravan sold the village {} of grain for {pence} pence",
-            tonnes(*grams)
+            "a caravan sold the village {} of grain for {} pence",
+            tonnes(*grams),
+            grouped(*pence)
         ),
         EventKind::WinterCame { days_late } => {
             format!("the lasting frost set in{}", off_the_usual(*days_late))
@@ -263,9 +276,10 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::CaravanSold {
             from, grams, pence, ..
         } => format!(
-            "a caravan from {} sold the village {} of grain for {pence} pence",
+            "a caravan from {} sold the village {} of grain for {} pence",
             from.profile().place,
-            tonnes(*grams)
+            tonnes(*grams),
+            grouped(*pence)
         ),
         EventKind::CaravanHome {
             from, grams, pence, ..
@@ -275,8 +289,9 @@ fn sentence(world: &World, event: &Event) -> String {
                 _ => format!(" and {} unsold", tonnes(*grams)),
             };
             format!(
-                "the caravan came back from {} with {pence} pence{unsold}",
-                from.profile().place
+                "the caravan came back from {} with {} pence{unsold}",
+                from.profile().place,
+                grouped(*pence)
             )
         }
         EventKind::SetOut { to, .. } => {
@@ -310,6 +325,20 @@ fn sentence(world: &World, event: &Event) -> String {
             from.profile().place,
             form.practice()
         ),
+
+        EventKind::SettlersCame { households, of } => settlers_came(*households, *of),
+        EventKind::FellIll => format!("{} fell ill with fever", who(world, event)),
+        EventKind::Recovered => format!("{} recovered from the fever", who(world, event)),
+    }
+}
+
+fn settlers_came(households: i32, of: i32) -> String {
+    let sent = plural(i64::from(of), "household", "households");
+    match households {
+        0 => format!("no house was free for the {sent} that were sent, and none came"),
+        n if n < of => format!("only {n} of the {sent} that were sent found a free house"),
+        1 => "the household that was sent found a free house".to_string(),
+        _ => format!("all {sent} that were sent found a free house"),
     }
 }
 
@@ -317,10 +346,12 @@ fn food_won(source: FoodSource, grams: i64, permille: i32) -> String {
     let (food, share) = (tonnes(grams), percent(permille));
     match source {
         FoodSource::Game => {
-            format!("the hunters brought in {food} of game, leaving {share} of what the woods hold")
+            let left = left(permille, "the woods");
+            format!("the hunters brought in {food} of game, leaving {left}")
         }
         FoodSource::Fish => {
-            format!("the fishers landed {food} of fish, leaving {share} of what the water holds")
+            let left = left(permille, "the water");
+            format!("the fishers landed {food} of fish, leaving {left}")
         }
         FoodSource::Herd => format!(
             "the herders slaughtered animals for {food} of food, keeping {share} of a full herd"
@@ -392,6 +423,31 @@ fn command_sentence(command: Command) -> String {
                 plural(i64::from(years), "year", "years")
             )
         }
+        Command::Fair { years } => {
+            let years = plural(i64::from(years), "year", "years");
+            format!("the player gave {years} of fair weather")
+        }
+        Command::OpenStores { months } => {
+            let months = plural(i64::from(months), "month", "months");
+            format!("the player opened the stores to the poor for {months}")
+        }
+        Command::GiftMoney { pounds } => {
+            let pounds = plural(i64::from(pounds), "pound", "pounds");
+            format!("the player gave {pounds} of silver, shared by all households")
+        }
+        Command::Settlers { households } => {
+            let households = plural(i64::from(households), "household", "households");
+            format!("the player sent {households} of settlers")
+        }
+        Command::Fever { severity } => {
+            let how = match severity {
+                0 => return "the player sent a fever that came to nothing".to_string(),
+                1 => "mild",
+                2 => "hard",
+                _ => "deadly",
+            };
+            format!("the player sent a {how} fever")
+        }
     }
 }
 
@@ -399,6 +455,7 @@ fn arrival_reason(reason: ArriveReason) -> &'static str {
     match reason {
         ArriveReason::Plenty => "drawn by a full granary",
         ArriveReason::Work => "drawn by work",
+        ArriveReason::Sent => "sent to settle there",
     }
 }
 
@@ -458,6 +515,20 @@ fn days_of(n: i64) -> String {
     plural(n, "day", "days")
 }
 
+/// A large number in groups of three, as it is read: 186,979.
+pub fn grouped(number: impl Into<i64>) -> String {
+    let number: i64 = number.into();
+    let digits = number.unsigned_abs().to_string();
+    let mut out = if number < 0 { "-" } else { "" }.to_string();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// Grams to tonnes, one decimal.
 fn tonnes(grams: i64) -> String {
     format!("{:.1} t", grams as f64 / 1_000_000.0)
@@ -469,6 +540,14 @@ fn millimetres(um: i64) -> String {
 }
 
 /// Permille to percent, one decimal.
+/// What a hunt leaves alive. A river that falls can hold more fish than it feeds.
+fn left(permille: i32, place: &str) -> String {
+    match permille {
+        ..=1000 => format!("{} of what {place} can feed", percent(permille)),
+        _ => format!("more than {place} can feed"),
+    }
+}
+
 fn percent(permille: i32) -> String {
     format!("{:.1}%", f64::from(permille) / 10.0)
 }
@@ -480,6 +559,26 @@ mod tests {
     use crate::customs::{CustomKind, Tradition};
     use crate::homeland::Homeland;
     use crate::valley::Valley;
+
+    #[test]
+    fn no_share_of_what_a_place_can_feed_is_above_the_whole() {
+        assert_eq!(left(763, "the water"), "76.3% of what the water can feed");
+        assert_eq!(left(1140, "the water"), "more than the water can feed");
+    }
+
+    #[test]
+    fn large_numbers_are_grouped() {
+        let cases = [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (186_979, "186,979"),
+        ];
+        for (number, words) in cases {
+            assert_eq!(grouped(number), words);
+        }
+        assert_eq!(grouped(-1_234_567), "-1,234,567");
+    }
 
     fn world() -> World {
         World::found(1, &Valley::generate(1), Tradition::Living)
@@ -533,6 +632,35 @@ mod tests {
             EventKind::Command(Command::Rain { mm: 60 }),
             EventKind::Command(Command::GiftGrain { tons: 20 }),
             EventKind::Command(Command::Cold { years: 1 }),
+            EventKind::Command(Command::Fair { years: 3 }),
+            EventKind::Command(Command::OpenStores { months: 6 }),
+            EventKind::Command(Command::GiftMoney { pounds: 50 }),
+            EventKind::Command(Command::Settlers { households: 4 }),
+            EventKind::Command(Command::Fever { severity: 0 }),
+            EventKind::Command(Command::Fever { severity: 1 }),
+            EventKind::Command(Command::Fever { severity: 2 }),
+            EventKind::Command(Command::Fever { severity: 3 }),
+            EventKind::SettlersCame {
+                households: 0,
+                of: 4,
+            },
+            EventKind::SettlersCame {
+                households: 3,
+                of: 4,
+            },
+            EventKind::SettlersCame {
+                households: 1,
+                of: 1,
+            },
+            EventKind::SettlersCame {
+                households: 4,
+                of: 4,
+            },
+            EventKind::FellIll,
+            EventKind::Recovered,
+            EventKind::Arrived {
+                reason: ArriveReason::Sent,
+            },
             EventKind::HeavyRain { um: 12_500 },
             EventKind::CaravanCame {
                 grams: 1_500_000,
@@ -671,6 +799,7 @@ mod tests {
             DeathReason::Weakness,
             DeathReason::OldAge,
             DeathReason::Misfortune,
+            DeathReason::Fever,
         ] {
             kinds.push(EventKind::Died { reason, age: 30 });
         }

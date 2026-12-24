@@ -99,12 +99,6 @@ fn ground_hit(valley: &Valley, ray: Ray3d) -> Option<[f32; 2]> {
     Some(space::to_valley(valley, ray.get_point(to)))
 }
 
-pub fn escape(keys: Res<ButtonInput<KeyCode>>, mut selection: ResMut<Selection>) {
-    if keys.just_pressed(KeyCode::Escape) {
-        selection.set_if_neq(Selection::None);
-    }
-}
-
 pub fn click(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,

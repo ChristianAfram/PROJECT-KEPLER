@@ -5,11 +5,13 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 use kepler_sim::Homeland;
 
-use super::{Active, button, theme};
+use super::look::{Tip, tab};
+use super::{Active, theme};
 use crate::bridge::Timeline;
-use crate::moving::Travel;
+use crate::keys::{Act, Acts};
+use crate::moving::{OfLand, Travel};
 
-const KEYS: [KeyCode; 4] = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
+const KEYS: [Act; 4] = [Act::Land1, Act::Land2, Act::Land3, Act::Land4];
 const NAMES: [(Homeland, &str); 4] = [
     (Homeland::Valley, "Valley"),
     (Homeland::Desert, "Desert"),
@@ -20,9 +22,23 @@ const NAMES: [(Homeland, &str); 4] = [
 #[derive(Component)]
 pub(super) struct LandButton(Homeland);
 
-pub(super) fn spawn(commands: &mut Commands, line: Entity, timeline: &Timeline) {
+/// Where the row goes in the top bar.
+#[derive(Component)]
+pub(super) struct LandRow;
+
+/// Built anew with every land, as another world may hold others.
+pub(super) fn spawn(
+    mut commands: Commands,
+    timeline: Res<Timeline>,
+    line: Query<Entity, With<LandRow>>,
+) {
+    let Ok(line) = line.single() else { return };
+    if timeline.lands().count() < 2 {
+        return;
+    }
     let row = commands
         .spawn((
+            OfLand::of(&timeline),
             Node {
                 column_gap: px(theme::GAP / 2.0),
                 ..default()
@@ -30,12 +46,13 @@ pub(super) fn spawn(commands: &mut Commands, line: Entity, timeline: &Timeline) 
             ChildOf(line),
         ))
         .id();
-    for land in timeline.lands() {
+    for (key, land) in KEYS.into_iter().zip(timeline.lands()) {
         let Some((_, name)) = NAMES.iter().find(|n| n.0 == land) else {
             continue;
         };
         commands.spawn((
-            button(*name),
+            tab(name),
+            Tip("Go there", Some(key)),
             LandButton(land),
             observe(move |_: On<Activate>, mut travel: ResMut<Travel>| travel.to(land)),
             ChildOf(row),
@@ -43,17 +60,13 @@ pub(super) fn spawn(commands: &mut Commands, line: Entity, timeline: &Timeline) 
     }
 }
 
-/// F1 to F4 go to the lands in the order of their buttons.
-pub(super) fn keys(
-    keys: Res<ButtonInput<KeyCode>>,
-    timeline: Res<Timeline>,
-    mut travel: ResMut<Travel>,
-) {
+/// A key for each land in the order of their buttons.
+pub(super) fn keys(acts: Acts, timeline: Res<Timeline>, mut travel: ResMut<Travel>) {
     if timeline.lands().count() < 2 {
         return;
     }
     for (key, land) in KEYS.iter().zip(timeline.lands()) {
-        if keys.just_pressed(*key) {
+        if acts.just(*key) {
             travel.to(land);
         }
     }

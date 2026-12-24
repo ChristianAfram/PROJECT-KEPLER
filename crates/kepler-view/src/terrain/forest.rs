@@ -15,6 +15,7 @@ use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::{ArriveSet, OfLand, on_arrival};
+use crate::road::track as road;
 use crate::scans::Scans;
 use crate::settlement::plan;
 use crate::worn;
@@ -286,7 +287,17 @@ impl Lanes {
                 .map(|i| (points[i - 1], points[i], half))
                 .collect::<Vec<_>>()
         });
-        let pieces: Vec<_> = pieces.collect();
+        // And the tracks to the other lands, with room for a cart.
+        let out = road::tracks(valley);
+        let out = out.iter().flat_map(|track| {
+            let ends = track
+                .points
+                .iter()
+                .step_by(3)
+                .zip(track.points.iter().skip(3).step_by(3));
+            ends.map(|(a, b)| (*a, *b, road::WIDTH_M))
+        });
+        let pieces: Vec<_> = pieces.chain(out).collect();
         let middle = Vec2::from(valley.square);
         let reach = pieces
             .iter()
@@ -441,10 +452,61 @@ fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> 
     out
 }
 
-/// The plants of the valley: orchards, hedges, groves and woods.
+/// Thickets and trees strung along the river, in stands with open water between.
+fn riverside(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
+    use Variant as V;
+    let mut out = Vec::new();
+    let mut run = 0.0;
+    let mut next = 0.0;
+    for pair in river.windows(2) {
+        let (a, b) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
+        let length = a.distance(b);
+        let side = (b - a).perp().normalize_or_zero();
+        while next < run + length {
+            let at = a.lerp(b, (next - run) / length);
+            let n = next as i32;
+            next += 9.0;
+            if at.distance(valley.square.into()) > 2_600.0 {
+                continue;
+            }
+            for bank in [-1, 1] {
+                let cell = (n, bank);
+                let p = at + side * bank as f32 * (BANK_M + 1.0 + 26.0 * hash(n, bank, 82).powi(2));
+                let p = p.to_array();
+                // Stands a stone's throw long, and gaps as wide.
+                let stand = noise(p, 95.0, 83) + 0.7 * (hash(n, bank, 84) - 0.5);
+                if stand < 0.12 || !open(valley, river, p) || !lanes.clear(p, 9.0) {
+                    continue;
+                }
+                let kind = hash(n, bank, 85);
+                out.push(if kind < 0.62 {
+                    tree(
+                        p,
+                        cell,
+                        pick(&[V::Hazel, V::Scrub, V::Hawthorn], kind / 0.62),
+                        1.15,
+                    )
+                } else {
+                    tree(
+                        p,
+                        cell,
+                        pick(&[V::Ash, V::OakB, V::Ash], (kind - 0.62) / 0.38),
+                        0.7,
+                    )
+                });
+            }
+        }
+        run += length;
+    }
+    out
+}
+
+/// The plants of the valley: orchards, hedges, groves, thickets by the river
+/// and woods.
 fn english(site: &Site) -> Vec<Tree> {
     let (valley, river, lanes) = (site.valley, &site.river, &site.lanes);
     let mut trees = loose_trees(valley, river, lanes);
+    trees.extend(riverside(valley, river, lanes));
     let woods = forest_trees(valley, river, lanes, MOST_TREES - trees.len());
     trees.extend(woods);
     trees

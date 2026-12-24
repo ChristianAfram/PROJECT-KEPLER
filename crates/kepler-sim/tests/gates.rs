@@ -9,9 +9,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kepler_sim::clock::{DAY, Date, MONTH, Tick, YEAR};
+use kepler_sim::commands::PENCE_PER_POUND;
 use kepler_sim::events::{DeathReason, FoodSource, LeaveReason, StockBand};
 use kepler_sim::homeland::Way;
-use kepler_sim::ledger::{Food, Water};
+use kepler_sim::ledger::{Food, Money, Water};
 use kepler_sim::save::{Archive, SaveError, TRUNK, VERSION};
 use kepler_sim::world::{Regime, RiverBand, SoilBand};
 use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Sim, World};
@@ -79,6 +80,16 @@ fn is_hunger_death(kind: &EventKind) -> bool {
         kind,
         EventKind::Died {
             reason: DeathReason::Starvation | DeathReason::Weakness,
+            ..
+        }
+    )
+}
+
+fn is_fever_death(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Died {
+            reason: DeathReason::Fever,
             ..
         }
     )
@@ -236,6 +247,12 @@ fn nothing_appears_or_vanishes(land: Homeland) {
         (10, threat(land, 3)),
         (35, Command::Rain { mm: 60 }),
         (60, Command::GiftGrain { tons: 20 }),
+        (12, Command::OpenStores { months: 12 }),
+        (13, Command::GiftMoney { pounds: 5_001 }),
+        (20, Command::Fever { severity: 3 }),
+        (21, Command::Settlers { households: 10 }),
+        (45, Command::Fair { years: 4 }),
+        (70, Command::Fever { severity: 1 }),
     ];
     let mut sim = Sim::found(land, SEED);
     let mut recount = Recount::of_founders(sim.world());
@@ -300,7 +317,17 @@ fn nothing_appears_or_vanishes(land: Homeland) {
 
     let w = sim.world();
     let when = date(w.tick);
-    assert_eq!(w.commands.len(), 3, "seed {SEED} {when}: commands logged");
+    let logged = w.commands.len();
+    assert_eq!(
+        logged,
+        commands.len(),
+        "seed {SEED} {when}: commands logged"
+    );
+    assert_eq!(
+        w.money.volume(Money::Gift),
+        5_001 * PENCE_PER_POUND,
+        "seed {SEED} {when}: gift of silver in pence"
+    );
     assert_eq!(
         w.food.volume(Food::Gift),
         20_000_000,
@@ -337,6 +364,13 @@ fn the_ledger_holds(land: Homeland) {
         order(Command::GiftGrain { tons: u32::MAX });
         order(Command::Rain { mm: u32::MAX });
         order(Command::GiftGrain { tons: 0 });
+        order(Command::GiftMoney { pounds: u32::MAX });
+        order(Command::OpenStores { months: u32::MAX });
+        order(Command::Settlers {
+            households: u32::MAX,
+        });
+        order(Command::Fever { severity: u32::MAX });
+        order(Command::Fever { severity: 0 });
     }
     order(threat(land, u32::MAX));
     for _ in 0..1_000 {
@@ -347,6 +381,7 @@ fn the_ledger_holds(land: Homeland) {
     assert_eq!(w.audit(), Vec::<String>::new());
     assert_eq!(w.food.volume(Food::Gift), 1_003 * 10_000 * 1_000_000);
     assert_eq!(w.water.volume(Water::Summoned), 3 * 1_000 * 1_000);
+    assert_eq!(w.money.volume(Money::Gift), 3 * 100_000 * PENCE_PER_POUND);
 }
 
 // ---- G3 persistence --------------------------------------------------------
@@ -964,6 +999,7 @@ fn is_trouble(kind: &EventKind) -> bool {
             | EventKind::WorkScarce
             | EventKind::WentHungry
             | EventKind::Weakened
+            | EventKind::FellIll
             | EventKind::StockTurned {
                 band: StockBand::Scarce,
                 ..
@@ -980,7 +1016,8 @@ fn is_relief(kind: &EventKind) -> bool {
             | EventKind::WorkReturned
             | EventKind::HungerEnded
             | EventKind::Regained
-            | EventKind::Command(Command::GiftGrain { .. })
+            | EventKind::Recovered
+            | EventKind::Command(Command::GiftGrain { .. } | Command::GiftMoney { .. })
             | EventKind::CaravanCame { .. }
             | EventKind::StockTurned {
                 band: StockBand::Plenty,
@@ -1001,7 +1038,8 @@ fn ends(relief: &Event, trouble: &Event) -> bool {
         (EventKind::HouseholdFed, EventKind::HouseholdShort { .. })
         | (EventKind::WorkReturned, EventKind::WorkScarce) => same_home,
         (EventKind::HungerEnded, EventKind::WentHungry)
-        | (EventKind::Regained, EventKind::Weakened) => same_person,
+        | (EventKind::Regained, EventKind::Weakened)
+        | (EventKind::Recovered, EventKind::FellIll) => same_person,
         (EventKind::StockTurned { source: a, .. }, EventKind::StockTurned { source: b, .. }) => {
             a == b
         }
@@ -1159,6 +1197,16 @@ fn causes_point_the_way(land: Homeland) {
         (30 * 360 + 90, threat(land, 1)),
         (31 * 360, gift(10)),
     ];
+    // Every other power, first in the hungry years that the threat brings.
+    let powers = [
+        (5 * 360, threat(land, 3)),
+        (6 * 360 + 200, Command::OpenStores { months: 12 }),
+        (6 * 360 + 230, Command::GiftMoney { pounds: 3_000 }),
+        (7 * 360 + 60, Command::Fever { severity: 2 }),
+        (8 * 360, Command::Fair { years: 2 }),
+        (12 * 360, Command::Fever { severity: 3 }),
+        (13 * 360, Command::Settlers { households: 10 }),
+    ];
     // A village founded in a drought may eat its granary bare.
     let founded_dry = [(0, threat(land, 3)), (570, gift(5))];
     let mut tested = BTreeMap::new();
@@ -1167,11 +1215,20 @@ fn causes_point_the_way(land: Homeland) {
         for (given, commands, years) in [
             ("alone", &[][..], 50),
             ("with commands", &commands[..], 50),
+            ("with every power", &powers[..], 20),
             ("founded in a drought", &founded_dry[..], 6),
         ] {
             let sim = run_with(land, seed, commands, years * 360);
             let w = sim.world();
             check_directions(&format!("{land} seed {seed} {given}"), w, &mut tested);
+            check_graph(seed, w);
+            let owed = w.events.iter().filter(|e| {
+                is_hunger_death(&e.kind)
+                    || is_departure(&e.kind)
+                    || is_fever_death(&e.kind)
+                    || matches!(e.kind, EventKind::Recovered)
+            });
+            owed.for_each(|e| check_chain(seed, w, e));
             let count = |f: fn(&EventKind) -> bool| w.events.iter().filter(|e| f(&e.kind)).count();
             deaths += count(is_hunger_death);
             departures += count(is_departure);
@@ -1214,6 +1271,8 @@ fn causes_point_the_way(land: Homeland) {
         "Returned",
         "SoilTurned",
         "RiverTurned",
+        "FellIll",
+        "Recovered",
     ] {
         assert!(tested.contains_key(name), "no {name} was tested");
     }

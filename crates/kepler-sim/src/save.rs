@@ -19,13 +19,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{Date, Tick};
-use crate::customs::CustomKind;
+use crate::clock::{Date, MONTH, Tick};
+use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Powers, Recent};
+use crate::customs::{CustomKind, Customs};
+use crate::events::EventLog;
 use crate::homeland::Homeland;
-use crate::realm::Realm;
-use crate::road::{Journey, Load, longest_way};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::people::{Household, Person};
+use crate::realm::{Realm, Registers};
+use crate::road::{Journey, Load, Road, longest_way};
 use crate::sim::Sim;
-use crate::world::World;
+use crate::systems::fever::LONGEST_COURSE;
+use crate::world::{
+    AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
+    WeatherState, World,
+};
 
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
@@ -33,8 +42,11 @@ use crate::world::World;
 ///
 /// Version 5 brought realms. A land alone is written as in version 4, with
 /// accounts for the road added at the end of its books, so those files still load.
-pub const VERSION: u32 = 5;
+/// Version 6 brought [`World::powers`]: what older versions wrote is read as
+/// [`Timeline::Old`], without them.
+pub const VERSION: u32 = 6;
 const BEFORE_ROADS: u32 = 4;
+const BEFORE_POWERS: u32 = 5;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -111,6 +123,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     const MAGIC: [u8; MAGIC_LEN];
     /// The oldest version of this program whose files can be read.
     const OLDEST: u32;
+    /// What versions up to 5 wrote.
+    type Old: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -189,6 +203,84 @@ pub struct DiffRow {
     pub tick: Tick,
     pub a: crate::world::MonthRow,
     pub b: crate::world::MonthRow,
+}
+
+/// A world of one land as versions 4 and 5 wrote it.
+#[derive(Deserialize)]
+#[serde(remote = "World")]
+struct WorldBeforePowers {
+    seed: u64,
+    homeland: Homeland,
+    tick: Tick,
+    land: Land,
+    weather: WeatherState,
+    hydrology: HydrologyState,
+    agriculture: AgricultureState,
+    livings: LivingsState,
+    economy: EconomyState,
+    customs: Customs,
+    people: Vec<Person>,
+    households: Vec<Household>,
+    holders: BTreeMap<u32, HouseholdId>,
+    residents: Vec<PersonId>,
+    food: Book<Food>,
+    water: Book<Water>,
+    money: Book<Money>,
+    census: Census,
+    commands: Vec<LoggedCommand>,
+    months: Vec<MonthRow>,
+    tally: MonthTally,
+    events: EventLog,
+    #[serde(skip)]
+    powers: Powers,
+    #[serde(skip)]
+    on_a_road: bool,
+}
+
+#[derive(Deserialize)]
+pub struct OldWorld(#[serde(with = "WorldBeforePowers")] World);
+
+impl From<OldWorld> for World {
+    fn from(old: OldWorld) -> Self {
+        old.0
+    }
+}
+
+/// All four lands as version 5 wrote them.
+#[derive(Deserialize)]
+pub struct OldRealm {
+    seed: u64,
+    lands: Vec<OldWorld>,
+    road: Road,
+    registers: Registers,
+}
+
+impl From<OldRealm> for Realm {
+    fn from(old: OldRealm) -> Self {
+        Self {
+            seed: old.seed,
+            lands: old.lands.into_iter().map(World::from).collect(),
+            road: old.road,
+            registers: old.registers,
+        }
+    }
+}
+
+/// Read an archive in which every world is still a `W::Old`.
+fn read_old<W: Timeline>(payload: &[u8]) -> postcard::Result<(Archives<W>, &[u8])> {
+    let (old, rest) = postcard::take_from_bytes::<Archives<W::Old>>(payload)?;
+    let branches = old.branches.into_iter().map(|(name, old)| {
+        let mut world: W = old.world.into();
+        world.update();
+        let branch = Branch {
+            parent: old.parent,
+            branched_at: old.branched_at,
+            world,
+        };
+        (name, branch)
+    });
+    let branches = branches.collect();
+    Ok((Archives { branches }, rest))
 }
 
 impl Archive {
@@ -309,15 +401,14 @@ impl<W: Timeline> Archives<W> {
         if blake3::hash(payload) != *checksum {
             return Err(SaveError::Corrupt);
         }
-        let (mut archive, trailing): (Self, _) =
-            postcard::take_from_bytes(payload).map_err(|_| SaveError::Corrupt)?;
+        let read = if found <= BEFORE_POWERS {
+            read_old(payload)
+        } else {
+            postcard::take_from_bytes(payload)
+        };
+        let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
         // The checksum only catches accidents, so the content is checked too.
         // This must come first: rebuilding the index trusts person ids.
-        if found < VERSION {
-            for branch in archive.branches.values_mut() {
-                branch.world.update();
-            }
-        }
         if !trailing.is_empty() || !archive.is_sound() {
             return Err(SaveError::Corrupt);
         }
@@ -412,6 +503,7 @@ impl Timeline for World {
     type Sim = Sim;
     const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERSV";
     const OLDEST: u32 = BEFORE_ROADS;
+    type Old = OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -485,7 +577,8 @@ fn recorded(origin: &World, past: &World, at: Tick) -> bool {
 impl Timeline for Realm {
     type Sim = Self;
     const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERRM";
-    const OLDEST: u32 = VERSION;
+    const OLDEST: u32 = BEFORE_POWERS;
+    type Old = OldRealm;
 
     fn open(self) -> Self {
         self
@@ -531,7 +624,9 @@ impl Timeline for Realm {
         faithful.then_some(past).ok_or(SaveError::Corrupt)
     }
 
-    fn update(&mut self) {}
+    fn update(&mut self) {
+        self.lands.iter_mut().for_each(Timeline::update);
+    }
 
     fn is_sound(&self) -> bool {
         self.lands.iter().map(|w| w.homeland).eq(Homeland::ALL)
@@ -604,6 +699,8 @@ fn references_resolve(world: &World) -> bool {
             .memories
             .iter()
             .all(|m| event(m.event) && m.with.is_none_or(event))
+        && powers_are_possible(&world.powers, world)
+        && memories_are_possible(world)
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -626,6 +723,45 @@ fn references_resolve(world: &World) -> bool {
         })
 }
 
+fn powers_are_possible(powers: &Powers, world: &World) -> bool {
+    let event = |e: EventId| e.index() < world.events.len();
+    let severe = |s: u32| (1..=MAX_FEVER).contains(&s);
+    // Each order opens the stores from the end of the one before it at the latest.
+    let longest_open = powers.open_stores.len() as Tick * Tick::from(MAX_OPEN_MONTHS) * MONTH;
+    let to_come = |until: Tick, most: Tick| until >= 0 && until - world.tick <= most;
+    powers
+        .open_stores
+        .iter()
+        .all(|o| event(o.event) && to_come(o.until, longest_open))
+        && powers
+            .fevers
+            .iter()
+            .all(|f| event(f.event) && severe(f.severity) && (0..=world.tick).contains(&f.since))
+        && powers.ill.iter().all(|i| {
+            let person = world.people.get(i.person.index());
+            event(i.event)
+                && severe(i.severity)
+                && to_come(i.until, LONGEST_COURSE)
+                && person.is_some_and(Person::is_resident)
+        })
+}
+
+/// What is remembered because it may still be felt happened, and not later than now.
+fn memories_are_possible(world: &World) -> bool {
+    let economy = &world.economy;
+    let lists = [
+        &world.powers.silver,
+        &world.weather.rain_commands,
+        &world.livings.hauls,
+        &economy.gifts,
+        &economy.mouths_gone,
+        &economy.mouths_come,
+    ];
+    lists.into_iter().flatten().all(|r: &Recent| {
+        r.event.index() < world.events.len() && (0..=world.tick).contains(&r.tick)
+    })
+}
+
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
@@ -642,10 +778,8 @@ mod tests {
 
     use super::*;
     use crate::clock::{DAY, HOUR, MONTH, YEAR};
-    use crate::commands::Command;
+    use crate::commands::{Command, Fever, OpenStores};
     use crate::events::EventKind;
-    use crate::ids::{EventId, PersonId};
-    use crate::ledger::Food;
 
     const GIFT: Command = Command::GiftGrain { tons: 5 };
     const RAIN: Command = Command::Rain { mm: 30 };
@@ -711,6 +845,65 @@ mod tests {
         let bytes = archive.to_bytes();
         assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
         assert_eq!(Archive::from_bytes(&bytes).unwrap(), archive);
+    }
+
+    /// `new --seed 3 --land woods`, `run --days 40`, `do cold 1`, `run --days 25`
+    /// by the last build that wrote version 5.
+    #[test]
+    fn a_land_saved_before_the_later_powers_still_loads() {
+        let old = include_bytes!("../tests/data/woods.v5");
+        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], BEFORE_POWERS.to_le_bytes());
+        let Ok(Saved::Land(mut archive)) = Saved::from_bytes(old) else {
+            panic!("not read as one land");
+        };
+        let mut then = Sim::found(Homeland::Woods, 3);
+        then.advance(40 * DAY);
+        then.apply(Command::Cold { years: 1 });
+        then.advance(10 * DAY);
+        let split = then.clone();
+        then.advance(15 * DAY);
+        let mut loaded = archive.sim(TRUNK).unwrap();
+        assert_eq!(loaded, then);
+        assert_eq!(loaded.world().audit(), Vec::<String>::new());
+        for sim in [&mut loaded, &mut then] {
+            sim.apply(Command::Fever { severity: 2 });
+            sim.advance(200 * DAY);
+        }
+        assert_eq!(loaded.hash(), then.hash());
+        // Its past can still be lived again.
+        archive.branch(TRUNK, "past", Some(50 * DAY)).unwrap();
+        assert_eq!(archive.sim("past").unwrap().hash(), split.hash());
+        let bytes = archive.to_bytes();
+        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
+        assert_eq!(Archive::from_bytes(&bytes).unwrap(), archive);
+    }
+
+    /// `new --seed 4 --land all`, `do drought 1 --land desert`,
+    /// `do gift-grain 60 --land valley`, `run --days 6` by the same build. A
+    /// caravan is on the road.
+    #[test]
+    fn a_realm_saved_before_the_later_powers_still_loads() {
+        let old = include_bytes!("../tests/data/realm.v5");
+        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], BEFORE_POWERS.to_le_bytes());
+        let Ok(Saved::Realm(archive)) = Saved::from_bytes(old) else {
+            panic!("not read as a realm");
+        };
+        let mut then = Realm::found(4, crate::Tradition::Living, crate::Roads::Open);
+        then.apply(Homeland::Desert, Command::Drought { years: 1 });
+        then.apply(Homeland::Valley, Command::GiftGrain { tons: 60 });
+        then.advance(6 * DAY);
+        let mut loaded = archive.sim(TRUNK).unwrap();
+        assert!(!loaded.road().under_way.is_empty());
+        assert!(loaded == then);
+        assert_eq!(loaded.audit(), Vec::<String>::new());
+        for realm in [&mut loaded, &mut then] {
+            realm.apply(Homeland::Snow, Command::OpenStores { months: 3 });
+            realm.advance(200 * DAY);
+        }
+        assert_eq!(loaded.hash(), then.hash());
+        let bytes = archive.to_bytes();
+        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
+        assert!(RealmArchive::from_bytes(&bytes).unwrap() == archive);
     }
 
     #[test]
@@ -984,6 +1177,78 @@ mod tests {
             forge(&mut archive);
             let read = Archive::from_bytes(&archive.to_bytes());
             assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
+        }
+    }
+
+    /// A world with everything at work whose time a save keeps.
+    fn busy() -> Sim {
+        let commands = [
+            (DAY, Command::OpenStores { months: 24 }),
+            (DAY, Command::OpenStores { months: 24 }),
+            (40 * DAY, Command::Fever { severity: 3 }),
+            (40 * DAY, Command::GiftMoney { pounds: 9 }),
+            (40 * DAY, GIFT),
+            (40 * DAY, RAIN),
+        ];
+        run(7, &commands, 50 * DAY)
+    }
+
+    #[test]
+    fn times_that_cannot_be_are_refused() {
+        let remembered = |tick| Recent {
+            tick,
+            amount: 1,
+            event: EventId(0),
+        };
+        type Forgery = Box<dyn Fn(&mut World)>;
+        let mut forgeries: Vec<Forgery> = Vec::new();
+        for tick in [Tick::MIN, -1, busy().world().tick + 1, Tick::MAX] {
+            let since = Fever {
+                since: tick,
+                severity: 1,
+                event: EventId(0),
+            };
+            forgeries.push(Box::new(move |w| w.powers.fevers.push(since)));
+            let old = remembered(tick);
+            forgeries.push(Box::new(move |w| w.powers.silver.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.gifts.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.mouths_gone.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.mouths_come.push(old)));
+            forgeries.push(Box::new(move |w| w.livings.hauls.push(old)));
+            forgeries.push(Box::new(move |w| w.weather.rain_commands.push(old)));
+        }
+        for until in [Tick::MIN, -1, 100 * YEAR, Tick::MAX] {
+            let stores = OpenStores {
+                until,
+                given: 0,
+                event: EventId(0),
+            };
+            forgeries.push(Box::new(move |w| w.powers.open_stores.push(stores)));
+            forgeries.push(Box::new(move |w| w.powers.ill[0].until = until));
+        }
+        for (i, forge) in forgeries.iter().enumerate() {
+            let mut archive = Archive::new(busy());
+            forge(&mut archive.branches.get_mut(TRUNK).unwrap().world);
+            let read = Archive::from_bytes(&archive.to_bytes());
+            assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
+        }
+    }
+
+    #[test]
+    fn whatever_the_player_did_can_be_saved_at_any_time() {
+        let mut sim = busy();
+        for day in 0..900 {
+            let archive = Archive::new(sim.clone());
+            let read = Archive::from_bytes(&archive.to_bytes());
+            assert!(read.is_ok_and(|r| r == archive), "day {day}");
+            if day % 60 == 0 {
+                sim.apply(Command::OpenStores { months: 24 });
+                sim.apply(Command::Fever { severity: 2 });
+                sim.apply(Command::GiftMoney { pounds: 1 });
+                let archive = Archive::new(sim.clone());
+                assert!(Archive::from_bytes(&archive.to_bytes()).is_ok(), "{day}");
+            }
+            sim.advance(DAY + HOUR);
         }
     }
 

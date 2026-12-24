@@ -167,6 +167,39 @@ impl Form {
             Self::SparesMuch => "leaves more of the wild and the herds alone",
         }
     }
+
+    /// The same of a time that is over.
+    pub fn practised(self) -> &'static str {
+        match self {
+            Self::HandsFirst => {
+                "gave the old and the orphaned no more than the other poor when food was scarce"
+            }
+            Self::ByPurse => "sold its scarce food to those who could pay and gave the poor half",
+            Self::PoorHelped => {
+                "fed the poor nearly as well as those who could pay when food was scarce"
+            }
+            Self::ByHead => "shared its store by head",
+            Self::SoldSoon => "sold what it did not need within fifteen months",
+            Self::SomeSpare => "sold only what would last beyond twenty months",
+            Self::DeepStores => "kept two years of food before it sold any",
+            Self::TwoHarvests => "kept two and a half years of food before it sold any",
+            Self::OwnHearth => "gave every young couple a house of its own",
+            Self::UnderOneRoof => {
+                "kept young couples under their parents' roof, up to eight people"
+            }
+            Self::GreatHouse => "lived in great houses of up to twelve people",
+            Self::KinOnly => "turned strangers away and took back only its own",
+            Self::Welcome => "let newcomers settle as they came",
+            Self::SentFor => "sent for settlers",
+            Self::WeeklyDay => "rested every seventh day",
+            Self::MiddayRest => "rested through the midday heat and worked into the evening",
+            Self::Fireside => "stopped work early in the frost and gathered by the fire",
+            Self::Feast => "feasted for three days when the year's food was in",
+            Self::TakesFreely => "took mothers and young too from the wild and the herds",
+            Self::SparesSome => "left the wild and the herds what they needed to come back",
+            Self::SparesMuch => "left more of the wild and the herds alone",
+        }
+    }
 }
 
 /// One custom in force.

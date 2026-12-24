@@ -28,6 +28,7 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
+    plain: f32,
     shrub: vec3<f32>,
     land: f32,
 }
@@ -45,6 +46,7 @@ const STALK: i32 = 2;
 const WEED: i32 = 3;
 const FERN: i32 = 4;
 const SHRUB: i32 = 5;
+const REED: i32 = 6;
 
 // How far the leaves of a plant face away from the slope they stand on.
 const LEAN: f32 = 0.55;
@@ -62,7 +64,7 @@ fn aerial(at: vec2<f32>, metres: f32) -> vec3<f32> {
 fn ground_colour(at: vec2<f32>) -> vec3<f32> {
     let broad = breadth(at);
     let patchy = patches(aerial(at, NEAR_REPEAT_M), aerial(turned(at), WIDE_REPEAT_M), broad);
-    let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry);
+    let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry, look.plain);
     var colour = grass;
     let land = i32(look.land);
     // As in land.wesl: heath and desert have their own.
@@ -84,6 +86,7 @@ fn stature(kind: i32, tone: f32) -> f32 {
         case 3: { return (0.35 + 0.65 * look.vigour) * mix(0.15, 1.0, open); }
         case 4: { return (0.45 + 0.55 * look.vigour) * mix(0.1, 1.0, open); }
         case 5: { return mix(0.45, 1.0, open); }
+        case 6: { return (0.7 + 0.3 * look.vigour) * mix(0.6, 1.0, open); }
         default: {
             // Snow buries the grass except for some stalks.
             let buried = mix(open * open, 1.0, step(0.92, tone) * 0.7);
@@ -109,7 +112,7 @@ fn pose(world: vec3<f32>, data: vec4<f32>, life: vec2<f32>, uv: vec2<f32>, time:
     let away = length(vec2(far, view.world_position.y - root.y));
     var grow = 1.0 - smoothstep(0.75 * end, end, away);
     // The broad far clumps give way to finer plants near by.
-    if end > 150.0 {
+    if end > 150.0 && kind != REED {
         grow *= smoothstep(40.0, 75.0, away);
     }
     let tall = stature(kind, tone) * grow;
@@ -187,7 +190,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         0.060, 0.110, 0.047, 0.052, 0.065, 0.120, 0.077, 0.092,
         0.063, 0.041, 0.092, 0.145, 0.072, 0.064, 0.102, 1.0);
     let bright = lum(picture.rgb);
-    let detail = mix(1.0, clamp(bright / light[tile.y * 4u + tile.x], 0.3, 2.0), 0.95);
+    // From far off a clump is one tone, or the meadow would look speckled.
+    let far = smoothstep(25.0, 90.0, distance(in.world_position.xyz, view.world_position));
+    let detail = mix(1.0, clamp(bright / light[tile.y * 4u + tile.x], 0.3, 2.0), 0.95 - 0.6 * far);
     // The hue of the photograph, at the light of the ground.
     let own = picture.rgb * lum(under) / max(bright, 0.004);
     var albedo = mix(under, own, 0.1 * f32(tile.y * 4u + tile.x != 15u)) * detail;
@@ -203,13 +208,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if kind == SHRUB {
         // Its leaves and twigs as photographed, in the shrub's own colour.
         albedo = mix(look.shrub * clamp(detail, 0.45, 1.7), under, 0.55 * look.snow);
+    } else if kind == REED {
+        // Dark at the foot, paler where the heads catch the light; straw by winter.
+        let green = mix(vec3(0.155, 0.125, 0.055), vec3(0.062, 0.080, 0.026), clamp(look.vigour - 0.1, 0.0, 1.0));
+        albedo = mix(green * mix(0.45, 1.25, share), under, 0.25) * clamp(detail, 0.5, 1.6);
     } else if kind == STALK {
         albedo = mix(under, vec3(0.30, 0.23, 0.11), 0.65);
     }
     // Summer grass shades its own foot; winter straw is as pale as its ground.
     let lush = clamp(look.vigour, 0.0, 1.0);
-    // From far off a clump is one tone, or the meadow would look speckled.
-    let far = smoothstep(25.0, 90.0, distance(in.world_position.xyz, view.world_position));
     albedo *= mix(mix(0.85, mix(0.34, 0.8, far), lush), mix(1.2, 1.16, lush), smoothstep(0.0, 0.9, share));
     if kind == GRASS {
         albedo = mix(albedo, albedo * vec3(1.02, 1.01, 0.9), share * share);
@@ -217,7 +224,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     pbr.material.base_color = vec4(albedo, 1.0);
     // Normals that point apart can cancel out between two corners.
-    pbr.N = normalize(in.world_normal + vec3(0.0, 0.001, 0.0));
+    // Under a low sun half of the leaning ones would be black against the rest.
+    var upright = 0.001;
+    if lights.n_directional_lights > 0u {
+        upright = mix(6.0, 0.1, smoothstep(0.1, 0.75, lights.directional_lights[0].direction_to_light.y));
+    }
+    pbr.N = normalize(normalize(in.world_normal) + vec3(0.0, upright, 0.0));
     pbr.world_normal = pbr.N;
 
     var out: FragmentOutput;

@@ -1,11 +1,11 @@
 //! Date, vital signs and time controls.
 //!
-//! Top bar, one line: date, hour and season; weather and temperature; then
+//! Top bar: date and hour over season, weather and temperature; the lands; then
 //! residents, days of food in the granary, grain price and hungry count, each
 //! with its change since about a month ago and coloured only when something is
 //! wrong. Clicking the residents figure selects the village.
 //!
-//! Bottom bar: pause and speeds, the rate in words, and skips of a day, a month
+//! Bottom bar: pause and speeds, the rate in words, and jumps of a day, a month
 //! and a year that run the same systems headless and then say for a few seconds
 //! what happened. Space toggles pause, 1-4 choose speeds.
 
@@ -17,9 +17,11 @@ use kepler_sim::ledger::Food;
 use kepler_sim::world::{BASE_PRICE, MonthRow, Regime, StoreBand};
 use kepler_sim::{Event, EventKind, World};
 
+use super::look::{Bare, Icon, Tip, icon, icon_button, on_picture};
 use super::{Active, Selection, Slot, button, date_text, label, lands, panel, theme};
 use crate::bridge::{Phase, SPEEDS, Timeline};
-use crate::moving::{Leave, Travel, forget};
+use crate::keys::{Act, Acts};
+use crate::moving::{Leave, Travel, forget, on_arrival};
 use crate::sky::{snowiness, sun_direction};
 
 /// Cloud cover above which the sky reads as cloudy.
@@ -33,17 +35,21 @@ const EXODUS_MIN: i64 = 3;
 /// How long the outcome of a skip stays up, real seconds.
 const REPORT_SECONDS: f64 = 9.0;
 
-const SPEED_KEYS: [[KeyCode; 2]; 4] = [
-    [KeyCode::Digit1, KeyCode::Numpad1],
-    [KeyCode::Digit2, KeyCode::Numpad2],
-    [KeyCode::Digit3, KeyCode::Numpad3],
-    [KeyCode::Digit4, KeyCode::Numpad4],
-];
+const SPEED_KEYS: [Act; 4] = [Act::Speed1, Act::Speed2, Act::Speed3, Act::Speed4];
 const SKIPS: [(&str, &str, Tick); 3] = [
-    ("+1 day", "1 day on", DAY),
-    ("+1 month", "1 month on", MONTH),
-    ("+1 year", "1 year on", YEAR),
+    ("Day", "1 day on", DAY),
+    ("Month", "1 month on", MONTH),
+    ("Year", "1 year on", YEAR),
 ];
+const SPEED_ICONS: [Icon; 5] = [
+    Icon::Pause,
+    Icon::Speed1,
+    Icon::Speed2,
+    Icon::Speed3,
+    Icon::Speed4,
+];
+/// Room for the rate, so that the bar does not change its width with it.
+const RATE_WIDTH: f32 = 116.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Vital {
@@ -73,6 +79,17 @@ enum Field {
     Trend(Vital),
     Rate,
 }
+
+/// The picture beside the words for the sky or a vital sign.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+enum Emblem {
+    Sky,
+    Vital(Vital),
+}
+
+/// Where the buttons of [`super::tools`] go.
+#[derive(Component)]
+pub(super) struct ToolRow;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
@@ -123,9 +140,21 @@ fn sky_text(world: &World) -> (&'static str, Color) {
     }
 }
 
+fn sky_icon(world: &World) -> Icon {
+    let (words, _) = sky_text(world);
+    match words {
+        "drought" => Icon::Drought,
+        "sun" => Icon::Sun,
+        "clear" => Icon::Moon,
+        "cloud" => Icon::Cloud,
+        words if words.starts_with("snow") => Icon::Snow,
+        _ => Icon::Rain,
+    }
+}
+
 fn rate_text(speed: u32) -> String {
     if speed == 0 {
-        return "paused".into();
+        return "Paused".into();
     }
     // At 1x one sim minute passes each real second: an hour a minute.
     let (amount, unit) = if speed < 24 {
@@ -134,7 +163,7 @@ fn rate_text(speed: u32) -> String {
         ((speed + 12) / 24, "day")
     };
     let plural = if amount == 1 { "" } else { "s" };
-    format!("{speed}x: {amount} sim {unit}{plural} a minute")
+    format!("{amount} {unit}{plural} a minute")
 }
 
 // ---- vital signs -----------------------------------------------------------
@@ -150,10 +179,10 @@ fn month_ago(months: &[MonthRow], now: Tick) -> Option<&MonthRow> {
         .filter(|row| (row.tick - then).abs() < MONTH)
 }
 
-/// Change as a signed number; "=" when there is none.
+/// Change as a signed number; nothing when there is none.
 fn trend_text(change: i64, suffix: &str) -> String {
     match change {
-        0 => "=".into(),
+        0 => String::new(),
         _ => format!("{change:+}{suffix}"),
     }
 }
@@ -231,6 +260,13 @@ fn sign(world: &World, vital: Vital) -> Sign {
     }
 }
 
+/// With a capital, as a word that stands alone.
+fn raised(words: &str) -> String {
+    let mut chars = words.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).collect()
+}
+
 /// The words and colour of one piece of the bars.
 fn field(timeline: &Timeline, which: Field) -> (String, Color) {
     let world = timeline.world();
@@ -238,16 +274,16 @@ fn field(timeline: &Timeline, which: Field) -> (String, Color) {
     let tone = |wrong: bool, calm: Color| if wrong { theme::BAD } else { calm };
     match which {
         Field::Date => (date_text(world.tick), theme::INK),
-        Field::Hour => (format!("{:02}:00", date.hour), theme::QUIET),
-        Field::Season => (season_text(date.season()).into(), theme::QUIET),
+        Field::Hour => (format!("{:02}:00", date.hour), theme::SOFT),
+        Field::Season => (raised(season_text(date.season())), theme::SOFT),
         Field::Sky => {
             let (words, color) = sky_text(world);
-            (words.into(), color)
+            (raised(words), color)
         }
         Field::Temperature => (
-            // Adding zero turns -0 into 0. No degree sign: the font lacks it.
-            format!("{:.0} C", world.weather.temperature_c.round() + 0.0),
-            theme::QUIET,
+            // Adding zero turns -0 into 0.
+            format!("{:.0} \u{b0}C", world.weather.temperature_c.round() + 0.0),
+            theme::SOFT,
         ),
         Field::Value(vital) => {
             let sign = sign(world, vital);
@@ -255,9 +291,9 @@ fn field(timeline: &Timeline, which: Field) -> (String, Color) {
         }
         Field::Unit(vital) => {
             let sign = sign(world, vital);
-            (sign.unit.into(), tone(sign.wrong, theme::QUIET))
+            (sign.unit.into(), tone(sign.wrong, theme::SOFT))
         }
-        Field::Trend(vital) => (sign(world, vital).trend, theme::QUIET),
+        Field::Trend(vital) => (sign(world, vital).trend, theme::SOFT),
         Field::Rate => (rate_text(timeline.speed()), theme::QUIET),
     }
 }
@@ -293,7 +329,12 @@ fn summary<'a>(span: &str, events: impl Iterator<Item = &'a Event>) -> String {
 // ---- building --------------------------------------------------------------
 
 fn text(which: Field, size: f32) -> impl Bundle {
-    (which, label("", size, theme::INK), TextLayout::no_wrap())
+    (
+        which,
+        label("", size, theme::INK),
+        TextLayout::no_wrap(),
+        on_picture(),
+    )
 }
 
 fn row(gap: f32) -> Node {
@@ -304,13 +345,38 @@ fn row(gap: f32) -> Node {
     }
 }
 
+fn column() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        ..default()
+    }
+}
+
+/// A figure with its picture before it and what it counts below.
 fn words_of(vital: Vital) -> impl Bundle {
+    let picture = match vital {
+        Vital::Residents => Icon::People,
+        Vital::Granary => Icon::Grain,
+        Vital::Price => Icon::Coin,
+        Vital::Hungry => Icon::Bowl,
+    };
     (
-        row(5.0),
+        row(9.0),
         children![
-            text(Field::Value(vital), theme::TITLE),
-            text(Field::Unit(vital), theme::BODY),
-            text(Field::Trend(vital), theme::SMALL),
+            (Emblem::Vital(vital), icon(picture, 22.0, theme::SOFT)),
+            (
+                column(),
+                children![
+                    (
+                        row(6.0),
+                        children![
+                            text(Field::Value(vital), theme::TITLE),
+                            text(Field::Trend(vital), theme::SMALL),
+                        ],
+                    ),
+                    text(Field::Unit(vital), theme::SMALL),
+                ],
+            ),
         ],
     )
 }
@@ -325,10 +391,12 @@ fn spawn_vital(commands: &mut Commands, parent: Entity, vital: Vital) {
     commands.spawn((
         bevy::ui_widgets::Button,
         Hovered::default(),
+        Tip("The village", None),
+        Bare,
         Node {
-            padding: UiRect::axes(px(8), px(2)),
-            margin: UiRect::horizontal(px(-8)),
-            border_radius: BorderRadius::all(px(5)),
+            padding: UiRect::axes(px(10), px(2)),
+            margin: UiRect::horizontal(px(-10)),
+            border_radius: BorderRadius::all(px(8)),
             ..default()
         },
         BackgroundColor(theme::BUTTON),
@@ -340,101 +408,76 @@ fn spawn_vital(commands: &mut Commands, parent: Entity, vital: Vital) {
     ));
 }
 
-fn spawn_top(commands: &mut Commands, slot: Entity, timeline: &Timeline) {
-    // The slot lays out in a row; a growing column lets the panel fill it.
-    let stretch = commands
+/// Three parts of equal room, so that the lands stand in the middle whatever
+/// the figures say.
+fn spawn_top(commands: &mut Commands, slot: Entity) {
+    let part = |justify_content: JustifyContent, grow: f32| Node {
+        justify_content,
+        flex_grow: grow,
+        flex_basis: if grow > 0.0 { px(0) } else { auto() },
+        ..row(22.0)
+    };
+    let line = commands
         .spawn((
             Node {
-                flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
-                ..default()
+                width: percent(100),
+                ..row(20.0)
             },
             ChildOf(slot),
         ))
         .id();
-    let bar = commands.spawn((panel(), ChildOf(stretch))).id();
-    let line = commands
-        .spawn((
-            Node {
-                justify_content: JustifyContent::SpaceBetween,
-                ..row(20.0)
-            },
-            ChildOf(bar),
-        ))
+    let when = commands
+        .spawn((part(JustifyContent::FlexStart, 1.0), ChildOf(line)))
         .id();
-    if timeline.lands().count() > 1 {
-        spawn_when_stacked(commands, bar, line);
-        lands::spawn(commands, line, timeline);
-    } else {
-        commands.spawn((
-            row(22.0),
-            children![
-                (
-                    row(14.0),
-                    children![
-                        text(Field::Date, theme::TITLE),
-                        text(Field::Hour, theme::TITLE),
-                        text(Field::Season, theme::BODY),
-                    ]
-                ),
-                (
-                    row(8.0),
-                    children![
-                        text(Field::Sky, theme::BODY),
-                        text(Field::Temperature, theme::BODY),
-                    ]
-                ),
-            ],
-            ChildOf(line),
-        ));
-    }
-    let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
+    spawn_when(commands, when);
+    commands.spawn((
+        lands::LandRow,
+        part(JustifyContent::Center, 0.0),
+        ChildOf(line),
+    ));
+    let vitals = commands
+        .spawn((part(JustifyContent::FlexEnd, 1.0), ChildOf(line)))
+        .id();
     for vital in VITALS {
         spawn_vital(commands, vitals, vital);
     }
+    commands.spawn((ToolRow, row(4.0), ChildOf(vitals)));
 }
 
-/// With several lands their buttons need room: the date and the weather go on
-/// two lines then, in a bar of the same height.
-fn spawn_when_stacked(commands: &mut Commands, bar: Entity, line: Entity) {
-    commands
-        .entity(bar)
-        .entry::<Node>()
-        .and_modify(|mut node| node.padding = UiRect::axes(px(12), px(8)));
+fn spawn_when(commands: &mut Commands, parent: Entity) {
     commands.spawn((
-        Node {
-            flex_direction: FlexDirection::Column,
-            ..default()
-        },
+        column(),
         children![
             (
                 row(14.0),
-                children![
-                    text(Field::Date, theme::TITLE),
-                    text(Field::Hour, theme::TITLE),
-                ]
+                children![text(Field::Date, 24.0), text(Field::Hour, 24.0)]
             ),
             (
-                row(10.0),
+                row(7.0),
                 children![
-                    text(Field::Season, theme::SMALL),
-                    text(Field::Sky, theme::SMALL),
-                    text(Field::Temperature, theme::SMALL),
+                    (Emblem::Sky, icon(Icon::Sun, 16.0, theme::SOFT)),
+                    text(Field::Sky, theme::BODY),
+                    text(Field::Temperature, theme::BODY),
+                    text(Field::Season, theme::BODY),
                 ]
             ),
         ],
-        ChildOf(line),
+        ChildOf(parent),
     ));
 }
 
-fn spawn_speed(commands: &mut Commands, parent: Entity, speed: u32) {
-    let name = if speed == 0 {
-        "Pause".to_string()
-    } else {
-        format!("{speed}x")
+fn spawn_speed(commands: &mut Commands, parent: Entity, index: usize) {
+    let speed = SPEEDS[index];
+    let (words, act) = match index {
+        0 => ("Stop time", Act::Pause),
+        1 => ("An hour a minute", SPEED_KEYS[0]),
+        2 => ("Five hours a minute", SPEED_KEYS[1]),
+        3 => ("A day a minute", SPEED_KEYS[2]),
+        _ => ("Four days a minute", SPEED_KEYS[3]),
     };
     commands.spawn((
-        button(name),
+        icon_button(SPEED_ICONS[index], 20.0),
+        Tip(words, Some(act)),
         Control::Speed(speed),
         observe(move |_: On<Activate>, mut timeline: ResMut<Timeline>| {
             timeline.set_speed(speed);
@@ -445,8 +488,10 @@ fn spawn_speed(commands: &mut Commands, parent: Entity, speed: u32) {
 
 fn spawn_skip(commands: &mut Commands, parent: Entity, index: usize) {
     let (name, span, ticks) = SKIPS[index];
+    let words = ["Let a day pass", "Let a month pass", "Let a year pass"][index];
     commands.spawn((
         button(name),
+        Tip(words, None),
         Control::Skip(index),
         observe(
             move |_: On<Activate>,
@@ -464,13 +509,12 @@ fn spawn_skip(commands: &mut Commands, parent: Entity, index: usize) {
 }
 
 fn spawn_bottom(commands: &mut Commands, slot: Entity) {
-    let column = commands
+    let stack = commands
         .spawn((
             Node {
-                flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: px(6),
-                ..default()
+                row_gap: px(8),
+                ..column()
             },
             ChildOf(slot),
         ))
@@ -489,46 +533,45 @@ fn spawn_bottom(commands: &mut Commands, slot: Entity) {
                 TextLayout::no_wrap()
             )]
         )],
-        ChildOf(column),
+        ChildOf(stack),
     ));
-    let bar = commands.spawn((panel(), ChildOf(column))).id();
-    let line = commands
-        .spawn((
-            Node {
-                align_items: AlignItems::FlexStart,
-                ..row(24.0)
-            },
-            ChildOf(bar),
-        ))
-        .id();
-    // The rate sits under the speeds: the bar stays narrow enough to leave the
-    // bottom left corner free at 1280.
-    let clock = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: px(6),
-                ..default()
-            },
-            ChildOf(line),
-        ))
-        .id();
-    let speeds = commands.spawn((row(4.0), ChildOf(clock))).id();
-    for speed in SPEEDS {
-        spawn_speed(commands, speeds, speed);
+    let bar = commands.spawn((panel(), ChildOf(stack))).id();
+    commands.entity(bar).entry::<Node>().and_modify(|mut node| {
+        node.padding = UiRect::axes(px(8), px(6));
+        node.border_radius = BorderRadius::all(px(14));
+    });
+    let line = commands.spawn((row(6.0), ChildOf(bar))).id();
+    let speeds = commands.spawn((row(2.0), ChildOf(line))).id();
+    for index in 0..SPEEDS.len() {
+        spawn_speed(commands, speeds, index);
     }
-    commands.spawn((text(Field::Rate, theme::SMALL), ChildOf(clock)));
+    commands.spawn((
+        Node {
+            width: px(RATE_WIDTH),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![text(Field::Rate, theme::SMALL)],
+        ChildOf(line),
+    ));
+    commands.spawn((
+        Node {
+            margin: UiRect::right(px(2)),
+            ..default()
+        },
+        children![icon(Icon::Skip, 16.0, theme::QUIET)],
+        ChildOf(line),
+    ));
     let skips = commands.spawn((row(4.0), ChildOf(line))).id();
     for index in 0..SKIPS.len() {
         spawn_skip(commands, skips, index);
     }
 }
 
-fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, &Slot)>) {
+fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     for (entity, slot) in &slots {
         match slot {
-            Slot::Top => spawn_top(&mut commands, entity, &timeline),
+            Slot::Top => spawn_top(&mut commands, entity),
             Slot::Bottom => spawn_bottom(&mut commands, entity),
             _ => {}
         }
@@ -537,12 +580,12 @@ fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, 
 
 // ---- running ---------------------------------------------------------------
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut timeline: ResMut<Timeline>) {
-    if keys.just_pressed(KeyCode::Space) {
+fn keys(acts: Acts, mut timeline: ResMut<Timeline>) {
+    if acts.just(Act::Pause) {
         timeline.toggle_pause();
     }
-    for (codes, speed) in SPEED_KEYS.iter().zip(&SPEEDS[1..]) {
-        if keys.any_just_pressed(*codes) {
+    for (act, speed) in SPEED_KEYS.iter().zip(&SPEEDS[1..]) {
+        if acts.just(*act) {
             timeline.set_speed(*speed);
         }
     }
@@ -553,6 +596,26 @@ fn write(timeline: Res<Timeline>, mut texts: Query<(&Field, &mut Text, &mut Text
         let (words, tone) = field(&timeline, *which);
         text.set_if_neq(Text(words));
         color.set_if_neq(TextColor(tone));
+    }
+}
+
+fn picture(timeline: Res<Timeline>, mut emblems: Query<(&Emblem, &mut ImageNode)>) {
+    let world = timeline.world();
+    for (which, mut image) in &mut emblems {
+        let (picture, tone) = match which {
+            Emblem::Sky => {
+                let (_, tone) = sky_text(world);
+                (Some(sky_icon(world).image()), tone)
+            }
+            Emblem::Vital(vital) if sign(world, *vital).wrong => (None, theme::BAD),
+            Emblem::Vital(_) => (None, theme::SOFT),
+        };
+        if image.color != tone {
+            image.color = tone;
+        }
+        if let Some(picture) = picture.filter(|p| *p != image.image) {
+            image.image = picture;
+        }
     }
 }
 
@@ -603,7 +666,8 @@ impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Report>()
             .init_resource::<Travel>()
-            .add_systems(Leave, forget::<Report>)
+            .add_systems(Leave, forget::<Report>);
+        on_arrival(app, lands::spawn)
             .add_systems(
                 Update,
                 (
@@ -611,12 +675,12 @@ impl Plugin for TimePlugin {
                     lands::mark.in_set(Phase::Show),
                 ),
             )
-            .add_systems(Startup, spawn)
+            .add_systems(Startup, (spawn, lands::spawn).chain())
             .add_systems(Update, keys.in_set(Phase::Input))
             .add_systems(
                 Update,
                 (
-                    (write, mark_speed).run_if(resource_changed::<Timeline>),
+                    (write, picture, mark_speed).run_if(resource_changed::<Timeline>),
                     show_report,
                 )
                     .in_set(Phase::Show),
@@ -644,18 +708,18 @@ mod tests {
         assert_eq!(
             SPEEDS.map(rate_text),
             [
-                "paused",
-                "1x: 1 sim hour a minute",
-                "5x: 5 sim hours a minute",
-                "25x: 1 sim day a minute",
-                "100x: 4 sim days a minute",
+                "Paused",
+                "1 hour a minute",
+                "5 hours a minute",
+                "1 day a minute",
+                "4 days a minute",
             ]
         );
     }
 
     #[test]
     fn trends_and_warnings() {
-        assert_eq!(trend_text(0, "p"), "=");
+        assert_eq!(trend_text(0, "p"), "");
         assert_eq!(trend_text(12, "p"), "+12p");
         assert_eq!(trend_text(-3, ""), "-3");
         assert!(exodus(190, 200));

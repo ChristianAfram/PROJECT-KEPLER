@@ -18,8 +18,10 @@ use bevy::window::PrimaryWindow;
 
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
+use crate::keys::{Act, Acts};
 use crate::moving::{Leave, Moving, Travel};
 use crate::scans::Scans;
+use crate::settings::Settings;
 use crate::ui::{label, panel, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -464,24 +466,21 @@ fn spawn_notice(mut commands: Commands) {
 }
 
 fn choose(
-    keys: Res<ButtonInput<KeyCode>>,
+    acts: Acts,
     time: Res<Time<Real>>,
     mut setting: ResMut<Setting>,
     mut watch: ResMut<Watch>,
-    timeline: Res<Timeline>,
+    settings: Option<ResMut<Settings>>,
     mut notice: Single<&mut Notice>,
     mut text: Single<&mut Text, With<NoticeText>>,
 ) {
-    // With several lands F1 to F4 are theirs.
-    let key = if timeline.lands().count() > 1 {
-        KeyCode::F5
-    } else {
-        KeyCode::F2
-    };
-    if !keys.just_pressed(key) {
+    if !acts.just(Act::Quality) {
         return;
     }
     setting.cycle();
+    if let Some(mut settings) = settings {
+        settings.quality = (!setting.is_auto()).then(|| setting.level());
+    }
     watch.governor = Governor::default();
     notice.until = time.elapsed_secs_f64() + SHOWN_S;
     text.0 = format!("Quality: {}", setting.words());

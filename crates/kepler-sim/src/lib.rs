@@ -11,6 +11,7 @@
 //! sim.world().tick = 5; // cannot assign through a shared reference
 //! ```
 
+pub mod chronicle;
 pub mod clock;
 pub mod commands;
 pub mod customs;

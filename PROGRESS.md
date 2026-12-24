@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0, 1, the realistic look (ADR 0002) and milestone 2, peoples of many lands (ADR 0003), are merged into `main` (PR #2 to #6).
-**Next action:** none for an agent. CI is green on `main` (d3c707a: tests, gate V2, Windows build, licences). What is left needs a human: H1 and H2, commands in `docs/PERFORMANCE.md`.
+**Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
+**Next action:** PR #7: when `ci` and `release` are green, mark it ready, merge, tag `v1.0.0`, look at the published downloads. If Windows fails to start again, read `started.log` in the job's output.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -61,6 +61,15 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | V2, longer | 600 frames through all four lands on this machine: no error, no panic, land changes stall 0.5 to 0.9 s |
 | Viewer | 113 unit tests, land change against a headless realm, watching changes nothing |
 
+## Gates of milestone 3 (run by the orchestrator on the final code)
+| Gate | Result |
+|---|---|
+| P1, P2 | pass: 6 of 6 in `tests/keeping.rs` |
+| P3, P6 | pass: 196 tests in `kepler-sim` and `kepler-cli`; hashes of worlds without new commands unchanged |
+| P4 | pass: 40 files, all CC0 or synthesised, 7.2 MB |
+| P5, P7 | pass: 214 unit tests; land change 7 of 7 runs, 4 at once; all pages looked at in 1280 x 720 and 1920 x 1080 |
+| P8 | the `release` workflow, see the PR |
+
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
 |---|---|---|---|---|
@@ -107,3 +116,14 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 41 | independent review of M2, the simulation half | opus | medium | 8 findings, 2 high (saves that would not load, marriages across lands); fixed or stated in `STATUS.md` |
 | 42 | Orchestrator: the realm behind the viewer, causes and people linked across lands, what is on the road | - | - | done |
 | 43 | independent review of M2, the viewer half | opus | medium | 9 findings, 1 high (moved families called dissolved); all fixed |
+| 44 | M3 menus, settings, keys, help, hints | sonnet | medium | merged; clicked and typed through on a virtual screen by the orchestrator |
+| 45 | M3 sound: recordings, mixer | sonnet | medium | merged; 40 CC0 or synthesised files, nobody has listened |
+| 46 | M3 new powers in the sim, save version | opus | high | merged; open stores cut hunger deaths from 192 to 25 over 10 seeds |
+| 47 | M3 chronicle and aims | sonnet | medium | merged; 1.07 to 1.17 entries a land and year; one button without a place on the page, fixed |
+| 48 | M3 tracks, travellers, map | sonnet | medium | merged; families and caravans equal the sim for 5 years |
+| 49 | independent review of M3, the sim half | opus | medium | 13 findings, all real: the release job failed on Linux, stories credited the wrong ending, a licence was missing |
+| 50 | independent review of M3, the viewer half | opus | medium | 15 findings, all real: "Go on" did nothing, the map broke at other sizes, a held key went back in time |
+| 51 | M3 picture, opening shots, arrival, camera | opus | high | merged; normals of the ground, houses and people had been read as colours, so mornings were nearly black |
+| 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
+| 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |
+| 54 | independent review of interface, camera and picture | opus | medium | 9 findings, all real: keys worked blind behind the opening panel, a drag in flight hurled the camera; all fixed by the orchestrator, 4 with tests seen to fail without the fix |

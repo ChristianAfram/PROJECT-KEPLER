@@ -116,8 +116,9 @@ impl Watch {
         assert_eq!(held + carried, food, "{when}: food, grams");
         assert_eq!(road.food.balance(RoadFood::Carried), carried, "{when}");
 
-        // Money comes from and goes to the world beyond the map only.
-        let from_beyond = |w: &World| -w.money.balance(Money::Hinterland);
+        // Money comes from and goes to the world beyond the map only, or is a gift.
+        let from_beyond =
+            |w: &World| w.money.volume(Money::Gift) - w.money.balance(Money::Hinterland);
         let money = self.money + lands.iter().map(from_beyond).sum::<i64>();
         let carried: i64 = road.under_way.iter().map(|j| j.money).sum();
         let held: i64 = lands.iter().map(|w| w.money.in_stock()).sum();
@@ -283,6 +284,42 @@ fn l3_commands_and_absurd_amounts_lose_nothing_either() {
     let valley = realm.land(Homeland::Valley).events.iter();
     let mut later = valley.filter(|e| e.tick > 900 * DAY);
     assert!(later.any(|e| matches!(e.kind, EventKind::CaravanSent { .. })));
+}
+
+/// Gate P3: the same with every power, in lands that trade and send families.
+#[test]
+fn p3_every_power_loses_nothing_between_the_lands() {
+    let (valley, desert) = (Homeland::Valley, Homeland::Desert);
+    let (woods, snow) = (Homeland::Woods, Homeland::Snow);
+    let orders = [
+        (100, desert, Command::Drought { years: 3 }),
+        (100, snow, Command::Cold { years: 3 }),
+        (200, woods, Command::Fair { years: 2 }),
+        (300, valley, Command::Rain { mm: 90 }),
+        (500, desert, Command::Fever { severity: 3 }),
+        (520, snow, Command::OpenStores { months: 18 }),
+        (560, snow, Command::GiftMoney { pounds: 4_999 }),
+        (600, snow, Command::Fever { severity: 2 }),
+        (700, woods, Command::Settlers { households: 10 }),
+        (900, valley, Command::GiftGrain { tons: 500 }),
+        (1_000, desert, Command::Settlers { households: 10 }),
+        (1_001, desert, Command::OpenStores { months: 24 }),
+        (1_200, valley, Command::Fever { severity: 1 }),
+    ];
+    for seed in 1..=3 {
+        let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+        let mut watch = Watch::new(seed, &realm);
+        for day in 0..6 * 360 {
+            for (_, land, command) in orders.iter().filter(|(at, ..)| *at == day) {
+                realm.apply(*land, *command);
+            }
+            realm.advance(DAY);
+            watch.check(&realm);
+        }
+        let travelled = realm.lands().iter().flat_map(|w| w.events.iter());
+        let mut travelled = travelled.filter(|e| e.tick > 500 * DAY);
+        assert!(travelled.any(|e| matches!(e.kind, EventKind::SetOut { .. })));
+    }
 }
 
 // ---- 2. departures and arrivals --------------------------------------------

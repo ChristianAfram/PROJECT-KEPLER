@@ -64,11 +64,27 @@ What L3 asks (written before the road was built). A realm is the four homelands 
 6. Same seed and commands give the same hash at every year end twice, with one thread and with four, and through a save made while something is on the road.
 7. L1, L2 and L4 pass unchanged, and with roads closed each land lives exactly as it would alone.
 
+## Milestone 3: a game to play (written before it was built)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| P1 A world is kept | Through the app: found, play, command, save, open again: equal state hash, name and aims. Opening another world leaves nothing of the old one on screen. | `cargo test -p kepler-view --test keeping` |
+| P2 Nothing is lost | A save broken off at any point leaves a file that opens. A damaged file is named as damaged, is never overwritten unasked, and its backup opens. Closing the window saves. | same |
+| P3 Powers obey the laws | G2, G6 and L3.1 with every command used. Going back to a day gives the hash that day had. V4 still holds. | `cargo test -p kepler-sim`, `cargo test -p kepler-view` |
+| P4 Sound follows the world | Every file is listed as CC0 with its source, peaks below full scale, loops without a jump. The mix follows rain, hour, season, land, distance and pause by test. | `cargo test -p kepler-view sound`, `scripts/sounds.py --check` |
+| P5 The road is seen | On every day of 5 years: exactly the journeys of the sim that are near a village are drawn there, with the family's true number of people; the map shows every journey. | `cargo test -p kepler-view road` |
+| P6 The chronicle is true | Seeds 1 to 10, 50 years, all lands: every entry names events that exist, its numbers equal the log's, the same world gives the same chronicle, and between 1 and 8 entries a land and year on average. Aims are measured from the state alone. | `cargo test -p kepler-sim chronicle` |
+| P7 It can be learnt | Every action has a key, is in the help, and can be moved to another key without a clash. All menus work by keyboard alone. No text is cut off at 1280 x 720 and 1920 x 1080. | `cargo test -p kepler-view`, pictures looked at |
+| P8 It can be downloaded | The Linux and Windows archives made by CI start from another folder and draw 60 frames there; they carry the licences of everything inside. | workflow `release` |
+
+`needs-human`: how it sounds, how it plays, H1 and H2.
+
 ## Command line
 
     new --seed 7 [--land valley|desert|woods|snow|all] [--roads open|closed] [--customs living|fixed] [--force]   found a world
     run --years 50 [--days N] [--branch NAME|all]
-    do drought 3 | do rain 60 | do gift-grain 20 | do cold 3   [--branch NAME]
+    do drought 3 | do rain 60 | do gift-grain 20 | do cold 3 | do fair 3   [--branch NAME]
+    do open-stores 6 | do gift-money 50 | do settlers 4 | do fever 2    [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
     customs [--branch NAME]                                     every change of a custom
