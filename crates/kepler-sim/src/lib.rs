@@ -28,9 +28,10 @@ pub mod save;
 pub mod sim;
 pub mod systems;
 pub mod valley;
+pub mod works;
 pub mod world;
 
-pub use commands::Command;
+pub use commands::{Command, Mark};
 pub use customs::Tradition;
 pub use events::{Event, EventKind, Far};
 pub use homeland::Homeland;
@@ -38,4 +39,5 @@ pub use ids::{EventId, HouseholdId, PersonId};
 pub use realm::Realm;
 pub use road::Roads;
 pub use sim::Sim;
+pub use works::WorkKind;
 pub use world::{StateHash, World};

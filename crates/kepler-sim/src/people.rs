@@ -77,6 +77,8 @@ pub enum Place {
     Shore,
     /// With the herds.
     Pasture,
+    /// Where the village is building, or rebuilding a house.
+    Site,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -18,6 +18,7 @@ use noise::{NoiseFn, Perlin};
 
 use crate::dice::Dice;
 use crate::homeland::{Homeland, Terrain};
+use crate::works::WorkKind;
 
 pub const SIZE_M: f32 = 64_000.0;
 /// Height samples per side; cells are 250 m.
@@ -60,6 +61,12 @@ pub struct Valley {
     /// Where woodcutters work.
     pub forest_sites: Vec<[f32; 2]>,
     pub fields: Vec<Field>,
+    /// Where works stand or could: for every kind in the order of
+    /// `WorkKind::ALL`, as many as it can have. See [`Valley::site`].
+    pub sites: Vec<[f32; 2]>,
+    /// The fields that clearings would add, one for each. Their sites are the
+    /// centres.
+    pub clearings: Vec<Field>,
 }
 
 /// Metres between height samples.
@@ -106,6 +113,15 @@ const ARABLE_REACH_M: f32 = 2_500.0;
 const FIELD_BANK_M: f32 = 50.0;
 /// Width of the hedge or track between fields, metres.
 const HEDGE_M: f32 = 14.0;
+/// Works in the village stand at least this far from the square, and from
+/// houses, workshops and each other. Metres.
+const SITE_FROM_M: f32 = 72.0;
+const SITE_GAP_M: f32 = 33.0;
+/// Works at the river stand this far from the middle of it, metres. The water
+/// itself is far narrower than `Cover::Water`, which is its whole bed.
+const SITE_BANK_M: f32 = 50.0;
+/// River points between the mill and where the channel leaves the river.
+const INTAKE_STEPS: usize = 2;
 
 impl Valley {
     /// The homeland that all this began with.
@@ -130,13 +146,25 @@ impl Valley {
             workshops: Vec::new(),
             forest_sites: Vec::new(),
             fields: Vec::new(),
+            sites: Vec::new(),
+            clearings: Vec::new(),
         };
         valley.workshops = place_workshops(seed, square);
         valley.homes = place_homes(seed, square, &valley.workshops, &valley.river);
         valley.fields = place_fields(seed, &valley, course.angle);
         valley.clear_around_village(&river_dist);
         valley.forest_sites = plant_forest_sites(seed, &mut valley, &river_dist);
+        // Last, with dice of their own: nothing above depends on them (gate L4).
+        valley.clearings = place_clearings(seed, &valley);
+        valley.sites = place_sites(seed, &valley);
         valley
+    }
+
+    /// Where the `nth` work of a kind stands.
+    pub fn site(&self, kind: WorkKind, nth: u32) -> [f32; 2] {
+        let before = WorkKind::ALL.iter().take_while(|k| **k != kind);
+        let first: u32 = before.map(|k| k.most()).sum();
+        self.sites[(first + nth.min(kind.most() - 1)) as usize]
     }
 
     /// Height anywhere, interpolated bilinearly. Clamps at the edges.
@@ -750,6 +778,113 @@ fn place_fields(seed: u64, valley: &Valley, flow: f64) -> Vec<Field> {
     fields
 }
 
+/// A field for each clearing that can be made, beyond those there are.
+fn place_clearings(seed: u64, valley: &Valley) -> Vec<Field> {
+    let mut dice = Dice::new(seed, "valley-clearings", 0);
+    let square = valley.square;
+    let river = river_near(&valley.river, square);
+    let dry = field_river_m(&valley.homeland.profile().terrain);
+    let angle = valley.fields.first().map_or(0.0, |f| f.angle);
+    let mut clearings: Vec<Field> = Vec::new();
+    let mut tries = 0;
+    while clearings.len() < WorkKind::Clearing.most() as usize {
+        tries += 1;
+        // Near the village if there is room, further out with every failure.
+        let reach = 900.0 + tries as f32 * 2.0;
+        let size = [
+            dice.range(230.0, 330.0) as f32,
+            dice.range(200.0, 270.0) as f32,
+        ];
+        let field = Field {
+            centre: around(
+                square,
+                dice.range(620.0, f64::from(reach)) as f32,
+                dice.range(0.0, TAU) as f32,
+            ),
+            size,
+            angle,
+        };
+        // Half a diagonal around the centre covers the whole field.
+        let half = size[0].hypot(size[1]) / 2.0;
+        let free = distance_to_line(&river, field.centre) > dry + half
+            && !river
+                .windows(2)
+                .any(|s| crosses(square, field.centre, s[0], s[1]))
+            && valley
+                .homes
+                .iter()
+                .all(|h| dist(*h, field.centre) > half + HOME_GAP_M)
+            && valley
+                .fields
+                .iter()
+                .chain(&clearings)
+                .all(|f| distance_to(f, field.centre) > half + HEDGE_M);
+        // Never without a clearing, however cramped the land.
+        if free || tries > 4_000 {
+            clearings.push(field);
+        }
+    }
+    clearings
+}
+
+/// In the order that `Valley::site` expects.
+fn place_sites(seed: u64, valley: &Valley) -> Vec<[f32; 2]> {
+    let mut dice = Dice::new(seed, "valley-sites", 0);
+    let square = valley.square;
+    let river = river_near(&valley.river, square);
+    // The nearest bank for the wheel; the water is taken out further up.
+    let nearest = (0..river.len())
+        .min_by(|a, b| dist(river[*a], square).total_cmp(&dist(river[*b], square)))
+        .unwrap_or(0);
+    let by_the_river = |i: usize| {
+        let water = river[i];
+        let (a, b) = (river[i.max(1) - 1], river[(i + 1).min(river.len() - 1)]);
+        // Square to the water, on the village's side.
+        let flow = (b[1] - a[1]).atan2(b[0] - a[0]);
+        let across = flow + std::f32::consts::FRAC_PI_2;
+        let (left, right) = (around(water, 1.0, across), around(water, -1.0, across));
+        let side = if dist(left, square) < dist(right, square) {
+            SITE_BANK_M
+        } else {
+            -SITE_BANK_M
+        };
+        // In a bend other water can be nearer than that beside it.
+        (0..40)
+            .map(|step| around(water, side + side.signum() * step as f32 * 2.0, across))
+            .find(|p| distance_to_line(&valley.river, *p) >= SITE_BANK_M)
+            .unwrap_or_else(|| around(water, side, across))
+    };
+    let mut sites: Vec<[f32; 2]> = Vec::new();
+    for kind in WorkKind::ALL {
+        for nth in 0..kind.most() {
+            let site = match kind {
+                WorkKind::Clearing => valley.clearings[nth as usize].centre,
+                WorkKind::Mill => by_the_river(nearest),
+                WorkKind::Channel => by_the_river(nearest.saturating_sub(INTAKE_STEPS)),
+                _ => in_the_village(&mut dice, valley, &sites),
+            };
+            sites.push(site);
+        }
+    }
+    sites
+}
+
+/// As near to the square as there is room between the houses.
+fn in_the_village(dice: &mut Dice, valley: &Valley, taken: &[[f32; 2]]) -> [f32; 2] {
+    let mut reach = SITE_FROM_M;
+    loop {
+        let r = dice.range(f64::from(SITE_FROM_M), f64::from(reach + 1.0)) as f32;
+        let site = around(valley.square, r, dice.range(0.0, TAU) as f32);
+        let mut others = valley.homes.iter().chain(&valley.workshops).chain(taken);
+        if others.all(|o| dist(*o, site) >= SITE_GAP_M)
+            && valley.fields.iter().all(|f| distance_to(f, site) > HEDGE_M)
+        {
+            return site;
+        }
+        reach += 0.5;
+    }
+}
+
 /// Woods within walking reach for the woodcutters, planted where none grew.
 fn plant_forest_sites(seed: u64, valley: &mut Valley, river_dist: &[f32]) -> Vec<[f32; 2]> {
     let mut dice = Dice::new(seed, "valley-forest", 0);
@@ -928,6 +1063,43 @@ mod tests {
                 assert!(v.height_at(*h) > bed + 1.0, "{seed}: home {i} floods");
             }
         }
+    }
+
+    #[test]
+    fn there_is_room_for_every_work() {
+        for (name, v) in every_land() {
+            let mut sites = Vec::new();
+            for kind in WorkKind::ALL {
+                sites.extend((0..kind.most()).map(|nth| (kind, v.site(kind, nth))));
+            }
+            assert_eq!(sites.len(), v.sites.len(), "{name}");
+            for (i, (kind, at)) in sites.iter().enumerate() {
+                let on_the_river = matches!(kind, WorkKind::Mill | WorkKind::Channel);
+                let river = distance_to_line(&v.river, *at);
+                assert!(river > 49.0, "{name}: {kind:?} stands in the river");
+                assert_eq!(river < 90.0, on_the_river, "{name}: {kind:?}");
+                let reach = if on_the_river { 1_500.0 } else { 460.0 };
+                if *kind != WorkKind::Clearing {
+                    let far = dist(*at, v.square);
+                    assert!(far < reach, "{name}: {kind:?} is {far} m away");
+                }
+                for home in v.homes.iter().chain(&v.workshops) {
+                    assert!(dist(*home, *at) >= SITE_GAP_M, "{name}: {kind:?} in a yard");
+                }
+                for (other, there) in &sites[..i] {
+                    assert!(dist(*there, *at) > 30.0, "{name}: {kind:?} on {other:?}");
+                }
+            }
+            for (i, a) in v.clearings.iter().enumerate() {
+                let others = v.fields.iter().chain(&v.clearings[..i]);
+                assert!(others.into_iter().all(|b| !overlap(a, b)), "{name}");
+                assert!(!overlap_any_home(&v, a), "{name}");
+            }
+        }
+    }
+
+    fn overlap_any_home(v: &Valley, field: &Field) -> bool {
+        v.homes.iter().any(|h| distance_to(field, *h) < 5.0)
     }
 
     #[test]

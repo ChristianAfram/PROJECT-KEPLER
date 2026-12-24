@@ -152,6 +152,14 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } | K::SettlersCame { .. } => {
             class(Tone::Moving, Filter::People, None)
         }
+        K::WorkBegun { .. } | K::WorkFinished { .. } | K::WorkMended { .. } => {
+            class(Tone::Life, Filter::People, None)
+        }
+        K::WorkWorn { .. }
+        | K::WorkRuined { .. }
+        | K::LightningStruck { .. }
+        | K::HouseBurned
+        | K::StoreBurned { .. } => class(Tone::Hardship, Filter::People, None),
         K::Command(_) => class(Tone::Player, Filter::Player, None),
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
@@ -167,7 +175,10 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Retired
         | K::WayShown { .. }
         | K::FellIll
-        | K::Recovered => None,
+        | K::Recovered
+        | K::IdeaCame { .. }
+        | K::HouseRebuilt
+        | K::Healed => None,
     }
 }
 

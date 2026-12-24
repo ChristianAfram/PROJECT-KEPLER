@@ -324,7 +324,8 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
             let site = sites.get(id as usize % sites.len().max(1));
             beside(*site.unwrap_or(&home), 6.0, 45.0)
         }
-        Place::Workshop => {
+        // Where that is needs the world, not only the map: milestone 4.
+        Place::Workshop | Place::Site => {
             let shops = &valley.workshops;
             let shop = shops.get(id as usize % shops.len().max(1));
             beside(*shop.unwrap_or(&home), 8.0, 14.0)

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Date, MONTH, Tick};
 use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
-use crate::events::EventLog;
+use crate::events::{EventKind, EventLog};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
@@ -31,6 +31,7 @@ use crate::realm::{Realm, Registers};
 use crate::road::{Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
+use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
     AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
     WeatherState, World,
@@ -43,10 +44,13 @@ use crate::world::{
 /// Version 5 brought realms. A land alone is written as in version 4, with
 /// accounts for the road added at the end of its books, so those files still load.
 /// Version 6 brought [`World::powers`]: what older versions wrote is read as
-/// [`Timeline::Old`], without them.
-pub const VERSION: u32 = 6;
+/// [`Timeline::BeforePowers`], without them.
+/// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
+/// build from the day it is loaded.
+pub const VERSION: u32 = 7;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
+const BEFORE_WORKS: u32 = 6;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -124,7 +128,9 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     /// The oldest version of this program whose files can be read.
     const OLDEST: u32;
     /// What versions up to 5 wrote.
-    type Old: DeserializeOwned + Into<Self>;
+    type BeforePowers: DeserializeOwned + Into<Self>;
+    /// What version 6 wrote.
+    type BeforeWorks: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -205,70 +211,85 @@ pub struct DiffRow {
     pub b: crate::world::MonthRow,
 }
 
-/// A world of one land as versions 4 and 5 wrote it.
-#[derive(Deserialize)]
-#[serde(remote = "World")]
-struct WorldBeforePowers {
-    seed: u64,
-    homeland: Homeland,
-    tick: Tick,
-    land: Land,
-    weather: WeatherState,
-    hydrology: HydrologyState,
-    agriculture: AgricultureState,
-    livings: LivingsState,
-    economy: EconomyState,
-    customs: Customs,
-    people: Vec<Person>,
-    households: Vec<Household>,
-    holders: BTreeMap<u32, HouseholdId>,
-    residents: Vec<PersonId>,
-    food: Book<Food>,
-    water: Book<Water>,
-    money: Book<Money>,
-    census: Census,
-    commands: Vec<LoggedCommand>,
-    months: Vec<MonthRow>,
-    tally: MonthTally,
-    events: EventLog,
-    #[serde(skip)]
-    powers: Powers,
-    #[serde(skip)]
-    on_a_road: bool,
-}
+/// A world of one land, and all four, as an older version wrote them. The parts
+/// that came later are left empty.
+macro_rules! written_by {
+    ($module:ident { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
+        mod $module {
+            use super::*;
 
-#[derive(Deserialize)]
-pub struct OldWorld(#[serde(with = "WorldBeforePowers")] World);
+            #[derive(Deserialize)]
+            #[serde(remote = "World")]
+            struct Then {
+                seed: u64,
+                homeland: Homeland,
+                tick: Tick,
+                land: Land,
+                weather: WeatherState,
+                hydrology: HydrologyState,
+                agriculture: AgricultureState,
+                livings: LivingsState,
+                economy: EconomyState,
+                customs: Customs,
+                people: Vec<Person>,
+                households: Vec<Household>,
+                holders: BTreeMap<u32, HouseholdId>,
+                residents: Vec<PersonId>,
+                food: Book<Food>,
+                water: Book<Water>,
+                money: Book<Money>,
+                census: Census,
+                commands: Vec<LoggedCommand>,
+                months: Vec<MonthRow>,
+                tally: MonthTally,
+                events: EventLog,
+                $($there: $has,)*
+                $(#[serde(skip)] $missing: $kind,)*
+                #[serde(skip)]
+                on_a_road: bool,
+            }
 
-impl From<OldWorld> for World {
-    fn from(old: OldWorld) -> Self {
-        old.0
-    }
-}
+            #[derive(Deserialize)]
+            pub struct OldWorld(#[serde(with = "Then")] World);
 
-/// All four lands as version 5 wrote them.
-#[derive(Deserialize)]
-pub struct OldRealm {
-    seed: u64,
-    lands: Vec<OldWorld>,
-    road: Road,
-    registers: Registers,
-}
+            impl From<OldWorld> for World {
+                fn from(old: OldWorld) -> Self {
+                    old.0
+                }
+            }
 
-impl From<OldRealm> for Realm {
-    fn from(old: OldRealm) -> Self {
-        Self {
-            seed: old.seed,
-            lands: old.lands.into_iter().map(World::from).collect(),
-            road: old.road,
-            registers: old.registers,
+            #[derive(Deserialize)]
+            pub struct OldRealm {
+                seed: u64,
+                lands: Vec<OldWorld>,
+                road: Road,
+                registers: Registers,
+            }
+
+            impl From<OldRealm> for Realm {
+                fn from(old: OldRealm) -> Self {
+                    Self {
+                        seed: old.seed,
+                        lands: old.lands.into_iter().map(World::from).collect(),
+                        road: old.road,
+                        registers: old.registers,
+                    }
+                }
+            }
         }
-    }
+    };
 }
 
-/// Read an archive in which every world is still a `W::Old`.
-fn read_old<W: Timeline>(payload: &[u8]) -> postcard::Result<(Archives<W>, &[u8])> {
-    let (old, rest) = postcard::take_from_bytes::<Archives<W::Old>>(payload)?;
+written_by!(before_powers { powers: Powers, works: Works } {});
+written_by!(before_works { works: Works } { powers: Powers });
+
+/// Read an archive in which every world is still an `Old`.
+fn read_old<Old, W>(payload: &[u8]) -> postcard::Result<(Archives<W>, &[u8])>
+where
+    Old: DeserializeOwned + Into<W>,
+    W: Timeline,
+{
+    let (old, rest) = postcard::take_from_bytes::<Archives<Old>>(payload)?;
     let branches = old.branches.into_iter().map(|(name, old)| {
         let mut world: W = old.world.into();
         world.update();
@@ -401,10 +422,10 @@ impl<W: Timeline> Archives<W> {
         if blake3::hash(payload) != *checksum {
             return Err(SaveError::Corrupt);
         }
-        let read = if found <= BEFORE_POWERS {
-            read_old(payload)
-        } else {
-            postcard::take_from_bytes(payload)
+        let read = match found {
+            ..=BEFORE_POWERS => read_old::<W::BeforePowers, W>(payload),
+            BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload),
+            _ => postcard::take_from_bytes(payload),
         };
         let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
         // The checksum only catches accidents, so the content is checked too.
@@ -503,7 +524,8 @@ impl Timeline for World {
     type Sim = Sim;
     const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERSV";
     const OLDEST: u32 = BEFORE_ROADS;
-    type Old = OldWorld;
+    type BeforePowers = before_powers::OldWorld;
+    type BeforeWorks = before_works::OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -578,7 +600,8 @@ impl Timeline for Realm {
     type Sim = Self;
     const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERRM";
     const OLDEST: u32 = BEFORE_POWERS;
-    type Old = OldRealm;
+    type BeforePowers = before_powers::OldRealm;
+    type BeforeWorks = before_works::OldRealm;
 
     fn open(self) -> Self {
         self
@@ -701,6 +724,7 @@ fn references_resolve(world: &World) -> bool {
             .all(|m| event(m.event) && m.with.is_none_or(event))
         && powers_are_possible(&world.powers, world)
         && memories_are_possible(world)
+        && works_are_possible(world)
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -743,6 +767,49 @@ fn powers_are_possible(powers: &Powers, world: &World) -> bool {
                 && severe(i.severity)
                 && to_come(i.until, LONGEST_COURSE)
                 && person.is_some_and(Person::is_resident)
+        })
+}
+
+fn works_are_possible(world: &World) -> bool {
+    let works = &world.works;
+    let event = |e: EventId| e.index() < world.events.len();
+    let person = |p: PersonId| p.index() < world.people.len();
+    let past = |t: Tick| (0..=world.tick).contains(&t);
+    let plot = |p: u32| p < world.land.home_plots;
+    works.built.iter().enumerate().all(|(i, w)| {
+        w.nth < w.kind.most()
+            && works.built[..i]
+                .iter()
+                .all(|o| (o.kind, o.nth) != (w.kind, w.nth))
+            && past(w.since)
+            && (0..=WHOLE).contains(&w.condition)
+            && w.done >= 0
+            && w.wanted >= 0
+            && event(w.begun)
+            && event(w.event)
+            && w.champion.is_none_or(person)
+    }) && works
+        .built
+        .iter()
+        .filter(|w| w.stage == Stage::Building)
+        .count()
+        <= 1
+        && works
+            .idea
+            .is_none_or(|i| person(i.person) && event(i.event) && past(i.since))
+        && works.burnt.iter().enumerate().all(|(i, b)| {
+            plot(b.plot)
+                && b.left >= 0
+                && event(b.event)
+                && works.burnt[..i].iter().all(|o| o.plot != b.plot)
+        })
+        && world.events.iter().all(|e| match e.kind {
+            EventKind::WorkBegun { work, nth, .. }
+            | EventKind::WorkFinished { work, nth, .. }
+            | EventKind::WorkWorn { work, nth }
+            | EventKind::WorkMended { work, nth }
+            | EventKind::WorkRuined { work, nth } => nth < work.most(),
+            _ => true,
         })
 }
 
@@ -898,6 +965,32 @@ mod tests {
         assert_eq!(loaded.audit(), Vec::<String>::new());
         for realm in [&mut loaded, &mut then] {
             realm.apply(Homeland::Snow, Command::OpenStores { months: 3 });
+            realm.advance(200 * DAY);
+        }
+        assert_eq!(loaded.hash(), then.hash());
+        let bytes = archive.to_bytes();
+        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
+        assert!(RealmArchive::from_bytes(&bytes).unwrap() == archive);
+    }
+
+    /// `new --seed 4 --land all`, `do drought 1 --land desert`,
+    /// `do fever 1 --land valley`, `run --days 6` by version 1.0.
+    #[test]
+    fn a_realm_of_version_1_0_still_loads() {
+        let old = include_bytes!("../tests/data/realm.v6");
+        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], BEFORE_WORKS.to_le_bytes());
+        let Ok(Saved::Realm(archive)) = Saved::from_bytes(old) else {
+            panic!("not read as a realm");
+        };
+        let mut then = Realm::found(4, crate::Tradition::Living, crate::Roads::Open);
+        then.apply(Homeland::Desert, Command::Drought { years: 1 });
+        then.apply(Homeland::Valley, Command::Fever { severity: 1 });
+        then.advance(6 * DAY);
+        let mut loaded = archive.sim(TRUNK).unwrap();
+        assert!(loaded == then);
+        assert!(!loaded.land(Homeland::Valley).powers.fevers.is_empty());
+        assert_eq!(loaded.audit(), Vec::<String>::new());
+        for realm in [&mut loaded, &mut then] {
             realm.advance(200 * DAY);
         }
         assert_eq!(loaded.hash(), then.hash());

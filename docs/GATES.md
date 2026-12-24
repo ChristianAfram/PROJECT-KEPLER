@@ -99,3 +99,21 @@ In a world of all lands `--land woods` picks one: `do` needs it, and `status`, `
 
 All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
 `why death` and `why migration` explain the latest such event that hunger or lack of work caused, `why custom` all customs in force.
+
+## Milestone 4
+
+Written before the works were built. "Grown" means a world with living customs and works, as the game founds it.
+
+| Gate | Passes when | Command |
+|---|---|---|
+| W1 It grows | Every land, seeds 1..=10, 100 years, no commands: the mean number of residents in years 91 to 100 is at least 1.6 times that of years 1 to 10 in 8 of 10 seeds, and stays within 50..=800 in all. | `cargo test -p kepler-sim --test works w1` |
+| W2 Not a ladder | Over those 40 runs: hunger still kills in at least 20, a work falls to ruin in at least 12 and one that was worn is mended in at least 12. | same run |
+| W3 Causes | Every `IdeaCame` cites what somebody lived through or a command; walking back from every work ends in weather, a command or the founding. Every finished work cites its beginning, every ruin what ruined it. | `cargo test -p kepler-sim --test works w3` |
+| W4 Worth it | Each kind of work moves the number it is for by at least 5 % the way it should, against the same world without it. | `cargo test -p kepler-sim works` |
+| W5 Histories differ | The order in which works were finished differs between any two lands of a seed, and takes at least 5 forms over 10 seeds in each land. | `cargo test -p kepler-sim --test works w5` |
+| W6 The old gates hold | G1 to G8, L1 to L4 pass, with works in every world that has living customs. | `cargo test -p kepler-sim -p kepler-cli` |
+| F1 Fire | A struck house burns, its people live and are housed, and it stands again after work was done on it. A fire takes food only through `Food::Burnt`. Storms set fires without the player, and rarely. | `cargo test -p kepler-sim --test fire` |
+| F2 Pointed powers | Each acts on what it is aimed at and on nothing else; aimed at nothing it is logged and does nothing. A whispered idea makes its work the next one begun in at least 8 of 10 seeds, and a village too poor for it does not begin. | `cargo test -p kepler-sim --test powers` |
+| S1 Seen | Every kind of work in every land is drawn being built, standing and ruined, on its site, and nothing grows through it. | `cargo test -p kepler-view`, pictures looked at |
+| S2 Told | A work's page says what it is for, whose idea it was, why, and how far it is. Clicking it opens the page. The powers can be used from the page of a person, house or work. | `cargo test -p kepler-view` |
+| S3 Alive | Sheep, cattle, goats, reindeer, hens, dogs and birds where the land has them, at no more than 1 ms a frame of processor time for 200 of them. | `cargo test -p kepler-view`, pictures looked at |

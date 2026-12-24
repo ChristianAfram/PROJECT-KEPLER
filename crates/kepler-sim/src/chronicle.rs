@@ -1714,6 +1714,9 @@ fn order_name(command: Command) -> &'static str {
         Command::GiftMoney { .. } => "The gift of silver",
         Command::Settlers { .. } => "The settlers",
         Command::Fever { .. } => "The sent fever",
+        Command::Strike { .. } => "The lightning",
+        Command::Heal { .. } => "The healing",
+        Command::Inspire { .. } => "The whispered idea",
     }
 }
 

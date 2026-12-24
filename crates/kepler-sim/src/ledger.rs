@@ -101,6 +101,8 @@ accounts! {
         Bought: Source,
         /// The road to other lands: what it was given, less what it brought.
         Road: External,
+        /// Lost in a fire.
+        Burnt: Sink,
     } per_household Pantry
 }
 

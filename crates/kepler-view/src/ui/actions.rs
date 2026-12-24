@@ -213,6 +213,9 @@ fn kind_of(command: Command) -> Kind {
         Command::GiftMoney { .. } => Kind::Silver,
         Command::Settlers { .. } => Kind::Settlers,
         Command::Fever { .. } => Kind::Fever,
+        Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. } => {
+            unreachable!("what if only tries powers that have an amount")
+        }
     }
 }
 
@@ -403,6 +406,7 @@ fn what_was_tried(command: Command) -> String {
         Command::GiftMoney { pounds } => format!("A gift of {pounds} pounds of silver"),
         Command::Settlers { households } => format!("A {households} household party of settlers"),
         Command::Fever { severity } => format!("A fever of severity {severity}"),
+        aimed => aimed.to_string(),
     }
 }
 

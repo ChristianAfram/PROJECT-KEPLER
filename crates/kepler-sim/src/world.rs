@@ -21,6 +21,7 @@ use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
 use crate::valley::Valley;
+use crate::works::Works;
 
 pub const HINTERLAND_POOL: i64 = 20_000;
 /// Pence per kilogram of grain when supply is comfortable.
@@ -331,6 +332,7 @@ pub struct World {
     pub(crate) tally: MonthTally,
     pub events: EventLog,
     pub powers: Powers,
+    pub works: Works,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -447,7 +449,12 @@ impl World {
             ),
             // Both logs are append-only, so length and last entry pin them down.
             (self.commands.len(), self.months.len(), self.months.last()),
-            (self.events.len(), self.events.chain(), &self.powers),
+            (
+                self.events.len(),
+                self.events.chain(),
+                &self.powers,
+                &self.works,
+            ),
         );
         let bytes = postcard::to_stdvec(&state).expect("state serialises");
         StateHash(*blake3::hash(&bytes).as_bytes())
@@ -1170,6 +1177,7 @@ impl World {
             holders: BTreeMap::new(),
             events,
             powers: Powers::default(),
+            works: Works::default(),
             on_a_road: false,
         };
 

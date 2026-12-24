@@ -218,6 +218,7 @@ fn doing(activity: Activity, place: Place) -> String {
         Place::Square => "on the square",
         Place::Shore => "at the river",
         Place::Pasture => "with the herds",
+        Place::Site => "at the building site",
     };
     format!("{what} {wherever}")
 }
