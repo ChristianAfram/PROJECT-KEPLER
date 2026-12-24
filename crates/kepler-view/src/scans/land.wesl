@@ -250,7 +250,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Bare rock breaks through the heath, away from the grazed ground.
     var outcrop = 0.0;
     if land == FELLS {
-        outcrop = smoothstep(0.66, 0.72, noise(at / 37.0 + 2.0) * 0.6 + detail(at, 8.0, footprint) * 0.4)
+        // In clusters, on some ridges and not on others.
+        let stony = smoothstep(0.45, 0.75, noise(at / 430.0 + 71.0));
+        outcrop = smoothstep(0.66, 0.72, noise(at / 37.0 + 2.0) * 0.6 + detail(at, 8.0, footprint) * 0.4
+            + 0.1 * (stony - 0.6)) * stony
             * smoothstep(150.0, 300.0, length(at)) * wild * (1.0 - bank);
         rock = max(rock, outcrop * 0.85);
     }
@@ -268,7 +271,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     switch land {
         case 1: {
             // Sand seas among the gravel plains.
-            let dunes = smoothstep(0.47, 0.56, noise(at / 1100.0 + 8.0) * 0.65 + noise(at / 290.0) * 0.35);
+            // Drawn out along the wind, their edges soft.
+            let drawn = vec2(at.x * 0.86 + at.y * 0.51, (at.y * 0.86 - at.x * 0.51) * 2.2);
+            let dunes = smoothstep(0.44, 0.64, noise(drawn / 3100.0 + 8.0) * 0.7 + noise(drawn / 900.0) * 0.3
+                + 0.08 * (detail(at, 90.0, footprint) - 0.5));
             alt = forest * dunes;
             forest -= alt;
         }
@@ -278,8 +284,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             forest -= alt;
         }
         case 3: {
-            let scree = smoothstep(0.55, 0.70, noise(at / 143.0 + 31.0) * 0.55
-                + detail(at, 19.0, footprint) * 0.45 + steep * 1.1) * smoothstep(120.0, 320.0, length(at));
+            let scree = smoothstep(0.62, 0.76, noise(at / 520.0 + 31.0) * 0.5 + noise(at / 143.0) * 0.2
+                + detail(at, 19.0, footprint) * 0.3 + steep * 1.3) * smoothstep(120.0, 320.0, length(at));
             alt = (open + rock) * scree * 0.9;
             open -= open * scree * 0.9;
             rock -= rock * scree * 0.9;
@@ -350,7 +356,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let first = home.first[kind].rgb;
             let second = home.second[kind].rgb;
             switch kind {
-                case 1: { colour = mix(first, second, small); }
+                case 1: {
+                    var tone = small;
+                    // Washes and darker stony tracts run across the plain.
+                    if land == DESERT {
+                        tone = 0.45 * small + 0.55 * smoothstep(0.3, 0.7, noise(vec2(at.x * 0.6 - at.y * 0.8,
+                            (at.x * 0.8 + at.y * 0.6) * 3.0) / 780.0));
+                    }
+                    colour = mix(first, second, tone);
+                }
                 case 2: { colour = first * (0.8 + 0.4 * small); }
                 case 3: { colour = mix(first, second, detail(at, 5.0, footprint)); }
                 case 4: {

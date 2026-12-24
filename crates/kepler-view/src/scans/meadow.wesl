@@ -95,16 +95,18 @@ fn turf(land: i32, c: vec3<f32>, at: vec2<f32>, f: f32) -> vec3<f32> {
         case 2: {
             let moss = smoothstep(0.48, 0.68, noise(at / 17.0 + 3.0) * 0.6 + detail(at, 4.7, f) * 0.4);
             let tawny = smoothstep(0.50, 0.72, garden + 0.4 * (tuft - 0.5));
-            var out = mix(c * vec3(0.80, 0.82, 0.75), vec3(0.165, 0.118, 0.045) * (0.7 + 0.6 * tuft), tawny * 0.8);
-            out = mix(out, vec3(0.050, 0.082, 0.015), moss * 0.75);
-            return mix(out, vec3(0.085, 0.054, 0.027), smoothstep(0.66, 0.78, detail(at + 29.0, 6.0, f)) * 0.7);
+            var out = mix(c * vec3(0.85, 0.82, 0.70), vec3(0.210, 0.142, 0.052) * (0.65 + 0.7 * tuft), tawny * 0.9);
+            out = mix(out, vec3(0.062, 0.098, 0.014), moss * 0.85);
+            return mix(out, vec3(0.105, 0.062, 0.030) * (0.7 + 0.6 * tuft), smoothstep(0.60, 0.74, detail(at + 29.0, 6.0, f)) * 0.85);
         }
         case 3: {
-            let n = noise(at / 29.0 + 11.0) * 0.55 + detail(at, 7.0, f) * 0.45;
-            let m = noise(at / 13.0 + 23.0) * 0.6 + detail(at, 3.0, f) * 0.4;
-            var out = mix(vec3(0.215, 0.150, 0.058), vec3(0.100, 0.102, 0.036), smoothstep(0.38, 0.62, n));
+            // Whole slopes lean one way or the other, then patches within them.
+            let wide = noise(at / 260.0 + 5.0) - 0.5;
+            let n = detail(at, 37.0, f) * 0.55 + detail(at, 7.0, f) * 0.45 + 0.45 * wide;
+            let m = detail(at, 17.0, f) * 0.6 + detail(at, 3.0, f) * 0.4 - 0.35 * wide;
+            var out = mix(vec3(0.275, 0.180, 0.062), vec3(0.100, 0.102, 0.036), smoothstep(0.36, 0.60, n));
             out = mix(out, vec3(0.095, 0.056, 0.040), smoothstep(0.54, 0.68, m));
-            out = mix(out, vec3(0.270, 0.280, 0.205), smoothstep(0.70, 0.80, detail(at + 57.0, 4.0, f) * 0.6 + m * 0.4) * 0.85);
+            out = mix(out, vec3(0.250, 0.255, 0.180), smoothstep(0.71, 0.82, detail(at + 57.0, 4.0, f) * 0.6 + m * 0.4) * 0.7);
             out *= 0.75 + 0.5 * tuft;
             // Short grazed grass about the houses.
             let home = 1.0 - smoothstep(170.0, 330.0, length(at) + 120.0 * (n - 0.5));

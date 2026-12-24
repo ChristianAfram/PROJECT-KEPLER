@@ -248,8 +248,11 @@ impl<'a> Site<'a> {
     /// The same growth as this land has it: thinner or thicker grass, and here
     /// and there a shrub or a fern.
     pub fn cultivated(&self, growth: Growth, p: [f32; 2]) -> Growth {
-        let Growth::Meadow { thick } = growth else {
-            return growth;
+        let thick = match growth {
+            Growth::Meadow { thick } => thick,
+            // The groves of an oasis have no forest floor under them.
+            Growth::Woodland if self.green.is_some() => 1.0,
+            _ => return growth,
         };
         // Shrubs stand together. Where the green has an edge they keep to it.
         let clump = super::super::noise(p, CLUMP_M, 49);

@@ -271,6 +271,14 @@ static VALLEY: Biome = Biome {
     },
 };
 
+/// A square that nobody paved: trodden earth.
+const EARTH_SQUARE: Cover = cover(
+    5.0,
+    [3.0, 0.9, 0.7],
+    [0.181, 0.144, 0.079],
+    [[0.170, 0.125, 0.078]; 2],
+);
+
 // ---- the desert ------------------------------------------------------------
 
 // Own layers: rippled sand, gravel, cracked mud, warm rock.
@@ -308,7 +316,7 @@ static DESERT: Biome = Biome {
             OWN + 3.0,
             [9.0, 1.6, 0.6],
             [0.121, 0.061, 0.032],
-            [[0.17, 0.082, 0.045], [0.34, 0.185, 0.09]],
+            [[0.19, 0.072, 0.034], [0.42, 0.20, 0.080]],
         ),
         cover(
             OWN + 2.0,
@@ -401,7 +409,7 @@ static WOODS: Biome = Biome {
         PATH,
         ROCK,
         GRAVEL,
-        COBBLES,
+        EARTH_SQUARE,
         SNOWED,
         cover(
             OWN,
@@ -433,12 +441,12 @@ static WOODS: Biome = Biome {
         basins: false,
     },
     flora: Flora {
-        meadow: 0.8,
+        meadow: 0.65,
         vigour: 0.95,
         bloom: 0.35,
-        shrubs: 0.07,
+        shrubs: 0.11,
         shrub_colour: [0.040, 0.075, 0.018],
-        ferns: 0.035,
+        ferns: 0.07,
     },
     air: Air {
         haze: 1.15,
@@ -476,7 +484,7 @@ static SNOW: Biome = Biome {
             [0.197, 0.156, 0.110],
             [[0.165, 0.155, 0.135]; 2],
         ),
-        COBBLES,
+        EARTH_SQUARE,
         cover(
             8.0,
             [4.0, 0.6, 0.3],

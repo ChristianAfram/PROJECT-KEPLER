@@ -174,18 +174,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // turn, some still dark from it.
     var along_tilt = 0.0;
     if plots.basins.x > 0.5 {
-        let v = local.y / BASIN_M + 0.06 * (noise(vec2(across, local.y / 31.0)) - 0.5);
+        // Each strip is cut at its own places, by hand.
+        let k = floor(across);
+        let v = local.y / BASIN_M + hash(vec2(k, tone * 41.0))
+            + 0.22 * (noise(vec2(k * 7.0, local.y / 17.0)) - 0.5);
         let apart = vec2(min(part, 1.0 - part) * STRIP_M, min(fract(v), 1.0 - fract(v)) * BASIN_M);
-        let ragged = 0.25 * (fine - 0.5);
-        let bank = (1.0 - smoothstep(0.25, 0.6, min(apart.x, apart.y) + ragged)) * seen(1.2, footprint);
-        let water = step(0.62, hash(vec2(floor(across), floor(v) + tone * 53.0))) * (1.0 - season.dry);
+        let ragged = 0.55 * (noise(at / 1.3) - 0.5) + 0.3 * (fine - 0.5);
+        let bank = (1.0 - smoothstep(0.08, 0.5, min(apart.x, apart.y) + ragged)) * seen(1.2, footprint);
+        let water = step(0.66, hash(vec2(k, floor(v) + tone * 53.0))) * (1.0 - season.dry);
         s.colour *= 1.0 - 0.3 * water * (1.0 - 0.7 * cover);
-        let earth = mix(plots.margin[0].rgb, plots.margin[1].rgb, clump) * (0.75 + 0.5 * fine);
-        s.colour = mix(s.colour, earth, bank * (1.0 - 0.35 * cover));
+        let earth = mix(plots.margin[0].rgb, plots.margin[1].rgb, clump) * (0.6 + 0.7 * fine);
+        s.colour = mix(s.colour, earth, bank * (0.85 - 0.35 * cover) * (0.6 + 0.6 * patchy));
         // Up one side of a bank and down the other.
-        let near = 1.0 - smoothstep(vec2(0.0), vec2(0.7), apart);
-        s.tilt += near.x * select(0.5, -0.5, part < 0.5);
-        along_tilt = near.y * select(0.5, -0.5, fract(v) < 0.5);
+        let near = 1.0 - smoothstep(vec2(0.0), vec2(0.6), apart + ragged);
+        s.tilt += near.x * select(0.45, -0.45, part < 0.5) * seen(1.2, footprint);
+        along_tilt = near.y * select(0.45, -0.45, fract(v) < 0.5) * seen(1.2, footprint);
     }
 
     // Grass creeping in from the margins.
