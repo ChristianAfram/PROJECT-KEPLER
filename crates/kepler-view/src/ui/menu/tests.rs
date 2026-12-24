@@ -9,7 +9,7 @@ use std::time::Duration;
 use bevy::asset::AssetPlugin;
 use bevy::input::ButtonState;
 use bevy::input::InputPlugin;
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
 use bevy::input_focus::{InputDispatchPlugin, InputFocusPlugin};
 use bevy::text::TextPlugin;
 use bevy::time::TimeUpdateStrategy;
@@ -20,7 +20,7 @@ use kepler_sim::Sim;
 use super::*;
 use crate::bridge::{BridgePlugin, install};
 use crate::keys::key_name;
-use crate::moving::MovingPlugin;
+use crate::moving::{Moving, MovingPlugin};
 use crate::screen::ScreenPlugin;
 
 struct Game {
@@ -49,6 +49,13 @@ fn show_all(mut all: Query<&mut InheritedVisibility>) {
     }
 }
 
+fn window(wide: u32, high: u32) -> Window {
+    Window {
+        resolution: (wide, high).into(),
+        ..default()
+    }
+}
+
 impl Game {
     fn on(screen: Screen) -> Self {
         let folder = folder();
@@ -65,6 +72,7 @@ impl Game {
             TextInputPlugin,
         ))
         .add_message::<Ime>()
+        .add_message::<bevy::window::CursorMoved>()
         .add_message::<bevy::picking::events::PointerRelease>()
         .init_resource::<bevy::picking::events::PointerState>()
         .init_resource::<bevy::ui::UiScale>()
@@ -76,7 +84,7 @@ impl Game {
         install(&mut app, Sim::new(7), 1);
         let window = app
             .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
+            .spawn((window(1920, 1080), PrimaryWindow))
             .id();
         app.update();
         app.update();
@@ -89,6 +97,12 @@ impl Game {
 
     fn update(&mut self) {
         self.app.update();
+    }
+
+    fn resize(&mut self, wide: u32, high: u32) {
+        let mut entity = self.app.world_mut().entity_mut(self.window);
+        *entity.get_mut::<Window>().unwrap() = window(wide, high);
+        self.update();
     }
 
     fn send(&mut self, key_code: KeyCode, logical: Key, state: ButtonState) {
@@ -633,7 +647,12 @@ fn the_settings_page_changes_the_settings() {
     for _ in 0..12 {
         game.press(Do::Size(1));
     }
-    assert_eq!(game.app.world().resource::<Settings>().scale, SCALES.1);
+    // As far as the window has room, and further in a wider one.
+    let scale = |game: &Game| game.app.world().resource::<Settings>().scale;
+    assert_eq!(scale(&game), 120);
+    game.resize(1240, 1400);
+    game.press(Do::Size(-1));
+    assert_eq!(scale(&game), 90, "from what is seen, not from the wish");
 }
 
 #[test]
@@ -675,6 +694,68 @@ fn the_focus_is_seen_and_every_button_is_reached_by_keys() {
     game.walk_to(Do::Quit);
     game.key(KeyCode::Enter);
     assert!(game.exits() > 0);
+}
+
+#[test]
+fn keys_do_nothing_behind_the_panel() {
+    for screen in [Screen::Title, Screen::Playing] {
+        let mut game = Game::on(screen);
+        let world = game.app.world_mut();
+        world.init_resource::<crate::capture::Capture>();
+        crate::moving::cover_first(world);
+        let before = world.resource::<Timeline>().world().tick;
+        let covered = |game: &Game| game.app.world().resource::<Moving>().covered();
+        // Up from the first entry is Quit, and Enter would do it.
+        for (key, logical) in [
+            (KeyCode::ArrowUp, Key::ArrowUp),
+            (KeyCode::Enter, Key::Enter),
+            (KeyCode::Escape, Key::Escape),
+        ] {
+            assert!(covered(&game));
+            game.send(key, logical, ButtonState::Pressed);
+            game.update();
+        }
+        assert_eq!((game.exits(), game.screen()), (0, screen));
+        assert!(!game.worlds().is_opening());
+        while covered(&game) {
+            game.update();
+        }
+        let after = game.app.world().resource::<Timeline>().world().tick;
+        assert_eq!(before, after, "nobody saw time pass");
+        for key in [KeyCode::ArrowUp, KeyCode::Enter, KeyCode::Escape] {
+            game.send(
+                key,
+                Key::Unidentified(NativeKey::Unidentified),
+                ButtonState::Released,
+            );
+        }
+        game.update();
+        if screen == Screen::Playing {
+            game.pause();
+            assert_eq!(game.screen(), Screen::Paused);
+        }
+    }
+}
+
+#[test]
+fn a_pointer_that_lies_still_chooses_nothing() {
+    let mut game = Game::on(Screen::Title);
+    game.walk_to(Do::Settings);
+    let help = game.find(Do::Help).unwrap();
+    let hovered = bevy::picking::hover::Hovered(true);
+    game.app.world_mut().entity_mut(help).insert(hovered);
+    game.update();
+    assert_eq!(game.focused(), Some(Do::Settings));
+    let window = game.window;
+    game.app
+        .world_mut()
+        .write_message(bevy::window::CursorMoved {
+            window,
+            position: Vec2::ONE,
+            delta: None,
+        });
+    game.update();
+    assert_eq!(game.focused(), Some(Do::Help));
 }
 
 #[test]

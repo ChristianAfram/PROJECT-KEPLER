@@ -37,7 +37,7 @@ use kepler_sim::save::{self, Archives, Diff, TRUNK};
 use kepler_sim::valley::Valley;
 use kepler_sim::{Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, World};
 
-use crate::moving::Leave;
+use crate::moving::{Leave, time_is_seen};
 use crate::screen::time_passes;
 
 pub mod worlds;
@@ -404,7 +404,7 @@ impl Plugin for BridgePlugin {
             .configure_sets(Update, (Phase::Input, Phase::Time, Phase::Show).chain())
             .add_systems(
                 Update,
-                (flow.run_if(time_passes), collect).in_set(Phase::Time),
+                (flow.run_if(time_passes).run_if(time_is_seen), collect).in_set(Phase::Time),
             );
     }
 }

@@ -40,7 +40,7 @@
 | Feature | State | Note |
 |---|---|---|
 | Homelands (`--land`) | approximate | The world and its terrain are the sim's. Each has its own ground, plants, houses and air; dunes are painted light and shade on the sim's plain, and drifts likewise. Each has a people of its own build, skin, clothes and dyes, which are our choice and not measured from any real people. Hunters dress as woodcutters, fishers and herders as farmers; fishers stand on the river bank, herders in the fields. The feed tells winters, food won, scarce stocks and caravans |
-| A world of four lands | real | What the viewer opens, unless `--alone`. One land is on screen at a time (top bar or F1 to F4), all four and the road live on. Causes, consequences and people who moved are linked across the lands, the village page lists what is on the road. A change of land stalls the picture for one or two seconds on the build machine, behind a dark panel that stays until everything is drawn; `needs-human` on the player's |
+| A world of four lands | real | What the viewer opens, unless `--alone`. One land is on screen at a time (top bar or F1 to F4), all four and the road live on. Causes, consequences and people who moved are linked across the lands, the village page lists what is on the road. A change of land stalls the picture for one or two seconds on the build machine, behind a dark panel that stays until everything is drawn, or for 30 seconds at most; time stands still meanwhile; `needs-human` on the player's |
 | Interface sounds and music | approximate | Synthesised by `scripts/sounds.py`. Music is three short pieces, not composed by anybody |
 | Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
 | Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
@@ -67,5 +67,5 @@
 | Title, first views, flight on arrival | approximate | The places and the weather are the sim's, the view is composed. Behind the title it is always evening. The flight is left out with "less motion" |
 | Mist, reeds, riverside thickets, patches and dips in the pasture | approximate | Decoration. Mist follows hour and weather, reeds the river's level |
 | How it moves: flight, camera, fades | needs-human | Seen as single pictures only, on a machine without a graphics card |
-| Interface size | real | Grows with the window and never beyond the room there is, so in a small window the larger sizes look alike |
+| Interface size | real | Grows with the window. 120 % is the most on a wide screen, 100 % at 1280 x 720: beyond that the panels would cover each other |
 | Aims | real | Measured from the state. No reward but the notice |

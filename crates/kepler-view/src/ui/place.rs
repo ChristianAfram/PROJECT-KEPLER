@@ -7,7 +7,7 @@ use super::{label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
 use crate::moving::{Moving, OfLand, Travel, on_arrival};
-use crate::screen::Screen;
+use crate::screen::{Bare, Screen};
 
 /// Seconds until it shows, while it comes, while it stays and while it goes.
 const WAIT_S: f32 = 0.7;
@@ -89,10 +89,11 @@ fn pass(
     moving: Res<Moving>,
     travel: Res<Travel>,
     screen: Option<Res<Screen>>,
+    bare: Option<Res<Bare>>,
     veils: Query<(), With<Vanish>>,
     mut names: Query<(Entity, &mut PlaceName, &mut Solid)>,
 ) {
-    let away = screen.is_some_and(|s| *s != Screen::Playing);
+    let away = screen.is_some_and(|s| *s != Screen::Playing) || bare.is_some_and(|b| b.0);
     for (entity, mut name, mut shown) in &mut names {
         // First the panel of the move goes, which bears the same name.
         if veils.is_empty() && moving.settled(&travel) {

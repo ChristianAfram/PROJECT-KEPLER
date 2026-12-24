@@ -22,7 +22,7 @@ use kepler_sim::{EventId, Homeland, World};
 
 use super::look::{Appear, Icon, Tip, capitals, icon_button, thread};
 use super::map::Map;
-use super::{Active, PointerOnUi, Selection, button, date_text, label, theme};
+use super::{Active, Afloat, PointerOnUi, Selection, button, date_text, label, theme};
 use crate::bridge::worlds::{Here, Worlds};
 use crate::bridge::{Phase, Timeline};
 use crate::keys::{Act, CAMERA, Clicked, Keys};
@@ -1102,6 +1102,7 @@ fn announce(
         GlobalZIndex(30),
         children![(
             button(notice.words),
+            Afloat,
             BorderColor::all(theme::ACTIVE),
             asks(notice.then),
         )],

@@ -6,11 +6,12 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, TextCursorStyle};
 use bevy::ui_widgets::{Button, ScrollArea, TextInput};
+use bevy::window::{CursorMoved, PrimaryWindow};
 
 use crate::bridge::worlds::{Failure, Here, Worlds};
 use crate::keys::Keys;
 use crate::screen::Screen;
-use crate::settings::Settings;
+use crate::settings::{self as wishes, Settings};
 use crate::ui::look::{Appear, OwnPaint, capitals, eased, shade, towards};
 use crate::ui::{Active, SlotRoot, label, theme};
 
@@ -68,10 +69,21 @@ pub(super) struct Shown {
     failure: Option<Failure>,
     notice: Option<String>,
     settings: Option<Settings>,
+    /// The largest interface the window has room for.
+    most: u8,
     keys: Option<Keys>,
     kept: bool,
     /// Whole minutes since the played world was saved.
     saved_min: Option<u64>,
+}
+
+/// The largest interface the window has room for, in percent.
+pub(super) fn most(world: &World) -> u8 {
+    world
+        .iter_entities()
+        .find(|e| e.contains::<PrimaryWindow>())
+        .and_then(|e| Some(wishes::most(e.get::<Window>()?.size())))
+        .unwrap_or(wishes::SCALES.1)
 }
 
 fn now_shown(world: &World) -> Shown {
@@ -96,6 +108,7 @@ fn now_shown(world: &World) -> Shown {
         failure,
         notice: menu.notice.as_ref().map(|(words, _)| words.clone()),
         settings: Some(world.resource::<Settings>().clone()),
+        most: most(world),
         keys: Some(world.resource::<Keys>().clone()),
         kept: here.is_some_and(Here::is_kept),
         saved_min,
@@ -244,11 +257,16 @@ pub(super) fn entry(world: &mut World, parent: Entity, what: Do, words: impl Int
     );
 }
 
-/// The keys go where the pointer goes, so that only one entry is ever lit.
+/// The keys go where the pointer goes, so that only one entry is ever lit. A
+/// pointer that lies still is no choice, whatever is built beneath it.
 pub(super) fn follow_pointer(
-    entries: Query<(Entity, &Hovered), (With<Entry>, Changed<Hovered>)>,
+    mut moves: MessageReader<CursorMoved>,
+    entries: Query<(Entity, &Hovered), With<Entry>>,
     mut focus: ResMut<InputFocus>,
 ) {
+    if moves.read().count() == 0 {
+        return;
+    }
     for (entity, hovered) in &entries {
         if hovered.get() && focus.get() != Some(entity) {
             focus.set(entity, FocusCause::Pressed);

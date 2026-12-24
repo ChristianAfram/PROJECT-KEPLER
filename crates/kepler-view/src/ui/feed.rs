@@ -302,6 +302,17 @@ impl Feed {
         self.open = None;
     }
 
+    /// Unfold the causes of a row, or fold them again. The latest rows show what
+    /// the filter hides, so it must not hide the one that was asked about.
+    fn turn(&mut self, id: EventId) -> bool {
+        let opens = self.open != Some(id);
+        if opens && !self.matching().any(|row| row.first == id) {
+            self.choose(Filter::All);
+        }
+        self.open = opens.then_some(id);
+        opens
+    }
+
     /// Unfold the row of an event chosen elsewhere, if it has one.
     fn reveal(&mut self, id: EventId) {
         if !self.rows.iter().any(|row| row.first == id) {
@@ -663,12 +674,10 @@ fn open_row(
     let Ok(&RowButton(id)) = rows.get(click.entity) else {
         return;
     };
-    let closing = feed.open == Some(id);
-    feed.open = (!closing).then_some(id);
-    *selection = if closing {
-        Selection::None
-    } else {
+    *selection = if feed.turn(id) {
         Selection::Event(id)
+    } else {
+        Selection::None
     };
 }
 
@@ -1109,6 +1118,23 @@ mod tests {
         for (filter, _) in FILTERS.into_iter().skip(1) {
             feed.choose(filter);
             assert!(feed.matching().all(|row| row.class.topic == filter));
+        }
+    }
+
+    #[test]
+    fn a_folded_row_opens_whatever_the_filter_was() {
+        let mut feed = fed(crisis().world());
+        feed.folded = true;
+        let latest = feed.view().rows;
+        for (filter, _) in FILTERS {
+            for row in &latest {
+                feed.choose(filter);
+                assert!(feed.turn(row.first));
+                let view = feed.view();
+                assert_eq!(view.open, Some(row.first));
+                assert!(view.rows.iter().any(|r| r.first == row.first));
+                assert!(!feed.turn(row.first));
+            }
         }
     }
 

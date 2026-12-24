@@ -114,6 +114,43 @@ fn whatever_the_player_does_ends_the_flight_without_a_jump() {
     }
 }
 
+/// The button goes down a frame before the mouse moves, as in every hand.
+#[test]
+fn dragging_in_flight_or_on_a_glide_never_hurls_the_view() {
+    let hold = |app: &mut App| {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+    };
+    let pull = |app: &mut App| {
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseMotion {
+                delta: Vec2::new(4.0, 0.0),
+            });
+    };
+    let mut app = game(|_| {});
+    let before = steps(&mut app, 90);
+    let there = rig(&app).shown.distance;
+    hold(&mut app);
+    app.update();
+    pull(&mut app);
+    let fastest = steps(&mut app, 60).into_iter().fold(0.0, f32::max);
+    assert!(fastest < before[89] + 3.0, "{fastest} after {}", before[89]);
+    assert!(rig(&app).goal.distance > 0.6 * there, "stays there");
+
+    // Home from far out, and a nudge of the mouse on the way.
+    app.world_mut().resource_mut::<Rig>().be_at(View::VALLEY);
+    app.update();
+    press(&mut app, Act::Village.usual());
+    let before = steps(&mut app, 12)[11];
+    pull(&mut app);
+    let after = steps(&mut app, 1)[0];
+    let on = steps(&mut app, 30).into_iter().fold(after, f32::max);
+    assert!(on < before * 1.5 + 60.0, "{before} then {on}");
+}
+
 #[test]
 fn there_is_no_flight_when_calm_unattended_or_told_where_to_look() {
     let still = |app: App| {

@@ -447,8 +447,12 @@ fn steer(
     timeline: Res<Timeline>,
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    moving: Option<Res<Moving>>,
     mut rig: ResMut<Rig>,
 ) {
+    if moving.is_some_and(|m| m.covered()) {
+        return;
+    }
     let dt = time.delta_secs().min(0.1);
     let mut turn = Vec2::new(
         acts.axis(Act::TurnLeft, Act::TurnRight),
@@ -488,9 +492,13 @@ fn steer(
     }
 
     if steered {
-        let mut goal = rig.goal;
         // Whoever follows somebody zooms in on them.
-        let led = goal.focus != rig.left_at;
+        let led = rig.goal.focus != rig.left_at;
+        if rig.soft && !led {
+            // On the way somewhere: stop here, and do not be pulled the rest.
+            rig.take_over();
+        }
+        let mut goal = rig.goal;
         let level = space::height(timeline.valley(), goal.focus);
         let under = (wheel != 0.0 && !led)
             .then(|| pointed(&window, &camera, level))
@@ -506,7 +514,9 @@ fn steer(
         goal.focus = goal.focus.clamp(Vec3::splat(-edge), Vec3::splat(edge));
         if goal != rig.goal {
             rig.goal = goal;
-            rig.soft = false;
+            // Still on the way to them: turning does not hurry it.
+            let far = rig.shown.focus.distance(goal.focus) > 0.2 * goal.distance;
+            rig.soft &= led && far && slide == Vec2::ZERO;
             if !led || slide != Vec2::ZERO {
                 rig.left_at = goal.focus;
             }
@@ -598,7 +608,7 @@ fn place(
     let veiled = moving.zip(travel).is_some_and(|(m, t)| !m.settled(&t))
         || scans
             .zip(server)
-            .is_some_and(|(scans, server)| scans.loaded(&server) != Ok(true));
+            .is_some_and(|(scans, server)| scans.loaded(&server) == Ok(false));
     let mut dt = time.delta_secs();
     if rig.is_flying() {
         // A frame that took long is not a leap.

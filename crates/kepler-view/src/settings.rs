@@ -202,9 +202,21 @@ const NEEDS: Vec2 = Vec2::new(1240.0, 690.0);
 /// The interface grows with the window, as the picture does, and never beyond
 /// the room there is: at any wish the panels stand clear of each other.
 pub fn fitted(window: Vec2, wish: u8) -> f32 {
-    let grown = (window / DRAWN_FOR).min_element().clamp(1.0, 2.5);
-    let room = (window / NEEDS).min_element().max(0.6);
+    let (grown, room) = growth(window);
     (grown * f32::from(wish) / 100.0).min(room)
+}
+
+/// What 100 % is in this window, and the largest there is room for.
+fn growth(window: Vec2) -> (f32, f32) {
+    let grown = (window / DRAWN_FOR).min_element().clamp(1.0, 2.5);
+    (grown, (window / NEEDS).min_element().max(0.6))
+}
+
+/// The largest wish, in steps of ten, that this window has the room for.
+pub fn most(window: Vec2) -> u8 {
+    let (grown, room) = growth(window);
+    let tens = (room / grown * 10.0 + 0.001).floor() as u8;
+    (tens * 10).clamp(SCALES.0, SCALES.1)
 }
 
 fn fit(
@@ -313,6 +325,10 @@ mod tests {
             for wish in (SCALES.0..=SCALES.1).step_by(10) {
                 let scale = fitted(window, wish);
                 assert!((window / scale).cmpge(NEEDS - 0.01).all() || scale == 0.6);
+            }
+            // Every step up to the largest offered makes a difference.
+            for wish in (SCALES.0 + 10..=most(window)).step_by(10) {
+                assert!(fitted(window, wish) > fitted(window, wish - 10));
             }
         }
         assert_eq!(fitted(DRAWN_FOR, 100), 1.0);

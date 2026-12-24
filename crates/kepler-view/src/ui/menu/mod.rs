@@ -500,7 +500,13 @@ fn act_on(world: &mut World, what: Do) {
         Do::Picture(quality) => settings_change(world, |s| s.quality = quality),
         Do::Fullscreen => settings_change(world, |s| s.fullscreen = !s.fullscreen),
         Do::Vsync => settings_change(world, |s| s.vsync = !s.vsync),
-        Do::Size(by) => settings_change(world, |s| s.scale = stepped(s.scale, by, 10, SCALES)),
+        Do::Size(by) => {
+            // From what is seen, not from a wish this window has no room for.
+            let most = view::most(world);
+            settings_change(world, |s| {
+                s.scale = stepped(s.scale.min(most), by, 10, (SCALES.0, most));
+            });
+        }
         Do::Calm => settings_change(world, |s| s.calm = !s.calm),
         Do::Hints => settings_change(world, |s| s.hints = !s.hints),
         Do::Autosave(by) => settings_change(world, |s| {

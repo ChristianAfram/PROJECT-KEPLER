@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use bevy::ecs::component::Mutable;
 use bevy::ecs::schedule::{IntoScheduleConfigs, ScheduleLabel};
 use bevy::ecs::system::ScheduleSystem;
+use bevy::input::InputSystems;
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::InputFocusSystems;
 use bevy::prelude::*;
 use bevy::render::render_resource::PipelineCache;
 use bevy::render::{Render, RenderApp, RenderSystems};
@@ -26,6 +29,7 @@ use kepler_sim::Homeland;
 use crate::bridge::worlds::{Worlds, step_in};
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
+use crate::keys::{Act, Keys};
 use crate::scans::Scans;
 use crate::screen::Screen;
 use crate::settings::Settings;
@@ -153,6 +157,11 @@ impl Moving {
         self.veil.is_none() && travel.to.is_none()
     }
 
+    /// The panel is up: nobody sees what a key would do.
+    pub fn covered(&self) -> bool {
+        self.veil.is_some()
+    }
+
     /// Another world is on its way or being dressed.
     pub fn between_worlds(&self) -> bool {
         matches!(&self.veil, Some(veil) if veil.under == Under::World)
@@ -252,8 +261,40 @@ fn change_worlds(world: &mut World) {
     }
 }
 
+/// Keys pressed at the panel are for nothing behind it, but for those that ask
+/// for another land.
+fn hold_keys(
+    moving: Res<Moving>,
+    keys: Option<Res<Keys>>,
+    pressed: Option<ResMut<ButtonInput<KeyCode>>>,
+    typed: Option<ResMut<Messages<KeyboardInput>>>,
+) {
+    if !moving.covered() {
+        return;
+    }
+    if let Some(mut typed) = typed {
+        typed.clear();
+    }
+    let Some(mut pressed) = pressed else { return };
+    let lands = [Act::Land1, Act::Land2, Act::Land3, Act::Land4];
+    let asks = |key| {
+        keys.as_ref()
+            .is_some_and(|keys| lands.iter().any(|act| keys.of(*act) == key))
+    };
+    let others: Vec<_> = pressed.get_just_pressed().copied().collect();
+    for key in others.into_iter().filter(|key| !asks(*key)) {
+        pressed.clear_just_pressed(key);
+    }
+}
+
+/// Run condition: no time passes that a player cannot see.
+pub fn time_is_seen(moving: Option<Res<Moving>>, capture: Option<Res<Capture>>) -> bool {
+    let watched = capture.is_some_and(|c| c.frames.is_none());
+    !(watched && moving.is_some_and(|m| m.covered()))
+}
+
 /// Someone is watching, who should not see the first land being put together.
-fn cover_first(world: &mut World) {
+pub(crate) fn cover_first(world: &mut World) {
     let watched = world.get_resource::<Capture>();
     if watched.is_none_or(|c| c.frames.is_some()) || world.resource::<Moving>().veil.is_some() {
         return;
@@ -418,6 +459,12 @@ impl Plugin for MovingPlugin {
             .init_resource::<Moving>()
             .configure_sets(Arrive, (ArriveSet::Scans, ArriveSet::Build).chain())
             .add_systems(PostStartup, cover_first)
+            .add_systems(
+                PreUpdate,
+                hold_keys
+                    .after(InputSystems)
+                    .before(InputFocusSystems::Dispatch),
+            )
             .add_systems(PreStartup, |world: &mut World| {
                 let _ = world.try_run_schedule(Arrive);
             })

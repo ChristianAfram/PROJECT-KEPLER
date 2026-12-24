@@ -30,7 +30,14 @@ fn line(world: &mut World, body: Entity, name: &str) -> Entity {
     line
 }
 
-fn stepper(world: &mut World, body: Entity, name: &str, value: String, less: Do, more: Do) {
+fn stepper(
+    world: &mut World,
+    body: Entity,
+    name: &str,
+    value: String,
+    less: Do,
+    more: Do,
+) -> Entity {
     let line = line(world, body, name);
     button(world, line, less, "-");
     let cell = add(
@@ -44,6 +51,7 @@ fn stepper(world: &mut World, body: Entity, name: &str, value: String, less: Do,
     );
     text(world, cell, value, theme::BODY, theme::INK);
     button(world, line, more, "+");
+    line
 }
 
 fn switch(world: &mut World, body: Entity, name: &str, on: bool, what: Do) {
@@ -76,15 +84,14 @@ pub(super) fn page(world: &mut World) {
     }
     switch(world, body, "Full screen", s.fullscreen, Do::Fullscreen);
     switch(world, body, "Wait for the screen", s.vsync, Do::Vsync);
-    let size = format!("{} %", s.scale);
-    stepper(
-        world,
-        body,
-        "Interface size",
-        size,
-        Do::Size(-1),
-        Do::Size(1),
-    );
+    let most = view::most(world);
+    let size = format!("{} %", s.scale.min(most));
+    let (less, more) = (Do::Size(-1), Do::Size(1));
+    let line = stepper(world, body, "Interface size", size, less, more);
+    if s.scale >= most {
+        let words = "All this window has room for";
+        text(world, line, words, theme::SMALL, theme::QUIET);
+    }
     switch(world, body, "Less motion", s.calm, Do::Calm);
 
     heading(world, body, "Play");

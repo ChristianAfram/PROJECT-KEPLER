@@ -254,7 +254,14 @@ fn spawn_slots(mut commands: Commands) {
     ));
 }
 
-fn watch_pointer(slots: Query<&Hovered, With<Slot>>, mut on_ui: ResMut<PointerOnUi>) {
+/// On what lies over the picture outside the slots and is clicked.
+#[derive(Component)]
+struct Afloat;
+
+fn watch_pointer(
+    slots: Query<&Hovered, Or<(With<Slot>, With<Afloat>)>>,
+    mut on_ui: ResMut<PointerOnUi>,
+) {
     on_ui.set_if_neq(PointerOnUi(slots.iter().any(Hovered::get)));
 }
 
