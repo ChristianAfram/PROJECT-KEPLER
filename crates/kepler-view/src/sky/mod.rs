@@ -309,7 +309,12 @@ fn air(
         glow: glow.extend(turn),
         mist: Vec4::new(MIST_FLOOR, MIST_DEPTH, mist, land.haze_height),
         drift: Vec4::new(wind(WIND.x), wind(WIND.y), mood.fallen, mood.snow),
-        weather: Vec4::new(rain, mood.daylight, lens.fov / height, land.veil * mood.daylight),
+        weather: Vec4::new(
+            rain,
+            mood.daylight,
+            lens.fov / height,
+            land.veil * mood.daylight,
+        ),
         // Set by `air`, from the quality level.
         march: air.march,
     };

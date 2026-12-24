@@ -314,7 +314,10 @@ mod tests {
         let april = Date::at(3 * kepler_sim::clock::MONTH);
         assert_eq!(snow_wanted(Biome::of(Homeland::Valley), april, -2.0), 0);
         assert!(snow_wanted(Biome::of(Homeland::Snow), april, -2.0) > 0);
-        assert_eq!(snow_wanted(Biome::of(Homeland::Desert), Date::at(0), -5.0), 0);
+        assert_eq!(
+            snow_wanted(Biome::of(Homeland::Desert), Date::at(0), -5.0),
+            0
+        );
     }
 
     #[test]

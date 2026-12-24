@@ -439,7 +439,13 @@ mod tests {
     /// Counted on a real valley: what stands around a camera at the village.
     #[test]
     fn the_triangles_stay_within_the_budget() {
-        let valley = kepler_sim::valley::Valley::generate(7);
+        for land in kepler_sim::Homeland::ALL {
+            budget(land);
+        }
+    }
+
+    fn budget(land: kepler_sim::Homeland) {
+        let valley = kepler_sim::valley::Valley::generate_in(land, 7);
         let worn = site::trodden(&valley, 40);
         let blocks = site::blocks(&valley, &worn);
         let centre = Vec2::from(valley.square) + Vec2::new(-90.0, 90.0);
@@ -474,8 +480,10 @@ mod tests {
                     }
                 }
             }
-            println!("{zoom} m: {seen} triangles in view, {all} standing, {vertices} vertices");
-            assert!(seen < 1_500_000, "{zoom}: {seen}");
+            println!(
+                "{land} {zoom} m: {seen} triangles in view, {all} standing, {vertices} vertices"
+            );
+            assert!(seen < 1_500_000, "{land} {zoom}: {seen}");
         }
     }
 }

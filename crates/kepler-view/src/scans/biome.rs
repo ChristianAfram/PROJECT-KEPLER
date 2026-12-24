@@ -167,12 +167,7 @@ impl Biome {
 
 const EARTH_MEAN: [f32; 3] = [0.099, 0.051, 0.022];
 
-const MEADOW: Cover = cover(
-    0.0,
-    [2.4, 1.1, 0.35],
-    [0.320, 0.236, 0.106],
-    [[0.0; 3]; 2],
-);
+const MEADOW: Cover = cover(0.0, [2.4, 1.1, 0.35], [0.320, 0.236, 0.106], [[0.0; 3]; 2]);
 const FLOOR: Cover = cover(
     3.0,
     [3.3, 1.3, 0.5],
@@ -284,7 +279,7 @@ const EARTH_SQUARE: Cover = cover(
 // Own layers: rippled sand, gravel, cracked mud, warm rock.
 const DUNE: Cover = cover(
     OWN,
-    [6.0, 1.6, 0.25],
+    [13.0, 2.4, 0.35],
     [0.284, 0.239, 0.196],
     [[0.47, 0.29, 0.135], [0.55, 0.36, 0.17]],
 );
@@ -293,12 +288,7 @@ static DESERT: Biome = Biome {
     own: Some("ground_desert"),
     cover: [
         // Watered ground: thin grass on tan earth.
-        cover(
-            2.0,
-            [2.6, 1.1, 0.4],
-            [0.426, 0.305, 0.201],
-            [[0.0; 3]; 2],
-        ),
+        cover(2.0, [2.6, 1.1, 0.4], [0.426, 0.305, 0.201], [[0.0; 3]; 2]),
         cover(
             OWN + 1.0,
             [3.4, 1.3, 0.75],
@@ -362,11 +352,7 @@ static DESERT: Biome = Biome {
     plot: Plot {
         soil_wet: [0.125, 0.070, 0.032],
         soil_dry: [0.33, 0.21, 0.105],
-        margin: [
-            [0.25, 0.16, 0.078],
-            [0.36, 0.235, 0.12],
-            [0.40, 0.27, 0.14],
-        ],
+        margin: [[0.25, 0.16, 0.078], [0.36, 0.235, 0.12], [0.40, 0.27, 0.14]],
         basins: true,
     },
     flora: Flora {
@@ -463,12 +449,7 @@ static WOODS: Biome = Biome {
 static SNOW: Biome = Biome {
     own: Some("ground_snow"),
     cover: [
-        cover(
-            OWN,
-            [2.6, 1.3, 0.45],
-            [0.297, 0.178, 0.057],
-            [[0.0; 3]; 2],
-        ),
+        cover(OWN, [2.6, 1.3, 0.45], [0.297, 0.178, 0.057], [[0.0; 3]; 2]),
         FLOOR,
         SOIL,
         PATH,

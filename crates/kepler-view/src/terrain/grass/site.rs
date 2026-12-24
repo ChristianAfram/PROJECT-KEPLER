@@ -6,8 +6,8 @@
 use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
 
-use crate::settlement::plan::{self, Shape};
 use crate::scans::biome::{Biome, Flora};
+use crate::settlement::plan::{self, Shape};
 use crate::space;
 use crate::terrain::{ground, river};
 use crate::worn::{self, Worn};
@@ -398,5 +398,35 @@ mod tests {
             let true_height = valley.height_at(p) - valley.height_at(valley.square);
             assert!((site.surface(p).0 - true_height).abs() < 1.0);
         }
+    }
+
+    #[test]
+    fn beyond_the_green_there_is_only_the_thorn_at_its_rim() {
+        let valley = Valley::generate_in(kepler_sim::Homeland::Desert, 7);
+        let worn = trodden(&valley, 30);
+        let green = 950.0;
+        let off = |p: [f32; 2]| {
+            let near = valley.river.iter().map(|r| plan::distance(*r, p));
+            near.fold(f32::MAX, f32::min)
+        };
+        let site = Site::around(
+            &valley,
+            &worn,
+            800,
+            &[],
+            [[0.0; 2]; 2],
+            valley.square,
+            3_000.0,
+        );
+        let (mut thorn, mut far) = (0, 0);
+        for i in 0..20_000 {
+            let p = plan::polar(valley.square, (i % 2_000) as f32, i as f32 * 2.4);
+            match site.growth(p) {
+                Some(Growth::Scrub { .. }) => thorn += 1,
+                Some(_) if off(p) > green + RIM_M => far += 1,
+                _ => {}
+            }
+        }
+        assert!(thorn > 0 && far == 0, "{thorn} {far}");
     }
 }

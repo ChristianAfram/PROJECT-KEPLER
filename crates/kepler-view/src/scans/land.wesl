@@ -179,14 +179,14 @@ fn ridges(at: vec2<f32>, metres: f32, rise: f32, footprint: f32) -> Waves {
     let wind = vec2(0.86, 0.51);
     let warp = 1.3 * noise(at / (metres * 1.7)) + 0.5 * noise(at / (metres * 0.6));
     let p = fract(dot(at, wind) / metres + warp);
-    // Up to the crest at 0.78, then down the slip face.
-    let up = smoothstep(0.0, 0.16, p) * (1.0 - smoothstep(0.72, 0.80, p));
-    let down = smoothstep(0.76, 0.84, p) * (1.0 - smoothstep(0.93, 1.0, p));
+    // Up to the crest at 0.66, then down the slip face.
+    let up = smoothstep(0.0, 0.22, p) * (1.0 - smoothstep(0.60, 0.70, p));
+    let down = smoothstep(0.64, 0.72, p) * (1.0 - smoothstep(0.86, 1.0, p));
     let height = noise(at / (metres * 2.3) + 41.0);
-    let steepness = (up * 1.28 - down * 4.5) * rise * (0.3 + 1.4 * height) * seen;
+    let steepness = (up * 1.5 - down * 3.0) * rise * (0.3 + 1.4 * height) * seen;
     // Image x runs east, north is -z.
     let slope = -steepness * vec2(wind.x, -wind.y);
-    return Waves(slope, (up * 0.3 - down) * seen * height);
+    return Waves(slope, (up * smoothstep(0.15, 0.66, p) * 0.35 - down) * seen * height);
 }
 
 @fragment
@@ -300,7 +300,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // The wind heaps it in the hollows and strips the rocks and the ridges.
     if land == FELLS {
         lies += 0.9 * (noise(vec2(at.x * 0.86 + at.y * 0.51, (at.y * 0.86 - at.x * 0.51) * 3.0) / 67.0) - 0.45)
-            + 0.55 * season.snow - 0.75 * outcrop * (1.0 - 0.4 * season.snow);
+            + 0.55 * season.snow - 1.7 * outcrop;
+        // Swept bare where the wind gets at it.
+        lies -= 1.5 * smoothstep(0.70, 0.84, noise(vec2(at.x * 0.86 + at.y * 0.51,
+            (at.y * 0.86 - at.x * 0.51) * 2.5) / 190.0 + 9.0)) * smoothstep(150.0, 350.0, length(at));
     }
     let snow = smoothstep(0.0, 0.35, lies) * smoothstep(0.0, 0.1, season.snow);
     // Where the first weight is bareness, there are no far woods to paint.
@@ -435,10 +438,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Dunes in light and shade, and snow shaped by the wind.
     if land == DESERT && alt > 0.01 {
-        let big = ridges(at, 210.0, 0.17, footprint);
+        let big = ridges(at, 210.0, 0.23, footprint);
         let little = ridges(at, 34.0, 0.06, footprint);
         let sand = alt / max(wild, 0.001);
-        relief += (big.slope + little.slope) * sand;
+        // Ripples a stride apart, seen only from close by.
+        let fine = ridges(at, 1.3, 0.07, footprint);
+        relief += (big.slope + little.slope + fine.slope) * sand;
         colour *= 1.0 + (0.30 * big.tone + 0.09 * little.tone) * sand;
     }
     if land == FELLS && snow > 0.01 {
