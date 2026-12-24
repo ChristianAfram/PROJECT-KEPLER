@@ -1,28 +1,36 @@
 //! Settlement: homes, workshops, the square with its well and granary, lanes,
 //! the footbridge, and the signs of life.
 //!
-//! A home plot that a household holds is a cottage (timber frame, stone or clay,
-//! under thatch, shingles or tiles, picked from the plot index; a wing and a
-//! lean-to for large families) whose door faces the square, with its yard. A
-//! plot nobody ever held is plain grass. A house whose household left or died
-//! out has a holed, mossy roof, boarded windows and weeds; who lived there last
-//! is the sim's own record. Every such house carries [`HouseholdMark`].
+//! A home plot that a household holds is a house of the homeland (picked from
+//! the plot index; a wing and a shed for large families) whose door faces the
+//! square, with its yard. A plot nobody ever held is bare. A house whose
+//! household left or died out is holed and boarded, and what grows or blows
+//! gathers round it; who lived there last is the sim's own record. Every such
+//! house carries [`HouseholdMark`]. What each homeland builds is one table,
+//! [`ways`]: cottages here, mud houses in [`desert`], log houses in [`woods`],
+//! turf houses in [`snow`].
 //!
 //! Windows glow between dusk and dawn while somebody of the house is in and
-//! awake. Chimneys smoke around the household's meals when there is food, and a
-//! workshop's while a crafter works in it. The grain in the slatted crib beside
-//! the barn is the common store against one year's need. Lanes, clutter and the
-//! look of buildings are decoration.
+//! awake. Chimneys, ovens or smoke holes smoke around the household's meals
+//! when there is food, and a workshop's while a crafter works in it. The grain
+//! in the open store beside the barn is the common store against one year's
+//! need. Lanes, clutter and the look of buildings are decoration.
 
 mod cottage;
+mod desert;
+mod lands;
 mod mesh;
 pub mod plan;
 mod props;
 mod roof;
 mod smoke;
+mod snow;
 mod wall;
+mod woods;
 mod works;
 mod yard;
+
+pub use lands::{Ways, ways};
 
 use std::collections::BTreeMap;
 
@@ -87,6 +95,7 @@ struct HouseMeshes {
 
 #[derive(Resource)]
 struct Kit {
+    ways: &'static Ways,
     built: Handle<Built>,
     glass: Handle<StandardMaterial>,
     lit: Handle<StandardMaterial>,
@@ -100,7 +109,7 @@ impl Kit {
         self.houses
             .entry(shape)
             .or_insert_with(|| {
-                let house = cottage::house(shape);
+                let house = (self.ways.house)(shape);
                 HouseMeshes {
                     near: meshes.add(house.near.mesh()),
                     far: meshes.add(house.far.mesh()),
@@ -213,10 +222,11 @@ fn setup(
     let barn = plan::facing_square(valley, square.barn, works::BARN_HALF);
     let crib = plan::facing_square(valley, square.silo, works::CRIB_HALF);
     let well = Transform::from_translation(space::ground(valley, valley.square));
+    let ways = lands::ways(valley.homeland);
     for (shell, here) in [
-        (works::well(), well),
-        (works::barn(), barn),
-        (works::crib(), crib),
+        ((ways.well)(), well),
+        ((ways.hall)(), barn),
+        ((ways.store)(), crib),
         (works::bridge(valley, &bridge), Transform::IDENTITY),
     ] {
         commands.spawn((
@@ -227,12 +237,12 @@ fn setup(
     }
     commands.spawn((
         StoreColumn,
-        Mesh3d(meshes.add(works::grain().mesh())),
+        Mesh3d(meshes.add(works::heap(ways.bin.half, ways.bin.height).mesh())),
         MeshMaterial3d(built.clone()),
-        crib.mul_transform(Transform::from_xyz(0.0, works::STORE_BASE, 0.0)),
+        crib.mul_transform(Transform::from_xyz(0.0, ways.bin.base, 0.0)),
     ));
 
-    let shops = [0, 1].map(|k| meshes.add(works::workshop(k).mesh()));
+    let shops = [0, 1].map(|k| meshes.add((ways.workshop)(k).mesh()));
     for (i, &at) in valley.workshops.iter().enumerate() {
         let here = plan::facing_square(valley, at, plan::WORKSHOP_HALF);
         commands.spawn((
@@ -242,7 +252,7 @@ fn setup(
         ));
         commands.spawn(WorkshopChimney {
             shop: i,
-            top: here.transform_point(works::WORKSHOP_CHIMNEY),
+            top: here.transform_point(ways.workshop_smoke),
         });
     }
 
@@ -275,16 +285,13 @@ fn setup(
         ));
     }
 
-    let props = Prop::ALL
-        .into_iter()
-        .map(|p| (p, meshes.add(p.shell().mesh())))
-        .collect();
     commands.insert_resource(Kit {
+        ways,
         built,
         glass,
         lit,
         houses: BTreeMap::new(),
-        props,
+        props: BTreeMap::new(),
         ground: yard::Ground::new(valley, 0),
     });
 }
@@ -352,7 +359,15 @@ fn follow_homes(
             commands.entity(thing).despawn();
         }
         let here = plan::facing_square(valley, valley.homes[home.plot], now.shape.half());
-        home.yard = furnish(&mut commands, &kit, valley, home.plot, now.shape, here);
+        home.yard = furnish(
+            &mut commands,
+            &mut kit,
+            &mut meshes,
+            valley,
+            home.plot,
+            now.shape,
+            here,
+        );
         commands.entity(root).add_children(&home.yard);
         mark(&mut commands, root, now.household);
         home.shown = now;
@@ -394,10 +409,18 @@ fn follow_homes(
                     ..default()
                 },
                 Visibility::Hidden,
-                window_light(now.shape),
+                window_light(kit.ways, now.shape),
             ))
             .id();
-        let yard = furnish(&mut commands, &kit, valley, plot, now.shape, here);
+        let yard = furnish(
+            &mut commands,
+            &mut kit,
+            &mut meshes,
+            valley,
+            plot,
+            now.shape,
+            here,
+        );
         let home = Home {
             plot,
             shown: now,
@@ -419,22 +442,21 @@ fn follow_homes(
     worn.follow(valley, built, &mut images);
 }
 
-/// Just outside a front window.
-fn window_light(shape: plan::Shape) -> Transform {
-    let [w, d, ..] = shape.measures();
-    Transform::from_xyz(-w * 0.31, 1.35, d * 0.5 + 0.45)
+fn window_light(ways: &Ways, shape: plan::Shape) -> Transform {
+    Transform::from_translation((ways.lamp)(shape))
 }
 
 /// Stand the yard's things on the ground round a house at `here`.
 fn furnish(
     commands: &mut Commands,
-    kit: &Kit,
+    kit: &mut Kit,
+    meshes: &mut Assets<Mesh>,
     valley: &Valley,
     plot: usize,
     shape: plan::Shape,
     here: Transform,
 ) -> Vec<Entity> {
-    yard::layout(shape, plot)
+    (kit.ways.yard)(shape, plot)
         .into_iter()
         .filter_map(|item| {
             let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
@@ -443,13 +465,18 @@ fn furnish(
                 .clear(valley, plot, at, item.prop.radius())
                 .then(|| {
                     let drop = space::height(valley, world) - here.translation.y;
-                    let end = match item.prop {
-                        Prop::Fence | Prop::BrokenFence => FENCE_END_M,
-                        _ => CLUTTER_END_M,
+                    let end = if item.prop.bounds() {
+                        FENCE_END_M
+                    } else {
+                        CLUTTER_END_M
                     };
+                    let mesh = kit
+                        .props
+                        .entry(item.prop)
+                        .or_insert_with(|| meshes.add(item.prop.shell().mesh()));
                     commands
                         .spawn((
-                            Mesh3d(kit.props[&item.prop].clone()),
+                            Mesh3d(mesh.clone()),
                             MeshMaterial3d(kit.built.clone()),
                             Transform::from_xyz(item.at.x, drop, item.at.y)
                                 .with_rotation(Quat::from_rotation_y(item.yaw)),
@@ -530,7 +557,7 @@ fn follow_life(
         if held.is_some_and(|id| cooking(world, id)) {
             smoking
                 .0
-                .push(here.transform_point(home.shown.shape.chimney()));
+                .push(here.transform_point((kit.ways.smoke)(home.shown.shape)));
         }
     }
 
@@ -582,11 +609,15 @@ fn fill(grams: i64, daily_need: i64) -> f32 {
     (grams as f64 / year as f64).clamp(0.0, 1.0) as f32
 }
 
-fn follow_store(timeline: Res<Timeline>, mut column: Single<&mut Transform, With<StoreColumn>>) {
+fn follow_store(
+    timeline: Res<Timeline>,
+    kit: Res<Kit>,
+    mut column: Single<&mut Transform, With<StoreColumn>>,
+) {
     let world = timeline.world();
     let fill = fill(world.food.balance(Food::Granary), world.daily_need());
     // Never quite flat, so that an empty store still shows its floor.
-    let height = (fill * works::STORE_HEIGHT).max(0.05);
+    let height = (fill * kit.ways.bin.height).max(0.05);
     if column.scale.y != height {
         column.scale.y = height;
     }
@@ -618,6 +649,7 @@ impl Plugin for SettlementPlugin {
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+    use kepler_sim::Homeland;
     use kepler_sim::Sim;
     use kepler_sim::clock::{DAY, HOUR, YEAR};
 
@@ -635,18 +667,25 @@ mod tests {
         assert!(!at(5, 12) && at(5, 21) && at(12, 16) && !at(6, 18));
     }
 
+    /// Every shape a house can take.
+    fn shapes() -> impl Iterator<Item = plan::Shape> {
+        (0..plan::VARIANTS).flat_map(|variant| {
+            [None, Some(0), Some(1), Some(2)].map(|size| plan::Shape { variant, size })
+        })
+    }
+
     /// The crowd stands five metres and more in front of a plot's centre.
     #[test]
     fn houses_leave_room_at_the_door() {
-        for variant in 0..plan::VARIANTS {
-            for size in [None, Some(0), Some(2)] {
-                let house = cottage::house(plan::Shape { variant, size });
+        for land in Homeland::ALL {
+            for shape in shapes() {
+                let house = (ways(land).house)(shape);
                 for shell in [house.near, house.far, house.glass] {
                     let front = positions(shell.mesh())
                         .iter()
                         .map(|p| p[2])
                         .fold(f32::MIN, f32::max);
-                    assert!(front < 5.0, "{variant} {size:?}: {front}");
+                    assert!(front < 5.0, "{land} {shape:?}: {front}");
                 }
             }
         }
@@ -654,39 +693,101 @@ mod tests {
 
     #[test]
     fn there_are_a_dozen_cottages_and_more_within_budget() {
-        let mut looks = std::collections::BTreeSet::new();
-        for variant in 0..plan::VARIANTS {
-            let shape = plan::Shape {
-                variant,
-                size: Some(0),
-            };
-            let measures = shape.measures().map(|m| (m * 100.0) as i32);
-            looks.insert((
-                measures,
-                cottage::tradition(shape) as u8,
-                shape.cover() as u8,
-            ));
-            let house = cottage::house(shape);
-            let (near, far) = (house.near.triangles(), house.far.triangles());
-            assert!((3_000..12_000).contains(&near), "{variant}: {near}");
-            assert!(far < 300, "{variant}: {far}");
+        for land in Homeland::ALL {
+            let mut looks = std::collections::BTreeSet::new();
+            for variant in 0..plan::VARIANTS {
+                let shape = plan::Shape {
+                    variant,
+                    size: Some(0),
+                };
+                let house = (ways(land).house)(shape);
+                let (near, far) = (house.near.triangles(), house.far.triangles());
+                assert!((500..12_000).contains(&near), "{land} {variant}: {near}");
+                assert!(far < 300, "{land} {variant}: {far}");
+                let mut seen = house.near.triangles() as u64;
+                for p in positions(house.near.mesh()) {
+                    seen = seen.wrapping_mul(31) ^ u64::from((p[0] + p[1] * 7.0).to_bits());
+                }
+                looks.insert(seen);
+            }
+            assert!(looks.len() >= 12, "{land}: {} looks", looks.len());
         }
-        assert!(looks.len() >= 12, "{} looks", looks.len());
+    }
+
+    /// Household size shows and an abandoned house is another picture.
+    #[test]
+    fn size_and_emptiness_show_in_every_land() {
+        for land in Homeland::ALL {
+            for variant in 0..plan::VARIANTS {
+                let extent = |size| {
+                    let house = (ways(land).house)(plan::Shape { variant, size });
+                    let all = positions(house.near.mesh());
+                    let max = |k: usize| all.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+                    let min = |k: usize| all.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+                    (max(0) - min(0), max(2) - min(2), all.len())
+                };
+                let (none, small, wing, shed) = (
+                    extent(None),
+                    extent(Some(0)),
+                    extent(Some(1)),
+                    extent(Some(2)),
+                );
+                assert!(wing.0 > small.0 + 1.5, "{land} {variant}: no wing");
+                assert_ne!(shed.2, wing.2, "{land} {variant}: no shed");
+                assert_ne!(none.2, small.2, "{land} {variant}: nobody can tell");
+            }
+        }
+    }
+
+    /// Smoke leaves above the ground beside or on the house, light falls
+    /// before it, and the grain lies inside the store's frame.
+    #[test]
+    fn smoke_light_and_store_are_where_they_belong() {
+        for land in Homeland::ALL {
+            let ways = ways(land);
+            for shape in shapes() {
+                let half = shape.half();
+                let smoke = (ways.smoke)(shape);
+                assert!(smoke.y > 1.0 && smoke.x.abs() < half.x + 2.0, "{land}");
+                assert!(smoke.z.abs() < half.y, "{land}");
+                assert!((ways.lamp)(shape).z > half.y, "{land}");
+            }
+            assert!(ways.bin.half.cmplt(works::CRIB_HALF).all(), "{land}");
+            let frame = positions((ways.store)().mesh());
+            let top = frame.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+            assert!(top > ways.bin.base + ways.bin.height, "{land}: {top}");
+        }
+    }
+
+    /// What stands round a house, as the viewer puts it.
+    fn standing(
+        valley: &Valley,
+        ground: &yard::Ground,
+        plot: usize,
+    ) -> Vec<(yard::Item, [f32; 2])> {
+        let shape = plan::Shape::of(plot, Some(0));
+        let here = plan::facing_square(valley, valley.homes[plot], shape.half());
+        (ways(valley.homeland).yard)(shape, plot)
+            .into_iter()
+            .filter_map(|item| {
+                let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
+                let p = space::to_valley(valley, world);
+                ground
+                    .clear(valley, plot, p, item.prop.radius())
+                    .then_some((item, p))
+            })
+            .collect()
     }
 
     #[test]
     fn nothing_in_a_yard_stands_on_a_lane_or_a_neighbour() {
-        let valley = Valley::generate(7);
-        let ground = yard::Ground::new(&valley, valley.homes.len());
-        let lanes = plan::tracks(&valley, valley.homes.len());
-        let mut stood = 0;
-        for plot in 0..valley.homes.len() {
-            let shape = plan::Shape::of(plot, Some(0));
-            let here = plan::facing_square(&valley, valley.homes[plot], shape.half());
-            for item in yard::layout(shape, plot) {
-                let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
-                let p = space::to_valley(&valley, world);
-                if ground.clear(&valley, plot, p, item.prop.radius()) {
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let ground = yard::Ground::new(&valley, valley.homes.len());
+            let lanes = plan::tracks(&valley, valley.homes.len());
+            let mut stood = 0;
+            for plot in 0..valley.homes.len() {
+                for (item, p) in standing(&valley, &ground, plot) {
                     stood += 1;
                     // The line the worn map paints.
                     let on = lanes.iter().enumerate().any(|(nth, t)| {
@@ -694,11 +795,59 @@ mod tests {
                             .windows(2)
                             .any(|s| plan::off_segment(p, s[0].into(), s[1].into()) < t.width * 0.5)
                     });
-                    assert!(!on, "plot {plot}: {:?} on a lane", item.prop);
+                    assert!(!on, "{land} plot {plot}: {:?} on a lane", item.prop);
                 }
             }
+            assert!(stood > 1_000, "{land}: {stood} things");
         }
-        assert!(stood > 1_000, "{stood} things");
+    }
+
+    /// Triangles and distinct meshes of a village of 80 full houses, and the
+    /// triangles of its far version.
+    fn village(land: Homeland) -> (usize, usize, usize) {
+        let valley = Valley::generate_in(land, 7);
+        let ground = yard::Ground::new(&valley, 80);
+        let ways = ways(land);
+        let mut houses = BTreeMap::new();
+        let mut props = BTreeMap::new();
+        let (mut near, mut far) = (0, 0);
+        for plot in 0..80 {
+            let shape = plan::Shape::of(plot, Some((plot % 3) as u8));
+            let (n, f) = *houses.entry(shape).or_insert_with(|| {
+                let house = (ways.house)(shape);
+                let near = house.near.triangles() + house.glass.triangles();
+                (near, house.far.triangles())
+            });
+            near += n;
+            far += f;
+            for (item, _) in standing(&valley, &ground, plot) {
+                near += *props
+                    .entry(item.prop)
+                    .or_insert_with(|| item.prop.shell().triangles());
+            }
+        }
+        let common = [
+            (ways.workshop)(0),
+            (ways.workshop)(1),
+            (ways.hall)(),
+            (ways.store)(),
+            works::heap(ways.bin.half, ways.bin.height),
+            (ways.well)(),
+        ];
+        near += common.iter().map(|s| s.triangles()).sum::<usize>();
+        (near, far, houses.len() * 3 + props.len())
+    }
+
+    #[test]
+    fn no_land_costs_more_than_the_valley() {
+        let valley = village(Homeland::Valley);
+        for land in Homeland::ALL {
+            let (near, far, meshes) = village(land);
+            println!("{land}: {near} triangles near, {far} far, {meshes} meshes");
+            assert!(near <= valley.0, "{land}: {near} of {}", valley.0);
+            assert!(far <= valley.1, "{land}: {far} of {}", valley.1);
+            assert!(meshes <= valley.2, "{land}: {meshes} of {}", valley.2);
+        }
     }
 
     fn positions(mesh: Mesh) -> Vec<[f32; 3]> {
@@ -710,33 +859,41 @@ mod tests {
 
     #[test]
     fn every_resident_household_has_a_house() {
-        let mut sim = Sim::new(7);
-        sim.advance(8 * YEAR + 21 * HOUR);
-        let world = sim.world();
-        let plots = occupants(world);
-        for h in world.resident_households() {
-            let plot = h.plot.expect("a resident has a plot") as usize;
-            let d = dwelling(world, plot, plots[plot]);
-            assert_eq!(d.household, Some(h.id));
-            assert!(d.shape.lived());
+        for land in Homeland::ALL {
+            let mut sim = Sim::found(land, 7);
+            sim.advance(8 * YEAR + 21 * HOUR);
+            let world = sim.world();
+            let plots = occupants(world);
+            for h in world.resident_households() {
+                let plot = h.plot.expect("a resident has a plot") as usize;
+                let d = dwelling(world, plot, plots[plot]);
+                assert_eq!(d.household, Some(h.id), "{land}");
+                assert!(d.shape.lived(), "{land}");
+            }
+            let empty = (0..plots.len())
+                .filter(|p| !dwelling(world, *p, plots[*p]).shape.lived())
+                .count();
+            assert_eq!(
+                empty,
+                plots.len() - world.resident_households().count(),
+                "{land}"
+            );
+            assert!(world.resident_households().any(|h| up_at_home(world, h.id)));
         }
-        let empty = (0..plots.len())
-            .filter(|p| !dwelling(world, *p, plots[*p]).shape.lived())
-            .count();
-        assert_eq!(empty, plots.len() - world.resident_households().count());
-        assert!(world.resident_households().any(|h| up_at_home(world, h.id)));
     }
 
     #[test]
     fn lanes_lead_to_the_square_and_the_deck_meets_the_banks() {
-        let valley = Valley::generate(7);
-        let tree = plan::lane_tree(&valley);
-        for mut plot in 0..tree.len() {
-            let mut steps = 0;
-            while let Some(next) = tree[plot] {
-                plot = next;
-                steps += 1;
-                assert!(steps <= tree.len(), "a lane goes round in circles");
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let tree = plan::lane_tree(&valley);
+            for mut plot in 0..tree.len() {
+                let mut steps = 0;
+                while let Some(next) = tree[plot] {
+                    plot = next;
+                    steps += 1;
+                    assert!(steps <= tree.len(), "{land}: a lane goes round in circles");
+                }
             }
         }
         assert!(works::deck_lift(plan::BRIDGE_HALF_M) < 0.2);
