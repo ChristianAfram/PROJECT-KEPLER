@@ -492,9 +492,9 @@ impl Reading {
             EventKind::CustomChanged { kind, from, .. } => {
                 let title = format!("{}, year {}", custom_name(*kind), year(tick));
                 let text = format!(
-                    "{}. This replaces the old way, by which the village {}.",
+                    "{}. Until then it {}.",
                     describe(world, event),
-                    from.practice()
+                    from.practised()
                 );
                 self.tell(
                     world,
