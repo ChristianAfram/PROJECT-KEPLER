@@ -32,7 +32,7 @@
 
 | Feature | State | Note |
 |---|---|---|
-| Homelands (`--land`) | approximate | The world and its terrain are the sim's. Dunes are drawn as rock; each has a people of its own build, skin, clothes and dyes, which are our choice and not measured from any real people. Hunters dress as woodcutters, fishers and herders as farmers; fishers stand on the river bank, herders in the fields. The feed tells winters, food won, scarce stocks and caravans |
+| Homelands (`--land`) | approximate | The world and its terrain are the sim's. Each has its own ground, plants, houses and air; dunes are painted light and shade on the sim's plain, and drifts likewise. Each has a people of its own build, skin, clothes and dyes, which are our choice and not measured from any real people. Hunters dress as woodcutters, fishers and herders as farmers; fishers stand on the river bank, herders in the fields. The feed tells winters, food won, scarce stocks and caravans |
 | Cold command | approximate | CLI only, no button in the viewer |
 | Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
 | Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
