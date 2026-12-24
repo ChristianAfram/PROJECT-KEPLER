@@ -404,8 +404,8 @@ const COMMANDS: [(i64, Homeland, Command); 4] = [
     (20, Homeland::Woods, Command::Cold { years: 2 }),
 ];
 
-fn lived(threads: usize, through_a_save: bool) -> Vec<[u8; 32]> {
-    let mut realm = Realm::found(7, Tradition::Living, Roads::Open);
+fn lived(seed: u64, threads: usize, through_a_save: bool) -> Vec<[u8; 32]> {
+    let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
     let mut hashes = Vec::new();
     for year in 0..YEARS {
         for (at, land, command) in COMMANDS {
@@ -431,7 +431,7 @@ fn lived(threads: usize, through_a_save: bool) -> Vec<[u8; 32]> {
     }
     assert!(
         !through_a_save,
-        "family and caravan were never under way at once"
+        "seed {seed}: family and caravan were never under way at once"
     );
     hashes
 }
@@ -469,19 +469,26 @@ fn hashes_after_a_save(
 
 #[test]
 fn l3_same_hash_twice_on_four_threads_and_through_a_save() {
-    let runs = std::thread::scope(|s| {
-        let runs = [(1, false), (1, false), (4, false), (1, true)];
-        let runs = runs.map(|(threads, save)| s.spawn(move || lived(threads, save)));
-        runs.map(|r| r.join().expect("lived"))
-    });
-    let [first, again, on_threads, saved] = &runs;
-    assert_eq!(first.len(), YEARS as usize);
-    assert!(first == again, "two runs differ");
-    assert!(first == on_threads, "threads change the result");
-    assert!(first == saved, "a save changes the result");
-    let mut other = Realm::found(8, Tradition::Living, Roads::Open);
-    other.advance_years(1);
-    assert_ne!(other.hash().0, first[0]);
+    let mut ends = std::collections::BTreeSet::new();
+    for seed in SEEDS {
+        let runs = std::thread::scope(|s| {
+            let runs = [(1, false), (1, false), (4, false), (1, true)];
+            let runs = runs.map(|(threads, save)| s.spawn(move || lived(seed, threads, save)));
+            runs.map(|r| r.join().expect("lived"))
+        });
+        let [first, again, on_threads, saved] = &runs;
+        assert_eq!(first.len(), YEARS as usize);
+        assert!(first == again, "seed {seed}: twice the same, two results");
+        assert!(
+            first == on_threads,
+            "seed {seed}: threads change the result"
+        );
+        assert!(first == saved, "seed {seed}: a save changes the result");
+        assert!(
+            ends.insert(first[first.len() - 1]),
+            "seed {seed} is no other"
+        );
+    }
 }
 
 #[test]
