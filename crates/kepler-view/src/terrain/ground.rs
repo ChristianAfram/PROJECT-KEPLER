@@ -1,5 +1,6 @@
 //! The heightmap as one rectilinear grid: fine near the village, coarse far off.
-//! Being one grid, there are no seams between the levels of detail.
+//! Being one grid, there are no seams between the levels of detail. It carries
+//! what each point is made of; `scans/land.wesl` draws it from that.
 
 use bevy::prelude::*;
 use kepler_sim::clock::Date;
@@ -23,13 +24,6 @@ const SKIRT_M: f32 = 600.0;
 /// The snow lying now, in steps of 0..=8, for whatever else turns white.
 #[derive(Resource, Default, PartialEq)]
 pub(super) struct Snow(pub u8);
-
-/// How white a surface is: `lies` is how well snow stays on it.
-pub(super) fn whiten(colour: Vec3, snow: u8, lies: f32) -> Vec3 {
-    let cover = f32::from(snow) / 8.0;
-    let white = smooth(0.0, 1.0, cover * 1.7 * lies - 0.15);
-    colour.lerp(srgb(0.90, 0.92, 0.95), white * 0.95)
-}
 
 /// What the ground's colour depends on besides the valley.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
@@ -97,7 +91,7 @@ impl<'a> RiverRows<'a> {
     }
 }
 
-fn normal(valley: &Valley, p: [f32; 2], step: f32) -> Vec3 {
+pub(super) fn normal(valley: &Valley, p: [f32; 2], step: f32) -> Vec3 {
     let h = |dx: f32, dy: f32| valley.height_at([p[0] + dx, p[1] + dy]);
     let east = (h(step, 0.0) - h(-step, 0.0)) / (2.0 * step);
     let north = (h(0.0, step) - h(0.0, -step)) / (2.0 * step);
@@ -175,21 +169,22 @@ pub(super) fn spawn(
     ));
 }
 
-/// How grass changes through the year: a multiplier on the summer colour.
+/// How grass changes through the year: a multiplier on the summer meadow of
+/// the ground's and the fields' shaders.
 fn month_tint(month: u8) -> Vec3 {
     let tint = |r, g, b| Vec3::new(r, g, b);
     match month {
-        1 | 2 => tint(1.12, 0.80, 1.05),
-        3 => tint(1.10, 0.88, 0.95),
-        4 => tint(0.98, 1.02, 0.80),
-        5 => tint(0.88, 1.10, 0.85),
-        6 => tint(0.92, 1.05, 0.90),
-        7 => tint(1.04, 1.00, 0.95),
-        8 => tint(1.14, 1.00, 0.90),
-        9 => tint(1.16, 0.96, 0.85),
-        10 => tint(1.38, 0.85, 0.72),
-        11 => tint(1.25, 0.82, 0.90),
-        _ => tint(1.14, 0.79, 1.0),
+        1 | 2 => tint(1.15, 0.90, 1.20),
+        3 => tint(1.15, 0.98, 1.05),
+        4 => tint(1.05, 1.10, 0.90),
+        5 => tint(0.92, 1.12, 0.92),
+        6 => tint(1.0, 1.04, 0.95),
+        7 => tint(1.14, 1.02, 0.95),
+        8 => tint(1.20, 1.00, 0.95),
+        9 => tint(1.22, 0.98, 0.90),
+        10 => tint(1.30, 0.93, 0.90),
+        11 => tint(1.28, 0.91, 1.05),
+        _ => tint(1.18, 0.89, 1.20),
     }
 }
 
@@ -287,5 +282,32 @@ mod tests {
         assert!(snow_wanted(january, -3.0) > snow_wanted(january, 0.0));
         let july = Date::at(6 * kepler_sim::clock::MONTH);
         assert_eq!(snow_wanted(july, -3.0), 0);
+    }
+
+    #[test]
+    fn a_new_look_reaches_the_materials() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_plugins(crate::scans::ScansPlugin)
+            .init_resource::<Look>()
+            .add_systems(Update, dress);
+        crate::bridge::install(&mut app, kepler_sim::Sim::new(1), 0);
+        app.update();
+        let look = Look {
+            month: 1,
+            dry: 4,
+            snow: 8,
+        };
+        app.insert_resource(look);
+        app.update();
+        let world = app.world();
+        let scans = world.resource::<Scans>();
+        let land = world.resource::<Assets<Land>>().get(&scans.land).unwrap();
+        let built = world.resource::<Assets<Built>>().get(&scans.built).unwrap();
+        for season in [land.extension.season, built.extension.season] {
+            assert_eq!((season.snow, season.dry), (1.0, 0.5));
+            assert_eq!(season.tint, month_tint(1));
+        }
     }
 }

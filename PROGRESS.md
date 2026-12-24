@@ -79,7 +79,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 22 | viewer: inspector | sonnet | medium | pass |
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
 | 24 | review of M1 | opus | medium | 12 findings |
-| 25 | realism: ground and fields | sonnet | medium | running |
+| 25 | realism: ground and fields | sonnet | medium | pass; merged |
 | 26 | realism: grass | sonnet | medium | running |
 | 27 | realism: trees | sonnet | medium | pass; merged |
 | 28 | realism: buildings | sonnet | medium | pass; merged |
