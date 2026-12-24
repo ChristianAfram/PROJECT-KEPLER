@@ -1,48 +1,55 @@
-//! Trees: a handful of low-poly meshes, each shared by thousands of entities.
-//! Thick at the village edge of the woods and where woodcutters work, thinning
-//! with distance; a few loose trees and hedges near the village, and tufts of
-//! long grass right around it.
+//! Trees, bushes and hedges: a few grown individuals, each shared by thousands
+//! of entities at four levels of detail. Woods are thick at the village edge and
+//! where woodcutters work and thin with distance, with a ragged edge of bushes
+//! and young trees; hedgerows run along fields, orchards and old oaks stand
+//! between the houses. Where a plant stands is decoration.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
+use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
 
-use super::{Builder, apart, hash, matte, smooth, srgb, woodland};
-use crate::bridge::{Phase, Timeline, day_passed};
-use crate::space;
+use super::ground::Snow;
+use super::{apart, hash, noise, smooth, woodland};
+use crate::bridge::{Phase, Timeline};
+use crate::scans::Scans;
+use crate::settlement::plan;
+use crate::{space, worn};
+
+mod impostor;
+mod material;
+mod tree;
+
+use material::Greenery;
+use tree::{LODS, VARIANTS, Variant};
 
 const MOST_TREES: usize = 12_000;
-/// Loose trees and hedge bushes, taken from [`MOST_TREES`].
+/// Loose trees, orchards and hedges, taken from [`MOST_TREES`].
 const MOST_LOOSE: usize = 1_600;
 /// Spacing of the densest forest, metres.
 const SPACING_M: f32 = 17.0;
-/// Tufts of long grass, only close to the village, so the meadow has a grain.
-const TUFTS: usize = 2_500;
-const TUFT_REACH_M: f32 = 650.0;
 /// No trees are planted beyond this from the village, metres.
 const REACH_M: f32 = 5_500.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Fir,
-    Oak,
-    Bush,
-    Tuft,
-}
+/// Length of one piece of hedge.
+const HEDGE_M: f32 = 7.2;
+/// Old stumps lie this close to where woodcutters work.
+const FELLING_M: f32 = 260.0;
+/// Where one level of detail gives way to the next, metres from the eye, with
+/// the width of the dithered change on either side.
+const CHANGES_M: [(f32, f32); LODS] = [(60.0, 4.0), (250.0, 9.0), (900.0, 25.0)];
 
 #[derive(Clone, Copy, Debug)]
 struct Tree {
     at: [f32; 2],
-    kind: Kind,
+    variant: Variant,
     size: f32,
     turn: f32,
 }
 
-/// The material of the leaves that change with the year.
 #[derive(Resource)]
-pub(super) struct Leaves(Handle<StandardMaterial>);
+pub(super) struct Planted(Handle<Greenery>);
 
 fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (p, a, b) = (Vec2::from(p), Vec2::from(a), Vec2::from(b));
@@ -81,10 +88,10 @@ fn density(valley: &Valley, p: [f32; 2]) -> f32 {
     village.powi(2).max(work) * (1.0 - smooth(REACH_M - 800.0, REACH_M, out))
 }
 
-fn tree(at: [f32; 2], cell: (i32, i32), kind: Kind, size: f32) -> Tree {
+fn tree(at: [f32; 2], cell: (i32, i32), variant: Variant, size: f32) -> Tree {
     Tree {
         at,
-        kind,
+        variant,
         size: size * (0.75 + 0.5 * hash(cell.0, cell.1, 64)),
         turn: TAU * hash(cell.0, cell.1, 65),
     }
@@ -106,8 +113,59 @@ fn jittered(
     })
 }
 
+/// One of a few, chosen by a number in 0..1.
+fn pick(of: &[Variant], n: f32) -> Variant {
+    of[((n * of.len() as f32) as usize).min(of.len() - 1)]
+}
+
+/// What grows at a spot of the woods: stands of one sort a few hundred metres
+/// across, bushes and young trees along the edge, stumps where they fell.
+fn in_the_woods(valley: &Valley, cell: (i32, i32), p: [f32; 2]) -> Tree {
+    use Variant as V;
+    let (n, m) = (hash(cell.0, cell.1, 67), hash(cell.0, cell.1, 68));
+    let conifers = noise(p, 260.0, 66) + 0.5 * (n - 0.5) > 0.05;
+    let felling = valley.forest_sites.iter().any(|s| apart(*s, p) < FELLING_M);
+    if felling && m < 0.14 {
+        return tree(p, cell, pick(&[V::StumpA, V::StumpB], n), 1.0);
+    }
+    if m > 0.993 {
+        return tree(p, cell, V::Dead, 1.0);
+    }
+    if woodland(valley, p) < 0.8 {
+        if m < 0.5 {
+            return tree(p, cell, pick(&[V::Hawthorn, V::Hazel, V::Scrub], n), 1.0);
+        }
+        if m < 0.75 {
+            let young = if conifers { V::SpruceB } else { V::Ash };
+            return tree(p, cell, young, 0.5);
+        }
+    }
+    let stand = noise(p, 190.0, 69) + 0.6 * (n - 0.5);
+    let kinds: &[Variant] = if conifers {
+        if noise(p, 150.0, 70) > 0.35 {
+            &[V::Pine]
+        } else {
+            &[V::SpruceA, V::SpruceB]
+        }
+    } else if stand > 0.15 {
+        &[V::BeechA, V::BeechB]
+    } else if stand < -0.4 {
+        &[V::Ash, V::OakB]
+    } else {
+        &[V::OakA, V::OakB, V::OakA, V::OldOak]
+    };
+    let variant = pick(kinds, hash(cell.0, cell.1, 60));
+    // Under a closed canopy crowns meet; at the edge they stand smaller.
+    let size = if variant == V::OldOak {
+        1.05
+    } else {
+        1.0 + 0.3 * smooth(0.7, 1.0, woodland(valley, p))
+    };
+    tree(p, cell, variant, size)
+}
+
 /// The woods: as many of the candidate spots as the budget allows.
-fn forest_trees(valley: &Valley, river: &[[f32; 2]], budget: usize) -> Vec<Tree> {
+fn forest_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, budget: usize) -> Vec<Tree> {
     let spots: Vec<_> = jittered(valley.square, REACH_M, SPACING_M)
         .filter_map(|(cell, p)| {
             let thick = density(valley, p);
@@ -115,7 +173,8 @@ fn forest_trees(valley: &Valley, river: &[[f32; 2]], budget: usize) -> Vec<Tree>
                 return None;
             }
             let weight = thick * woodland(valley, p);
-            (weight > 0.02 && open(valley, river, p)).then_some((cell, p, weight))
+            (weight > 0.02 && open(valley, river, p) && lanes.clear(p, 6.0))
+                .then_some((cell, p, weight))
         })
         .collect();
     // Scale the chances so that the expected number meets the budget.
@@ -133,23 +192,61 @@ fn forest_trees(valley: &Valley, river: &[[f32; 2]], budget: usize) -> Vec<Tree>
         .iter()
         .filter(|(cell, _, weight)| hash(cell.0, cell.1, 63) < low * weight)
         .take(budget)
-        .map(|&(cell, p, _)| {
-            // Stands of one kind, a few hundred metres across.
-            let fir = super::noise(p, 260.0, 66) + 0.5 * (hash(cell.0, cell.1, 67) - 0.5) > 0.0;
-            tree(p, cell, if fir { Kind::Fir } else { Kind::Oak }, 1.0)
-        })
+        .map(|&(cell, p, _)| in_the_woods(valley, cell, p))
         .collect()
 }
 
-/// Hedges along some field edges, then little groves in the meadows.
-fn loose_trees(valley: &Valley, river: &[[f32; 2]]) -> Vec<Tree> {
+/// Every lane there will ever be, to keep trunks and crowns off them.
+struct Lanes {
+    pieces: Vec<(Vec2, Vec2, f32)>,
+    /// All of them lie within `reach` of `middle`: most of the woods need no look.
+    middle: Vec2,
+    reach: f32,
+}
+
+impl Lanes {
+    fn of(valley: &Valley) -> Self {
+        let tracks = plan::tracks(valley, valley.homes.len());
+        let pieces = tracks.iter().enumerate().flat_map(|(n, track)| {
+            let half = track.width * 0.5;
+            let points = worn::wander(track, n);
+            (1..points.len())
+                .map(|i| (points[i - 1], points[i], half))
+                .collect::<Vec<_>>()
+        });
+        let pieces: Vec<_> = pieces.collect();
+        let middle = Vec2::from(valley.square);
+        let reach = pieces
+            .iter()
+            .map(|&(a, b, half)| a.distance(middle).max(b.distance(middle)) + half)
+            .fold(0.0, f32::max);
+        Self {
+            pieces,
+            middle,
+            reach,
+        }
+    }
+
+    /// Whether `p` is at least `room` metres from the edge of every lane.
+    fn clear(&self, p: [f32; 2], room: f32) -> bool {
+        Vec2::from(p).distance(self.middle) > self.reach + room
+            || self
+                .pieces
+                .iter()
+                .all(|&(a, b, half)| to_segment(p, a.into(), b.into()) > half + room)
+    }
+}
+
+/// Hedges along some field edges, with trees standing in them.
+fn hedges(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
+    use Variant as V;
     let mut out = Vec::new();
     for (n, field) in valley.fields.iter().enumerate() {
         let n = n as i32;
         let turn = Vec2::from_angle(field.angle);
-        let half = Vec2::from(field.size) * 0.5 + Vec2::splat(7.0);
+        let half = Vec2::from(field.size) * 0.5 + Vec2::splat(6.5);
         for side in 0..4i32 {
-            if hash(n, side, 71) > 0.3 {
+            if hash(n, side, 71) > 0.5 {
                 continue;
             }
             let corner = |k: i32| {
@@ -157,56 +254,119 @@ fn loose_trees(valley: &Valley, river: &[[f32; 2]]) -> Vec<Tree> {
                 half * Vec2::new(sign.0, sign.1)
             };
             let (a, b) = (corner(side), corner(side + 1));
-            let count = (a.distance(b) / 9.0) as i32;
+            let count = (a.distance(b) / HEDGE_M).round() as i32;
             for k in 0..count {
                 let local = a.lerp(b, (k as f32 + 0.5) / count as f32);
                 let p = (Vec2::from(field.centre) + turn.rotate(local)).to_array();
                 let cell = (n * 4 + side, k);
-                if hash(cell.0, cell.1, 72) < 0.75 && open(valley, river, p) {
-                    let tall = hash(cell.0, cell.1, 73) > 0.9;
-                    let kind = if tall { Kind::Oak } else { Kind::Bush };
-                    out.push(tree(p, cell, kind, if tall { 0.8 } else { 1.0 }));
+                let chance = hash(cell.0, cell.1, 72);
+                if chance > 0.9 || !open(valley, river, p) || !lanes.clear(p, 2.0) {
+                    continue;
+                }
+                let kind = hash(cell.0, cell.1, 73);
+                let mut piece = tree(p, cell, pick(&[V::HedgeA, V::HedgeB], kind), 1.0);
+                piece.size = 0.85 + 0.3 * hash(cell.0, cell.1, 78);
+                piece.turn = field.angle + FRAC_PI_2 * side as f32;
+                out.push(piece);
+                if kind > 0.91 && lanes.clear(p, 5.0) {
+                    let standard = pick(&[V::OakA, V::Ash, V::OakB], hash(cell.0, cell.1, 79));
+                    out.push(tree(p, cell, standard, 0.75));
                 }
             }
         }
     }
-    out.truncate(MOST_LOOSE / 2);
-    let groves = jittered(valley.square, 1_900.0, 160.0)
-        .filter(|(cell, _)| hash(cell.0, cell.1, 74) < 0.3)
-        .flat_map(|(cell, centre)| {
-            (0..2 + (hash(cell.0, cell.1, 75) * 7.0) as i32).map(move |k| {
-                let angle = TAU * hash(cell.0 + k * 101, cell.1, 76);
-                let out = 34.0 * hash(cell.0, cell.1 + k * 101, 77);
-                let p = [centre[0] + out * angle.cos(), centre[1] + out * angle.sin()];
-                tree(p, (cell.0 + k * 101, cell.1), Kind::Oak, 0.85)
-            })
-        })
-        .filter(|t| open(valley, river, t.at))
-        .take(MOST_LOOSE - out.len());
-    out.extend(groves);
     out
 }
 
-/// Long grass in drifts; clear of houses, the square, fields and water.
-fn tufts(valley: &Valley, river: &[[f32; 2]]) -> Vec<Tree> {
-    jittered(valley.square, TUFT_REACH_M, 9.0)
-        .filter(|&(_, p)| apart(p, valley.square) < TUFT_REACH_M && super::noise(p, 60.0, 91) > 0.2)
-        .filter(|&(cell, p)| hash(cell.0, cell.1, 92) < 0.6 && meadow(valley, river, p))
-        .take(TUFTS)
-        .map(|(cell, p)| tree(p, cell, Kind::Tuft, 1.0))
-        .collect()
-}
-
-/// Like [`open`], but grass may grow much closer to things than trees.
-fn meadow(valley: &Valley, river: &[[f32; 2]], p: [f32; 2]) -> bool {
-    apart(p, valley.square) > 70.0
-        && valley.homes.iter().all(|h| apart(*h, p) > 12.0)
-        && valley.workshops.iter().all(|w| apart(*w, p) > 20.0)
+/// Where an orchard or an old tree may stand between the houses.
+fn garden(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, p: [f32; 2], room: f32) -> bool {
+    apart(p, valley.square) > plan::SQUARE_R + room + 4.0
+        && valley.homes.iter().all(|h| apart(*h, p) > 26.0)
+        && valley.workshops.iter().all(|w| apart(*w, p) > 30.0)
         && valley.fields.iter().all(|f| {
             let at = in_field(f, p).abs();
-            at.x > f.size[0] / 2.0 + 3.0 || at.y > f.size[1] / 2.0 + 3.0
+            at.x > f.size[0] / 2.0 + room || at.y > f.size[1] / 2.0 + room
         })
-        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > 60.0)
+        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > 75.0)
+        && lanes.clear(p, room)
+}
+
+/// Fruit trees behind some houses, and a few big old trees.
+fn gardens(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
+    let mut out: Vec<Tree> = Vec::new();
+    for (n, home) in valley.homes.iter().enumerate() {
+        let n = n as i32;
+        let spot = |k: i32, angle: f32, reach: f32| {
+            let a = angle + 0.45 * (hash(n, k, 93) - 0.5);
+            let r = reach + 9.0 * hash(n, k, 94);
+            [home[0] + r * a.cos(), home[1] + r * a.sin()]
+        };
+        let angle = TAU * hash(n, 0, 95);
+        if hash(n, 0, 96) < 0.2 {
+            let p = spot(0, angle + 2.0, 32.0);
+            if garden(valley, river, lanes, p, 7.0) {
+                out.push(tree(p, (n, 0), Variant::OldOak, 0.8));
+            }
+        }
+        // A few bushes by the back wall.
+        for k in 11..14 {
+            let p = spot(k, angle + 1.9 * k as f32, 28.0);
+            if hash(n, k, 99) < 0.4 && garden(valley, river, lanes, p, 2.0) {
+                let bush = [Variant::Hawthorn, Variant::Hazel, Variant::Scrub];
+                out.push(tree(p, (n, k), pick(&bush, hash(n, k, 100)), 0.8));
+            }
+        }
+        if hash(n, 0, 97) > 0.7 {
+            continue;
+        }
+        for k in 1..11 {
+            let p = spot(
+                k,
+                angle + 0.33 * (k % 4) as f32,
+                26.5 + 5.0 * (k / 4) as f32,
+            );
+            let free = out.iter().all(|t| apart(t.at, p) > 6.5);
+            if free && garden(valley, river, lanes, p, 2.5) {
+                out.push(tree(p, (n, k), Variant::Apple, 0.95));
+            }
+        }
+    }
+    out
+}
+
+/// Orchards, hedges, then little groves in the meadows.
+fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
+    use Variant as V;
+    let mut out = gardens(valley, river, lanes);
+    out.truncate(MOST_LOOSE * 3 / 8);
+    out.extend(hedges(valley, river, lanes));
+    out.truncate(MOST_LOOSE * 3 / 4);
+    let groves = jittered(valley.square, 1_900.0, 160.0)
+        .filter(|(cell, _)| hash(cell.0, cell.1, 74) < 0.3)
+        .flat_map(|(cell, centre)| {
+            (0..3 + (hash(cell.0, cell.1, 75) * 7.0) as i32).map(move |k| {
+                let angle = TAU * hash(cell.0 + k * 101, cell.1, 76);
+                let out = 34.0 * hash(cell.0, cell.1 + k * 101, 77);
+                let p = [centre[0] + out * angle.cos(), centre[1] + out * angle.sin()];
+                let own = (cell.0 + k * 101, cell.1);
+                // Big in the middle, scrub round the edge.
+                let n = hash(own.0, own.1, 80);
+                if out > 22.0 {
+                    tree(p, own, pick(&[V::Hawthorn, V::Hazel, V::Scrub], n), 1.0)
+                } else {
+                    tree(
+                        p,
+                        own,
+                        pick(&[V::OakA, V::OakB, V::Ash, V::BeechB], n),
+                        0.85,
+                    )
+                }
+            })
+        })
+        .filter(|t| open(valley, river, t.at) && lanes.clear(t.at, 5.0))
+        .take(MOST_LOOSE - out.len());
+    out.extend(groves);
+    out
 }
 
 fn plant(valley: &Valley) -> Vec<Tree> {
@@ -216,189 +376,125 @@ fn plant(valley: &Valley) -> Vec<Tree> {
         .copied()
         .filter(|p| apart(*p, valley.square) < REACH_M + 300.0)
         .collect();
-    let mut trees = loose_trees(valley, &river);
-    let woods = forest_trees(valley, &river, MOST_TREES - trees.len());
+    let lanes = Lanes::of(valley);
+    let mut trees = loose_trees(valley, &river, &lanes);
+    let woods = forest_trees(valley, &river, &lanes, MOST_TREES - trees.len());
     trees.extend(woods);
-    trees.extend(tufts(valley, &river));
     trees
 }
 
-/// A ring of points around the y axis.
-fn ring(sides: usize, radius: f32, y: f32) -> impl Iterator<Item = Vec3> {
-    (0..=sides).map(move |i| {
-        let a = TAU * (i % sides) as f32 / sides as f32;
-        Vec3::new(radius * a.cos(), y, -radius * a.sin())
-    })
-}
-
-/// A band between two circles: a cone when the upper radius is zero.
-fn band(mesh: &mut Builder, sides: usize, low: (f32, f32), high: (f32, f32), colour: [Vec3; 2]) {
-    let lean = (low.0 - high.0) / (high.1 - low.1);
-    let points = ring(sides, low.0, low.1).zip(ring(sides, high.0, high.1));
-    let mut previous = None;
-    for (i, (a, b)) in points.enumerate() {
-        let angle = TAU * (i % sides) as f32 / sides as f32;
-        let normal = Vec3::new(angle.cos(), lean, -angle.sin()).normalize();
-        let pair = (
-            mesh.vertex(a, normal, colour[0]),
-            mesh.vertex(b, normal, colour[1]),
-        );
-        if let Some((pa, pb)) = previous {
-            mesh.quad([pa, pair.0, pair.1, pb]);
-        }
-        previous = Some(pair);
-    }
-}
-
-/// A lumpy ball of foliage, darker underneath.
-fn blob(mesh: &mut Builder, centre: Vec3, size: Vec3, colour: Vec3) {
-    const SIDES: usize = 7;
-    let rows = [
-        (-1.0f32, 0.0f32),
-        (-0.6, 0.8),
-        (0.05, 1.0),
-        (0.65, 0.75),
-        (1.0, 0.0),
-    ];
-    let start = mesh.positions.len() as u32;
-    for (row, (y, r)) in rows.into_iter().enumerate() {
-        for i in 0..=SIDES {
-            let a = TAU * ((i % SIDES) as f32 + 0.5 * row as f32) / SIDES as f32;
-            let lump = 1.0 + 0.3 * (hash((i % SIDES) as i32, row as i32, 81) - 0.5);
-            let unit = Vec3::new(r * a.cos(), y, -r * a.sin());
-            let normal = (unit / size).normalize_or(Vec3::Y);
-            let shade = 0.65 + 0.45 * smooth(-1.0, 1.0, y);
-            mesh.vertex(centre + unit * size * lump, normal, colour * shade);
-        }
-    }
-    let wide = SIDES as u32 + 1;
-    for row in 0..rows.len() as u32 - 1 {
-        for i in 0..SIDES as u32 {
-            let a = start + row * wide + i;
-            mesh.quad([a, a + 1, a + wide + 1, a + wide]);
-        }
-    }
-}
-
-fn tree_mesh(kind: Kind) -> Mesh {
-    let mut mesh = Builder::default();
-    let bark = srgb(0.34, 0.24, 0.16);
-    match kind {
-        Kind::Fir => {
-            let (dark, light) = (srgb(0.10, 0.24, 0.16), srgb(0.22, 0.42, 0.22));
-            band(&mut mesh, 5, (0.7, -1.5), (0.5, 3.0), [bark, bark]);
-            band(&mut mesh, 8, (5.2, 2.0), (0.0, 12.0), [dark, light]);
-            band(&mut mesh, 8, (3.8, 7.0), (0.0, 16.5), [dark, light]);
-        }
-        Kind::Oak => {
-            let leaf = srgb(0.30, 0.47, 0.16);
-            band(&mut mesh, 5, (0.8, -1.5), (0.5, 5.0), [bark, bark]);
-            blob(
-                &mut mesh,
-                Vec3::new(0.0, 8.0, 0.0),
-                Vec3::new(5.6, 4.6, 5.6),
-                leaf,
-            );
-            blob(
-                &mut mesh,
-                Vec3::new(2.6, 6.4, 1.5),
-                Vec3::splat(3.2),
-                leaf * 0.9,
-            );
-            blob(
-                &mut mesh,
-                Vec3::new(-1.8, 11.0, -1.0),
-                Vec3::splat(3.0),
-                leaf * 1.15,
-            );
-        }
-        Kind::Bush => {
-            let leaf = srgb(0.27, 0.41, 0.15);
-            blob(
-                &mut mesh,
-                Vec3::new(0.0, 1.6, 0.0),
-                Vec3::new(4.0, 2.6, 4.0),
-                leaf,
-            );
-        }
-        Kind::Tuft => {
-            let (root, tip) = (srgb(0.23, 0.36, 0.11), srgb(0.46, 0.55, 0.20));
-            for (x, z, tall) in [(0.0, 0.0, 1.7), (1.4, 0.6, 1.2), (-0.8, 1.3, 1.0)] {
-                let first = mesh.positions.len();
-                band(&mut mesh, 4, (0.8, -0.1), (0.0, tall), [root, tip]);
-                for p in &mut mesh.positions[first..] {
-                    p[0] += x;
-                    p[2] += z;
-                }
-            }
-        }
-    }
-    mesh.build()
-}
-
-/// The colour of the broad leaves through the year, as a multiplier.
-fn leaf_tint(month: u8) -> Color {
-    let (r, g, b) = match month {
-        4 => (1.25, 1.3, 0.8),
-        5 => (1.12, 1.18, 0.9),
-        6..=8 => (1.0, 1.0, 1.0),
-        9 => (1.5, 1.05, 0.7),
-        10 => (2.6, 0.95, 0.45),
-        11 => (2.0, 0.8, 0.6),
-        _ => (1.45, 0.78, 0.9),
+/// The band of distances in which a level of detail shows; level [`LODS`] is the
+/// picture, seen to the horizon.
+fn range(lod: usize, stump: bool) -> VisibilityRange {
+    let change = |i: usize| {
+        let (at, half) = CHANGES_M[i];
+        (at - half)..(at + half)
     };
-    Color::linear_rgb(r, g, b)
+    let start = if lod == 0 { 0.0..0.0 } else { change(lod - 1) };
+    let end = if lod == LODS || (stump && lod == 1) {
+        let far = if stump { 320.0 } else { 500_000.0 };
+        far..far
+    } else {
+        change(lod)
+    };
+    VisibilityRange {
+        start_margin: start,
+        end_margin: end,
+        use_aabb: false,
+    }
+}
+
+/// The meshes of one variant: the levels of detail it has.
+fn meshes_of(
+    skeleton: &tree::Skeleton,
+    variant: Variant,
+    frame: impostor::Frame,
+    meshes: &mut Assets<Mesh>,
+) -> Vec<Handle<Mesh>> {
+    let levels = if impostor::layer_of(variant).is_some() {
+        LODS
+    } else {
+        2
+    };
+    let mut out: Vec<_> = (0..levels)
+        .map(|lod| meshes.add(tree::mesh(skeleton, lod).build()))
+        .collect();
+    out.extend(impostor::quad(skeleton, variant, frame).map(|m| meshes.add(m)));
+    out
 }
 
 pub(super) fn spawn(
     timeline: Res<Timeline>,
+    server: Res<AssetServer>,
+    mut scans: ResMut<Scans>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<Greenery>>,
 ) {
+    let started = std::time::Instant::now();
     let valley = timeline.valley();
-    let shapes = [Kind::Fir, Kind::Oak, Kind::Bush, Kind::Tuft].map(|k| meshes.add(tree_mesh(k)));
-    let evergreen = materials.add(matte());
-    let changing = materials.add(matte());
-    commands.insert_resource(Leaves(changing.clone()));
-    for tree in plant(valley) {
-        let (shape, material) = match tree.kind {
-            Kind::Fir => (&shapes[0], &evergreen),
-            Kind::Oak => (&shapes[1], &changing),
-            Kind::Bush => (&shapes[2], &changing),
-            Kind::Tuft => (&shapes[3], &changing),
-        };
-        let mut planted = commands.spawn((
-            Mesh3d(shape.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(space::ground(valley, tree.at))
-                .with_rotation(Quat::from_rotation_y(tree.turn))
-                .with_scale(Vec3::splat(tree.size)),
-        ));
-        if tree.kind == Kind::Tuft {
-            planted.insert(NotShadowCaster);
+    let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
+    let (pictures, frames) = impostor::bake(&skeletons);
+    let leaves = material::load_scans(&server);
+    scans.await_image(&leaves);
+    let material = materials.add(material::material(leaves, images.add(pictures)));
+    commands.insert_resource(Planted(material.clone()));
+    let shapes: Vec<_> = VARIANTS
+        .into_iter()
+        .map(|v| meshes_of(&skeletons[v as usize], v, frames[v as usize], &mut meshes))
+        .collect();
+    let trees = plant(valley);
+    for tree in &trees {
+        let lods = &shapes[tree.variant as usize];
+        let at = space::ground(valley, tree.at) - Vec3::Y * 0.05;
+        // No two quite alike.
+        let cell = (tree.at[0] as i32, tree.at[1] as i32);
+        let wide = 0.92 + 0.24 * hash(cell.0, cell.1, 98);
+        let transform = Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y(tree.turn))
+            .with_scale(Vec3::new(wide, 1.0, wide) * tree.size);
+        let stump = impostor::layer_of(tree.variant).is_none();
+        for (lod, mesh) in lods.iter().enumerate() {
+            let mut planted = commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                transform,
+                range(lod, stump),
+            ));
+            if lod == LODS {
+                planted.insert(NotShadowCaster);
+            }
         }
     }
+    info!(
+        "{} plants grown in {:.2} s",
+        trees.len(),
+        started.elapsed().as_secs_f32()
+    );
 }
 
 pub(super) fn follow(
     timeline: Res<Timeline>,
-    leaves: Res<Leaves>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    snow: Res<Snow>,
+    planted: Res<Planted>,
+    mut materials: ResMut<Assets<Greenery>>,
 ) {
-    let tint = leaf_tint(timeline.date().month);
+    let mut wanted = material::season(timeline.date().month);
+    wanted.snow = f32::from(snow.0) / 8.0;
     if materials
-        .get(&leaves.0)
-        .is_some_and(|m| m.base_color != tint)
-        && let Some(mut material) = materials.get_mut(&leaves.0)
+        .get(&planted.0)
+        .is_some_and(|m| m.extension.season != wanted)
+        && let Some(mut material) = materials.get_mut(&planted.0)
     {
-        material.base_color = tint;
+        material.extension.season = wanted;
     }
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Startup, spawn)
-        .add_systems(Update, follow.run_if(day_passed).in_set(Phase::Show));
+    app.add_plugins(material::plugin)
+        .add_systems(Startup, spawn)
+        .add_systems(Update, follow.in_set(Phase::Show));
 }
 
 #[cfg(test)]
@@ -410,15 +506,97 @@ mod tests {
         for seed in [1, 7] {
             let valley = Valley::generate(seed);
             let trees = plant(&valley);
-            let woody = trees.iter().filter(|t| t.kind != Kind::Tuft).count();
-            assert!((3_000..=MOST_TREES).contains(&woody), "{woody}");
-            for t in trees.iter().filter(|t| t.kind != Kind::Tuft) {
+            assert!(
+                (3_000..=MOST_TREES).contains(&trees.len()),
+                "{}",
+                trees.len()
+            );
+            for t in &trees {
                 assert!(valley.homes.iter().all(|h| apart(*h, t.at) > 25.0));
                 assert!(valley.fields.iter().all(|f| {
                     let at = in_field(f, t.at).abs();
                     at.x > f.size[0] / 2.0 || at.y > f.size[1] / 2.0
                 }));
             }
+        }
+    }
+
+    #[test]
+    fn nothing_stands_on_a_lane_or_the_square() {
+        let valley = Valley::generate(7);
+        let lanes = Lanes::of(&valley);
+        let trees = plant(&valley);
+        assert!(trees.iter().all(|t| lanes.clear(t.at, 1.0)));
+        assert!(
+            trees
+                .iter()
+                .all(|t| apart(t.at, valley.square) > plan::SQUARE_R)
+        );
+        assert!(trees.iter().any(|t| t.variant == Variant::Apple));
+        assert!(trees.iter().any(|t| t.variant == Variant::HedgeA));
+    }
+
+    #[test]
+    fn broad_crowns_are_bare_in_winter_and_turned_in_autumn() {
+        use material::season;
+        for month in [12, 1, 2] {
+            assert!(season(month).bare >= 1.0, "{month}");
+        }
+        assert!(season(3).bare > 0.8);
+        assert!(season(6).bare == 0.0 && season(6).autumn == 0.0);
+        assert!(season(10).autumn > 0.5 && season(10).bare < 0.3);
+        assert!(season(4).blossom > 0.5);
+    }
+
+    /// Counted, as nothing here can time a frame: what the levels of detail
+    /// send to the screen at worst, before shadows.
+    #[test]
+    fn no_view_has_more_than_three_million_triangles() {
+        let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
+        let count: Vec<Vec<usize>> = VARIANTS
+            .into_iter()
+            .map(|v| {
+                let grown = &skeletons[v as usize];
+                let mut of: Vec<_> = (0..LODS)
+                    .map(|l| tree::mesh(grown, l).triangles())
+                    .collect();
+                of.push(2);
+                of
+            })
+            .collect();
+        for seed in [1, 7] {
+            let valley = Valley::generate(seed);
+            let trees = plant(&valley);
+            let mut worst = 0;
+            // Eyes over the village, over the woods, and looking far.
+            let mut places = vec![valley.square];
+            places.extend(valley.forest_sites.iter().copied());
+            for place in places {
+                for (eye_high, way) in (0..8).flat_map(|w| [(10.0, w), (120.0, w), (400.0, w)]) {
+                    let ahead = Vec2::from_angle(way as f32 * TAU / 8.0);
+                    let sum: usize = trees
+                        .iter()
+                        .map(|t| {
+                            let to = Vec2::from(t.at) - Vec2::from(place);
+                            // A wider wedge than the camera sees.
+                            if to.length() > 40.0 && to.normalize().dot(ahead) < 0.7 {
+                                return 0;
+                            }
+                            let d = to.length().hypot(eye_high);
+                            let lod = CHANGES_M.iter().filter(|c| d > c.0).count();
+                            let stump = impostor::layer_of(t.variant).is_none();
+                            if stump && lod > 1 {
+                                0
+                            } else {
+                                count[t.variant as usize][lod]
+                            }
+                        })
+                        .sum();
+                    worst = worst.max(sum);
+                }
+            }
+            println!("seed {seed}: at most {worst} triangles of plants in view");
+            assert!(worst <= 3_000_000, "{worst}");
         }
     }
 }
