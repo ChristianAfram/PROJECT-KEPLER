@@ -1,0 +1,140 @@
+//! The title over the living world, and the pause menu.
+
+use bevy::prelude::*;
+
+use crate::bridge::worlds::{Here, Worlds};
+use crate::ui::theme;
+
+use super::Do;
+use super::view::{self, add, column, scroll, sized_button, text};
+
+const COLUMN: f32 = 300.0;
+const ENTRY: f32 = 17.0;
+
+/// A column of choices at the left, over the shade, no box about it.
+fn side(world: &mut World) -> (Entity, Entity) {
+    let root = view::backdrop(world, 50, 0.0);
+    world.entity_mut(root).insert(Node {
+        position_type: PositionType::Absolute,
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::axes(percent(6), px(14)),
+        ..default()
+    });
+    let area = add(world, root, scroll(4.0));
+    world.entity_mut(area).insert(Node {
+        flex_direction: FlexDirection::Column,
+        overflow: Overflow::scroll_y(),
+        width: px(COLUMN + 40.0),
+        max_width: percent(100),
+        height: percent(100),
+        padding: UiRect::all(px(4)),
+        ..default()
+    });
+    // Automatic margins centre it, and give way when it must scroll.
+    let inner = add(
+        world,
+        area,
+        Node {
+            margin: UiRect::vertical(Val::Auto),
+            flex_shrink: 0.0,
+            ..column(6.0)
+        },
+    );
+    (root, inner)
+}
+
+fn entry(world: &mut World, parent: Entity, what: Do, words: impl Into<String>) {
+    let entity = sized_button(world, parent, what, words, ENTRY, px(COLUMN));
+    if let Some(mut node) = world.get_mut::<Node>(entity) {
+        node.justify_content = JustifyContent::FlexStart;
+    }
+}
+
+pub(super) fn title(world: &mut World) {
+    let (root, inner) = side(world);
+    text(world, inner, "KEPLER", 60.0, theme::INK);
+    let line = text(
+        world,
+        inner,
+        "Four lands that live without you",
+        theme::BODY,
+        theme::QUIET,
+    );
+    world.entity_mut(line).insert(Node {
+        margin: UiRect::bottom(px(18)),
+        ..default()
+    });
+    let latest = world.get_resource::<Worlds>().map(Worlds::list);
+    if let Some(latest) = latest.and_then(|list| list.into_iter().next()) {
+        entry(
+            world,
+            inner,
+            Do::Continue,
+            format!("Continue: {}", latest.name),
+        );
+    }
+    for (what, words) in [
+        (Do::NewWorld, "New world"),
+        (Do::Worlds, "Worlds"),
+        (Do::Settings, "Settings"),
+        (Do::Help, "Help"),
+        (Do::Quit, "Quit"),
+    ] {
+        entry(world, inner, what, words);
+    }
+    let corner = add(
+        world,
+        root,
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(12),
+            bottom: px(8),
+            ..default()
+        },
+    );
+    let version = concat!("version ", env!("CARGO_PKG_VERSION"));
+    let line = text(world, corner, version, theme::SMALL, theme::INK);
+    // The ground under this corner is often bright.
+    world.entity_mut(line).insert(TextShadow::default());
+}
+
+fn ago(minutes: u64) -> String {
+    match minutes {
+        0 => "Saved less than a minute ago".into(),
+        1 => "Saved a minute ago".into(),
+        more => format!("Saved {more} minutes ago"),
+    }
+}
+
+pub(super) fn pause(world: &mut World, saved_min: Option<u64>) {
+    let (_, inner) = side(world);
+    let here = world.get_resource::<Here>();
+    let kept = here.is_some_and(Here::is_kept);
+    let name = here.map(|h| h.name.clone()).unwrap_or_default();
+    text(world, inner, "Paused", 36.0, theme::INK);
+    let under = if kept {
+        let saved = saved_min.map_or("Not saved since you came".into(), ago);
+        format!("{name}. {saved}.")
+    } else {
+        "This world is not kept".into()
+    };
+    let line = text(world, inner, under, theme::BODY, theme::QUIET);
+    world.entity_mut(line).insert((Node {
+        max_width: px(COLUMN),
+        margin: UiRect::bottom(px(10)),
+        ..default()
+    },));
+    entry(world, inner, Do::GoOn, "Go on");
+    if kept {
+        entry(world, inner, Do::Save, "Save");
+    }
+    entry(world, inner, Do::CopyAs, "Save a copy as...");
+    entry(world, inner, Do::Worlds, "Worlds");
+    entry(world, inner, Do::Settings, "Settings");
+    entry(world, inner, Do::Help, "Help");
+    entry(world, inner, Do::ToTitle, "To the title");
+    let quit = if kept { "Save and quit" } else { "Quit" };
+    entry(world, inner, Do::SaveAndQuit, quit);
+}
