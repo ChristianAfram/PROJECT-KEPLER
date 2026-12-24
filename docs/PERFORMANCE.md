@@ -17,7 +17,7 @@ Software rendering says nothing about a real GPU. Both checks below need the pla
 
 These run with `--quality auto` (also `low`, `medium`, `high`, `ultra`; F2 in the window); the
 log says which level they ended on. Add `--quality ultra` to measure the full picture.
-The last log lines give the average and the slowest frames. Pass: at least 60 fps on average and
+The last log lines give the average and the slowest frames, and which passes cost the GPU most. Pass: at least 60 fps on average and
 99 % within 16.7 ms, both times. While it runs, in a second terminal (Fedora):
 
     grep VmHWM /proc/$(pgrep kepler-view)/status             # peak RAM in kB, pass under 6000000

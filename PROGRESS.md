@@ -45,7 +45,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | Gate | Result |
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
-| V2 | pass: 600 frames on software Vulkan, exit code 0, in CI on every push |
+| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s; result of the next CI run decides |
 | V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
