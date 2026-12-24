@@ -37,7 +37,8 @@ fn past_words(years: i64) -> String {
 pub(super) fn new_world(world: &mut World) {
     let draft = world.resource::<Menu>().draft.clone();
     let (body, foot) = view::page(world, "New world");
-    button(world, foot, Do::Found, "Found this world");
+    // Marked as what the page is for.
+    choice(world, foot, Do::Found, "Found this world", true);
 
     text(world, body, "Name", theme::SMALL, theme::QUIET);
     view::input(world, body, Field::Name, &draft.name, NAME_LENGTH);

@@ -11,18 +11,23 @@
 //! directly; everything follows it. Another world comes the same way, once
 //! [`Worlds`] has it ready.
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use bevy::ecs::component::Mutable;
 use bevy::ecs::schedule::{IntoScheduleConfigs, ScheduleLabel};
 use bevy::ecs::system::ScheduleSystem;
 use bevy::prelude::*;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use kepler_sim::Homeland;
 
 use crate::bridge::worlds::{Worlds, step_in};
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
 use crate::scans::Scans;
+use crate::screen::Screen;
 use crate::settings::Settings;
 use crate::ui::look::{Vanish, capitals, thread};
 use crate::ui::{Selection, label, theme};
@@ -50,6 +55,9 @@ pub enum ArriveSet {
 const BEFORE: u8 = 2;
 /// Frames drawn behind the panel once everything has loaded.
 const AFTER: u8 = 3;
+/// Longest the panel waits for the graphics card to prepare its programs, for
+/// one that can never be prepared must not lock the player out.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// On every entity that goes with its land, by the visit it was made in.
 /// Children go with their parents and need none.
@@ -110,6 +118,17 @@ struct Veil {
     panel: Entity,
     under: Under,
     frames: u8,
+    since: Instant,
+}
+
+/// How many programs of the graphics card are still being prepared, told by the
+/// renderer. Until then things are missing from the picture.
+#[derive(Resource, Clone, Default)]
+struct Unprepared(Arc<AtomicUsize>);
+
+fn tell_unprepared(cache: Option<Res<PipelineCache>>, told: Res<Unprepared>) {
+    let waiting = cache.map_or(0, |c| c.waiting_pipelines().count());
+    told.0.store(waiting, Ordering::Relaxed);
 }
 
 /// The second line on the panel, about how far another world has come.
@@ -190,6 +209,7 @@ fn cover(world: &mut World, under: Under, frames: u8) {
         panel,
         under,
         frames,
+        since: Instant::now(),
     });
 }
 
@@ -232,8 +252,31 @@ fn change_worlds(world: &mut World) {
     }
 }
 
-fn tell_progress(worlds: Option<Res<Worlds>>, mut texts: Query<&mut Text, With<Progress>>) {
+/// Someone is watching, who should not see the first land being put together.
+fn cover_first(world: &mut World) {
+    let watched = world.get_resource::<Capture>();
+    if watched.is_none_or(|c| c.frames.is_some()) || world.resource::<Moving>().veil.is_some() {
+        return;
+    }
+    let under = if world.get_resource::<Screen>() == Some(&Screen::Title) {
+        Under::World
+    } else {
+        Under::Land(world.resource::<Timeline>().shown())
+    };
+    cover(world, under, AFTER);
+}
+
+fn tell_progress(
+    worlds: Option<Res<Worlds>>,
+    unprepared: Res<Unprepared>,
+    mut texts: Query<&mut Text, With<Progress>>,
+) {
     let Some((words, done)) = worlds.as_ref().and_then(|w| w.opening()) else {
+        if unprepared.0.load(Ordering::Relaxed) > 0 {
+            for mut text in &mut texts {
+                text.set_if_neq(Text("Preparing the picture".into()));
+            }
+        }
         return;
     };
     let words = match (done * 100.0).round() {
@@ -299,8 +342,11 @@ fn go(world: &mut World) {
     if then != Selection::None {
         world.insert_resource(then);
     }
+    let title = world.get_resource::<Screen>() == Some(&Screen::Title);
     let under = match &world.resource::<Moving>().veil {
         Some(veil) if veil.under == Under::World => Under::World,
+        // The game itself comes up.
+        None if title => Under::World,
         _ => Under::Land(land),
     };
     cover(world, under, AFTER);
@@ -315,6 +361,7 @@ fn uncover(
     server: Option<Res<AssetServer>>,
     settings: Option<Res<Settings>>,
     capture: Option<Res<Capture>>,
+    unprepared: Res<Unprepared>,
     mut moving: ResMut<Moving>,
 ) {
     if let Some(since) = moving.since.take() {
@@ -331,7 +378,8 @@ fn uncover(
         .zip(server)
         .is_some_and(|(scans, server)| scans.loaded(&server) == Ok(false));
     let Some(veil) = &mut moving.veil else { return };
-    if loading {
+    let unprepared = unprepared.0.load(Ordering::Relaxed) > 0;
+    if loading || (unprepared && veil.since.elapsed() < PATIENCE) {
         return;
     }
     if veil.frames > 0 {
@@ -353,9 +401,17 @@ pub struct MovingPlugin;
 
 impl Plugin for MovingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Travel>()
+        let unprepared = Unprepared::default();
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .insert_resource(unprepared.clone())
+                .add_systems(Render, tell_unprepared.in_set(RenderSystems::Cleanup));
+        }
+        app.insert_resource(unprepared)
+            .init_resource::<Travel>()
             .init_resource::<Moving>()
             .configure_sets(Arrive, (ArriveSet::Scans, ArriveSet::Build).chain())
+            .add_systems(PostStartup, cover_first)
             .add_systems(PreStartup, |world: &mut World| {
                 let _ = world.try_run_schedule(Arrive);
             })
@@ -367,5 +423,31 @@ impl Plugin for MovingPlugin {
                     .before(Phase::Time),
             )
             .add_systems(Last, uncover);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_stays_until_the_graphics_card_is_ready() {
+        let mut app = App::new();
+        app.insert_resource(Timeline::of(kepler_sim::Sim::new(7)))
+            .init_resource::<Selection>()
+            .init_resource::<Capture>()
+            .add_plugins(MovingPlugin);
+        let told = app.world().resource::<Unprepared>().clone();
+        let up = |app: &App| app.world().resource::<Moving>().veil.is_some();
+        told.0.store(3, Ordering::Relaxed);
+        for _ in 0..20 {
+            app.update();
+            assert!(up(&app));
+        }
+        told.0.store(0, Ordering::Relaxed);
+        for _ in 0..=AFTER {
+            app.update();
+        }
+        assert!(!up(&app));
     }
 }

@@ -850,7 +850,7 @@ fn spawn_result(
     let kind = kind_of(result.command);
     let (body, head) = spawn_result_panel(commands, holder, title(kind, result.years));
     commands.spawn((
-        small_button("Close", 50.0),
+        icon_button(Icon::Close, 16.0),
         CloseResult,
         observe(|_: On<Activate>, mut what_if: ResMut<WhatIf>| what_if.result = None),
         ChildOf(head),

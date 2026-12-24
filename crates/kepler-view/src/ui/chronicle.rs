@@ -20,8 +20,9 @@ use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, Progress};
 use kepler_sim::clock::{DAY, Date, MONTH, Tick};
 use kepler_sim::{EventId, Homeland, World};
 
+use super::look::{Appear, Icon, Tip, capitals, icon_button, thread};
 use super::map::Map;
-use super::{Active, PointerOnUi, Selection, button, date_text, label, panel, theme};
+use super::{Active, PointerOnUi, Selection, button, date_text, label, theme};
 use crate::bridge::worlds::{Here, Worlds};
 use crate::bridge::{Phase, Timeline};
 use crate::keys::{Act, CAMERA, Clicked, Keys};
@@ -29,6 +30,8 @@ use crate::moving::Travel;
 use crate::notebook::Lines;
 use crate::screen::{Screen, playing};
 
+/// Room between two entries, logical pixels.
+const ENTRY_GAP: f32 = 16.0;
 /// Entries built at first, and added with each step down.
 const PAGE: usize = 24;
 /// How long a notice stays, and how long after a world is opened the first may
@@ -493,25 +496,24 @@ fn spawn_page(commands: &mut Commands) {
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            // Opaque: the panels of the world would show through the text.
+            BackgroundColor(Color::srgb(0.030, 0.033, 0.038)),
             // Below the menus.
             GlobalZIndex(40),
         ))
         .id();
-    let leaf = commands.spawn((panel(), ChildOf(root))).id();
-    commands
-        .entity(leaf)
-        .entry::<Node>()
-        .and_modify(|mut node| {
-            node.width = percent(92);
-            node.max_width = px(1100);
-            node.height = percent(90);
-            node.padding = UiRect::all(px(20));
-        });
-    // Opaque: the panels of the world would otherwise show through the text.
-    commands
-        .entity(leaf)
-        .insert(BackgroundColor(theme::PANEL.with_alpha(1.0)));
+    let leaf = commands
+        .spawn((
+            Appear::from(0.0, 14.0),
+            Node {
+                width: percent(92),
+                max_width: px(1120),
+                height: percent(92),
+                ..column(18.0)
+            },
+            ChildOf(root),
+        ))
+        .id();
     let head = commands
         .spawn((
             Node {
@@ -524,7 +526,7 @@ fn spawn_page(commands: &mut Commands) {
         ))
         .id();
     commands.spawn((
-        label("The chronicle", 24.0, theme::INK),
+        capitals("The chronicle", 28.0, theme::INK),
         Node {
             flex_grow: 1.0,
             ..default()
@@ -541,11 +543,16 @@ fn spawn_page(commands: &mut Commands) {
             ChildOf(head),
         ));
     }
-    commands.spawn((button("Close"), asks(Want::Close), ChildOf(head)));
+    commands.spawn((
+        icon_button(Icon::Close, 18.0),
+        Tip("Close   Esc", None),
+        asks(Want::Close),
+        ChildOf(head),
+    ));
     let body = commands
         .spawn((
             Node {
-                column_gap: px(24),
+                column_gap: px(48),
                 flex_shrink: 1.0,
                 flex_grow: 1.0,
                 min_height: px(0),
@@ -557,7 +564,7 @@ fn spawn_page(commands: &mut Commands) {
     let left = commands
         .spawn((
             Node {
-                width: px(300),
+                width: px(310),
                 min_height: px(0),
                 ..column(8.0)
             },
@@ -565,11 +572,11 @@ fn spawn_page(commands: &mut Commands) {
         ))
         .id();
     commands.spawn((
-        label("Aims, if you want one", theme::TITLE, theme::INK),
+        capitals("Aims, if you want one", theme::SMALL, theme::ACTIVE),
         fixed(),
         ChildOf(left),
     ));
-    commands.spawn((AimList, ScrollArea, scrolling(10.0), ChildOf(left)));
+    commands.spawn((AimList, ScrollArea, scrolling(14.0), ChildOf(left)));
     let right = commands
         .spawn((
             Node {
@@ -582,7 +589,7 @@ fn spawn_page(commands: &mut Commands) {
             ChildOf(body),
         ))
         .id();
-    commands.spawn((EntryList, ScrollArea, scrolling(10.0), ChildOf(right)));
+    commands.spawn((EntryList, ScrollArea, scrolling(ENTRY_GAP), ChildOf(right)));
     commands.spawn((
         label(
             "Arrows choose, Enter opens, Tab changes side, Backspace goes back to a day, \
@@ -696,11 +703,14 @@ fn refresh(
         let this = Date::at(row.entry.tick).year;
         if year.replace(this) != Some(this) {
             commands.spawn((
-                label(format!("Year {this}"), 20.0, theme::ACTIVE),
                 Node {
-                    margin: UiRect::top(px(8)),
-                    ..fixed()
+                    margin: UiRect::top(px(if n == 0 { 0 } else { 14 })),
+                    ..column(6.0)
                 },
+                children![
+                    label(format!("Year {this}"), 26.0, theme::ACTIVE),
+                    thread(220.0, false),
+                ],
                 ChildOf(list),
             ));
         }
@@ -722,7 +732,7 @@ fn marked(under_cursor: bool) -> (Node, BorderColor) {
         Node {
             padding: UiRect::left(px(8)),
             border: UiRect::left(px(2)),
-            ..column(3.0)
+            ..column(4.0)
         },
         BorderColor::all(colour),
     )
@@ -732,21 +742,45 @@ fn spawn_aim(commands: &mut Commands, list: Entity, n: usize, aim: Aim, state: &
     let block = commands
         .spawn((Place(n), marked(state.under_cursor), ChildOf(list)))
         .id();
+    let (does, asked) = if state.since.is_some() {
+        ("Let it go", Want::Drop(aim))
+    } else {
+        ("Choose", Want::Choose(aim))
+    };
+    commands.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(10),
+            ..default()
+        },
+        children![
+            (
+                Node {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_width: px(0),
+                    ..column(2.0)
+                },
+                children![
+                    label(aim.title(), theme::BODY, theme::INK),
+                    label(aim.about(), theme::SMALL, theme::QUIET),
+                ],
+            ),
+            (
+                Node {
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                children![(button(does), asks(asked))],
+            ),
+        ],
+        ChildOf(block),
+    ));
+    let (Some(since), Some(progress)) = (state.since, &state.progress) else {
+        return;
+    };
     let mut line = |words: String, size: f32, color: Color| {
         commands.spawn((label(words, size, color), ChildOf(block)));
-    };
-    line(aim.title().into(), theme::BODY, theme::INK);
-    line(aim.about().into(), theme::SMALL, theme::QUIET);
-    let (Some(since), Some(progress)) = (state.since, &state.progress) else {
-        commands.spawn((
-            Node {
-                align_self: AlignSelf::FlexStart,
-                ..default()
-            },
-            children![(button("Choose"), asks(Want::Choose(aim)))],
-            ChildOf(block),
-        ));
-        return;
     };
     match progress.reached {
         Some(at) => line(
@@ -770,11 +804,13 @@ fn spawn_aim(commands: &mut Commands, list: Entity, n: usize, aim: Aim, state: &
     };
     commands.spawn((
         Node {
-            height: px(4),
+            height: px(3),
             width: percent(100),
+            border_radius: BorderRadius::all(px(2)),
+            overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(theme::BUTTON),
+        BackgroundColor(theme::HOVER),
         children![(
             Node {
                 width: percent(progress.part * 100.0),
@@ -785,14 +821,6 @@ fn spawn_aim(commands: &mut Commands, list: Entity, n: usize, aim: Aim, state: &
         )],
         ChildOf(block),
     ));
-    commands.spawn((
-        Node {
-            align_self: AlignSelf::FlexStart,
-            ..default()
-        },
-        children![(button("Let it go"), asks(Want::Drop(aim)))],
-        ChildOf(block),
-    ));
 }
 
 fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView, kept: bool) {
@@ -801,6 +829,17 @@ fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView,
         .spawn((Place(n), marked(row.under_cursor), ChildOf(list)))
         .id();
     let event = entry.events[0];
+    let head = commands
+        .spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: px(12),
+                ..default()
+            },
+            ChildOf(block),
+        ))
+        .id();
     // No `Hovered` on the button itself: the shared paint would box every title.
     commands.spawn((
         Button,
@@ -815,7 +854,7 @@ fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView,
             Node::default(),
             children![label(entry.title.clone(), theme::TITLE, theme::INK)],
         )],
-        ChildOf(block),
+        ChildOf(head),
     ));
     let mut about = land_name(entry.land);
     // What was counted over a year or more belongs to no one day.
@@ -844,6 +883,26 @@ fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView,
     if !kept || entry.tick < DAY {
         return;
     }
+    let then = day_before(entry.tick);
+    if !row.asking {
+        commands.spawn((
+            Button,
+            asks(Want::Ask(entry.land, event)),
+            fixed(),
+            children![(
+                Face,
+                Hovered::default(),
+                Node {
+                    padding: UiRect::axes(px(6), px(2)),
+                    border_radius: BorderRadius::all(px(6)),
+                    ..default()
+                },
+                children![label("Go back to this day", theme::SMALL, theme::QUIET)],
+            )],
+            ChildOf(head),
+        ));
+        return;
+    }
     let bar = commands
         .spawn((
             Node {
@@ -855,36 +914,20 @@ fn spawn_entry(commands: &mut Commands, list: Entity, n: usize, row: &EntryView,
             ChildOf(block),
         ))
         .id();
-    let then = day_before(entry.tick);
-    if row.asking {
-        commands.spawn((
-            label(
-                "What came since stays as a world of its own.",
-                theme::SMALL,
-                theme::QUIET,
-            ),
-            ChildOf(bar),
-        ));
-        commands.spawn((
-            button(format!("Yes, go back to {}", date_text(then))),
-            asks(Want::GoBack(then)),
-            ChildOf(bar),
-        ));
-        commands.spawn((button("Stay"), asks(Want::Stay), ChildOf(bar)));
-    } else {
-        commands.spawn((
-            Button,
-            asks(Want::Ask(entry.land, event)),
-            Node::default(),
-            children![(
-                Face,
-                Hovered::default(),
-                Node::default(),
-                children![label("go back to this day", theme::SMALL, theme::QUIET)],
-            )],
-            ChildOf(bar),
-        ));
-    }
+    commands.spawn((
+        label(
+            "What came since stays as a world of its own.",
+            theme::SMALL,
+            theme::QUIET,
+        ),
+        ChildOf(bar),
+    ));
+    commands.spawn((
+        button(format!("Yes, go back to {}", date_text(then))),
+        asks(Want::GoBack(then)),
+        ChildOf(bar),
+    ));
+    commands.spawn((button("Stay"), asks(Want::Stay), ChildOf(bar)));
 }
 
 /// Mark the chosen land, light what the pointer is on, bring the cursor into
@@ -941,7 +984,7 @@ fn tend(
                 if place.map(|p| p.0) == book.cursor {
                     break;
                 }
-                above += item.size.y * scale + 10.0;
+                above += item.size.y * scale + ENTRY_GAP;
             }
             scroll.y = (above - height * 0.3).max(0.0);
         }
