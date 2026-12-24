@@ -44,8 +44,10 @@ enum Kind {
     Drought,
     Rain,
     Grain,
+    Cold,
 }
 
+/// Those that have a button. Cold can only be ordered from the command line.
 const KINDS: [Kind; 3] = [Kind::Drought, Kind::Rain, Kind::Grain];
 
 /// Smallest, largest, step and starting amount.
@@ -62,6 +64,7 @@ impl Kind {
             Self::Drought => "Drought",
             Self::Rain => "Rain",
             Self::Grain => "Gift of grain",
+            Self::Cold => "Cold",
         }
     }
 
@@ -71,12 +74,13 @@ impl Kind {
             Self::Drought => "drought",
             Self::Rain => "rain",
             Self::Grain => "grain",
+            Self::Cold => "cold",
         }
     }
 
     fn limits(self) -> Limits {
         let (min, max, step, start) = match self {
-            Self::Drought => (1, 5, 1, 3),
+            Self::Drought | Self::Cold => (1, 5, 1, 3),
             Self::Rain => (20, 200, 20, 60),
             Self::Grain => (5, 100, 5, 20),
         };
@@ -90,8 +94,8 @@ impl Kind {
 
     fn amount_text(self, amount: u32) -> String {
         match self {
-            Self::Drought if amount == 1 => "1 year".into(),
-            Self::Drought => format!("{amount} years"),
+            Self::Drought | Self::Cold if amount == 1 => "1 year".into(),
+            Self::Drought | Self::Cold => format!("{amount} years"),
             Self::Rain => format!("{amount} mm"),
             Self::Grain => format!("{amount} t"),
         }
@@ -102,6 +106,7 @@ impl Kind {
             Self::Drought => Command::Drought { years: amount },
             Self::Rain => Command::Rain { mm: amount },
             Self::Grain => Command::GiftGrain { tons: amount },
+            Self::Cold => Command::Cold { years: amount },
         }
     }
 }
@@ -111,6 +116,7 @@ fn kind_of(command: Command) -> Kind {
         Command::Drought { .. } => Kind::Drought,
         Command::Rain { .. } => Kind::Rain,
         Command::GiftGrain { .. } => Kind::Grain,
+        Command::Cold { .. } => Kind::Cold,
     }
 }
 
@@ -279,6 +285,7 @@ fn what_was_tried(command: Command) -> String {
         Command::Drought { years } => format!("A {years} year drought"),
         Command::Rain { mm } => format!("{mm} mm of extra rain"),
         Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
+        Command::Cold { years } => format!("A {years} year cold"),
     }
 }
 

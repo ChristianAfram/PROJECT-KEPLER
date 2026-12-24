@@ -153,6 +153,9 @@ fn trade(occupation: Occupation) -> &'static str {
         Occupation::Woodcutter => "woodcutter",
         Occupation::Crafter => "crafter",
         Occupation::Elder => "elder",
+        Occupation::Hunter => "hunter",
+        Occupation::Fisher => "fisher",
+        Occupation::Herder => "herder",
     }
 }
 
@@ -171,6 +174,8 @@ fn doing(activity: Activity, place: Place) -> String {
         Place::Forest => "in the forest",
         Place::Workshop => "at the workshops",
         Place::Square => "on the square",
+        Place::Shore => "at the river",
+        Place::Pasture => "with the herds",
     };
     format!("{what} {wherever}")
 }
@@ -511,8 +516,13 @@ fn village(world: &World) -> Page {
         ("crafter", "crafters", Occupation::Crafter),
         ("child", "children", Occupation::Child),
         ("elder", "elders", Occupation::Elder),
+        ("hunter", "hunters", Occupation::Hunter),
+        ("fisher", "fishers", Occupation::Fisher),
+        ("herder", "herders", Occupation::Herder),
     ]
     .into_iter()
+    // Trades of other homelands are not worth a word.
+    .filter(|(_, _, trade)| world.homeland.profile().has_trade(*trade))
     .map(|(one, many, occupation)| count(world.workers(occupation), one, many))
     .collect();
     blocks.push(Block::Text(trades.join(", "), Tone::Ink));

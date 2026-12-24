@@ -6,13 +6,15 @@
 //! People are named with their age at the event. Households are named by
 //! surname. Only what the event records is said.
 //!
-//! What happened to people beyond the valley comes from a coarser model. The
+//! What happened to people beyond the settlement comes from a coarser model. The
 //! sentence says that they were away, and `line` marks it `(approximate)`;
 //! whoever uses `describe` alone must do so too.
 
 use crate::clock::Tick;
 use crate::commands::Command;
-use crate::events::{ArriveReason, DeathReason, Event, EventKind, LeaveReason};
+use crate::events::{
+    ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, StockBand,
+};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Occupation;
 use crate::world::{Regime, RiverBand, SoilBand, World};
@@ -21,7 +23,7 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 pub fn describe(world: &World, event: &Event) -> String {
     let mut words = capitalise(sentence(world, event));
     if event.approximate && !event.people.is_empty() {
-        words += ", away from the valley";
+        words += &format!(", away from {}", place(world));
     }
     words
 }
@@ -41,9 +43,13 @@ pub fn line(world: &World, id: EventId) -> String {
     )
 }
 
+fn place(world: &World) -> &'static str {
+    world.homeland.profile().place
+}
+
 fn sentence(world: &World, event: &Event) -> String {
     match &event.kind {
-        EventKind::Founding => "the valley was founded".to_string(),
+        EventKind::Founding => format!("a village was founded in {}", place(world)),
         EventKind::Command(command) => command_sentence(*command),
 
         EventKind::WeatherTurned { regime } => match regime {
@@ -51,8 +57,13 @@ fn sentence(world: &World, event: &Event) -> String {
                 "the imposed drought was kept up".to_string()
             }
             Regime::Drought if !event.causes.is_empty() => {
-                "Drought was imposed on the valley".to_string()
+                format!("Drought was imposed on {}", place(world))
             }
+            Regime::Cold if event.causes.len() > 1 => "the imposed cold was kept up".to_string(),
+            Regime::Cold if !event.causes.is_empty() => {
+                format!("Cold was imposed on {}", place(world))
+            }
+            Regime::Cold => "the weather turned cold".to_string(),
             Regime::Drought => "the rains failed: drought".to_string(),
             Regime::Dry => "the weather turned dry".to_string(),
             Regime::Normal => "the weather settled to normal".to_string(),
@@ -156,6 +167,9 @@ fn sentence(world: &World, event: &Event) -> String {
                 Occupation::Woodcutter => format!("{who} came of age and took up woodcutting"),
                 Occupation::Crafter => format!("{who} came of age and took up crafting"),
                 Occupation::Elder => format!("{who} came of age and became an elder"),
+                Occupation::Hunter => format!("{who} came of age and took up hunting"),
+                Occupation::Fisher => format!("{who} came of age and took up fishing"),
+                Occupation::Herder => format!("{who} came of age and took up herding"),
             }
         }
         EventKind::Retired => format!("{} retired from work", who(world, event)),
@@ -194,22 +208,93 @@ fn sentence(world: &World, event: &Event) -> String {
                 LeaveReason::Hunger => "because of hunger",
                 LeaveReason::NoWork => "because there was no work",
             };
-            format!("{} left the valley {why}", group(world, event))
+            format!("{} left {} {why}", group(world, event), place(world))
         }
         EventKind::Arrived { reason } => {
             format!(
-                "{} arrived in the valley, {}",
+                "{} arrived in {}, {}",
                 group(world, event),
+                place(world),
                 arrival_reason(*reason)
             )
         }
         EventKind::Returned { reason } => {
             format!(
-                "{} returned to the valley, {}",
+                "{} returned to {}, {}",
                 group(world, event),
+                place(world),
                 arrival_reason(*reason)
             )
         }
+
+        EventKind::FoodWon {
+            source,
+            grams,
+            permille,
+        } => food_won(*source, *grams, *permille),
+        EventKind::StockTurned {
+            source,
+            band,
+            permille,
+        } => stock_turned(*source, *band, *permille),
+        EventKind::CaravanCame { grams, pence } => format!(
+            "a caravan sold the village {} of grain for {pence} pence",
+            tonnes(*grams)
+        ),
+        EventKind::WinterCame { days_late } => {
+            format!("the lasting frost set in{}", off_the_usual(*days_late))
+        }
+        EventKind::WinterEnded { days_late } => {
+            format!("the thaw came{}", off_the_usual(*days_late))
+        }
+    }
+}
+
+fn food_won(source: FoodSource, grams: i64, permille: i32) -> String {
+    let (food, share) = (tonnes(grams), percent(permille));
+    match source {
+        FoodSource::Game => {
+            format!("the hunters brought in {food} of game, leaving {share} of what the woods hold")
+        }
+        FoodSource::Fish => {
+            format!("the fishers landed {food} of fish, leaving {share} of what the water holds")
+        }
+        FoodSource::Herd => format!(
+            "the herders slaughtered animals for {food} of food, keeping {share} of a full herd"
+        ),
+        FoodSource::Nuts => {
+            format!("{food} of nuts and honey were gathered, {share} of the best the woods give")
+        }
+        FoodSource::Dates => {
+            format!("{food} of dates were picked, {share} of the best the palms give")
+        }
+    }
+}
+
+fn stock_turned(source: FoodSource, band: StockBand, permille: i32) -> String {
+    let (what, were) = match source {
+        FoodSource::Game => ("game", "was"),
+        FoodSource::Fish => ("fish", "were"),
+        FoodSource::Herd => ("animals of the herds", "were"),
+        FoodSource::Nuts => ("nuts and honey", "were"),
+        FoodSource::Dates => ("dates", "were"),
+    };
+    let share = percent(permille);
+    match band {
+        StockBand::Scarce => format!("{what} grew scarce, at {share} of a full stock"),
+        StockBand::Plenty => {
+            format!("{what} {were} plentiful again, at {share} of a full stock")
+        }
+    }
+}
+
+/// How far from its usual day a season turned, if at all.
+fn off_the_usual(days_late: i32) -> String {
+    let days = days_of(i64::from(days_late.abs()));
+    match days_late {
+        0 => " on its usual day".to_string(),
+        1.. => format!(" {days} late"),
+        _ => format!(" {days} early"),
     }
 }
 
@@ -223,6 +308,12 @@ fn command_sentence(command: Command) -> String {
         }
         Command::Rain { mm } => format!("the player sent {mm} mm of rain"),
         Command::GiftGrain { tons } => format!("the player gave {tons} t of grain"),
+        Command::Cold { years } => {
+            format!(
+                "the player ordered {} of cold",
+                plural(i64::from(years), "year", "years")
+            )
+        }
     }
 }
 
@@ -352,13 +443,23 @@ mod tests {
             Occupation::Woodcutter,
             Occupation::Crafter,
             Occupation::Elder,
+            Occupation::Hunter,
+            Occupation::Fisher,
+            Occupation::Herder,
         ];
         let mut kinds = vec![
             EventKind::Founding,
             EventKind::Command(Command::Drought { years: 3 }),
             EventKind::Command(Command::Rain { mm: 60 }),
             EventKind::Command(Command::GiftGrain { tons: 20 }),
+            EventKind::Command(Command::Cold { years: 1 }),
             EventKind::HeavyRain { um: 12_500 },
+            EventKind::CaravanCame {
+                grams: 1_500_000,
+                pence: 1_950,
+            },
+            EventKind::WinterCame { days_late: -9 },
+            EventKind::WinterEnded { days_late: 0 },
             EventKind::SoilTurned {
                 band: SoilBand::Parched,
                 permille: 120,
@@ -409,7 +510,28 @@ mod tests {
                 reason: ArriveReason::Work,
             },
         ];
-        for regime in [Regime::Drought, Regime::Dry, Regime::Normal, Regime::Wet] {
+        for source in FoodSource::ALL {
+            kinds.push(EventKind::FoodWon {
+                source,
+                grams: 7_000_000,
+                permille: 640,
+            });
+            for band in [StockBand::Scarce, StockBand::Plenty] {
+                let permille = 390;
+                kinds.push(EventKind::StockTurned {
+                    source,
+                    band,
+                    permille,
+                });
+            }
+        }
+        for regime in [
+            Regime::Drought,
+            Regime::Dry,
+            Regime::Normal,
+            Regime::Wet,
+            Regime::Cold,
+        ] {
             kinds.push(EventKind::WeatherTurned { regime });
         }
         for occupation in occupations {

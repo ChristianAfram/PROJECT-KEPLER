@@ -1,19 +1,70 @@
-//! Milestone 0 gates from `docs/GATES.md`, written against the public API only.
+//! Milestone 0 gates from `docs/GATES.md`, written against the public API only,
+//! and run in every homeland (gate L1 of milestone 2). A panic in the thread
+//! `desert` is a failure of the desert.
 //! G5 is a CLI command and is not here. The CLI halves of G6 and G7 live in
 //! `kepler-cli`. A gate is never weakened to pass it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kepler_sim::clock::{DAY, Date, MONTH, Tick, YEAR};
-use kepler_sim::events::{DeathReason, LeaveReason};
+use kepler_sim::events::{DeathReason, FoodSource, LeaveReason, StockBand};
+use kepler_sim::homeland::Way;
 use kepler_sim::ledger::{Food, Water};
 use kepler_sim::save::{Archive, SaveError, TRUNK, VERSION};
 use kepler_sim::world::{Regime, RiverBand, SoilBand};
-use kepler_sim::{Command, Event, EventId, EventKind, PersonId, Sim, World};
+use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Sim, World};
 
 // ---- helpers ---------------------------------------------------------------
+
+/// Run a check in all four homelands at once, each in a thread of its name.
+fn in_every_land(check: fn(Homeland)) {
+    std::thread::scope(|s| {
+        let runs = Homeland::ALL.map(|land| {
+            let named = std::thread::Builder::new().name(land.to_string());
+            let run = named.spawn_scoped(s, move || check(land));
+            (land, run.expect("a thread"))
+        });
+        let failed: Vec<Homeland> = runs
+            .into_iter()
+            .filter_map(|(land, run)| run.join().is_err().then_some(land))
+            .collect();
+        assert!(failed.is_empty(), "failed in {failed:?} (see above)");
+    });
+}
+
+/// The main threat of a land, as a command. See "Milestone 2" in the gates doc.
+fn threat(land: Homeland, years: u32) -> Command {
+    match land {
+        Homeland::Valley | Homeland::Desert => Command::Drought { years },
+        Homeland::Woods | Homeland::Snow => Command::Cold { years },
+    }
+}
+
+/// Grams of the main food of a land, if the event brought some in.
+fn main_food(land: Homeland, kind: &EventKind) -> Option<i64> {
+    match (land, kind) {
+        (Homeland::Valley | Homeland::Desert, EventKind::HarvestDone { grams, .. }) => Some(*grams),
+        (
+            Homeland::Woods,
+            EventKind::FoodWon {
+                source: FoodSource::Game,
+                grams,
+                ..
+            },
+        )
+        | (
+            Homeland::Snow,
+            EventKind::FoodWon {
+                source: FoodSource::Herd,
+                grams,
+                ..
+            },
+        ) => Some(*grams),
+        _ => None,
+    }
+}
 
 fn date(tick: Tick) -> Date {
     Date::at(tick)
@@ -47,6 +98,10 @@ fn is_departure(kind: &EventKind) -> bool {
 struct Totals {
     harvest_grams: i64,
     harvests: i64,
+    /// By source, in the order of `FoodSource::ALL`.
+    won_grams: [i64; 5],
+    bought_grams: i64,
+    main_grams: i64,
     births: i64,
     deaths: i64,
 }
@@ -55,11 +110,17 @@ impl Totals {
     fn of(world: &World) -> Self {
         let mut t = Self::default();
         for e in world.events.iter() {
+            t.main_grams += main_food(world.homeland, &e.kind).unwrap_or(0);
             match e.kind {
                 EventKind::HarvestDone { grams, .. } => {
                     t.harvest_grams += grams;
                     t.harvests += 1;
                 }
+                EventKind::FoodWon { source, grams, .. } => {
+                    let source = FoodSource::ALL.iter().position(|s| *s == source);
+                    t.won_grams[source.expect("a known source")] += grams;
+                }
+                EventKind::CaravanCame { grams, .. } => t.bought_grams += grams,
                 EventKind::Born => t.births += 1,
                 EventKind::Died { .. } => t.deaths += 1,
                 _ => {}
@@ -122,11 +183,15 @@ fn load(bytes: &[u8], what: &str) -> Sim {
 
 #[test]
 fn g1_same_seed_same_hash_at_every_day_end() {
+    in_every_land(same_seed_same_hash);
+}
+
+fn same_seed_same_hash(land: Homeland) {
     const SEED: u64 = 7;
     const DAYS: i64 = 50 * 360;
-    let mut a = Sim::new(SEED);
-    let mut b = Sim::new(SEED);
-    let mut other = Sim::new(SEED + 1);
+    let mut a = Sim::found(land, SEED);
+    let mut b = Sim::found(land, SEED);
+    let mut other = Sim::found(land, SEED + 1);
     for day in 1..=DAYS {
         a.advance(DAY);
         b.advance(DAY);
@@ -161,14 +226,18 @@ fn g1_same_seed_same_hash_at_every_day_end() {
 
 #[test]
 fn g2_nothing_appears_or_vanishes_in_a_century() {
+    in_every_land(nothing_appears_or_vanishes);
+}
+
+fn nothing_appears_or_vanishes(land: Homeland) {
     const SEED: u64 = 7;
     const YEARS: i64 = 100;
     let commands = [
-        (10, Command::Drought { years: 3 }),
+        (10, threat(land, 3)),
         (35, Command::Rain { mm: 60 }),
         (60, Command::GiftGrain { tons: 20 }),
     ];
-    let mut sim = Sim::new(SEED);
+    let mut sim = Sim::found(land, SEED);
     let mut recount = Recount::of_founders(sim.world());
     for month in 1..=YEARS * 12 {
         for (year, command) in commands {
@@ -188,7 +257,7 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
         let audit = w.audit();
         assert!(audit.is_empty(), "seed {SEED} {when}: audit {audit:?}");
 
-        // No harvest is under way at a year end, so the sums must agree.
+        // No harvest or season is under way at a year end, so the sums must agree.
         if month % 12 == 0 {
             let t = Totals::of(w);
             assert_eq!(
@@ -196,6 +265,18 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
                 w.food.volume(Food::Harvest),
                 "seed {SEED} {when}: harvest grams, events vs ledger ({} harvests)",
                 t.harvests
+            );
+            for (source, grams) in FoodSource::ALL.into_iter().zip(t.won_grams) {
+                assert_eq!(
+                    grams,
+                    w.food.volume(source.account()),
+                    "seed {SEED} {when}: {source:?} grams, events vs ledger"
+                );
+            }
+            assert_eq!(
+                t.bought_grams,
+                w.food.volume(Food::Bought),
+                "seed {SEED} {when}: caravan grams, events vs ledger"
             );
             assert_eq!(
                 t.births,
@@ -233,7 +314,7 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
     // Sums of nothing would agree trivially.
     let t = Totals::of(w);
     assert!(
-        t.harvest_grams > 0 && t.births > 0 && t.deaths > 0,
+        t.harvest_grams > 0 && t.main_grams > 0 && t.births > 0 && t.deaths > 0,
         "seed {SEED} {when}: nothing to conserve: harvest {} g, births {}, deaths {}",
         t.harvest_grams,
         t.births,
@@ -243,7 +324,11 @@ fn g2_nothing_appears_or_vanishes_in_a_century() {
 
 #[test]
 fn g2_the_ledger_holds_whatever_amounts_are_ordered() {
-    let mut sim = Sim::new(3);
+    in_every_land(the_ledger_holds);
+}
+
+fn the_ledger_holds(land: Homeland) {
+    let mut sim = Sim::found(land, 3);
     let mut order = |command| {
         sim.apply(command);
         sim.advance(DAY);
@@ -253,7 +338,7 @@ fn g2_the_ledger_holds_whatever_amounts_are_ordered() {
         order(Command::Rain { mm: u32::MAX });
         order(Command::GiftGrain { tons: 0 });
     }
-    order(Command::Drought { years: u32::MAX });
+    order(threat(land, u32::MAX));
     for _ in 0..1_000 {
         sim.apply(Command::GiftGrain { tons: u32::MAX });
     }
@@ -279,10 +364,10 @@ fn run_to_year_20(mut sim: Sim, commands: &[(i64, Command)]) -> Sim {
     sim
 }
 
-fn check_save_at_year_10(seed: u64, commands: &[(i64, Command)]) {
-    let straight = run_to_year_20(Sim::new(seed), commands);
+fn check_save_at_year_10(land: Homeland, seed: u64, commands: &[(i64, Command)]) {
+    let straight = run_to_year_20(Sim::found(land, seed), commands);
 
-    let mut first = Sim::new(seed);
+    let mut first = Sim::found(land, seed);
     for &(year, command) in commands.iter().filter(|(y, _)| *y < 10) {
         advance_to(&mut first, year * YEAR);
         first.apply(command);
@@ -313,20 +398,20 @@ fn check_save_at_year_10(seed: u64, commands: &[(i64, Command)]) {
 
 #[test]
 fn g3_save_at_year_10_resumes_exactly() {
-    check_save_at_year_10(7, &[]);
+    in_every_land(|land| check_save_at_year_10(land, 7, &[]));
 }
 
 #[test]
 fn g3_save_with_commands_before_and_after_resumes_exactly() {
-    check_save_at_year_10(
-        7,
-        &[
-            (3, Command::Drought { years: 2 }),
+    in_every_land(|land| {
+        let commands = [
+            (3, threat(land, 2)),
             (8, Command::GiftGrain { tons: 20 }),
             (12, Command::Rain { mm: 60 }),
-            (15, Command::Drought { years: 3 }),
-        ],
-    );
+            (15, threat(land, 3)),
+        ];
+        check_save_at_year_10(land, 7, &commands);
+    });
 }
 
 fn small_save() -> Vec<u8> {
@@ -411,6 +496,7 @@ const CENTURY_SEEDS: u64 = 20;
 const RESIDENT_RANGE: std::ops::RangeInclusive<usize> = 50..=800;
 
 struct Century {
+    land: Homeland,
     seed: u64,
     min: usize,
     median: usize,
@@ -425,13 +511,13 @@ struct Century {
     /// People who left, counted once per departure.
     left: usize,
     returned: usize,
-    /// Harvest grams by year, for the years that logged a harvest.
+    /// Grams of the main food by year, for the years that logged any.
     harvests: BTreeMap<i64, i64>,
 }
 
 impl Century {
-    fn run(seed: u64) -> Self {
-        let mut sim = Sim::new(seed);
+    fn run(land: Homeland, seed: u64) -> Self {
+        let mut sim = Sim::found(land, seed);
         let mut counts = Vec::with_capacity(1200);
         let mut breach = None;
         let mut breaches = 0;
@@ -448,6 +534,7 @@ impl Century {
         counts.sort_unstable();
 
         let mut c = Self {
+            land,
             seed,
             min: counts[0],
             median: counts[counts.len() / 2],
@@ -463,6 +550,10 @@ impl Century {
             harvests: BTreeMap::new(),
         };
         for e in sim.world().events.iter() {
+            if let Some(grams) = main_food(land, &e.kind) {
+                // A season that ends with the year belongs to it.
+                *c.harvests.entry(date(e.tick - 1).year).or_insert(0) += grams;
+            }
             match &e.kind {
                 EventKind::Born => c.births += 1,
                 kind @ EventKind::Died { .. } => {
@@ -471,9 +562,6 @@ impl Century {
                 }
                 kind @ EventKind::Left { .. } if is_departure(kind) => c.left += e.people.len(),
                 EventKind::Returned { .. } => c.returned += e.people.len(),
-                EventKind::HarvestDone { grams, .. } => {
-                    *c.harvests.entry(date(e.tick).year).or_insert(0) += grams;
-                }
                 _ => {}
             }
         }
@@ -494,24 +582,27 @@ impl Century {
     }
 }
 
-/// G4 and G4b read the same twenty runs, made once.
+/// G4 and G4b read the same twenty runs per land, made once.
 fn centuries() -> &'static [Century] {
     static RUNS: OnceLock<Vec<Century>> = OnceLock::new();
     RUNS.get_or_init(|| {
-        let next = AtomicU64::new(1);
+        let jobs: Vec<(Homeland, u64)> = Homeland::ALL
+            .into_iter()
+            .flat_map(|land| (1..=CENTURY_SEEDS).map(move |seed| (land, seed)))
+            .collect();
+        let next = AtomicUsize::new(0);
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
         let mut runs: Vec<Century> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     s.spawn(|| {
                         let mut done = Vec::new();
-                        loop {
-                            let seed = next.fetch_add(1, Ordering::Relaxed);
-                            if seed > CENTURY_SEEDS {
-                                break done;
-                            }
-                            done.push(Century::run(seed));
+                        while let Some(&(land, seed)) =
+                            jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            done.push(Century::run(land, seed));
                         }
+                        done
                     })
                 })
                 .collect();
@@ -520,8 +611,11 @@ fn centuries() -> &'static [Century] {
                 .flat_map(|h| h.join().expect("a century run panicked (see above)"))
                 .collect()
         });
-        runs.sort_by_key(|c| c.seed);
-        print_table(&runs);
+        runs.sort_by_key(|c| jobs.iter().position(|j| *j == (c.land, c.seed)));
+        for of_land in runs.chunk_by(|a, b| a.land == b.land) {
+            println!("{}:", of_land[0].land);
+            print_table(of_land);
+        }
         runs
     })
 }
@@ -573,7 +667,8 @@ fn g4_residents_stay_between_50_and_800() {
         .filter_map(|c| {
             let (tick, n) = c.breach?;
             Some(format!(
-                "seed {}: {n} residents at {}, {} of 1200 month ends outside 50..=800 (min {}, median {}, max {})",
+                "{} seed {}: {n} residents at {}, {} of 1200 month ends outside 50..=800 (min {}, median {}, max {})",
+                c.land,
                 c.seed,
                 date(tick),
                 c.breaches,
@@ -588,7 +683,19 @@ fn g4_residents_stay_between_50_and_800() {
 
 #[test]
 fn g4b_not_frozen() {
-    let runs = centuries();
+    let wrong: Vec<String> = centuries()
+        .chunk_by(|a, b| a.land == b.land)
+        .flat_map(|runs| {
+            frozen_signs(runs)
+                .into_iter()
+                .map(|w| format!("{}: {w}", runs[0].land))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What shows that the runs of one land do not move enough.
+fn frozen_signs(runs: &[Century]) -> Vec<String> {
     let seeds = |f: &dyn Fn(&Century) -> bool| -> Vec<u64> {
         runs.iter().filter(|c| f(c)).map(|c| c.seed).collect()
     };
@@ -617,7 +724,7 @@ fn g4b_not_frozen() {
             date(100 * YEAR)
         ));
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    wrong
 }
 
 // ---- G6 causality ----------------------------------------------------------
@@ -690,9 +797,13 @@ fn check_chain(seed: u64, world: &World, effect: &Event) {
 
 #[test]
 fn g6_every_hunger_death_and_departure_traces_to_weather_or_command() {
+    in_every_land(every_hunger_death_and_departure_traces);
+}
+
+fn every_hunger_death_and_departure_traces(land: Homeland) {
     let mut explained = (0, 0);
     for seed in 1..=5 {
-        let mut sim = Sim::new(seed);
+        let mut sim = Sim::found(land, seed);
         sim.advance_years(50);
         let w = sim.world();
         check_graph(seed, w);
@@ -717,8 +828,8 @@ fn g6_every_hunger_death_and_departure_traces_to_weather_or_command() {
 }
 
 /// Run with commands, each on its day, for `days` in all.
-fn run_with(seed: u64, commands: &[(i64, Command)], days: i64) -> Sim {
-    let mut sim = Sim::new(seed);
+fn run_with(land: Homeland, seed: u64, commands: &[(i64, Command)], days: i64) -> Sim {
+    let mut sim = Sim::found(land, seed);
     for &(day, command) in commands {
         advance_to(&mut sim, day * DAY);
         sim.apply(command);
@@ -741,7 +852,11 @@ fn commands_behind(world: &World, id: EventId) -> Vec<Command> {
 /// Gifts too small to end a famine must not hide the drought behind it.
 #[test]
 fn g6_small_gifts_do_not_hide_the_drought() {
-    let drought = Command::Drought { years: 3 };
+    in_every_land(small_gifts_do_not_hide_the_threat);
+}
+
+fn small_gifts_do_not_hide_the_threat(land: Homeland) {
+    let drought = threat(land, 3);
     let gift = |tons| Command::GiftGrain { tons };
     let commands = [
         (0, drought),
@@ -754,7 +869,7 @@ fn g6_small_gifts_do_not_hide_the_drought() {
     ];
     let (mut deaths, mut departures) = (0, 0);
     for seed in 1..=5 {
-        let sim = run_with(seed, &commands, 3 * 360);
+        let sim = run_with(land, seed, &commands, 3 * 360);
         let w = sim.world();
         for e in w.events.iter() {
             if is_hunger_death(&e.kind) {
@@ -779,30 +894,52 @@ fn g6_small_gifts_do_not_hide_the_drought() {
             );
         }
     }
-    println!("{deaths} hunger deaths and {departures} hunger departures traced to the drought");
+    println!("{land}: {deaths} hunger deaths, {departures} hunger departures traced to {drought}");
     assert!(
         deaths > 0 && departures > 0,
         "nothing tested: {deaths} hunger deaths, {departures} departures"
     );
 }
 
-/// Droughts add up: soil of the first year is owed to the first alone, hunger
+/// When the main food of the second year is in the store: the harvest by month
+/// 10, game season by season, the slaughter reckoned at the end of the year.
+fn second_haul_is_in(land: Homeland) -> Tick {
+    match land {
+        Homeland::Snow => 2 * YEAR,
+        _ => YEAR + 9 * MONTH,
+    }
+}
+
+/// Droughts add up: soil (elsewhere also the river, the thaw and the first
+/// seasons of the other foods) of the first year is owed to the first alone, hunger
 /// that begins after the second failed harvest to both.
 #[test]
 fn g6_overlapping_droughts_are_both_named() {
-    let (first, second) = (Command::Drought { years: 1 }, Command::Drought { years: 2 });
+    in_every_land(overlapping_threats_are_both_named);
+}
+
+fn overlapping_threats_are_both_named(land: Homeland) {
+    let (first, second) = (threat(land, 1), threat(land, 2));
     let (mut early, mut late) = (0, 0);
     for seed in 1..=5 {
-        let sim = run_with(seed, &[(0, first), (100, second)], 4 * 360);
+        let sim = run_with(land, seed, &[(0, first), (100, second)], 4 * 360);
         let w = sim.world();
         for e in w.events.iter() {
             let behind = commands_behind(w, e.id);
             if e.tick < YEAR {
-                if matches!(e.kind, EventKind::SoilTurned { .. }) && !behind.is_empty() {
+                let of_weather = matches!(
+                    e.kind,
+                    EventKind::SoilTurned { .. }
+                        | EventKind::RiverTurned { .. }
+                        | EventKind::WinterCame { .. }
+                        | EventKind::WinterEnded { .. }
+                        | EventKind::FoodWon { .. }
+                );
+                if of_weather && !behind.is_empty() {
                     assert_eq!(behind, [first], "seed {seed}: {} {:?}", e.id, e.kind);
                     early += 1;
                 }
-            } else if e.tick > YEAR + 9 * MONTH && e.kind == EventKind::WentHungry {
+            } else if e.tick > second_haul_is_in(land) && e.kind == EventKind::WentHungry {
                 assert!(
                     behind.contains(&first) && behind.contains(&second),
                     "seed {seed}: {} {:?} is traced to {behind:?}",
@@ -827,6 +964,10 @@ fn is_trouble(kind: &EventKind) -> bool {
             | EventKind::WorkScarce
             | EventKind::WentHungry
             | EventKind::Weakened
+            | EventKind::StockTurned {
+                band: StockBand::Scarce,
+                ..
+            }
     )
 }
 
@@ -840,6 +981,11 @@ fn is_relief(kind: &EventKind) -> bool {
             | EventKind::HungerEnded
             | EventKind::Regained
             | EventKind::Command(Command::GiftGrain { .. })
+            | EventKind::CaravanCame { .. }
+            | EventKind::StockTurned {
+                band: StockBand::Plenty,
+                ..
+            }
     )
 }
 
@@ -856,6 +1002,9 @@ fn ends(relief: &Event, trouble: &Event) -> bool {
         | (EventKind::WorkReturned, EventKind::WorkScarce) => same_home,
         (EventKind::HungerEnded, EventKind::WentHungry)
         | (EventKind::Regained, EventKind::Weakened) => same_person,
+        (EventKind::StockTurned { source: a, .. }, EventKind::StockTurned { source: b, .. }) => {
+            a == b
+        }
         _ => false,
     }
 }
@@ -914,6 +1063,10 @@ fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usi
                 .copied()
                 .filter(|c| is_relief(&c.kind))
                 .collect()
+        } else if matches!(e.kind, EventKind::CaravanCame { .. }) {
+            // Bought because of a shortage: relief to others, yet its own cause
+            // is trouble.
+            continue;
         } else if is_relief(&e.kind) {
             let last = causes.len().saturating_sub(1);
             causes
@@ -928,9 +1081,12 @@ fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usi
                 .copied()
                 .filter(|c| is_trouble(&c.kind))
                 .collect()
-        } else if matches!(e.kind, EventKind::HarvestDone { .. }) {
-            // Dry weather that did harm is cited through the soil. Directly it
-            // may stand only where the crop knew no other.
+        } else if matches!(
+            e.kind,
+            EventKind::HarvestDone { .. } | EventKind::FoodWon { .. }
+        ) {
+            // Dry weather that did harm is cited through the soil or the river.
+            // Directly it may stand only where the crop knew nothing better.
             let dry = |c: &&Event| {
                 let regime = match c.kind {
                     EventKind::WeatherTurned { regime } => regime,
@@ -938,12 +1094,19 @@ fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usi
                 };
                 matches!(regime, Regime::Dry | Regime::Drought)
             };
-            let turned = |c: &&Event| matches!(c.kind, EventKind::WeatherTurned { .. });
-            let only_dry = causes.iter().copied().filter(turned).all(|c| dry(&c));
+            let good = |c: &&Event| {
+                matches!(
+                    c.kind,
+                    EventKind::WeatherTurned {
+                        regime: Regime::Normal | Regime::Wet
+                    }
+                )
+            };
+            let only_poor = !causes.iter().any(good);
             causes
                 .iter()
                 .copied()
-                .filter(|c| dry(c) && !only_dry)
+                .filter(|c| dry(c) && !only_poor)
                 .collect()
         } else if let Some((soil, wet)) = wetness(&e.kind) {
             // The first change has no earlier state to cite instead.
@@ -952,7 +1115,7 @@ fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usi
             };
             let hinders = |regime| match regime {
                 Regime::Drought | Regime::Dry => wet > before,
-                Regime::Normal => false,
+                Regime::Normal | Regime::Cold => false,
                 Regime::Wet => wet < before,
             };
             causes
@@ -981,19 +1144,23 @@ fn check_directions(what: &str, world: &World, tested: &mut BTreeMap<String, usi
 
 #[test]
 fn g6_causes_point_the_way_of_their_effects() {
+    in_every_land(causes_point_the_way);
+}
+
+fn causes_point_the_way(land: Homeland) {
     let gift = |tons| Command::GiftGrain { tons };
     let commands = [
-        (5 * 360, Command::Drought { years: 3 }),
+        (5 * 360, threat(land, 3)),
         (6 * 360 + 200, gift(5)),
         (6 * 360 + 230, gift(20)),
         (7 * 360, Command::Rain { mm: 60 }),
         (7 * 360 + 100, gift(40)),
-        (30 * 360, Command::Drought { years: 1 }),
-        (30 * 360 + 90, Command::Drought { years: 1 }),
+        (30 * 360, threat(land, 1)),
+        (30 * 360 + 90, threat(land, 1)),
         (31 * 360, gift(10)),
     ];
     // A village founded in a drought may eat its granary bare.
-    let founded_dry = [(0, Command::Drought { years: 3 }), (570, gift(5))];
+    let founded_dry = [(0, threat(land, 3)), (570, gift(5))];
     let mut tested = BTreeMap::new();
     let (mut deaths, mut departures) = (0, 0);
     for seed in 1..=6 {
@@ -1002,19 +1169,31 @@ fn g6_causes_point_the_way_of_their_effects() {
             ("with commands", &commands[..], 50),
             ("founded in a drought", &founded_dry[..], 6),
         ] {
-            let sim = run_with(seed, commands, years * 360);
+            let sim = run_with(land, seed, commands, years * 360);
             let w = sim.world();
-            check_directions(&format!("seed {seed} {given}"), w, &mut tested);
+            check_directions(&format!("{land} seed {seed} {given}"), w, &mut tested);
             let count = |f: fn(&EventKind) -> bool| w.events.iter().filter(|e| f(&e.kind)).count();
             deaths += count(is_hunger_death);
             departures += count(is_departure);
         }
     }
-    println!("{deaths} hunger deaths, {departures} departures; tested {tested:?}");
+    println!("{land}: {deaths} hunger deaths, {departures} departures; tested {tested:?}");
     assert!(deaths > 0 && departures > 0, "{deaths}, {departures}");
+    let livings = land.profile().livings.iter();
+    let of_livings = livings.flat_map(|l| match l.way {
+        Way::Breeds(_) => &["FoodWon", "StockTurned"][..],
+        Way::Ripens { .. } => &["FoodWon"][..],
+    });
+    for name in of_livings {
+        assert!(tested.contains_key(*name), "no {name} was tested");
+    }
+    // Where caravans call or fish bite all year, a store is hardly ever bare for
+    // a whole day. When it is, the direction is checked above all the same.
+    if land.profile().livings.is_empty() {
+        assert!(tested.contains_key("GranaryEmpty"), "no GranaryEmpty");
+    }
     for name in [
         "GranaryLow",
-        "GranaryEmpty",
         "GranaryRecovered",
         "PriceRose",
         "PriceFell",
@@ -1053,11 +1232,15 @@ fn departures_since(world: &World, tick: Tick) -> usize {
 
 #[test]
 fn g7_drought_branch_diverges_and_parent_is_untouched() {
+    in_every_land(a_branch_diverges_and_its_parent_does_not);
+}
+
+fn a_branch_diverges_and_its_parent_does_not(land: Homeland) {
     const SEED: u64 = 7;
     let split = 10 * YEAR;
     let end = 20 * YEAR;
 
-    let mut never = Sim::new(SEED);
+    let mut never = Sim::found(land, SEED);
     advance_to(&mut never, split);
     let at_split = never.hash();
 
@@ -1072,7 +1255,7 @@ fn g7_drought_branch_diverges_and_parent_is_untouched() {
 
     let mut dry = get(&archive, "dry");
     assert_eq!(dry.hash(), at_split, "seed {SEED} {}: child", date(split));
-    dry.apply(Command::Drought { years: 3 });
+    dry.apply(threat(land, 3));
     advance_to(&mut dry, end);
     archive
         .put("dry", dry)
@@ -1120,9 +1303,13 @@ fn g7_drought_branch_diverges_and_parent_is_untouched() {
 /// Branching at year 10 from a head that has moved on, as `--at-year 10` does.
 #[test]
 fn g7_branch_from_the_past_matches_and_leaves_parent_alone() {
+    in_every_land(a_branch_from_the_past_matches);
+}
+
+fn a_branch_from_the_past_matches(land: Homeland) {
     const SEED: u64 = 7;
     let split = 10 * YEAR;
-    let mut sim = Sim::new(SEED);
+    let mut sim = Sim::found(land, SEED);
     sim.apply(Command::GiftGrain { tons: 20 });
     advance_to(&mut sim, split);
     let at_split = sim.hash();
@@ -1154,9 +1341,9 @@ fn g7_branch_from_the_past_matches_and_leaves_parent_alone() {
 
 /// The first person in seeds 1..=20 to leave and come back:
 /// (seed, person, when they left, when they returned).
-fn find_returner() -> (u64, PersonId, Tick, Tick) {
+fn find_returner(land: Homeland) -> (u64, PersonId, Tick, Tick) {
     for seed in 1..=20 {
-        let mut sim = Sim::new(seed);
+        let mut sim = Sim::found(land, seed);
         let mut seen = 0;
         for _ in 0..1200 {
             sim.advance(MONTH);
@@ -1189,10 +1376,14 @@ fn find_returner() -> (u64, PersonId, Tick, Tick) {
 
 #[test]
 fn g8_a_returner_is_the_same_person_also_after_save_and_load() {
-    let (seed, id, left_at, back_at) = find_returner();
+    in_every_land(a_returner_is_the_same_person);
+}
+
+fn a_returner_is_the_same_person(land: Homeland) {
+    let (seed, id, left_at, back_at) = find_returner(land);
 
     // Determinism lets us go back and look at them just before they left.
-    let mut sim = Sim::new(seed);
+    let mut sim = Sim::found(land, seed);
     advance_to(&mut sim, left_at - 1);
     let person = sim.world().person(id);
     let (name, born) = (person.name(), person.born);

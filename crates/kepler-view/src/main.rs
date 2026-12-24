@@ -4,7 +4,8 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
-use kepler_view::bridge::{install, world_at};
+use kepler_sim::Homeland;
+use kepler_view::bridge::{install, world_in};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::Capture;
 use kepler_view::ui::Selection;
@@ -15,6 +16,9 @@ struct Args {
     /// Which valley.
     #[arg(long, default_value_t = 7)]
     seed: u64,
+    /// The homeland: valley, desert, woods or snow.
+    #[arg(long, default_value_t)]
+    land: Homeland,
     /// Years to run headless before opening the window.
     #[arg(long, default_value_t = 0)]
     years: i64,
@@ -74,7 +78,7 @@ fn pair(text: &str) -> Result<[f32; 2], String> {
 fn main() -> AppExit {
     let args = Args::parse();
     let day = [args.month, args.day];
-    let sim = world_at(args.seed, args.years, day, args.hour, args.rain);
+    let sim = world_in(args.land, args.seed, args.years, day, args.hour, args.rain);
     let mut view = match args.from {
         Outlook::Village => View::VILLAGE,
         Outlook::Valley => View::VALLEY,

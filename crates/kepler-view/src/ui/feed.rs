@@ -22,7 +22,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
-use kepler_sim::events::{DeathReason, LeaveReason};
+use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Event, EventId, EventKind, World};
 
@@ -110,15 +110,27 @@ fn classify(kind: &EventKind) -> Option<Class> {
     use EventKind as K;
     let class = |tone, topic, group| Some(Class { tone, topic, group });
     match kind {
-        K::WeatherTurned { .. } | K::HeavyRain { .. } => {
-            class(Tone::Weather, Filter::Weather, None)
-        }
+        K::WeatherTurned { .. }
+        | K::HeavyRain { .. }
+        | K::WinterCame { .. }
+        | K::WinterEnded { .. } => class(Tone::Weather, Filter::Weather, None),
         K::FieldsSown { .. }
         | K::HarvestDone { .. }
+        | K::FoodWon { .. }
+        | K::CaravanCame { .. }
+        | K::StockTurned {
+            band: StockBand::Plenty,
+            ..
+        }
         | K::GranaryRecovered { .. }
         | K::PriceRose { .. }
         | K::PriceFell { .. } => class(Tone::Food, Filter::Food, None),
-        K::GranaryLow { .. } | K::GranaryEmpty => class(Tone::Hardship, Filter::Food, None),
+        K::GranaryLow { .. }
+        | K::GranaryEmpty
+        | K::StockTurned {
+            band: StockBand::Scarce,
+            ..
+        } => class(Tone::Hardship, Filter::Food, None),
         K::HouseholdShort { .. } => class(Tone::Hardship, Filter::Food, Some(Group::Short)),
         K::WorkScarce => class(Tone::Hardship, Filter::Food, Some(Group::WorkScarce)),
         K::Born => class(Tone::Life, Filter::People, Some(Group::Born)),

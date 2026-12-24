@@ -23,11 +23,25 @@ pub enum Occupation {
     Crafter,
     /// Too old to work.
     Elder,
+    /// Hunts and gathers in the forest; paid from the treasury, as are all who
+    /// fill the common store.
+    Hunter,
+    Fisher,
+    Herder,
 }
 
 impl Occupation {
     pub fn works(self) -> bool {
-        matches!(self, Self::Farmer | Self::Woodcutter | Self::Crafter)
+        matches!(self, Self::Woodcutter | Self::Crafter) || self.feeds()
+    }
+
+    /// Whether the work fills the common store. The rest sell theirs beyond the
+    /// map.
+    pub fn feeds(self) -> bool {
+        matches!(
+            self,
+            Self::Farmer | Self::Hunter | Self::Fisher | Self::Herder
+        )
     }
 }
 
@@ -52,6 +66,10 @@ pub enum Place {
     Forest,
     Workshop,
     Square,
+    /// On the river, or on its ice.
+    Shore,
+    /// With the herds.
+    Pasture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,8 +173,9 @@ pub struct Household {
     pub plot: Option<u32>,
     pub founded: EventId,
 
-    /// Minutes worked since the economy last paid. Written by people, zeroed by
-    /// the economy.
+    /// Minutes worked since the economy last paid: for the common store, whether
+    /// on the fields or not, and for sale. Written by people, zeroed by the
+    /// economy.
     pub farm_minutes: i64,
     pub craft_minutes: i64,
 

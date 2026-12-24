@@ -20,7 +20,7 @@
 //!   is Ample. Attraction from plenty: `days_of_food` beyond the next harvest
 //!   (mid month 9) and price at or below base, worth 1 household every 8 months.
 //!   From work: 40 % a month times the share of `arable_ha` beyond 3.4 ha per
-//!   farmer.
+//!   farmer, the hands that other livings can use counting like land.
 //! - An empty valley is settled again: while the fields lie fallow and the soil
 //!   band is Good, 40 % a month that a household comes for the free land. Like the
 //!   founders it brings food until a month past the harvest, and its seed.
@@ -37,13 +37,14 @@
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, EventKind, LeaveReason};
+use crate::homeland::Drinks;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
-use crate::people::{HouseholdStatus, Occupation};
+use crate::people::HouseholdStatus;
 use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
-use crate::systems::economy::{horizon_days, livelihood_causes};
-use crate::world::{BASE_PRICE, FieldStage, SoilBand, StoreBand, World};
+use crate::systems::economy::{horizon_days, livelihood_causes, main_haul};
+use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand, World};
 
 /// Years of age.
 const ADULT_AGE: i32 = 18;
@@ -72,10 +73,6 @@ const IDLE_AFTER_DAYS: i32 = 90;
 const LONE_LEAVE: f64 = 0.05;
 const IDLE_HOUSEHOLD_LEAVE: f64 = 0.02;
 
-/// Day of the year (0-based) by which the next harvest is in: mid month 9.
-const HARVEST_DAY: i64 = 8 * 30 + 15;
-/// Land one farmer can look after, hectares.
-const HA_PER_FARMER: f64 = 3.4;
 /// Chance per month of one household drawn by a full store.
 const ARRIVE_FOR_PLENTY: f64 = 0.125;
 /// The same for work, if all the land lay idle; in proportion if part does.
@@ -85,7 +82,6 @@ const PROVISIONS_SPARE_DAYS: i64 = 30;
 const RETURN_SHARE: f64 = 0.6;
 const MAX_AWAY: Tick = 15 * YEAR;
 const COUPLE_SHARE: f64 = 0.75;
-const MAX_CHILDREN: usize = 3;
 const MAX_HUNGRY_CAUSES: usize = 2;
 
 pub struct Migration;
@@ -282,14 +278,16 @@ fn arrive(world: &mut World, dice: &mut Dice) {
 /// brought, food until the harvest and seed. They come while the fields lie
 /// fallow, and not to dry land.
 fn resettle(world: &mut World, dice: &mut Dice) {
-    if world.agriculture.stage != FieldStage::Fallow
-        || world.hydrology.soil_band != SoilBand::Good
-        || !dice.chance(ARRIVE_FOR_WORK)
-    {
+    let water = &world.hydrology;
+    let (watered, water_event) = match world.homeland.profile().crop.drinks {
+        Drinks::Soil => (water.soil_band == SoilBand::Good, water.soil_event),
+        Drinks::River => (water.river_band != RiverBand::Low, water.river_event),
+    };
+    if world.agriculture.stage != FieldStage::Fallow || !watered || !dice.chance(ARRIVE_FOR_WORK) {
         return;
     }
     let mut causes = arrival_causes(world, ArriveReason::Work);
-    causes.push(world.hydrology.soil_event);
+    causes.push(water_event);
     let Some(home) = welcome(world, ArriveReason::Work, causes, dice) else {
         return;
     };
@@ -317,7 +315,7 @@ fn welcome(
     } else {
         let couple = dice.chance(COUPLE_SHARE);
         let children = if couple {
-            dice.below(MAX_CHILDREN + 1)
+            dice.below(world.homeland.profile().founding.newcomer_children + 1)
         } else {
             0
         };
@@ -327,14 +325,22 @@ fn welcome(
 
 fn plenty_pulls(world: &World) -> bool {
     let today = world.tick.rem_euclid(YEAR) / DAY;
-    let to_harvest = (HARVEST_DAY - today - 1).rem_euclid(YEAR / DAY) + 1;
+    let to_harvest =
+        (world.homeland.profile().haul.expected - today - 1).rem_euclid(YEAR / DAY) + 1;
     i64::from(world.economy.days_of_food) > to_harvest && world.economy.price <= BASE_PRICE
 }
 
-/// Share of the arable land that has no farmer to look after it, 0..=1.
+/// Share of the arable land that has no farmer to look after it, 0..=1. Another
+/// living counts as the land that its hands could look after instead.
 fn idle_land(world: &World) -> f64 {
-    let farmed = world.workers(Occupation::Farmer) as f64 * HA_PER_FARMER;
-    (1.0 - farmed / f64::from(world.land.arable_ha)).clamp(0.0, 1.0)
+    let profile = world.homeland.profile();
+    let hands: f64 = profile.livings.iter().map(|l| l.hands).sum();
+    let feeds = |p: &&PersonId| world.person(**p).occupation.feeds();
+    let workers = world.residents.iter().filter(feeds).count();
+    let ha_per_farmer = profile.crop.ha_per_farmer.1;
+    let worked = workers as f64 * ha_per_farmer;
+    let land = f64::from(world.land.arable_ha) + hands * ha_per_farmer;
+    (1.0 - worked / land).clamp(0.0, 1.0)
 }
 
 fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
@@ -343,7 +349,7 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
         // Only an Ample store draws anyone, so its event is a recovery or the
         // founding. One older than the harvest no longer says why it is full.
         ArriveReason::Plenty => {
-            let harvest = fields.last_harvest.unwrap_or(EventId(0));
+            let harvest = main_haul(world);
             let store = world.economy.store_event;
             let recovered = (store > harvest).then_some(store);
             recovered.into_iter().chain([harvest]).collect()
@@ -390,6 +396,7 @@ fn left_event(world: &World, home: HouseholdId) -> Option<EventId> {
 mod tests {
     use super::*;
     use crate::events::Event;
+    use crate::people::Occupation;
     use crate::sim::Sim;
     use crate::valley::Valley;
 

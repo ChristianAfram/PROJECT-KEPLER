@@ -3,6 +3,7 @@
 
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
 use crate::commands::{self, Command};
+use crate::homeland::Homeland;
 use crate::ids::EventId;
 use crate::systems;
 use crate::valley::Valley;
@@ -14,9 +15,14 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// A world founded in the valley.
     pub fn new(seed: u64) -> Self {
+        Self::found(Homeland::Valley, seed)
+    }
+
+    pub fn found(homeland: Homeland, seed: u64) -> Self {
         Self {
-            world: World::found(seed, &Valley::generate(seed)),
+            world: World::found(seed, &Valley::generate_in(homeland, seed)),
         }
     }
 

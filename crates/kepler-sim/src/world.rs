@@ -6,18 +6,20 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
-use crate::commands::{HeldDrought, LoggedCommand, Recent};
+use crate::commands::{HeldWeather, LoggedCommand, Recent};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
+use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
 use crate::people::{
     Activity, FEMALE_NAMES, Household, HouseholdStatus, MALE_NAMES, MAX, Occupation, Person, Place,
     SURNAMES, Sex, Status, daily_need,
 };
+use crate::systems::hydrology::soil_band;
+use crate::systems::livings::full_stock;
 use crate::valley::Valley;
 
-pub const FOUNDING_HOUSEHOLDS: usize = 50;
 pub const HINTERLAND_POOL: i64 = 20_000;
 /// Pence per kilogram of grain when supply is comfortable.
 pub const BASE_PRICE: i64 = 100;
@@ -26,6 +28,8 @@ pub const SOIL_CAPACITY_UM: i64 = 150_000;
 /// Causes kept per list. What is dropped beyond that is lost to `why`, unless
 /// one of the causes kept happens to lead to it. The event log still has it.
 const MAX_CAUSES: usize = 6;
+/// Share of a full stock of animals that the founders found.
+const FOUNDING_STOCK: f64 = 0.7;
 
 /// Physical facts taken from the generated terrain at the founding.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +50,15 @@ pub enum Regime {
     Dry,
     Normal,
     Wet,
+    /// Colder than the season, by as much as the homeland's climate says.
+    Cold,
+}
+
+impl Regime {
+    /// Whether less grows under it than usual.
+    pub fn hinders_growth(self) -> bool {
+        matches!(self, Self::Drought | Self::Dry | Self::Cold)
+    }
 }
 
 /// Written by weather (and by commands).
@@ -63,13 +76,19 @@ pub struct WeatherState {
     pub cloud: f64,
     /// Latest `HeavyRain`.
     pub heavy_rain: Option<(Tick, EventId)>,
-    /// Set by `drought`: the regime is held until then.
-    pub drought_until: Option<Tick>,
+    /// Set by `drought` and `cold`: the regime is held until then.
+    pub held_until: Option<Tick>,
     /// The commands behind that, in the order they take effect. The first one
     /// is holding the weather now.
-    pub droughts: Vec<HeldDrought>,
+    pub held: Vec<HeldWeather>,
     /// `rain` commands that may still be felt, in id order.
     pub rain_commands: Vec<Recent>,
+    /// Running mean of the temperature over about ten days, degrees C.
+    pub mean_c: f64,
+    /// The latest `WinterCame` or `WinterEnded`, in lands with a real winter.
+    pub winter_event: Option<EventId>,
+    /// The latest `WeatherTurned` to cold, and the last tick it held.
+    pub last_cold: Option<(Tick, EventId)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +112,8 @@ pub struct WaterMark {
     pub tick: Tick,
     pub soil_permille: i32,
     pub river_level_mm: i32,
-    /// All natural rain since the founding, micrometres.
+    /// All water that reached the ground by nature since the founding: rain,
+    /// melted snow, streams from the mountains. Micrometres.
     pub rained_um: i64,
 }
 
@@ -202,6 +222,52 @@ pub struct EconomyState {
     pub mouths_come: Vec<Recent>,
 }
 
+/// One wild stock, herd or grove, as `Profile::livings` describes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StockState {
+    /// Food that lives or stands there, grams. Not food until taken.
+    pub grams: f64,
+    /// Feed left, in days of a full stock's need. Unused by what ripens.
+    pub feed: f64,
+    /// Accumulated growth of this year's crop, 0..=1. Unused by what breeds.
+    pub growth: f64,
+    /// Since the last `FoodWon`, grams.
+    pub taken: i64,
+    /// Since the band last turned: taken by people, and starved, grams.
+    pub thinned: (f64, f64),
+    /// What went wrong since the last `FoodWon`.
+    pub troubles: Vec<EventId>,
+    /// Weather regimes since then and for how many days.
+    pub weather: Vec<(EventId, i32)>,
+    /// The `StockTurned` that opened the present scarcity.
+    pub scarce: Option<EventId>,
+    /// The latest `FoodWon`.
+    pub last_won: Option<EventId>,
+}
+
+/// Written by the livings system; minutes are added by people and agriculture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LivingsState {
+    /// One per entry of `Profile::livings`, in the same order.
+    pub stocks: Vec<StockState>,
+    /// Effective minutes worked since the system last ran, by `FOOD_TRADES`.
+    /// Farmers: only what the fields left them.
+    pub minutes: [i64; 4],
+    /// `FoodWon` and `CaravanCame` of the last year, grams, in id order.
+    pub hauls: Vec<Recent>,
+    /// What the stocks taken all year round gave in each month when it last
+    /// came round, and in the present one so far. Grams.
+    pub by_month: [i64; 12],
+    pub this_month: i64,
+    /// What the last month brought against the same one a year before, permille,
+    /// at most 1000: whether the year before is still a guide.
+    pub pace: i64,
+    /// Share of the need until the next haul, or the one after a haul that can be
+    /// foreseen, that the store and what is expected cover, permille. Written by
+    /// the economy.
+    pub covered: i64,
+}
+
 /// One row per month, for charts, `diff` and the viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MonthRow {
@@ -237,11 +303,13 @@ pub(crate) struct MonthTally {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct World {
     pub seed: u64,
+    pub homeland: Homeland,
     pub tick: Tick,
     pub land: Land,
     pub weather: WeatherState,
     pub hydrology: HydrologyState,
     pub agriculture: AgricultureState,
+    pub livings: LivingsState,
     pub economy: EconomyState,
     /// Indexed by `PersonId`; the dead and the departed stay.
     pub people: Vec<Person>,
@@ -342,6 +410,7 @@ impl World {
         let state = (
             (
                 self.seed,
+                self.homeland,
                 self.tick,
                 &self.land,
                 &self.weather,
@@ -349,6 +418,7 @@ impl World {
             ),
             (
                 &self.agriculture,
+                &self.livings,
                 &self.economy,
                 &self.people,
                 &self.households,
@@ -728,7 +798,7 @@ impl World {
 
     fn note_lost_labour(&mut self, person: PersonId, event: EventId) {
         let p = self.person(person);
-        if p.is_resident() && p.occupation == Occupation::Farmer {
+        if p.is_resident() && p.occupation.feeds() {
             note_cause(&mut self.agriculture.labour_lost, event);
         }
     }
@@ -892,11 +962,7 @@ impl World {
             p.occupation = if own_age >= 60.0 {
                 Occupation::Elder
             } else {
-                match dice.below(10) {
-                    0..=5 => Occupation::Farmer,
-                    6..=7 => Occupation::Woodcutter,
-                    _ => Occupation::Crafter,
-                }
+                self.homeland.profile().trades.nth(dice.below(10))
             };
             parents.push(p.id);
             self.enrol(p);
@@ -953,8 +1019,10 @@ impl World {
         };
     }
 
-    /// The founding: tick 0, 50 households, about 200 people, a stocked granary.
+    /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
     pub(crate) fn found(seed: u64, valley: &Valley) -> Self {
+        let profile = valley.homeland.profile();
+        let waters = &profile.waters;
         let founding = EventId(0);
         let mut events = EventLog::default();
         events.push(0, EventKind::Founding, &[], &[], None, false);
@@ -970,7 +1038,7 @@ impl World {
         );
         let start = WaterMark {
             tick: 0,
-            soil_permille: 650,
+            soil_permille: waters.soil_permille as i32,
             river_level_mm: 800,
             rained_um: 0,
         };
@@ -979,10 +1047,12 @@ impl World {
             from: start,
             furthest: start,
         };
+        let land = valley.land();
         let mut world = Self {
             seed,
+            homeland: valley.homeland,
             tick: 0,
-            land: valley.land(),
+            land,
             weather: WeatherState {
                 regime,
                 regime_event: weather,
@@ -991,13 +1061,16 @@ impl World {
                 rain_today_um: 0,
                 cloud: 0.3,
                 heavy_rain: None,
-                drought_until: None,
-                droughts: Vec::new(),
+                held_until: None,
+                held: Vec::new(),
                 rain_commands: Vec::new(),
+                mean_c: profile.climate.mean_c - profile.climate.year_swing_c,
+                winter_event: None,
+                last_cold: None,
             },
             hydrology: HydrologyState {
                 soil_permille: start.soil_permille,
-                soil_band: SoilBand::Good,
+                soil_band: soil_band(start.soil_permille, SoilBand::Good),
                 soil_event: founding,
                 soil_trouble: None,
                 river_level_mm: start.river_level_mm,
@@ -1026,6 +1099,7 @@ impl World {
                 last_harvest: None,
                 last_harvest_grams: 0,
             },
+            livings: LivingsState::founded(profile, &land),
             economy: EconomyState {
                 price: BASE_PRICE,
                 price_logged: BASE_PRICE,
@@ -1053,13 +1127,14 @@ impl World {
         };
 
         let mut dice = world.dice("founding");
-        for n in 0..FOUNDING_HOUSEHOLDS {
+        for n in 0..profile.founding.households {
             let surname = SURNAMES[n % SURNAMES.len()].to_string();
             let home = world.found_household(surname, Some(n as u32), founding);
             // Mostly young families, some elders.
             let old = dice.chance(0.16);
             let ages = if old { (52.0, 68.0) } else { (21.0, 44.0) };
-            let children = if old { 0 } else { 1 + dice.below(4) };
+            let (fewest, counts) = profile.founding.children;
+            let children = if old { 0 } else { fewest + dice.below(counts) };
             let couple = dice.chance(0.94);
             world.draft_family(home, couple, children, ages, &mut dice);
             let size = world.household(home).members.len() as i64;
@@ -1073,21 +1148,53 @@ impl World {
         }
         world
             .money
-            .transfer(Money::Founding, Money::Treasury, 2_000_000);
+            .transfer(Money::Founding, Money::Treasury, profile.founding.treasury);
         for (bucket, um) in [
-            (Water::Soil, SOIL_CAPACITY_UM * 650 / 1000),
-            (Water::Groundwater, 80_000),
-            (Water::River, 2_000),
+            (Water::Soil, SOIL_CAPACITY_UM * waters.soil_permille / 1000),
+            (Water::Groundwater, waters.groundwater_um),
+            (Water::River, waters.river_um),
         ] {
             world.water.transfer(Water::Founding, bucket, um);
         }
         // Founded in midwinter: enough until the first harvest, and some spare.
-        let grain = world.daily_need() * 14 * MONTH / DAY;
+        let grain = world.daily_need() * profile.founding.grain_months * MONTH / DAY;
         world.food.transfer(Food::Founding, Food::Granary, grain);
         world.census.founders = world.people.len() as i64;
         world.census.hinterland_founders = HINTERLAND_POOL;
         world.census.hinterland_pool = HINTERLAND_POOL;
         world
+    }
+}
+
+impl LivingsState {
+    /// Untouched stocks, with the feed of a good summer.
+    fn founded(profile: &Profile, land: &Land) -> Self {
+        let stocks = profile.livings.iter().map(|living| {
+            let (grams, feed) = match &living.way {
+                Way::Breeds(b) => (FOUNDING_STOCK * full_stock(living, land), b.feed_max * 0.7),
+                Way::Ripens { .. } => (0.0, 0.0),
+            };
+            StockState {
+                grams,
+                feed,
+                growth: 0.0,
+                taken: 0,
+                thinned: (0.0, 0.0),
+                troubles: Vec::new(),
+                weather: Vec::new(),
+                scarce: None,
+                last_won: None,
+            }
+        });
+        Self {
+            stocks: stocks.collect(),
+            minutes: [0; 4],
+            hauls: Vec::new(),
+            by_month: [0; 12],
+            this_month: 0,
+            pace: 1000,
+            covered: 1000,
+        }
     }
 }
 

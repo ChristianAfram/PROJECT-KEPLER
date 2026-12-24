@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Tick;
 use crate::commands::Command;
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::Food;
 use crate::people::Occupation;
 use crate::world::{Regime, RiverBand, SoilBand};
 
@@ -49,6 +50,39 @@ pub enum ArriveReason {
     Plenty,
     /// Drawn by unworked land or good wages.
     Work,
+}
+
+/// Where food comes from that is not sown. Which of them a village has is up to
+/// its homeland.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FoodSource {
+    Game,
+    /// Nuts, berries and wild honey.
+    Nuts,
+    Fish,
+    Herd,
+    Dates,
+}
+
+impl FoodSource {
+    pub const ALL: [Self; 5] = [Self::Game, Self::Nuts, Self::Fish, Self::Herd, Self::Dates];
+
+    /// The ledger account through which it enters the store.
+    pub fn account(self) -> Food {
+        match self {
+            Self::Game => Food::Hunted,
+            Self::Nuts => Food::Gathered,
+            Self::Fish => Food::Fished,
+            Self::Herd => Food::Slaughtered,
+            Self::Dates => Food::Dates,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StockBand {
+    Scarce,
+    Plenty,
 }
 
 /// What happened. Quantities are in the ledger's units.
@@ -145,6 +179,34 @@ pub enum EventKind {
     },
     Returned {
         reason: ArriveReason,
+    },
+
+    // Livings besides the fields.
+    /// What a season's work brought into the store. `permille` is the share of a
+    /// perfect season for what ripens, of a full stock for what is still there
+    /// of animals.
+    FoodWon {
+        source: FoodSource,
+        grams: i64,
+        permille: i32,
+    },
+    /// Game, fish or herd fell below what the land can carry, or recovered.
+    StockTurned {
+        source: FoodSource,
+        band: StockBand,
+        permille: i32,
+    },
+    /// Traders sold grain to the village.
+    CaravanCame {
+        grams: i64,
+        pence: i64,
+    },
+    /// The lasting frost set in, so many days later than usual.
+    WinterCame {
+        days_late: i32,
+    },
+    WinterEnded {
+        days_late: i32,
     },
 }
 

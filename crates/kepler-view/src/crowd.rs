@@ -269,15 +269,18 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
                 outdoors(yard(2.4, 7.0, 11.0), outward)
             }
         }
-        Place::Fields => match valley.fields.get(id as usize % valley.fields.len().max(1)) {
-            Some(field) => {
-                let across = jitter(id, day, 5) * 0.8 - 0.4;
-                let along = jitter(id, hour, 6) * 0.8 - 0.4;
-                let at = in_field(field, across, along);
-                outdoors(at, toward(at, in_field(field, across, 0.6)))
+        // No shore or pasture is drawn yet; the open fields are the nearest thing.
+        Place::Fields | Place::Shore | Place::Pasture => {
+            match valley.fields.get(id as usize % valley.fields.len().max(1)) {
+                Some(field) => {
+                    let across = jitter(id, day, 5) * 0.8 - 0.4;
+                    let along = jitter(id, hour, 6) * 0.8 - 0.4;
+                    let at = in_field(field, across, along);
+                    outdoors(at, toward(at, in_field(field, across, 0.6)))
+                }
+                None => outdoors(yard(2.4, 7.0, 11.0), outward),
             }
-            None => outdoors(yard(2.4, 7.0, 11.0), outward),
-        },
+        }
         Place::Forest => {
             let sites = &valley.forest_sites;
             let site = sites.get(id as usize % sites.len().max(1));

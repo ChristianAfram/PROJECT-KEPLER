@@ -88,6 +88,17 @@ accounts! {
         CarriedOut: Sink,
         /// The village store.
         Granary: Stock,
+        /// Game killed in the forest.
+        Hunted: Source,
+        /// Nuts, berries and honey from the forest.
+        Gathered: Source,
+        Fished: Source,
+        /// Animals of the herds, once slaughtered.
+        Slaughtered: Source,
+        /// Picked from the palms.
+        Dates: Source,
+        /// Grain that caravans sold to the village.
+        Bought: Source,
     } per_household Pantry
 }
 
@@ -108,6 +119,10 @@ accounts! {
         Soil: Stock,
         Groundwater: Stock,
         River: Stock,
+        /// Melt and springs from mountains beyond the map.
+        Mountains: Source,
+        /// Snow that lies until the thaw.
+        Snowpack: Stock,
     }
 }
 

@@ -25,16 +25,22 @@
 //!   turned yesterday is not blamed for what took months. A dry regime is no
 //!   cause of getting wetter, nor a wet one of drying: where only the season
 //!   worked against them, the change cites the state it ended.
+//! - Where snow lies, what falls in frost waits in `Snowpack` and melts by the
+//!   degree. Where mountains beyond the map feed the river, their water comes in
+//!   daily by season and regime, part of it by way of the groundwater. Crops that
+//!   drink from the river are irrigated: `River -> Evaporated`.
 //! - `soil_trouble` keeps the change that last made the soil worse until it is
 //!   Good again.
 
-use crate::clock::{DAY, Tick};
+use std::f64::consts::TAU;
+
+use crate::clock::{DAY, Tick, YEAR};
 use crate::events::EventKind;
 use crate::ids::EventId;
 use crate::ledger::Water;
-use crate::systems::System;
+use crate::systems::{System, weather};
 use crate::world::{
-    Regime, RegimeStay, RiverBand, SOIL_CAPACITY_UM, SoilBand, Swing, WaterMark, World,
+    FieldStage, Regime, RegimeStay, RiverBand, SOIL_CAPACITY_UM, SoilBand, Swing, WaterMark, World,
 };
 
 /// Soil moisture (permille) above which a growing share of rain runs off.
@@ -60,8 +66,12 @@ const BASEFLOW_PERMILLE: i64 = 10;
 /// Share of the river's water that leaves the valley each day, permille.
 const OUTFLOW_PERMILLE: i64 = 150;
 
-/// `level_mm^2 / stock_um`: a stock of 2000 um stands at 800 mm.
-const RATING_MM2_PER_UM: i64 = 95;
+/// Snow that melts per day and degree above 0 C, micrometres of water.
+const MELT_UM_PER_C: f64 = 4_000.0;
+/// Day of the year on which far mountains send most.
+const MELT_PEAK_DAY: f64 = 150.0;
+/// The ground that all depths are spread over, hectares.
+const CATCHMENT_HA: f64 = 409_600.0;
 
 /// Soil thresholds, permille.
 const PARCHED_BELOW: i32 = 180;
@@ -100,7 +110,10 @@ impl System for Hydrology {
         let rains = &mut world.weather.rain_commands;
         rains.retain(|r| now - r.tick < RAIN_COMMAND_MEMORY);
         note_regime(world);
+        keep_snow(world);
         route_rain(world);
+        receive_streams(world);
+        irrigate(world);
         evaporate(world);
         percolate(world);
         drain(world);
@@ -131,6 +144,50 @@ fn route_rain(world: &mut World) {
     world
         .water
         .transfer(Water::Falling, Water::River, fallen - soaked);
+}
+
+/// Frost keeps what fell, warmth lets it go again as if it fell now.
+fn keep_snow(world: &mut World) {
+    if !world.homeland.profile().waters.snow_lies {
+        return;
+    }
+    let warmth = world.weather.temperature_c;
+    if warmth <= 0.0 {
+        world
+            .water
+            .transfer(Water::Falling, Water::Snowpack, i64::MAX);
+    } else {
+        let melt = (warmth * MELT_UM_PER_C).round() as i64;
+        world.water.transfer(Water::Snowpack, Water::Falling, melt);
+    }
+}
+
+fn receive_streams(world: &mut World) {
+    let profile = world.homeland.profile();
+    let Some(mountains) = &profile.waters.mountains else {
+        return;
+    };
+    let day = (world.tick.rem_euclid(YEAR) / DAY) as f64;
+    let days = (YEAR / DAY) as f64;
+    let season = 1.0 + mountains.melt_swing * (TAU * (day - MELT_PEAK_DAY) / days).cos();
+    let factor = weather::rain_factor(&profile.climate, world.weather.regime);
+    let um = (mountains.year_um / days * season * factor).round() as i64;
+    let springs = um * mountains.springs_permille / 1000;
+    world
+        .water
+        .transfer(Water::Mountains, Water::Groundwater, springs);
+    world
+        .water
+        .transfer(Water::Mountains, Water::River, um - springs);
+}
+
+/// Lead river water onto the growing crop.
+fn irrigate(world: &mut World) {
+    let depth = world.homeland.profile().crop.irrigation_um;
+    if world.agriculture.stage == FieldStage::Growing {
+        let um = (depth * world.agriculture.sown_ha / CATCHMENT_HA).round() as i64;
+        world.water.transfer(Water::River, Water::Evaporated, um);
+    }
 }
 
 fn evaporate(world: &mut World) {
@@ -191,7 +248,8 @@ fn update_soil(world: &mut World) {
 }
 
 fn update_river(world: &mut World) {
-    let level_mm = (world.water.balance(Water::River) * RATING_MM2_PER_UM).isqrt() as i32;
+    let rating = world.homeland.profile().waters.rating_mm2_per_um;
+    let level_mm = (world.water.balance(Water::River) * rating).isqrt() as i32;
     world.hydrology.river_level_mm = level_mm;
     let old = world.hydrology.river_band;
     let band = river_band(level_mm, old);
@@ -210,7 +268,7 @@ fn update_river(world: &mut World) {
     world.hydrology.river_event = world.emit(EventKind::RiverTurned { band, level_mm }, &causes);
 }
 
-fn soil_band(permille: i32, current: SoilBand) -> SoilBand {
+pub(crate) fn soil_band(permille: i32, current: SoilBand) -> SoilBand {
     let margin = |inside: bool| if inside { SOIL_MARGIN } else { 0 };
     let parched = current == SoilBand::Parched;
     let dry = parched || current == SoilBand::Dry;
@@ -255,7 +313,8 @@ fn mark(world: &World) -> WaterMark {
         tick: world.tick,
         soil_permille: world.hydrology.soil_permille,
         river_level_mm: world.hydrology.river_level_mm,
-        rained_um: world.water.volume(Water::Sky),
+        rained_um: world.water.volume(Water::Sky) + world.water.volume(Water::Mountains)
+            - world.water.balance(Water::Snowpack),
     }
 }
 
@@ -408,16 +467,14 @@ fn hinders(world: &World, regime_event: EventId, wetter: bool) -> bool {
     match regime(world, regime_event) {
         Some(Regime::Drought | Regime::Dry) => wetter,
         Some(Regime::Wet) => !wetter,
-        Some(Regime::Normal) | None => false,
+        Some(Regime::Normal | Regime::Cold) | None => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::TAU;
-
     use super::*;
-    use crate::clock::{Date, MONTH, Season, YEAR};
+    use crate::clock::{Date, MONTH, Season};
     use crate::commands::{self, Command};
     use crate::dice::Dice;
     use crate::sim::Sim;
@@ -445,7 +502,7 @@ mod tests {
         let scale = match world.weather.regime {
             Regime::Drought => 0.25,
             Regime::Dry => 0.65,
-            Regime::Normal => 1.0,
+            Regime::Normal | Regime::Cold => 1.0,
             Regime::Wet => 1.45,
         };
         let season = 1.0 + 0.2 * (TAU * (year - 0.83)).cos();

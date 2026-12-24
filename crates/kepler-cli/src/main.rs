@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use clap::builder::PossibleValuesParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use kepler_sim::clock::{DAY, Date, Tick, YEAR};
-use kepler_sim::events::DeathReason;
+use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
 use kepler_sim::save::{Archive, DiffRow, SaveError, TRUNK, VERSION};
-use kepler_sim::{Command, EventId, EventKind, PersonId, Sim, World, narrate};
+use kepler_sim::{Command, EventId, EventKind, Homeland, PersonId, Sim, World, narrate};
 
 /// `--branch` value that means every branch.
 const ALL: &str = "all";
@@ -39,7 +39,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 30] = [
+const KINDS: [&str; 35] = [
     "founding",
     "command",
     "weather-turned",
@@ -70,6 +70,11 @@ const KINDS: [&str; 30] = [
     "left",
     "arrived",
     "returned",
+    "food-won",
+    "stock-turned",
+    "caravan-came",
+    "winter-came",
+    "winter-ended",
 ];
 
 #[derive(Parser)]
@@ -92,6 +97,9 @@ enum Action {
     New {
         #[arg(long)]
         seed: u64,
+        /// The homeland: valley, desert, woods or snow.
+        #[arg(long, default_value_t)]
+        land: Homeland,
         /// Overwrite an existing file.
         #[arg(long)]
         force: bool,
@@ -106,14 +114,14 @@ enum Action {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
-    /// Intervene: drought <years>, rain <mm> or gift-grain <tonnes>.
+    /// Intervene: drought <years>, cold <years>, rain <mm> or gift-grain <tonnes>.
     Do {
         what: Intervention,
         amount: u32,
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
-    /// The valley as it is now.
+    /// The world as it is now.
     Status {
         #[arg(long, default_value = TRUNK)]
         branch: String,
@@ -159,6 +167,8 @@ enum Action {
         years: i64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        #[arg(long, default_value_t)]
+        land: Homeland,
     },
 }
 
@@ -167,6 +177,7 @@ enum Intervention {
     Drought,
     Rain,
     GiftGrain,
+    Cold,
 }
 
 #[derive(Clone, Copy)]
@@ -256,7 +267,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Bench { .. } => None,
     };
     let text = match &cli.action {
-        Action::New { seed, force } => found(file, *seed, *force)?,
+        Action::New { seed, land, force } => found(file, *seed, *land, *force)?,
         Action::Run {
             years,
             days,
@@ -296,7 +307,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             write(&read(from)?, file)?;
             format!("loaded {} into {}\n", from.display(), file.display())
         }
-        Action::Bench { years, seed } => return Ok(bench(*years, *seed)),
+        Action::Bench { years, seed, land } => return Ok(bench(*years, *seed, *land)),
     };
     Ok(Report { text, passed: true })
 }
@@ -388,14 +399,14 @@ fn read_sim(path: &Path, branch: &str) -> Result<Sim, String> {
 
 // ---- new, run, do, branch --------------------------------------------------
 
-fn found(file: &Path, seed: u64, force: bool) -> Result<String, String> {
+fn found(file: &Path, seed: u64, land: Homeland, force: bool) -> Result<String, String> {
     if !force && file.exists() {
         return Err(format!(
             "{} already exists; pass --force to overwrite it",
             file.display()
         ));
     }
-    let sim = Sim::new(seed);
+    let sim = Sim::found(land, seed);
     let (people, households, hash) = (
         sim.world().residents.len(),
         sim.world().households.len(),
@@ -403,9 +414,10 @@ fn found(file: &Path, seed: u64, force: bool) -> Result<String, String> {
     );
     write(&Archive::new(sim), file)?;
     Ok(format!(
-        "founded {} with seed {seed}: {people} people in {households} households\n\
+        "founded {} in {} with seed {seed}: {people} people in {households} households\n\
          state hash: {hash}\n",
-        file.display()
+        file.display(),
+        land.profile().place
     ))
 }
 
@@ -543,6 +555,7 @@ fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Resu
         Intervention::Drought => Command::Drought { years: amount },
         Intervention::Rain => Command::Rain { mm: amount },
         Intervention::GiftGrain => Command::GiftGrain { tons: amount },
+        Intervention::Cold => Command::Cold { years: amount },
     };
     command.check()?;
     let mut archive = read(file)?;
@@ -583,13 +596,17 @@ fn branch(file: &Path, from: &str, name: &str, at: Option<Tick>) -> Result<Strin
 
 fn status(sim: &Sim) -> String {
     let w = sim.world();
-    let drought = w
+    let held: Vec<String> = w
         .weather
-        .drought_until
-        .filter(|until| *until > w.tick)
-        .map_or(String::new(), |until| {
-            format!(", drought held until {}", Date::at(until))
-        });
+        .held
+        .iter()
+        .filter(|h| h.until > w.tick)
+        .map(|h| {
+            let regime = format!("{:?}", h.regime).to_lowercase();
+            format!(", {regime} held until {}", Date::at(h.until))
+        })
+        .collect();
+    let held = held.concat();
     let away = w
         .people
         .iter()
@@ -608,12 +625,13 @@ fn status(sim: &Sim) -> String {
         format!("FAILED: {}", audit.join("; "))
     };
 
-    let lines = [
+    let mut lines = vec![
+        ("homeland", w.homeland.to_string()),
         ("date", Date::at(w.tick).to_string()),
         (
             "weather",
             format!(
-                "{:?}, {:.1} C, rain {:.1} mm/h, cloud {:.0} %{drought}",
+                "{:?}, {:.1} C, rain {:.1} mm/h, cloud {:.0} %{held}",
                 w.weather.regime,
                 w.weather.temperature_c,
                 w.weather.rain_um_h as f64 / 1000.0,
@@ -670,10 +688,33 @@ fn status(sim: &Sim) -> String {
         ("ledger audit", audit),
         ("state hash", sim.hash().to_string()),
     ];
+    let after_fields = lines.iter().position(|l| l.0 == "granary").unwrap_or(0);
+    lines.splice(after_fields..after_fields, livings(w));
     lines
         .iter()
         .map(|(label, value)| format!("{:<15} {value}\n", format!("{label}:")))
         .collect()
+}
+
+/// What lives or stands on the land besides the fields, and what it gave.
+fn livings(w: &World) -> Vec<(&'static str, String)> {
+    let rows = w.homeland.profile().livings.iter().zip(&w.livings.stocks);
+    rows.map(|(living, stock)| {
+        let label = match living.source {
+            FoodSource::Game => "game",
+            FoodSource::Nuts => "nuts and honey",
+            FoodSource::Fish => "fish",
+            FoodSource::Herd => "herds",
+            FoodSource::Dates => "dates",
+        };
+        let value = format!(
+            "{:.1} t in stock, {:.1} t brought in since the founding",
+            stock.grams / GRAMS_PER_TONNE,
+            tonnes(w.food.volume(living.source.account()))
+        );
+        (label, value)
+    })
+    .collect()
 }
 
 fn kind_name(kind: &EventKind) -> &'static str {
@@ -708,6 +749,11 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::Left { .. } => 27,
         EventKind::Arrived { .. } => 28,
         EventKind::Returned { .. } => 29,
+        EventKind::FoodWon { .. } => 30,
+        EventKind::StockTurned { .. } => 31,
+        EventKind::CaravanCame { .. } => 32,
+        EventKind::WinterCame { .. } => 33,
+        EventKind::WinterEnded { .. } => 34,
     };
     KINDS[index]
 }
@@ -920,8 +966,8 @@ fn verdict(a: &str, b: &str, end: &DiffYear, rows: &[DiffRow]) -> String {
 
 // ---- bench -----------------------------------------------------------------
 
-fn bench(years: i64, seed: u64) -> Report {
-    let mut sim = Sim::new(seed);
+fn bench(years: i64, seed: u64, land: Homeland) -> Report {
+    let mut sim = Sim::found(land, seed);
     let started = Instant::now();
     sim.advance_years(years);
     let wall = started.elapsed().as_secs_f64();
@@ -933,7 +979,8 @@ fn bench(years: i64, seed: u64) -> Report {
         "release"
     };
     let text = format!(
-        "years: {years}\n\
+        "homeland: {land}\n\
+         years: {years}\n\
          wall time: {wall:.2} s\n\
          sim years per second: {:.1}\n\
          CPU: {}\n\

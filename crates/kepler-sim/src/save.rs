@@ -25,7 +25,7 @@ use crate::world::World;
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
 /// they can then no longer be branched at an earlier tick.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const TRUNK: &str = "main";
 
 const MAGIC: [u8; 8] = *b"KEPLERSV";
@@ -68,7 +68,7 @@ impl std::fmt::Display for SaveError {
             Self::NoSuchBranch(name) => write!(f, "there is no branch called '{name}'"),
             Self::BranchExists(name) => write!(f, "a branch called '{name}' already exists"),
             Self::BadBranchPoint { asked, .. } if *asked < 0 => {
-                write!(f, "cannot branch before the valley was founded")
+                write!(f, "cannot branch before the founding")
             }
             Self::BadBranchPoint { asked, head } => write!(
                 f,
@@ -319,7 +319,9 @@ impl Archive {
                 self.lineage(name).is_ok()
                     && born_within(branch.world.tick)
                     && parent.flatten().is_none_or(|p| {
-                        born_within(p.world.tick) && p.world.seed == branch.world.seed
+                        born_within(p.world.tick)
+                            && p.world.seed == branch.world.seed
+                            && p.world.homeland == branch.world.homeland
                     })
                     && references_resolve(&branch.world)
             })
@@ -329,7 +331,7 @@ impl Archive {
 /// The world at an earlier tick, rebuilt from seed and commands and checked
 /// against everything `origin` recorded up to then.
 fn replay(origin: &World, at: Tick) -> Result<World, SaveError> {
-    let mut sim = Sim::new(origin.seed);
+    let mut sim = Sim::found(origin.homeland, origin.seed);
     for logged in origin.commands.iter().take_while(|c| c.tick <= at) {
         sim.advance(logged.tick - sim.world().tick);
         sim.apply(logged.command);
@@ -354,6 +356,7 @@ fn replay(origin: &World, at: Tick) -> Result<World, SaveError> {
 /// Is `new` a later (or the same) state of the history that `old` records?
 fn continues(old: &World, new: &World) -> bool {
     new.seed == old.seed
+        && new.homeland == old.homeland
         && new.tick >= old.tick
         && new.commands.starts_with(&old.commands)
         && new.months.starts_with(&old.months)
@@ -370,6 +373,7 @@ fn references_resolve(world: &World) -> bool {
     let person = |p: &crate::ids::PersonId| p.index() < world.people.len();
     let house = |h: &crate::ids::HouseholdId| h.index() < world.households.len();
     world.tick >= 0
+        && world.livings.stocks.len() == world.homeland.profile().livings.len()
         && has_every_account(&world.food)
         && has_every_account(&world.water)
         && has_every_account(&world.money)

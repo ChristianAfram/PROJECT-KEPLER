@@ -36,6 +36,14 @@
 //!
 //! An empty valley is judged by the need of one adult.
 //!
+//! Where the homeland has livings besides the fields, the food that is expected
+//! of the year-round ones until the next haul counts as if it were in the store,
+//! unless the store runs out before it comes, and so does what caravans can bring
+//! for what the treasury holds. Caravans are
+//! bought from after spoilage. When the haul comes is the homeland's. The latest
+//! seasons of these livings stand next to the harvest among the causes, the
+//! largest first, and what they or caravans brought counts as relief.
+//!
 //! Causes point the way of their effect, most important first.
 //! - What goes wrong (`GranaryLow`, `GranaryEmpty`, `PriceRose`, `HouseholdShort`,
 //!   `WorkScarce`) cites `stocked_by`: the last harvest, and while a crop is coming
@@ -62,8 +70,8 @@ use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::daily_need;
-use crate::systems::{System, agriculture};
-use crate::world::{BASE_PRICE, FieldStage, Regime, StoreBand, World};
+use crate::systems::{System, agriculture, caravans, livings};
+use crate::world::{BASE_PRICE, FieldStage, Regime, StockState, StoreBand, World};
 
 /// The treasury pays out one part in this many of itself per day.
 const PAYOUT_DIVISOR: i64 = 45;
@@ -77,16 +85,15 @@ const SPOIL_DIVISOR: i64 = 3_000;
 const EXPORT_ABOVE_DAYS: i64 = 600;
 /// Share of the excess sold per day, percent.
 const EXPORT_PERCENT: i64 = 2;
-/// Day of year (0-based) the harvest is expected: month 9, day 16.
-const HARVEST_DAY: i64 = 255;
-/// First day of year a harvest may be coming in (mid month 8).
-const HARVEST_OPENS: i64 = 225;
-/// Day of year by which a late harvest is over (end of month 10).
-const HARVEST_CLOSES: i64 = 300;
 /// A harvest logged this recently is this season's, days.
 const HARVEST_SEASON_DAYS: i64 = 120;
 /// Shortest horizon the store is judged against, days.
 const MIN_HORIZON_DAYS: i64 = 30;
+/// Step in which the way to the horizon is looked at, days.
+const CHECK_DAYS: i64 = 10;
+/// Least part of a comfortable store that a poor outlook for the year after
+/// makes of it, percent.
+const FORESIGHT_PERCENT: i64 = 90;
 /// Days beyond the horizon for a normal price and for recovery.
 pub(super) const SPARE_DAYS: i64 = 30;
 /// Days of stock at which an empty store counts as restocked.
@@ -111,6 +118,8 @@ const GONE_MEMORY_DAYS: i64 = 120;
 /// comings or goings to be named, percent, and how many of them.
 const MOUTHS_PERCENT: i64 = 5;
 const MAX_MOUTHS_CAUSES: usize = 3;
+/// Most sources of food named together.
+const MAX_FOOD_CAUSES: usize = 3;
 /// Yield, permille of a perfect season, from which a harvest was a good one.
 const GOOD_YIELD_PERMILLE: i32 = 900;
 /// How far back a household's own changes explain why work stopped paying.
@@ -155,8 +164,11 @@ impl System for Economy {
         // An empty valley is judged by what a first settler would find there.
         let need = world.daily_need().max(daily_need(ADULT_AGE));
         spoil_and_export(world, need);
-        let days = edible(world) / need;
         let horizon = horizon_days(world);
+        let lacking = lacking(world, need, horizon);
+        caravans::visit(world, lacking);
+        let (days, covered) = lasting_days(world, need, horizon);
+        world.livings.covered = covered;
         world.economy.days_of_food = i32::try_from(days).unwrap_or(i32::MAX);
         move_price(world, days, horizon);
         update_band(world, need, days, horizon);
@@ -229,21 +241,78 @@ fn spoil_and_export(world: &mut World, need: i64) {
     }
 }
 
-/// Days the store has to last: until the next harvest is in.
+/// Food that should still come in within `days` besides the haul, grams.
+pub(super) fn expected_grams(world: &World, days: i64) -> i64 {
+    livings::expected(world, days) + caravans::expected(world, days)
+}
+
+/// Days from now on which to look whether the store holds, up to `horizon`.
+fn checkpoints(horizon: i64) -> impl Iterator<Item = i64> {
+    (CHECK_DAYS..horizon)
+        .step_by(CHECK_DAYS as usize)
+        .chain([horizon])
+}
+
+/// How long the store lasts with what should still come in. If a gap opens on
+/// the way, food that comes after it is no help: the store is then as good as one
+/// that gives the same share to everyone until the horizon.
+///
+/// Where the haul comes from a herd that all can see, they also see whether it
+/// will carry them through the year after. If it will not, food grows dearer,
+/// though nobody starves today for the sake of next year. The second number is
+/// the share of the need until then that is covered, permille: it says how deep
+/// they must cut into what they would rather leave alive.
+fn lasting_days(world: &World, need: i64, horizon: i64) -> (i64, i64) {
+    let held = edible(world);
+    let outlook = |day: i64, haul: i64| {
+        let food = held + haul + expected_grams(world, day);
+        let over = food - day * need;
+        if over < 0 {
+            food * horizon / (day * need)
+        } else {
+            horizon + over / need
+        }
+    };
+    let to_haul = checkpoints(horizon).map(|day| outlook(day, 0)).min();
+    let to_haul = to_haul.unwrap_or(0);
+    let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
+    let Some(haul) = livings::herd_haul(world, horizon) else {
+        return (to_haul, covered(to_haul));
+    };
+    let after = outlook(horizon + YEAR / DAY, haul);
+    let foreseen = after.max((horizon + SPARE_DAYS) * FORESIGHT_PERCENT / 100);
+    (to_haul.min(foreseen), covered(to_haul.min(after)))
+}
+
+/// Grams that caravans would have to bring for the store to hold on every day up
+/// to `horizon` with some to spare.
+fn lacking(world: &World, need: i64, horizon: i64) -> i64 {
+    let held = edible(world);
+    let gap = |day: i64, haul: i64| {
+        (day + SPARE_DAYS) * need - held - haul - livings::expected(world, day)
+    };
+    let to_haul = checkpoints(horizon).map(|day| gap(day, 0)).max();
+    let beyond = livings::herd_haul(world, horizon).map(|h| gap(horizon + YEAR / DAY, h));
+    to_haul.max(beyond).unwrap_or(0)
+}
+
+/// Days the store has to last: until the next haul is in, by most the harvest.
 pub(super) fn horizon_days(world: &World) -> i64 {
     let today = i64::from(Date::at(world.tick).day_of_year());
+    let haul = &world.homeland.profile().haul;
     let in_already = world
         .agriculture
         .last_harvest
+        .filter(|_| haul.is_harvest)
         .and_then(|e| world.events.get(e))
         .is_some_and(|e| world.tick - e.tick < HARVEST_SEASON_DAYS * DAY);
-    let awaited = !in_already && (HARVEST_OPENS..HARVEST_CLOSES).contains(&today);
+    let awaited = !in_already && (haul.opens..haul.closes).contains(&today);
     let days = if awaited {
-        HARVEST_CLOSES - today
+        haul.closes - today
     } else {
-        let next = (HARVEST_DAY - today).rem_euclid(360);
+        let next = (haul.expected - today).rem_euclid(360);
         // An early harvest is in: the one after it is a year further off.
-        if in_already && next < HARVEST_DAY - HARVEST_OPENS + 1 {
+        if in_already && next < haul.expected - haul.opens + 1 {
             next + 360
         } else {
             next
@@ -296,7 +365,7 @@ fn move_price(world: &mut World, days: i64, horizon: i64) {
         let since = world.economy.dear_event.unwrap_or(FOUNDING);
         let mut causes = store_relief(world, since);
         if causes.is_empty() {
-            causes.push(world.agriculture.last_harvest.unwrap_or(FOUNDING));
+            causes.push(main_haul(world));
         }
         world.emit(EventKind::PriceFell { from, to: price }, &causes)
     };
@@ -434,6 +503,7 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
                 causes.extend(workless);
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
+            causes.extend(meagre_since(world, store));
             let permille = shop.obtained as i32;
             let event = world.emit_household(EventKind::HouseholdShort { permille }, &causes, home);
             world.households[home.index()].short = Some(event);
@@ -520,8 +590,45 @@ fn stocked_by(world: &World) -> Vec<EventId> {
             )
         }));
     }
-    causes.push(fields.last_harvest.unwrap_or(FOUNDING));
+    causes.extend(last_hauls(world));
     causes
+}
+
+/// The last harvest and the last seasons of the other livings, by how much food
+/// they brought; before the first of them the founding.
+fn last_hauls(world: &World) -> Vec<EventId> {
+    let fields = &world.agriculture;
+    let harvest = fields.last_harvest.map(|h| (fields.last_harvest_grams, h));
+    let won = world.livings.hauls.iter().filter(|h| {
+        let latest = |s: &StockState| s.last_won == Some(h.event);
+        world.livings.stocks.iter().any(latest)
+    });
+    let mut hauls: Vec<(i64, EventId)> = harvest.into_iter().collect();
+    hauls.extend(won.map(|h| (h.amount, h.event)));
+    hauls.sort_by_key(|(grams, event)| (std::cmp::Reverse(*grams), *event));
+    hauls.truncate(MAX_FOOD_CAUSES);
+    if hauls.is_empty() {
+        return vec![FOUNDING];
+    }
+    hauls.into_iter().map(|(_, event)| event).collect()
+}
+
+/// What the village mostly lives on: the largest of its last hauls.
+pub(super) fn main_haul(world: &World) -> EventId {
+    last_hauls(world)[0]
+}
+
+/// What came in since `opened` and left the store short all the same, for a
+/// trouble that opens while an older one lasts. Where the fields are the only
+/// source of food there is nothing to add: a harvest ends the shortage or opens
+/// it anew.
+pub(super) fn meagre_since(world: &World, opened: EventId) -> Vec<EventId> {
+    if world.livings.stocks.is_empty() || world.economy.store_band == StoreBand::Ample {
+        return Vec::new();
+    }
+    let mut hauls = last_hauls(world);
+    hauls.retain(|h| *h > opened);
+    hauls
 }
 
 /// `stocked_by` and, if many came lately, those who share it.
@@ -578,7 +685,10 @@ pub(super) fn livelihood_causes(world: &World, home: HouseholdId) -> Vec<EventId
 /// feed the children first can miss a good part of a nearly full meal.
 pub(super) fn why_hungry(world: &World, home: HouseholdId) -> Vec<EventId> {
     if world.economy.store_band != StoreBand::Ample {
-        return vec![world.economy.store_event];
+        let store = world.economy.store_event;
+        let mut causes = vec![store];
+        causes.extend(meagre_since(world, store));
+        return causes;
     }
     match world.household(home).workless {
         Some(workless) => vec![workless],
@@ -613,6 +723,11 @@ fn relieved_by(world: &World, opened: EventId) -> Vec<EventId> {
     }
     let gifts = world.economy.gifts.iter().filter(|g| g.event > opened);
     grain.extend(gifts.map(|g| (g.amount, vec![g.event])));
+    let hauls = world.livings.hauls.iter().filter(|h| h.event > opened);
+    let mut hauls: Vec<_> = hauls.map(|h| (h.amount, vec![h.event])).collect();
+    hauls.sort_by_key(|(grams, _)| std::cmp::Reverse(*grams));
+    hauls.truncate(MAX_FOOD_CAUSES);
+    grain.extend(hauls);
     grain.sort_by_key(|(grams, _)| std::cmp::Reverse(*grams));
     let mut causes: Vec<EventId> = grain.into_iter().flat_map(|(_, events)| events).collect();
     let lately = world.tick - GONE_MEMORY_DAYS * DAY;
@@ -742,6 +857,7 @@ mod tests {
 
     const WORK_MINUTES: i64 = 550;
     const HARVEST_GRAMS: i64 = 95_000_000;
+    const HARVEST_DAY: i64 = 255;
 
     #[derive(Debug)]
     struct Seen {

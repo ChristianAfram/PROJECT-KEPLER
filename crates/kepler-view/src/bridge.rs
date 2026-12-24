@@ -32,7 +32,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kepler_sim::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
 use kepler_sim::save::{Archive, Diff, TRUNK};
 use kepler_sim::valley::Valley;
-use kepler_sim::{Command, EventId, Sim, World};
+use kepler_sim::{Command, EventId, Homeland, Sim, World};
 
 /// Multiples of the base rate: 1x is one sim minute per real second, which is
 /// one sim hour per real minute.
@@ -68,7 +68,7 @@ impl Timeline {
     }
 
     fn new(sim: Sim) -> Self {
-        let valley = Valley::generate(sim.world().seed);
+        let valley = Valley::generate_in(sim.world().homeland, sim.world().seed);
         Self {
             sim,
             valley,
@@ -258,10 +258,22 @@ impl Plugin for BridgePlugin {
     }
 }
 
+/// `world_in` the valley.
+pub fn world_at(seed: u64, years: i64, date: [i64; 2], hour: i64, rain: bool) -> Sim {
+    world_in(Homeland::Valley, seed, years, date, hour, rain)
+}
+
 /// Bring a fresh world to a moment worth looking at: `years` in, on a day and at
 /// an hour, and if asked, on the next day it rains at that hour.
-pub fn world_at(seed: u64, years: i64, [month, day]: [i64; 2], hour: i64, rain: bool) -> Sim {
-    let mut sim = Sim::new(seed);
+pub fn world_in(
+    homeland: Homeland,
+    seed: u64,
+    years: i64,
+    [month, day]: [i64; 2],
+    hour: i64,
+    rain: bool,
+) -> Sim {
+    let mut sim = Sim::found(homeland, seed);
     sim.advance(years * YEAR + (month - 1) * MONTH + (day - 1) * DAY + hour * HOUR);
     let mut days = 0;
     while rain && sim.world().weather.rain_um_h == 0 && days < 360 {

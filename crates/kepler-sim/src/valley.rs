@@ -6,12 +6,18 @@
 //! flat for more than a cell diagonal either side of the centre line, so the
 //! interpolated height along the river only ever falls. The village stands on
 //! the floor beside the river, with its fields around it.
+//!
+//! The same layout serves every homeland. Its `Profile::terrain` says how high the
+//! hills are, how rough the floor, how wide the water, and what covers the
+//! ground: scattered woods, closed forest with clearings, bare fells, or a green
+//! strip along the river through dunes and rock.
 
 use std::f64::consts::TAU;
 
 use noise::{NoiseFn, Perlin};
 
 use crate::dice::Dice;
+use crate::homeland::{Homeland, Terrain};
 
 pub const SIZE_M: f32 = 64_000.0;
 /// Height samples per side; cells are 250 m.
@@ -23,6 +29,7 @@ pub enum Cover {
     Farmland,
     Meadow,
     Forest,
+    /// Bare ground: rock, and in the desert the dunes too.
     Rock,
 }
 
@@ -39,6 +46,7 @@ pub struct Field {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Valley {
     pub seed: u64,
+    pub homeland: Homeland,
     /// Metres above sea level, `GRID * GRID`, row by row from the south.
     pub heights: Vec<f32>,
     /// Same layout as `heights`.
@@ -70,22 +78,14 @@ const BANK_TOP_M: f64 = 620.0;
 const BANK_M: f64 = 6.0;
 /// River distances are not resolved beyond this, metres.
 const RIVER_FAR_M: f64 = 1_500.0;
-/// Samples nearer the river than this are water, metres.
-const WATER_HALF_M: f64 = 180.0;
 
-/// Highest point minus lowest, metres.
-const RELIEF_M: (f64, f64) = (950.0, 1_450.0);
 /// Fall of the river bed across the followed reach, metres.
 const BED_DROP_M: (f64, f64) = (220.0, 380.0);
 /// Height of the bed at the downstream end of the reach, metres above sea.
 const MOUTH_M: (f64, f64) = (120.0, 340.0);
-/// Distance from the valley axis to the foot of the hills, metres.
-const FLOOR_HALF_M: (f64, f64) = (6_000.0, 10_000.0);
 /// Distance from the foot of the hills to the crest, metres.
 const FLANK_M: f64 = 15_000.0;
 
-/// Rise above the river bed where bare rock begins, metres.
-const ROCK_RISE_M: f32 = 720.0;
 /// Gradient above which nothing but rock holds.
 const ROCK_SLOPE: f32 = 0.55;
 
@@ -98,26 +98,30 @@ const HOME_RIVER_M: f32 = 480.0;
 /// Distance from river to village square, metres.
 const SQUARE_RIVER_M: f64 = 700.0;
 
-const ARABLE_HA: (f32, f32) = (150.0, 190.0);
-/// Gentle share of the land around the village at which arable is lowest and highest.
-const GENTLE_SHARE: (f32, f32) = (0.46, 0.66);
 /// Gradient below which land counts as gentle.
 const GENTLE_SLOPE: f32 = 0.01;
 /// Radius searched for gentle land, metres.
 const ARABLE_REACH_M: f32 = 2_500.0;
-/// Fields keep this far from the river, metres.
-const FIELD_RIVER_M: f32 = 230.0;
+/// Fields keep this far from the water, metres.
+const FIELD_BANK_M: f32 = 50.0;
 /// Width of the hedge or track between fields, metres.
 const HEDGE_M: f32 = 14.0;
 
 impl Valley {
+    /// The homeland that all this began with.
     pub fn generate(seed: u64) -> Self {
+        Self::generate_in(Homeland::Valley, seed)
+    }
+
+    pub fn generate_in(homeland: Homeland, seed: u64) -> Self {
+        let ground = &homeland.profile().terrain;
         let course = Course::new(seed);
-        let (heights, cover, river_dist) = terrain(seed, &course);
+        let (heights, cover, river_dist) = terrain(seed, &course, ground);
         let river = course.clipped();
-        let square = place_square(seed, &course, &river);
+        let square = place_square(seed, &course, &river, field_river_m(ground));
         let mut valley = Self {
             seed,
+            homeland,
             heights,
             cover,
             river,
@@ -178,15 +182,19 @@ impl Valley {
             }
         }
         let share = gentle as f32 / near.max(1) as f32;
-        let t = (share - GENTLE_SHARE.0) / (GENTLE_SHARE.1 - GENTLE_SHARE.0);
-        ARABLE_HA.0 + (ARABLE_HA.1 - ARABLE_HA.0) * t.clamp(0.0, 1.0)
+        let ground = &self.homeland.profile().terrain;
+        let (low, high) = ground.gentle_share;
+        let t = (share - low) / (high - low);
+        let (least, most) = ground.arable_ha;
+        least + (most - least) * t.clamp(0.0, 1.0)
     }
 
     /// Farmland under and between the fields, open meadow round the houses.
     fn clear_around_village(&mut self, river_dist: &[f32]) {
+        let ground = &self.homeland.profile().terrain;
         for (x, y) in samples_within(self.square, 1_800.0) {
             let i = y * GRID + x;
-            if self.cover[i] != Cover::Water && river_dist[i] > WATER_HALF_M as f32 {
+            if self.cover[i] != Cover::Water && river_dist[i] > ground.water_half as f32 {
                 let at = sample_pos(x, y);
                 if self
                     .fields
@@ -194,12 +202,23 @@ impl Valley {
                     .any(|f| distance_to(f, at) < CELL_M * 0.6)
                 {
                     self.cover[i] = Cover::Farmland;
-                } else if dist(at, self.square) < 1_100.0 {
+                } else if dist(at, self.square) < 1_100.0 && ground.is_green(river_dist[i]) {
                     self.cover[i] = Cover::Meadow;
                 }
             }
         }
     }
+}
+
+impl Terrain {
+    /// Whether anything grows this far from the river, metres.
+    fn is_green(&self, river_dist: f32) -> bool {
+        self.green_half.is_none_or(|half| river_dist < half)
+    }
+}
+
+fn field_river_m(ground: &Terrain) -> f32 {
+    ground.water_half as f32 + FIELD_BANK_M
 }
 
 /// The river's course in the rotated frame.
@@ -355,15 +374,15 @@ fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
 }
 
 /// Heights, natural cover and each sample's distance to the river.
-fn terrain(seed: u64, course: &Course) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
+fn terrain(seed: u64, course: &Course, ground: &Terrain) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
     let mut dice = Dice::new(seed, "valley-terrain", 0);
     let shape = perlin(&mut dice);
     let ridge = perlin(&mut dice);
     let woods = perlin(&mut dice);
-    let relief = dice.range(RELIEF_M.0, RELIEF_M.1);
+    let relief = dice.range(ground.relief.0, ground.relief.1);
     let drop = dice.range(BED_DROP_M.0, BED_DROP_M.1);
     let mouth = dice.range(MOUTH_M.0, MOUTH_M.1);
-    let floor_half = [(); 2].map(|_| dice.range(FLOOR_HALF_M.0, FLOOR_HALF_M.1));
+    let floor_half = [(); 2].map(|_| dice.range(ground.floor_half.0, ground.floor_half.1));
     // One range usually stands taller than the other.
     let tall = [dice.range(0.7, 1.0), 1.0];
     let tall = if dice.chance(0.5) {
@@ -371,7 +390,7 @@ fn terrain(seed: u64, course: &Course) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
     } else {
         [tall[1], tall[0]]
     };
-    let woodiness = dice.range(-0.16, 0.06);
+    let woodiness = dice.range(ground.woodiness.0, ground.woodiness.1);
 
     let n = GRID * GRID;
     let (mut low, mut hills) = (vec![0.0f64; n], vec![0.0f64; n]);
@@ -398,7 +417,7 @@ fn terrain(seed: u64, course: &Course) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
         let swell = 0.5 + 0.5 * fbm(&shape, x / 2_600.0, y / 2_600.0, 2).clamp(-1.0, 1.0);
         low[i] = bed
             + BANK_M * smooth(BED_HALF_M, BANK_TOP_M, d)
-            + dry * 7.0 * swell
+            + dry * ground.swell * swell
             + dry * 0.003 * across.abs();
         if into > 0.0 {
             let up = smooth(0.0, FLANK_M, into);
@@ -437,15 +456,18 @@ fn terrain(seed: u64, course: &Course) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
             let rise = heights[i] - beds[i] as f32;
             let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
             let ragged = (90.0 * grain) as f32;
-            if f64::from(river_dist[i]) < WATER_HALF_M {
+            if f64::from(river_dist[i]) < ground.water_half {
                 Cover::Water
-            } else if rise + ragged > ROCK_RISE_M || slope(&heights, x, y) > ROCK_SLOPE {
+            } else if rise + ragged > ground.rock_rise
+                || slope(&heights, x, y) > ROCK_SLOPE
+                || !ground.is_green(river_dist[i] + ragged)
+            {
                 Cover::Rock
             } else {
                 // Thick on the lower slopes, scattered on the floor and up high.
                 let belt = f64::from(smooth(15.0, 90.0, f64::from(rise)) as f32)
                     * (1.0 - smooth(380.0, 700.0, f64::from(rise + ragged)));
-                if grain + woodiness + 0.75 * belt > 0.48 {
+                if grain + woodiness + ground.wooded_slopes * belt > 0.48 {
                     Cover::Forest
                 } else {
                     Cover::Meadow
@@ -525,7 +547,7 @@ fn crosses(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
 }
 
 /// A spot beside the river, on whichever bank and reach leaves most dry room.
-fn place_square(seed: u64, course: &Course, river: &[[f32; 2]]) -> [f32; 2] {
+fn place_square(seed: u64, course: &Course, river: &[[f32; 2]], field_river: f32) -> [f32; 2] {
     let mut dice = Dice::new(seed, "valley-village", 0);
     let mut best = ([SIZE_M / 2.0; 2], -1i32);
     for _ in 0..24 {
@@ -550,7 +572,7 @@ fn place_square(seed: u64, course: &Course, river: &[[f32; 2]]) -> [f32; 2] {
             for k in 0..16 {
                 let (sin, cos) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
                 let p = [spot[0] + ring * cos, spot[1] + ring * sin];
-                room += i32::from(distance_to_line(&near, p) > FIELD_RIVER_M + 100.0);
+                room += i32::from(distance_to_line(&near, p) > field_river + 100.0);
             }
         }
         if room > best.1 {
@@ -653,7 +675,9 @@ fn place_fields(seed: u64, valley: &Valley, flow: f64) -> Vec<Field> {
         .fold(0.0, f32::max)
         + 35.0;
 
-    let count = 28 + dice.below(10);
+    let ground = &valley.homeland.profile().terrain;
+    let field_river = field_river_m(ground);
+    let count = ground.fields.0 + dice.below(ground.fields.1);
     let weights: Vec<f64> = (0..count).map(|_| dice.range(0.6, 1.4)).collect();
     let total: f64 = weights.iter().sum();
     let arable_m2 = valley.arable_ha().round() * 10_000.0;
@@ -693,7 +717,7 @@ fn place_fields(seed: u64, valley: &Valley, flow: f64) -> Vec<Field> {
                         f.centre[0] + x * cos - y * sin,
                         f.centre[1] + x * sin + y * cos,
                     ];
-                    distance_to_line(&river, p) > FIELD_RIVER_M
+                    distance_to_line(&river, p) > field_river
                 })
             })
     };
@@ -729,6 +753,7 @@ fn place_fields(seed: u64, valley: &Valley, flow: f64) -> Vec<Field> {
 /// Woods within walking reach for the woodcutters, planted where none grew.
 fn plant_forest_sites(seed: u64, valley: &mut Valley, river_dist: &[f32]) -> Vec<[f32; 2]> {
     let mut dice = Dice::new(seed, "valley-forest", 0);
+    let ground = &valley.homeland.profile().terrain;
     let square = valley.square;
     let count = 3 + dice.below(3);
     let mut sites: Vec<[f32; 2]> = Vec::new();
@@ -744,7 +769,10 @@ fn plant_forest_sites(seed: u64, valley: &mut Valley, river_dist: &[f32]) -> Vec
         let at = spot.map(|c| (c / CELL_M).round() * CELL_M);
         let i = (at[1] / CELL_M) as usize * GRID + (at[0] / CELL_M) as usize;
         let apart = if attempt < 200 { 1_200.0 } else { 500.0 };
-        if river_dist[i] < 500.0 || sites.iter().any(|s| dist(*s, at) < apart) {
+        if river_dist[i] < 500.0
+            || !ground.is_green(river_dist[i])
+            || sites.iter().any(|s| dist(*s, at) < apart)
+        {
             continue;
         }
         let stretch = dice.range(0.0, TAU) as f32;
@@ -755,7 +783,8 @@ fn plant_forest_sites(seed: u64, valley: &mut Valley, river_dist: &[f32]) -> Vec
             // An elongated, ragged patch rather than a disc.
             let lobe = ((p[1] - at[1]).atan2(p[0] - at[0]) - stretch).cos();
             if dist(p, at) <= radius * (0.7 + 0.8 * lobe * lobe)
-                && river_dist[i] > 300.0
+                && river_dist[i] > ground.water_half as f32 + 120.0
+                && ground.is_green(river_dist[i])
                 && valley.cover[i] != Cover::Farmland
                 && valley.fields.iter().all(|f| distance_to(f, p) > CELL_M)
                 && dist(p, square) > 1_100.0
@@ -775,6 +804,13 @@ mod tests {
     use super::*;
 
     const SEEDS: std::ops::Range<u64> = 0..20;
+
+    /// Every seed in every homeland, with a name for messages.
+    fn every_land() -> impl Iterator<Item = (String, Valley)> {
+        Homeland::ALL.into_iter().flat_map(|land| {
+            SEEDS.map(move |seed| (format!("{land} {seed}"), Valley::generate_in(land, seed)))
+        })
+    }
 
     fn cover_at(v: &Valley, p: [f32; 2]) -> Cover {
         let [x, y] = p.map(|c| (c / CELL_M).round() as usize);
@@ -821,11 +857,14 @@ mod tests {
 
     #[test]
     fn relief_is_mountainous_and_smooth_with_a_falling_river() {
-        for seed in SEEDS {
-            let v = Valley::generate(seed);
+        for (seed, v) in every_land() {
+            let (least, most) = v.homeland.profile().terrain.relief;
             let lo = v.heights.iter().copied().fold(f32::MAX, f32::min);
             let hi = v.heights.iter().copied().fold(f32::MIN, f32::max);
-            assert!((900.0..=1500.0).contains(&(hi - lo)), "{seed}: {}", hi - lo);
+            assert!(
+                (least - 50.0..=most + 50.0).contains(&f64::from(hi - lo)),
+                "{seed}"
+            );
             for y in 0..GRID {
                 for x in 0..GRID - 1 {
                     let east = v.heights[y * GRID + x + 1] - v.heights[y * GRID + x];
@@ -865,8 +904,7 @@ mod tests {
 
     #[test]
     fn village_is_dry_spaced_and_near_the_river() {
-        for seed in SEEDS {
-            let v = Valley::generate(seed);
+        for (seed, v) in every_land() {
             let to_river = distance_to_line(&v.river, v.square);
             assert!((300.0..=900.0).contains(&to_river), "{seed}: {to_river}");
             assert_eq!(v.homes.len(), HOMES, "{seed}");
@@ -894,14 +932,24 @@ mod tests {
 
     #[test]
     fn fields_and_woods_match_the_land() {
-        for seed in SEEDS {
-            let v = Valley::generate(seed);
+        for (seed, v) in every_land() {
             let land = v.land();
-            assert!((150..=190).contains(&land.arable_ha), "{seed}: {land:?}");
+            let (least, most) = v.homeland.profile().terrain.arable_ha;
+            let arable = land.arable_ha as f32;
+            assert!((least..=most).contains(&arable), "{seed}: {land:?}");
             assert!((200..=320).contains(&land.runoff_permille), "{seed}");
-            assert!((100..=700).contains(&land.forest_permille), "{seed}");
+            let forest = match v.homeland {
+                Homeland::Valley => 100..=700,
+                Homeland::Desert => 0..=10,
+                Homeland::Woods => 600..=990,
+                Homeland::Snow => 50..=350,
+            };
+            println!("{seed}: {land:?}");
+            assert!(forest.contains(&land.forest_permille), "{seed}: {land:?}");
             assert_eq!(land.home_plots as usize, v.homes.len());
-            assert!((25..=40).contains(&v.fields.len()), "{seed}");
+            let (fewest, counts) = v.homeland.profile().terrain.fields;
+            let counts = fewest - 3..=fewest + counts + 2;
+            assert!(counts.contains(&v.fields.len()), "{seed}");
             let ha: f32 = v.fields.iter().map(|f| f.size[0] * f.size[1] / 1e4).sum();
             let want = land.arable_ha as f32;
             assert!((ha - want).abs() <= 0.02 * want, "{seed}: {ha} vs {want}");
