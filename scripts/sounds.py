@@ -159,7 +159,7 @@ def excerpt(url, start, seconds):
             + fmt + b"data" + struct.pack("<I", len(data)) + data)
 
 
-def download(name):
+def download(name, work):
     """The recording, in a new folder of its own: it is untrusted data."""
     item, part, _ = SOURCES[name]
     meta = json.loads(fetch("https://archive.org/metadata/" + item))
@@ -172,7 +172,7 @@ def download(name):
     if not found:
         sys.exit(f"{item}: no file '{part}'")
     url = f"https://archive.org/download/{item}/{urllib.parse.quote(found[0])}"
-    path = Path(tempfile.mkdtemp(prefix="sound-")) / "recording"
+    path = Path(tempfile.mkdtemp(dir=work)) / "recording"
     path.write_bytes(excerpt(url, *EXCERPTS[name]) if name in EXCERPTS else fetch(url))
     print(f"fetched {name}: {found[0]}")
     return path
@@ -228,8 +228,8 @@ def trim(x):
     return x
 
 
-def write(name, x, quality):
-    path = Path(tempfile.mkdtemp(prefix="sound-")) / "built.wav"
+def write(name, x, quality, work):
+    path = work / "built.wav"
     with wave.open(str(path), "wb") as w:
         w.setnchannels(x.shape[1])
         w.setsampwidth(2)
@@ -317,23 +317,24 @@ def made(name):
     return x[:, None]
 
 
-def build_made():
+def build_made(work):
+    OUT.mkdir(parents=True, exist_ok=True)
     for name, _, _ in MADE:
-        write(name, made(name), 5)
+        write(name, made(name), 5, work)
 
 
-def build():
+def build(work):
     OUT.mkdir(parents=True, exist_ok=True)
     fetched = {}
     for s in SOUNDS:
         if s["source"] not in fetched:
-            fetched[s["source"]] = download(s["source"])
+            fetched[s["source"]] = download(s["source"], work)
         start, end = s["cut"]
         x = decode(fetched[s["source"]], 2 if s["stereo"] else 1, s["filters"])
         x = x[int(start * RATE):int(end * RATE)]
         x = seamless(x) if s["kind"] == "loop" else trim(x)
-        write(s["name"], level(x, s["kind"]), 4 if s["kind"] == "loop" else 5)
-    build_made()
+        write(s["name"], level(x, s["kind"]), 4 if s["kind"] == "loop" else 5, work)
+    build_made(work)
 
 
 # --- check -----------------------------------------------------------------
@@ -417,8 +418,7 @@ if __name__ == "__main__":
     ask.add_argument("--check", action="store_true", help="verify the built files, without network")
     ask.add_argument("--made", action="store_true", help="rebuild only what the script synthesises")
     args = ask.parse_args()
-    if args.made:
-        build_made()
-    elif not args.check:
-        build()
+    if not args.check:
+        with tempfile.TemporaryDirectory() as work:
+            (build_made if args.made else build)(Path(work))
     sys.exit(0 if check() else 1)
