@@ -1,6 +1,6 @@
 # Progress
 
-**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`, PR #4.
+**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
 **Next action:** merge the realism agents 25 to 29 one at a time as they finish, see below. For a human: H1, H2.
 
 ## Environment
