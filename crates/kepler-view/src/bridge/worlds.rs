@@ -111,6 +111,11 @@ impl Here {
     pub fn is_kept(&self) -> bool {
         self.path.is_some()
     }
+
+    /// Two worlds can share a name, but never a file.
+    pub fn is_at(&self, path: &Path) -> bool {
+        self.path.as_deref() == Some(path)
+    }
 }
 
 /// A new world as the player wants it.

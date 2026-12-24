@@ -118,7 +118,10 @@ pub(super) fn list(world: &mut World) {
     let menu = world.resource::<Menu>();
     let (entries, confirm) = (menu.worlds.clone(), menu.confirm);
     let here = world.get_resource::<Here>();
-    let playing = here.filter(|h| h.is_kept()).map(|h| h.name.clone());
+    let playing: Vec<bool> = entries
+        .iter()
+        .map(|entry| here.is_some_and(|here| here.is_at(&entry.path)))
+        .collect();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -161,7 +164,7 @@ pub(super) fn list(world: &mut World) {
         } else {
             button(world, line, Do::Open(at), "Open");
             // The world being played would only be saved back again.
-            if playing.as_ref() == Some(&entry.name) {
+            if playing[at] {
                 text(world, line, "being played", theme::SMALL, theme::QUIET);
             } else {
                 button(world, line, Do::Remove(at), "Remove");
