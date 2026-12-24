@@ -67,7 +67,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | P1, P2 | pass: 6 of 6 in `tests/keeping.rs` |
 | P3, P6 | pass: 196 tests in `kepler-sim` and `kepler-cli`; hashes of worlds without new commands unchanged |
 | P4 | pass: 40 files, all CC0 or synthesised, 7.2 MB |
-| P5, P7 | pass: 210 unit tests; land change 7 of 7 runs, 4 at once; all pages looked at in 1280 x 720 and 1920 x 1080 |
+| P5, P7 | pass: 214 unit tests; land change 7 of 7 runs, 4 at once; all pages looked at in 1280 x 720 and 1920 x 1080 |
 | P8 | the `release` workflow, see the PR |
 
 ## Spawn log
@@ -126,3 +126,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 51 | M3 picture, opening shots, arrival, camera | opus | high | merged; normals of the ground, houses and people had been read as colours, so mornings were nearly black |
 | 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
 | 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |
+| 54 | independent review of interface, camera and picture | opus | medium | 9 findings, all real: keys worked blind behind the opening panel, a drag in flight hurled the camera; all fixed by the orchestrator, 4 with tests seen to fail without the fix |
