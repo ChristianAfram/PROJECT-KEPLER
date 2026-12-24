@@ -25,6 +25,8 @@ pub enum Deed {
     Heal(PersonId),
     /// Opens the choice of what to whisper.
     Whisper(PersonId),
+    /// Not a power: takes the camera to a work.
+    Look(WorkKind, u32),
 }
 
 impl Deed {
@@ -33,6 +35,7 @@ impl Deed {
             Self::Strike(_) => "Strike with lightning",
             Self::Heal(_) => "Heal",
             Self::Whisper(_) => "Whisper an idea",
+            Self::Look(..) => "Look at it",
         }
     }
 
@@ -44,6 +47,7 @@ impl Deed {
             Self::Strike(Mark::Store) => "Lightning on the old store. Food in it may burn.",
             Self::Heal(_) => "Give them back their health",
             Self::Whisper(_) => "Put something to build into their head",
+            Self::Look(..) => "Take the view there",
         }
     }
 
@@ -51,7 +55,7 @@ impl Deed {
     pub fn command(self) -> Option<Command> {
         match self {
             Self::Heal(person) => Some(Command::Heal { person }),
-            Self::Strike(_) | Self::Whisper(_) => None,
+            Self::Strike(_) | Self::Whisper(_) | Self::Look(..) => None,
         }
     }
 }
@@ -248,13 +252,11 @@ pub fn page(world: &World, index: &Index, at: u32, limit: usize) -> Option<Page>
             Tone::Bad,
         )),
     }
+    let mut deeds = vec![Deed::Look(work.kind, work.nth)];
     if work.stage != Stage::Ruined {
-        blocks.push(Block::Deeds(vec![Deed::Strike(Mark::Work(at))]));
+        deeds.insert(0, Deed::Strike(Mark::Work(at)));
     }
-    blocks.push(Block::LookAt {
-        kind: work.kind,
-        nth: work.nth,
-    });
+    blocks.push(Block::Deeds(deeds));
     worth(work, &mut blocks);
 
     blocks.push(Block::Heading("Whose idea".into()));
@@ -486,7 +488,7 @@ pub fn ask(page: &mut Page, world: &World, asked: Deed) {
             }));
             question.push(Block::Cancel);
         }
-        Deed::Heal(_) => return,
+        Deed::Heal(_) | Deed::Look(..) => return,
     }
     page.blocks.splice(at..=at, question);
 }
@@ -587,7 +589,8 @@ mod tests {
             value: "not yet".into(),
             tone: Tone::Ink,
         }));
-        assert_eq!(deeds(&got), [Deed::Strike(Mark::Work(0))]);
+        let look = Deed::Look(WorkKind::Mill, 0);
+        assert_eq!(deeds(&got), [Deed::Strike(Mark::Work(0)), look]);
 
         world.works.built[0].stage = Stage::Standing;
         world.works.built[0].condition = SOUND - 1;
@@ -597,7 +600,7 @@ mod tests {
         world.works.built[0].stage = Stage::Ruined;
         let ruin = shown(&world, Selection::Work(0));
         assert_eq!(ruin.subtitle, "In ruins");
-        assert!(deeds(&ruin).is_empty());
+        assert_eq!(deeds(&ruin), [look], "a ruin cannot be struck");
         assert!(page(&world, None, &Index::default(), Selection::Work(1), PAGE).is_none());
     }
 

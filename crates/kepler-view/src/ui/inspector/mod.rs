@@ -117,11 +117,6 @@ struct DeedButton(Deed);
 struct SendButton(kepler_sim::Command);
 #[derive(Component)]
 struct CancelButton;
-#[derive(Component)]
-struct LookAtButton {
-    kind: kepler_sim::WorkKind,
-    nth: u32,
-}
 /// A line that selects something.
 #[derive(Component)]
 struct Link {
@@ -300,6 +295,7 @@ fn spawn_link(
 fn press_deed(
     click: On<Activate>,
     deeds: Query<&DeedButton>,
+    rig: Option<ResMut<Rig>>,
     mut shown: ResMut<Shown>,
     mut timeline: ResMut<Timeline>,
     mut selection: ResMut<Selection>,
@@ -307,6 +303,14 @@ fn press_deed(
     let Ok(&DeedButton(deed)) = deeds.get(click.entity) else {
         return;
     };
+    if let Deed::Look(kind, nth) = deed {
+        if let Some(mut rig) = rig {
+            let valley = timeline.valley();
+            let focus = space::ground(valley, valley.site(kind, nth)).with_y(0.0);
+            rig.visit(focus, LOOK_M);
+        }
+        return;
+    }
     match deed.command() {
         Some(command) => *selection = Selection::Event(timeline.command(command)),
         None => shown.asked = Some(deed),
@@ -327,11 +331,12 @@ fn press_send(
     *selection = Selection::Event(timeline.command(command));
 }
 
-fn deed_icon(deed: Deed) -> Icon {
+fn deed_icon(deed: Deed) -> Option<Icon> {
     match deed {
-        Deed::Strike(_) => Icon::Strike,
-        Deed::Heal(_) => Icon::Heal,
-        Deed::Whisper(_) => Icon::Idea,
+        Deed::Strike(_) => Some(Icon::Strike),
+        Deed::Heal(_) => Some(Icon::Heal),
+        Deed::Whisper(_) => Some(Icon::Idea),
+        Deed::Look(..) => None,
     }
 }
 
@@ -490,38 +495,13 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             let line = commands.spawn((row(), ChildOf(list))).id();
             for &deed in deeds {
                 commands.spawn((
-                    page_button(Some(deed_icon(deed)), deed.words()),
+                    page_button(deed_icon(deed), deed.words()),
                     Tip(deed.tip(), None),
                     DeedButton(deed),
                     observe(press_deed),
                     ChildOf(line),
                 ));
             }
-        }
-        Block::LookAt { kind, nth } => {
-            let line = commands.spawn((row(), ChildOf(list))).id();
-            commands.spawn((
-                page_button(None, "Look at it"),
-                Tip("Take the view there", None),
-                LookAtButton {
-                    kind: *kind,
-                    nth: *nth,
-                },
-                observe(
-                    |click: On<Activate>,
-                     works: Query<&LookAtButton>,
-                     timeline: Res<Timeline>,
-                     rig: Option<ResMut<Rig>>| {
-                        if let (Ok(work), Some(mut rig)) = (works.get(click.entity), rig) {
-                            let valley = timeline.valley();
-                            let at = valley.site(work.kind, work.nth);
-                            let focus = space::ground(valley, at).with_y(0.0);
-                            rig.visit(focus, LOOK_M);
-                        }
-                    },
-                ),
-                ChildOf(line),
-            ));
         }
         Block::Confirm(command) => {
             let line = commands.spawn((row(), ChildOf(list))).id();

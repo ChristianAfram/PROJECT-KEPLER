@@ -85,13 +85,8 @@ pub enum Block {
     },
     /// The "show older" button.
     More,
-    /// Buttons of the powers pointed at what the page is of.
+    /// A row of buttons for what the page is of.
     Deeds(Vec<Deed>),
-    /// Takes the camera to a work.
-    LookAt {
-        kind: WorkKind,
-        nth: u32,
-    },
     /// The second press that a strike asks for, or not.
     Confirm(Command),
     /// One thing that can be whispered.
