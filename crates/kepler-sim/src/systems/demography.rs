@@ -8,8 +8,9 @@
 //!   month, with the square of the loss; health 0 is certain death. Reason:
 //!   `Starvation` if health was 0 and `hungry`; `Weakness` if hunger made the
 //!   difference (the same roll would have been survived at full health);
-//!   `OldAge` over 60; else `Misfortune`. Causes: `troubles()` for the first two,
-//!   `origin` for the last two.
+//!   `Fever` if somebody ill would have survived at full health; `OldAge` over 60;
+//!   else `Misfortune`. Causes: `troubles()` for the first two, and for the first
+//!   three the illness; `origin` for the last two.
 //! - People away age and die by the background risk only (`Away`, approximate).
 //! - At 14 `CameOfAge`: usually a parent's trade, but Farmer if the fields went
 //!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
@@ -23,9 +24,9 @@
 //!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
 //!   100, zero from 500) and with health under 500; none within 20 months of the
 //!   last birth. Causes: `married` or, if none, `origin`.
-//! - Marriage. Unattached residents 18-45, opposite sex, ages within 10 years, not
-//!   siblings or parent and child, not of one household; less likely when the
-//!   store is short or either is hungry. `marry` puts them in a new home; no free
+//! - Marriage. Unattached residents 18-45 who are not ill, opposite sex, ages
+//!   within 10 years, not siblings or parent and child, not of one household; less
+//!   likely when the store is short or either is hungry. `marry` puts them in a new home; no free
 //!   plot, no wedding. By custom they join his or her family's home instead,
 //!   while it has room. Causes: both `origin`s.
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
@@ -59,7 +60,7 @@ const AGEING_FROM: i32 = 40;
 /// Years for the risk to double after `AGEING_FROM`.
 const RISK_DOUBLING_YEARS: f64 = 9.0;
 /// Health below which death gets likelier and births rarer (0..=1000).
-const FRAIL_HEALTH: i32 = 500;
+pub(super) const FRAIL_HEALTH: i32 = 500;
 /// Risk multiplier at health 1.
 const FRAIL_MAX_FACTOR: f64 = 12.0;
 /// Added monthly risk of someone starved to the point of health 0; it grows with
@@ -149,7 +150,7 @@ fn frailty_factor(health: i32) -> f64 {
 }
 
 /// Hungry now, or still weak from a spell of hunger.
-fn hunger_behind(world: &World, p: &Person) -> bool {
+pub(super) fn hunger_behind(world: &World, p: &Person) -> bool {
     p.hungry.is_some()
         || p.weak
             .and_then(|weak| world.events.get(weak))
@@ -184,6 +185,7 @@ fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventI
     // Conditions beyond the valley are not simulated.
     let health = if p.is_resident() { p.health } else { MAX };
     let starving = p.is_resident() && hunger_behind(world, p);
+    let ill = world.powers.illness(p.id).map(|i| i.event);
     let extra = if starving { famine_risk(health) } else { 0.0 };
     let dies = health <= 0 || roll < background * frailty_factor(health) + extra;
     if !dies {
@@ -198,11 +200,16 @@ fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventI
         DeathReason::Starvation
     } else if starving && roll >= background {
         DeathReason::Weakness
+    } else if ill.is_some() && roll >= background {
+        DeathReason::Fever
     } else {
         natural
     };
     let causes = match reason {
-        DeathReason::Starvation | DeathReason::Weakness => p.troubles(),
+        DeathReason::Starvation | DeathReason::Weakness => {
+            p.troubles().into_iter().chain(ill).collect()
+        }
+        DeathReason::Fever => ill.into_iter().collect(),
         DeathReason::OldAge | DeathReason::Misfortune => vec![p.origin],
     };
     Some((reason, causes))
@@ -365,7 +372,12 @@ fn births(world: &mut World, dice: &mut Dice) {
 
 fn may_marry(world: &World, p: &Person) -> bool {
     let age = p.age(world.tick);
-    p.is_resident() && p.partner.is_none() && age >= MARRYING_AGES.0 && age <= MARRYING_AGES.1
+    let well = world.powers.illness(p.id).is_none();
+    p.is_resident()
+        && well
+        && p.partner.is_none()
+        && age >= MARRYING_AGES.0
+        && age <= MARRYING_AGES.1
 }
 
 fn is_parent(a: &Person, b: &Person) -> bool {

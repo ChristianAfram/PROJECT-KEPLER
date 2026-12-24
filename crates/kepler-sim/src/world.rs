@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
-use crate::commands::{HeldWeather, LoggedCommand, Recent};
+use crate::commands::{HeldWeather, LoggedCommand, Powers, Recent};
 use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
@@ -319,7 +319,7 @@ pub struct World {
     /// Indexed by `HouseholdId`.
     pub households: Vec<Household>,
     /// By home plot: who holds it, or held it last.
-    holders: BTreeMap<u32, HouseholdId>,
+    pub(crate) holders: BTreeMap<u32, HouseholdId>,
     /// People living in the valley, in id order.
     pub residents: Vec<PersonId>,
     pub food: Book<Food>,
@@ -330,6 +330,7 @@ pub struct World {
     pub months: Vec<MonthRow>,
     pub(crate) tally: MonthTally,
     pub events: EventLog,
+    pub powers: Powers,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -446,7 +447,7 @@ impl World {
             ),
             // Both logs are append-only, so length and last entry pin them down.
             (self.commands.len(), self.months.len(), self.months.last()),
-            (self.events.len(), self.events.chain()),
+            (self.events.len(), self.events.chain(), &self.powers),
         );
         let bytes = postcard::to_stdvec(&state).expect("state serialises");
         StateHash(*blake3::hash(&bytes).as_bytes())
@@ -503,6 +504,10 @@ impl World {
                     format!("{} is not where {} is", p.id, home.id),
                 );
             }
+        }
+        for ill in &self.powers.ill {
+            let here = self.person(ill.person).is_resident();
+            check(here, format!("{} is ill and not here", ill.person));
         }
         for h in &self.households {
             check(h.members.is_sorted(), format!("{} members unsorted", h.id));
@@ -604,6 +609,7 @@ impl World {
         self.people[person.index()].status = Status::Dead { at: self.tick };
         self.people[person.index()].hungry = None;
         self.people[person.index()].weak = None;
+        self.powers.ill.retain(|i| i.person != person);
         self.residents.retain(|p| *p != person);
         self.census.deaths += 1;
         self.leave_house(person);
@@ -1163,6 +1169,7 @@ impl World {
             tally: MonthTally::default(),
             holders: BTreeMap::new(),
             events,
+            powers: Powers::default(),
             on_a_road: false,
         };
 

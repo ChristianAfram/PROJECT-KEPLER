@@ -27,7 +27,9 @@
 //!    cannot pay gets free relief grain up to 90 % of need, or 50 % when the store
 //!    is Low or Empty, which wears people down within months. Households without
 //!    anyone of a working occupation get the same share as those who pay. These
-//!    shares are a custom, and other customs share otherwise.
+//!    shares are a custom, and other customs share otherwise. While the player keeps
+//!    the stores open whoever cannot pay gets that same share, and counts as fed
+//!    if it is enough; the rations stay as they are.
 //! 6. Purses above 60 days of food cost spend 1 % of the excess a day on goods,
 //!    `Purse -> Hinterland`.
 //! 7. `short_days` counts days with under 85 % of need in the pantry after
@@ -51,8 +53,9 @@
 //!   `WorkScarce`) cites `stocked_by`: the last harvest, and while a crop is coming
 //!   in what went wrong with it. If the village grew by a twentieth in three
 //!   years, store and price cite the largest arrivals too, and first if the
-//!   harvest was a good one. A gift or a price fall never appears here. A
-//!   price rise also cites the open `GranaryLow` / `GranaryEmpty`. A household is
+//!   harvest was a good one. An order that opened the stores is named too when it
+//!   gave away a twentieth of a year's food. A gift or a price fall never appears
+//!   here. A price rise also cites the open `GranaryLow` / `GranaryEmpty`. A household is
 //!   short from the open store event (it rations, and halves relief) and, if too
 //!   poor, from the rise that made grain dear (`dear_event`, kept while the price
 //!   is above normal even if it has begun to fall) and its `workless`. Work stops
@@ -61,13 +64,13 @@
 //! - What gets better (`GranaryRecovered`, `PriceFell`, `HouseholdFed`,
 //!   `WorkReturned`) cites `relieved_by`: what came in since the trouble began,
 //!   be it a harvest, gifts younger than 60 days or, if a twentieth of the
-//!   village went in the last months, the largest departures; for a household also the recovery of the
-//!   store, a price fall, work returning, a worker regained or its own fewer
-//!   mouths. Then the event that opened the trouble. If nothing identifiable
+//!   village went in the last months, the largest departures; for a household also the
+//!   order that opened the stores, silver it was given, the recovery of the store,
+//!   a price fall, work returning, a worker regained or its own fewer mouths. Then the event that opened the trouble. If nothing identifiable
 //!   changed (the next harvest drew nearer), that one stands alone.
 
 use crate::clock::{DAY, Date, Tick, YEAR};
-use crate::commands::{Command, Recent};
+use crate::commands::{Command, OpenStores, Recent};
 use crate::customs::CustomKind;
 use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
@@ -111,6 +114,10 @@ const PRICE_STEP_PERCENT: i64 = 5;
 const PRICE_LOG_PERCENT: i64 = 25;
 /// How long a gift counts among what filled the store, days.
 const GIFT_MEMORY_DAYS: i64 = 60;
+/// How long what open stores gave away may be missed, and the least of it that
+/// is, percent of what the village eats in a year.
+const GIVEN_MEMORY: Tick = YEAR;
+const GIVEN_PERCENT: i64 = 5;
 /// How long a gift larger than the harvests counts as what fills a store.
 const GIFT_FEEDS: Tick = 3 * YEAR;
 /// Over this time comings and goings say whether the village has grown, days.
@@ -161,6 +168,9 @@ impl System for Economy {
         world.economy.gifts.retain(young(GIFT_MEMORY_DAYS));
         world.economy.mouths_gone.retain(young(MOUTHS_MEMORY_DAYS));
         world.economy.mouths_come.retain(young(MOUTHS_MEMORY_DAYS));
+        world.powers.silver.retain(young(GIFT_MEMORY_DAYS));
+        let missed = |o: &OpenStores| now - o.until < GIVEN_MEMORY;
+        world.powers.open_stores.retain(missed);
         let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
         pay_wages(world, &homes);
         let need = mouths(world);
@@ -445,10 +455,12 @@ struct Shop {
     /// Share of daily need in the pantry, permille, at most 1000.
     obtained: i64,
     /// Fed today and not from hand to mouth: the store is ample or the pantry
-    /// holds some days.
+    /// holds some days, or the stores stand open.
     secure: bool,
     rationed: bool,
     too_poor: bool,
+    /// The command that opened the stores, if they got more because of it.
+    eased_by: Option<EventId>,
 }
 
 fn shop(world: &mut World, home: HouseholdId, need: i64, ration: i64) -> Shop {
@@ -468,6 +480,7 @@ fn shop(world: &mut World, home: HouseholdId, need: i64, ration: i64) -> Shop {
         .money
         .transfer(purse, Money::Treasury, (bought * price + 999) / 1000);
 
+    let mut eased_by = None;
     if affordable < want {
         let custom = world.customs.relief();
         let ample = world.economy.store_band == StoreBand::Ample;
@@ -477,8 +490,18 @@ fn shop(world: &mut World, home: HouseholdId, need: i64, ration: i64) -> Shop {
             (false, true) => RELIEF_KEPT,
             (false, false) => custom.workerless,
         };
-        let gap = need * relief.min(ration) / 1000 - held - bought;
-        world.food.transfer(Food::Granary, pantry, gap.max(0));
+        let gap = |relief: i64| (need * relief.min(ration) / 1000 - held - bought).max(0);
+        let open = world.powers.stores_opened_by(world.tick);
+        let share = open.map_or(relief, |_| relief.max(RELIEF_KEPT));
+        let given = world.food.transfer(Food::Granary, pantry, gap(share));
+        let beyond = given - gap(relief);
+        if beyond > 0 {
+            eased_by = open;
+            let stores = &mut world.powers.open_stores;
+            if let Some(stores) = stores.iter_mut().find(|o| Some(o.event) == open) {
+                stores.given += beyond;
+            }
+        }
     }
 
     let enough = need * SHORT_BELOW / 1000;
@@ -487,9 +510,11 @@ fn shop(world: &mut World, home: HouseholdId, need: i64, ration: i64) -> Shop {
         obtained,
         secure: obtained >= FED_FROM
             && (world.economy.store_band == StoreBand::Ample
+                || eased_by.is_some()
                 || world.food.balance(pantry) >= STOCKED_DAYS * need),
         rationed: ration < SHORT_BELOW,
         too_poor: affordable < want.min(enough - held),
+        eased_by,
     }
 }
 
@@ -535,8 +560,10 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
             world.households[home.index()].short = Some(event);
         }
         Some(opened) if shop.secure => {
-            let mut causes = store_relief(world, opened);
+            let mut causes: Vec<EventId> = shop.eased_by.into_iter().collect();
+            causes.extend(store_relief(world, opened));
             if blamed_poverty(world, opened) {
+                causes.extend(silver_since(world, home, opened));
                 causes.extend(price_fall(world, opened));
                 causes.extend(home_events(world, home, opened, |e| {
                     e.kind == EventKind::WorkReturned
@@ -618,7 +645,16 @@ fn stocked_by(world: &World) -> Vec<EventId> {
     }
     causes.extend(scarcities(world));
     causes.extend(last_hauls(world));
+    causes.extend(given_away(world));
     causes
+}
+
+/// Orders that opened the stores and gave away enough of them to be missed.
+fn given_away(world: &World) -> impl Iterator<Item = EventId> {
+    let year = world.daily_need() * YEAR / DAY;
+    let missed = move |o: &&OpenStores| o.given > 0 && o.given * 100 >= GIVEN_PERCENT * year;
+    let stores = world.powers.open_stores.iter();
+    stores.filter(missed).map(|o| o.event)
 }
 
 /// Stocks that are scarce now. What they did not give no haul can tell.
@@ -726,7 +762,10 @@ pub(super) fn livelihood_causes(world: &World, home: HouseholdId) -> Vec<EventId
             .iter()
             .map(|p| world.person(*p))
             .filter(|p| p.occupation.works())
-            .filter_map(|p| p.weak),
+            .flat_map(|p| {
+                let ill = world.powers.illness(p.id).map(|i| i.event);
+                p.weak.into_iter().chain(ill)
+            }),
     );
     causes.extend(home_events(world, home, FOUNDING, |e| {
         world.tick - e.tick < HOME_MEMORY && matches!(e.kind, EventKind::Born | EventKind::Retired)
@@ -815,6 +854,17 @@ fn price_fall(world: &World, opened: EventId) -> Option<EventId> {
     let event = world.economy.price_event;
     let fell = matches!(kind(world, event), Some(EventKind::PriceFell { .. }));
     (fell && event > opened).then_some(event)
+}
+
+/// Gifts of silver since `opened` that bought this household a day's food or more.
+fn silver_since(world: &World, home: HouseholdId, opened: EventId) -> Vec<EventId> {
+    let day = world.household_need(home) * world.economy.price / 1000;
+    let founded = world.household(home).founded;
+    let gifts = world.powers.silver.iter();
+    gifts
+        .filter(|g| g.event > opened.max(founded) && g.amount >= day)
+        .map(|g| g.event)
+        .collect()
 }
 
 fn blamed_poverty(world: &World, short: EventId) -> bool {

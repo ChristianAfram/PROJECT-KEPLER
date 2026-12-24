@@ -64,6 +64,12 @@ fn sentence(world: &World, event: &Event) -> String {
             Regime::Cold if !event.causes.is_empty() => {
                 format!("Cold was imposed on {}", place(world))
             }
+            Regime::Normal | Regime::Wet if event.causes.len() > 1 => {
+                "the fair weather was kept up".to_string()
+            }
+            Regime::Normal | Regime::Wet if !event.causes.is_empty() => {
+                format!("Fair weather was given to {}", place(world))
+            }
             Regime::Cold => "the weather turned cold".to_string(),
             Regime::Drought => "the rains failed: drought".to_string(),
             Regime::Dry => "the weather turned dry".to_string(),
@@ -143,7 +149,12 @@ fn sentence(world: &World, event: &Event) -> String {
 
         EventKind::WentHungry => format!("{} went hungry", who(world, event)),
         EventKind::HungerEnded => format!("{} stopped going hungry", who(world, event)),
-        EventKind::Weakened => format!("{} grew weak from hunger", who(world, event)),
+        EventKind::Weakened => {
+            let first = event.causes.first().and_then(|c| world.events.get(*c));
+            let of_fever = first.is_some_and(|e| e.kind == EventKind::FellIll);
+            let what = if of_fever { "fever" } else { "hunger" };
+            format!("{} grew weak from {what}", who(world, event))
+        }
         EventKind::Regained => format!("{} regained strength", who(world, event)),
 
         EventKind::Born => {
@@ -201,6 +212,7 @@ fn sentence(world: &World, event: &Event) -> String {
                 DeathReason::Weakness => format!("{who} died weakened by hunger"),
                 DeathReason::OldAge => format!("{who} died of old age"),
                 DeathReason::Misfortune => format!("{who} died of misfortune"),
+                DeathReason::Fever => format!("{who} died of the fever"),
             }
         }
 
@@ -310,6 +322,20 @@ fn sentence(world: &World, event: &Event) -> String {
             from.profile().place,
             form.practice()
         ),
+
+        EventKind::SettlersCame { households, of } => settlers_came(*households, *of),
+        EventKind::FellIll => format!("{} fell ill with fever", who(world, event)),
+        EventKind::Recovered => format!("{} recovered from the fever", who(world, event)),
+    }
+}
+
+fn settlers_came(households: i32, of: i32) -> String {
+    let sent = plural(i64::from(of), "household", "households");
+    match households {
+        0 => format!("no house was free for the {sent} that were sent, and none came"),
+        n if n < of => format!("only {n} of the {sent} that were sent found a free house"),
+        1 => "the household that was sent found a free house".to_string(),
+        _ => format!("all {sent} that were sent found a free house"),
     }
 }
 
@@ -392,6 +418,31 @@ fn command_sentence(command: Command) -> String {
                 plural(i64::from(years), "year", "years")
             )
         }
+        Command::Fair { years } => {
+            let years = plural(i64::from(years), "year", "years");
+            format!("the player gave {years} of fair weather")
+        }
+        Command::OpenStores { months } => {
+            let months = plural(i64::from(months), "month", "months");
+            format!("the player opened the stores to the poor for {months}")
+        }
+        Command::GiftMoney { pounds } => {
+            let pounds = plural(i64::from(pounds), "pound", "pounds");
+            format!("the player gave {pounds} of silver, shared by all households")
+        }
+        Command::Settlers { households } => {
+            let households = plural(i64::from(households), "household", "households");
+            format!("the player sent {households} of settlers")
+        }
+        Command::Fever { severity } => {
+            let how = match severity {
+                0 => return "the player sent a fever that came to nothing".to_string(),
+                1 => "mild",
+                2 => "hard",
+                _ => "deadly",
+            };
+            format!("the player sent a {how} fever")
+        }
     }
 }
 
@@ -399,6 +450,7 @@ fn arrival_reason(reason: ArriveReason) -> &'static str {
     match reason {
         ArriveReason::Plenty => "drawn by a full granary",
         ArriveReason::Work => "drawn by work",
+        ArriveReason::Sent => "sent to settle there",
     }
 }
 
@@ -533,6 +585,35 @@ mod tests {
             EventKind::Command(Command::Rain { mm: 60 }),
             EventKind::Command(Command::GiftGrain { tons: 20 }),
             EventKind::Command(Command::Cold { years: 1 }),
+            EventKind::Command(Command::Fair { years: 3 }),
+            EventKind::Command(Command::OpenStores { months: 6 }),
+            EventKind::Command(Command::GiftMoney { pounds: 50 }),
+            EventKind::Command(Command::Settlers { households: 4 }),
+            EventKind::Command(Command::Fever { severity: 0 }),
+            EventKind::Command(Command::Fever { severity: 1 }),
+            EventKind::Command(Command::Fever { severity: 2 }),
+            EventKind::Command(Command::Fever { severity: 3 }),
+            EventKind::SettlersCame {
+                households: 0,
+                of: 4,
+            },
+            EventKind::SettlersCame {
+                households: 3,
+                of: 4,
+            },
+            EventKind::SettlersCame {
+                households: 1,
+                of: 1,
+            },
+            EventKind::SettlersCame {
+                households: 4,
+                of: 4,
+            },
+            EventKind::FellIll,
+            EventKind::Recovered,
+            EventKind::Arrived {
+                reason: ArriveReason::Sent,
+            },
             EventKind::HeavyRain { um: 12_500 },
             EventKind::CaravanCame {
                 grams: 1_500_000,
@@ -671,6 +752,7 @@ mod tests {
             DeathReason::Weakness,
             DeathReason::OldAge,
             DeathReason::Misfortune,
+            DeathReason::Fever,
         ] {
             kinds.push(EventKind::Died { reason, age: 30 });
         }

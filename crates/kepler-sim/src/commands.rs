@@ -7,21 +7,29 @@
 //! logged, does nothing, and is therefore never cited.
 //!
 //! Commands add up, so the ones still at work are kept in lists: held weather in
-//! the order they take effect, rain and gifts as [`Recent`]. The systems that
-//! cite them drop those whose effect has passed.
+//! the order they take effect, rain and gifts as [`Recent`], the rest in
+//! [`Powers`]. The systems that cite them drop those whose effect has passed.
 
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{Tick, YEAR};
+use crate::clock::{MONTH, Tick, YEAR};
 use crate::events::EventKind;
-use crate::ids::EventId;
-use crate::ledger::{Food, Water};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Food, Money, Water};
+use crate::systems::migration;
 use crate::world::{Regime, World};
 
 pub const MAX_DROUGHT_YEARS: u32 = 100;
 pub const MAX_COLD_YEARS: u32 = 100;
 pub const MAX_RAIN_MM: u32 = 1_000;
 pub const MAX_GIFT_TONS: u32 = 10_000;
+pub const MAX_FAIR_YEARS: u32 = 100;
+pub const MAX_OPEN_MONTHS: u32 = 24;
+pub const MAX_GIFT_POUNDS: u32 = 100_000;
+pub const MAX_SETTLERS: u32 = 10;
+pub const MAX_FEVER: u32 = 3;
+/// As it was before money went decimal.
+pub const PENCE_PER_POUND: i64 = 240;
 /// Most rains or gifts remembered at once. Beyond that the smallest is no
 /// longer cited; its command stays in the log.
 const MAX_RECENT: usize = 12;
@@ -36,14 +44,29 @@ pub enum Command {
     GiftGrain { tons: u32 },
     /// Hold the weather in its cold regime for this many years.
     Cold { years: u32 },
+    /// Hold the weather in the regime kindest to this land for this many years.
+    Fair { years: u32 },
+    /// For this many months whoever cannot pay for their food is given the same
+    /// share from the village store as those who can.
+    OpenStores { months: u32 },
+    /// Divide this much silver evenly among the households of the village.
+    GiftMoney { pounds: u32 },
+    /// Send up to this many households from beyond the map to settle.
+    Settlers { households: u32 },
+    /// Let a fever go through the village, 1 for a mild one, 3 for the worst.
+    Fever { severity: u32 },
 }
 
 impl Command {
     fn amount(self) -> u32 {
         match self {
-            Self::Drought { years } | Self::Cold { years } => years,
+            Self::Drought { years } | Self::Cold { years } | Self::Fair { years } => years,
             Self::Rain { mm } => mm,
             Self::GiftGrain { tons } => tons,
+            Self::OpenStores { months } => months,
+            Self::GiftMoney { pounds } => pounds,
+            Self::Settlers { households } => households,
+            Self::Fever { severity } => severity,
         }
     }
 
@@ -62,6 +85,21 @@ impl Command {
             Self::Cold { years } => Self::Cold {
                 years: years.min(MAX_COLD_YEARS),
             },
+            Self::Fair { years } => Self::Fair {
+                years: years.min(MAX_FAIR_YEARS),
+            },
+            Self::OpenStores { months } => Self::OpenStores {
+                months: months.min(MAX_OPEN_MONTHS),
+            },
+            Self::GiftMoney { pounds } => Self::GiftMoney {
+                pounds: pounds.min(MAX_GIFT_POUNDS),
+            },
+            Self::Settlers { households } => Self::Settlers {
+                households: households.min(MAX_SETTLERS),
+            },
+            Self::Fever { severity } => Self::Fever {
+                severity: severity.min(MAX_FEVER),
+            },
         }
     }
 
@@ -72,6 +110,11 @@ impl Command {
             Self::Rain { .. } => ("rain", MAX_RAIN_MM, "mm"),
             Self::GiftGrain { .. } => ("a gift of grain", MAX_GIFT_TONS, "t"),
             Self::Cold { .. } => ("a cold spell", MAX_COLD_YEARS, "years"),
+            Self::Fair { .. } => ("fair weather", MAX_FAIR_YEARS, "years"),
+            Self::OpenStores { .. } => ("opening the stores", MAX_OPEN_MONTHS, "months"),
+            Self::GiftMoney { .. } => ("a gift of silver", MAX_GIFT_POUNDS, "pounds"),
+            Self::Settlers { .. } => ("a party of settlers", MAX_SETTLERS, "households"),
+            Self::Fever { .. } => ("a fever", MAX_FEVER, "in severity"),
         };
         if (1..=max).contains(&self.amount()) {
             Ok(())
@@ -84,8 +127,8 @@ impl Command {
     }
 }
 
-/// A drought or cold command whose years are not over. They run one after the
-/// other: each holds the weather from the end of the one before it.
+/// A drought, cold or fair weather command whose years are not over. They run one
+/// after the other: each holds the weather from the end of the one before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldWeather {
     pub regime: Regime,
@@ -94,12 +137,66 @@ pub struct HeldWeather {
 }
 
 /// Something that changed the stocks lately and may still be felt: a rain (in
-/// micrometres), a gift (in grams), or people lost to the valley (heads).
+/// micrometres), a gift (in grams, or pence for each household), or people lost
+/// to the valley (heads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recent {
     pub tick: Tick,
     pub amount: i64,
     pub event: EventId,
+}
+
+/// What the later powers leave at work. Empty in a world that never saw them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Powers {
+    /// In the order they take effect, each from the end of the one before it.
+    /// They stay for a year after, while what was given may be missed.
+    pub open_stores: Vec<OpenStores>,
+    /// Gifts of silver, in id order, for as long as gifts of grain are kept.
+    pub silver: Vec<Recent>,
+    /// Fevers that may still strike somebody.
+    pub fevers: Vec<Fever>,
+    /// Who is ill now, in the order they fell ill. Nobody twice.
+    pub ill: Vec<Illness>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenStores {
+    pub until: Tick,
+    /// What households were given because of it, beyond what custom gives, grams.
+    pub given: i64,
+    pub event: EventId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fever {
+    pub since: Tick,
+    pub severity: u32,
+    pub event: EventId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Illness {
+    pub person: PersonId,
+    /// Of the fever they caught.
+    pub severity: u32,
+    /// When the fever leaves them. Until they are over it they may still be weak.
+    pub until: Tick,
+    /// Their `FellIll`.
+    pub event: EventId,
+}
+
+impl Powers {
+    /// The command that keeps the stores open now.
+    pub fn stores_opened_by(&self, now: Tick) -> Option<EventId> {
+        let open = self.open_stores.iter().find(|o| o.until > now)?;
+        Some(open.event)
+    }
+
+    /// The illness somebody has, if any.
+    pub fn illness(&self, person: PersonId) -> Option<&Illness> {
+        self.ill.iter().find(|i| i.person == person)
+    }
 }
 
 /// Add to a list kept in id order, dropping the smallest when it is full.
@@ -126,6 +223,11 @@ impl std::fmt::Display for Command {
             Self::Rain { mm } => write!(f, "rain {mm}"),
             Self::GiftGrain { tons } => write!(f, "gift-grain {tons}"),
             Self::Cold { years } => write!(f, "cold {years}"),
+            Self::Fair { years } => write!(f, "fair {years}"),
+            Self::OpenStores { months } => write!(f, "open-stores {months}"),
+            Self::GiftMoney { pounds } => write!(f, "gift-money {pounds}"),
+            Self::Settlers { households } => write!(f, "settlers {households}"),
+            Self::Fever { severity } => write!(f, "fever {severity}"),
         }
     }
 }
@@ -142,6 +244,36 @@ fn hold(world: &mut World, regime: Regime, years: u32, event: EventId) {
     });
 }
 
+/// The stores stand open after whatever keeps them open already.
+fn open_stores(world: &mut World, months: u32, event: EventId) {
+    let from = world.powers.open_stores.last().map_or(0, |o| o.until);
+    world.powers.open_stores.push(OpenStores {
+        until: from.max(world.tick) + Tick::from(months) * MONTH,
+        given: 0,
+        event,
+    });
+}
+
+/// The same for every household. The odd pence go to the treasury.
+fn give_silver(world: &mut World, pounds: u32, event: EventId) {
+    let pence = i64::from(pounds) * PENCE_PER_POUND;
+    let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+    let share = pence.checked_div(homes.len() as i64).unwrap_or(0);
+    let given = share * homes.len() as i64;
+    for home in homes {
+        world.money.transfer(Money::Gift, Money::Purse(home), share);
+    }
+    world
+        .money
+        .transfer(Money::Gift, Money::Treasury, pence - given);
+    let gift = Recent {
+        tick: world.tick,
+        amount: share,
+        event,
+    };
+    remember(&mut world.powers.silver, gift);
+}
+
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
     let event = world.emit(EventKind::Command(command), &[]);
@@ -150,6 +282,18 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
         _ if command.amount() == 0 => {}
         Command::Drought { years } => hold(world, Regime::Drought, years, event),
         Command::Cold { years } => hold(world, Regime::Cold, years, event),
+        Command::Fair { years } => {
+            let kindest = world.homeland.profile().climate.fair;
+            hold(world, kindest, years, event);
+        }
+        Command::OpenStores { months } => open_stores(world, months, event),
+        Command::GiftMoney { pounds } => give_silver(world, pounds, event),
+        Command::Settlers { households } => migration::send_settlers(world, households, event),
+        Command::Fever { severity } => world.powers.fevers.push(Fever {
+            since: tick,
+            severity,
+            event,
+        }),
         Command::Rain { mm } => {
             let amount = i64::from(mm) * 1000;
             world
@@ -192,6 +336,14 @@ mod tests {
         assert!(Command::GiftGrain { tons: 10_001 }.check().is_err());
         assert!(Command::Rain { mm: 1_001 }.check().is_err());
         assert!(Command::Drought { years: 101 }.check().is_err());
+        assert!(Command::Fair { years: 101 }.check().is_err());
+        assert!(Command::OpenStores { months: 24 }.check().is_ok());
+        assert!(Command::OpenStores { months: 25 }.check().is_err());
+        assert!(Command::GiftMoney { pounds: 100_001 }.check().is_err());
+        assert!(Command::Settlers { households: 10 }.check().is_ok());
+        assert!(Command::Settlers { households: 11 }.check().is_err());
+        assert!(Command::Fever { severity: 3 }.check().is_ok());
+        assert!(Command::Fever { severity: 4 }.check().is_err());
         let mut sim = Sim::new(1);
         let id = sim.apply(Command::GiftGrain { tons: u32::MAX });
         let logged = Command::GiftGrain {
@@ -210,6 +362,11 @@ mod tests {
             Command::Rain { mm: 0 },
             Command::GiftGrain { tons: 0 },
             Command::Cold { years: 0 },
+            Command::Fair { years: 0 },
+            Command::OpenStores { months: 0 },
+            Command::GiftMoney { pounds: 0 },
+            Command::Settlers { households: 0 },
+            Command::Fever { severity: 0 },
         ];
         let mut sim = Sim::new(1);
         for command in nothing {
@@ -217,7 +374,8 @@ mod tests {
             sim.apply(command);
         }
         let w = sim.world();
-        assert_eq!(w.commands.len(), 4);
+        assert_eq!(w.commands.len(), nothing.len());
+        assert_eq!(w.powers, Powers::default());
         assert_eq!(w.weather.held_until, None);
         assert!(w.weather.held.is_empty());
         assert!(w.weather.rain_commands.is_empty() && w.economy.gifts.is_empty());
