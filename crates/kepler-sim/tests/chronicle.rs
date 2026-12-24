@@ -35,6 +35,12 @@ fn run(seed: u64) -> Run {
                 130 => Some(Command::Rain { mm: 80 }),
                 131 => Some(Command::Rain { mm: 80 }),
                 300 => Some(Command::Cold { years: 4 }),
+                200 => Some(Command::Fever { severity: 3 }),
+                210 => Some(Command::Settlers { households: 4 }),
+                220 => Some(Command::OpenStores { months: 12 }),
+                230 => Some(Command::GiftMoney { pounds: 500 }),
+                240 => Some(Command::Fair { years: 2 }),
+                420 => Some(Command::Fever { severity: 1 }),
                 590 => Some(Command::Drought { years: 2 }),
                 _ => None,
             };
@@ -172,6 +178,84 @@ fn every_number_of_a_hunger_is_the_logs() {
     assert!(seen > 100, "only {seen} hungers to check");
 }
 
+#[test]
+fn every_number_of_a_fever_is_the_logs() {
+    let (mut seen, mut deadly) = (0, 0);
+    for (run, entries) in chronicles() {
+        for land in Homeland::ALL {
+            let world = run.realm.land(land);
+            let fevers: Vec<_> = entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Fever && e.land == land)
+                .collect();
+            // Nobody who fell ill or died of it is left out.
+            let count = |from: Tick, to: Tick, is: &dyn Fn(&EventKind) -> bool| {
+                let within = world
+                    .events
+                    .iter()
+                    .filter(|e| (from..=to).contains(&e.tick));
+                within.filter(|e| is(&e.kind)).count()
+            };
+            let fell_ill = |k: &EventKind| *k == EventKind::FellIll;
+            let of_fever = |k: &EventKind| {
+                matches!(
+                    k,
+                    EventKind::Died {
+                        reason: DeathReason::Fever,
+                        ..
+                    }
+                )
+            };
+            let mut told = 0;
+            for entry in fevers {
+                let ill = count(entry.tick, entry.until, &fell_ill);
+                let died = count(entry.tick, entry.until, &of_fever);
+                told += ill;
+                seen += 1;
+                deadly += usize::from(died > 0);
+                let text = &entry.text;
+                let what = format!("seed {}: {} {text}", run.seed, entry.title);
+                assert!(
+                    text.contains(&format!(", {} fell ill", people(ill))),
+                    "{what}"
+                );
+                let said = match died {
+                    0 => "nobody died of it".to_string(),
+                    n => format!("{} died of it", people(n)),
+                };
+                assert!(text.contains(&format!("; {said}")), "{what}");
+                assert_eq!(entry.weighty, died > 0, "{what}");
+            }
+            assert_eq!(told, count(0, run.realm.tick(), &fell_ill), "{land}");
+        }
+    }
+    assert!(seen >= 4 && deadly > 0, "{seen} fevers, {deadly} deadly");
+}
+
+#[test]
+fn settlers_are_told_with_the_order_that_sent_them() {
+    let run = &runs()[10];
+    let entries = of_realm(&run.realm);
+    let entry = entries
+        .iter()
+        .find(|e| e.title.starts_with("The settlers"))
+        .expect("the order");
+    let world = run.realm.land(entry.land);
+    let order = entry.events[0];
+    let mut people = 0;
+    let mut found = None;
+    for event in world.events.iter().filter(|e| e.causes.contains(&order)) {
+        match event.kind {
+            EventKind::Arrived { .. } => people += event.people.len(),
+            EventKind::SettlersCame { households, of } => found = Some((households, of)),
+            _ => {}
+        }
+    }
+    let (households, of) = found.expect("an answer to the order");
+    let said = format!("{households} of {of} households found a place, {people} people in all.");
+    assert!(entry.text.contains(&said), "{}", entry.text);
+}
+
 /// The other numbers, against the events and rows they were taken from.
 #[test]
 fn counts_of_years_harvests_and_villages_are_true() {
@@ -306,7 +390,7 @@ fn an_order_is_told_with_what_came_of_it() {
         .iter()
         .filter(|e| e.kind == EntryKind::Command)
         .collect();
-    assert_eq!(orders.len(), 6);
+    assert_eq!(orders.len(), 12);
     assert!(
         orders
             .iter()

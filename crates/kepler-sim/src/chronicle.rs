@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::clock::{DAY, Date, MONTH, Season, Tick, YEAR};
 use crate::commands::Command;
 use crate::customs::CustomKind;
-use crate::events::{DeathReason, Event, EventKind, Far, FoodSource, LeaveReason, StockBand};
+use crate::events::{
+    ArriveReason, DeathReason, Event, EventKind, Far, FoodSource, LeaveReason, StockBand,
+};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, PersonId};
 use crate::narrate::describe;
@@ -36,6 +38,8 @@ const HUNGER_SHARE: usize = 10;
 const LONG_SPELL: Tick = 6 * MONTH;
 /// Deaths by hunger that make a winter a killing one.
 const WINTER_DEATHS: usize = 2;
+/// A fever strikes within this long, so only after it can one be over.
+const FEVER_SPREAD: Tick = 31 * DAY;
 /// How long after a command its outcome is counted.
 pub const AFTERMATH: Tick = 3 * YEAR;
 /// Harvests before one can be called the best or worst.
@@ -63,6 +67,7 @@ const FEWER_THAN: [i32; 4] = [150, 100, 50, 25];
 pub enum EntryKind {
     Founding,
     Hunger,
+    Fever,
     Drought,
     Cold,
     Winter,
@@ -171,6 +176,20 @@ struct Hunger {
     title: Option<String>,
 }
 
+/// From the first to fall ill to the last to be over it.
+#[derive(Clone, Debug)]
+struct Sickness {
+    first: EventId,
+    since: Tick,
+    /// The order that sent the latest of it, and when that was.
+    sent: (EventId, Tick),
+    fell: usize,
+    deaths: Vec<EventId>,
+    /// When the last of the ill got over it or died, and that event.
+    over: Option<(Tick, EventId)>,
+    title: String,
+}
+
 #[derive(Clone, Debug)]
 struct Spell {
     turn: EventId,
@@ -247,6 +266,8 @@ struct Reading {
     titles: BTreeSet<String>,
     hungry: BTreeSet<PersonId>,
     hunger: Option<Hunger>,
+    ill: BTreeSet<PersonId>,
+    sickness: Option<Sickness>,
     spell: Option<Spell>,
     winter: Option<Winter>,
     orders: Vec<Order>,
@@ -340,6 +361,13 @@ impl Reading {
         {
             self.done.push(hunger_entry(world, &hunger, until, false));
         }
+        let past = |s: &Sickness| s.over.is_some() && now > s.sent.1 + FEVER_SPREAD;
+        if self.sickness.as_ref().is_some_and(past)
+            && let Some(sickness) = self.sickness.take()
+            && let Some((until, _)) = sickness.over
+        {
+            self.done.push(fever_entry(world, &sickness, until, false));
+        }
         let long = self
             .spell
             .as_ref()
@@ -394,8 +422,16 @@ impl Reading {
                 self.weigh_hunger();
             }
             EventKind::HungerEnded | EventKind::SetOut { .. } => self.fed(event),
+            EventKind::FellIll => self.fell_ill(world, event),
+            EventKind::Recovered => self.well(event),
             EventKind::Died { reason, age } => {
                 self.residents -= 1;
+                if *reason == DeathReason::Fever
+                    && let Some(sickness) = &mut self.sickness
+                {
+                    sickness.deaths.push(id);
+                }
+                self.well(event);
                 if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                     if let Some(hunger) = &mut self.hunger {
                         hunger.deaths.push((tick, id));
@@ -517,6 +553,44 @@ impl Reading {
             && let Some(hunger) = &mut self.hunger
         {
             hunger.over = Some((event.tick, event.id));
+        }
+    }
+
+    fn fell_ill(&mut self, world: &World, event: &Event) {
+        let Some(order) = event.causes.first().and_then(|c| world.events.get(*c)) else {
+            return;
+        };
+        self.ill.extend(event.people.iter().copied());
+        if self.sickness.is_none() {
+            let title = self.claim(format!("The fever of year {}", year(event.tick)));
+            self.sickness = Some(Sickness {
+                first: event.id,
+                since: event.tick,
+                sent: (order.id, order.tick),
+                fell: 0,
+                deaths: Vec::new(),
+                over: None,
+                title,
+            });
+        }
+        if let Some(sickness) = &mut self.sickness {
+            sickness.fell += 1;
+            sickness.sent = (order.id, order.tick);
+            sickness.over = None;
+        }
+    }
+
+    /// These are ill no more, one way or the other.
+    fn well(&mut self, event: &Event) {
+        let before = self.ill.len();
+        for p in &event.people {
+            self.ill.remove(p);
+        }
+        if before > 0
+            && self.ill.is_empty()
+            && let Some(sickness) = &mut self.sickness
+        {
+            sickness.over = Some((event.tick, event.id));
         }
     }
 
@@ -939,6 +1013,11 @@ impl Reading {
             let until = hunger.over.map_or(now, |(at, _)| at);
             entries.push(hunger_entry(world, hunger, until, true));
         }
+        if let Some(sickness) = &self.sickness {
+            // Nobody is ill, but more may yet be struck.
+            let until = sickness.over.map_or(now, |(at, _)| at);
+            entries.push(fever_entry(world, sickness, until, true));
+        }
         if let Some(spell) = self.spell.as_ref().filter(|s| s.title.is_some()) {
             entries.push(spell_entry(world, spell, now, None, true));
         }
@@ -1026,6 +1105,7 @@ fn beginning(event: &Event) -> Option<(u8, &'static str)> {
         EventKind::WorkScarce => (6, "work stopped paying for food"),
         EventKind::GranaryEmpty => (7, "the granary ran empty"),
         EventKind::GranaryLow { .. } => (8, "the granary ran low"),
+        EventKind::FellIll => (5, "a fever"),
         _ => return None,
     })
 }
@@ -1033,6 +1113,8 @@ fn beginning(event: &Event) -> Option<(u8, &'static str)> {
 fn relief(event: &Event) -> Option<(u8, &'static str)> {
     Some(match &event.kind {
         EventKind::Command(Command::GiftGrain { .. }) => (0, "with the player's gift of grain"),
+        EventKind::Command(Command::OpenStores { .. }) => (0, "when the player opened the stores"),
+        EventKind::Command(Command::GiftMoney { .. }) => (0, "with the player's gift of silver"),
         EventKind::CaravanSold { grams: 1.., .. } | EventKind::CaravanCame { .. } => {
             (1, "when a caravan brought grain")
         }
@@ -1123,6 +1205,56 @@ fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Ent
     }
 }
 
+fn fever_entry(world: &World, sickness: &Sickness, until: Tick, going: bool) -> Entry {
+    let mut people = Vec::new();
+    let named = sickness
+        .deaths
+        .first()
+        .and_then(|id| world.events.get(*id))
+        .and_then(|e| {
+            let who = *e.people.first()?;
+            people.push(who);
+            let person = world.person(who);
+            Some(format!("{}, {}", person.name(), person.age(e.tick)))
+        });
+    let died = match (sickness.deaths.len(), named) {
+        (0, _) => "nobody died of it".to_string(),
+        (1, Some(name)) => format!("1 person died of it: {name}"),
+        (n, Some(name)) => format!(
+            "{} died of it, the first of them {name}",
+            plural(n, "person", "people")
+        ),
+        (n, None) => format!("{} died of it", plural(n, "person", "people")),
+    };
+    let lead = if going { "So far, in" } else { "In" };
+    let mut text = format!(
+        "{lead} {}, {} fell ill with fever; {died}.",
+        span_words(until - sickness.since),
+        plural(sickness.fell, "person", "people")
+    );
+    if going {
+        text += " It is not over yet.";
+    }
+    let mut events = vec![sickness.first];
+    events.extend(sickness.deaths.first());
+    events.extend(sickness.over.map(|o| o.1));
+    let mut seen = BTreeSet::new();
+    events.retain(|e| seen.insert(*e));
+    Entry {
+        land: world.homeland,
+        tick: sickness.since,
+        until,
+        going,
+        kind: EntryKind::Fever,
+        title: sickness.title.clone(),
+        text,
+        events,
+        causes: vec![here(world, sickness.sent.0)],
+        people,
+        weighty: !sickness.deaths.is_empty(),
+    }
+}
+
 fn spell_entry(
     world: &World,
     spell: &Spell,
@@ -1198,6 +1330,7 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
     let first = order.event.index();
     let mut of_it = vec![true];
     let (mut died, mut starved, mut left, mut fed, mut short) = (0, 0, 0, 0, 0);
+    let (mut ill, mut settlers, mut settled) = (0, 0, None);
     let mut cited = vec![order.event];
     let mut kinds = BTreeSet::new();
     let mut n = first + 1;
@@ -1215,6 +1348,21 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
             continue;
         }
         let kind = match event.kind {
+            // Those the order itself brought, not whoever follows them later.
+            EventKind::Arrived {
+                reason: ArriveReason::Sent,
+            } if event.causes.contains(&order.event) => {
+                settlers += event.people.len();
+                5
+            }
+            EventKind::SettlersCame { households, of } if event.causes.contains(&order.event) => {
+                settled = Some((households.max(0) as usize, of.max(0) as usize));
+                6
+            }
+            EventKind::FellIll => {
+                ill += 1;
+                7
+            }
             EventKind::Died { reason, .. } => {
                 died += 1;
                 let hunger = matches!(reason, DeathReason::Starvation | DeathReason::Weakness);
@@ -1240,6 +1388,9 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
         }
     }
     let mut came = Vec::new();
+    if ill > 0 {
+        came.push(format!("{} falling ill", plural(ill, "person", "people")));
+    }
     if died > 0 {
         let mut words = plural(died, "death", "deaths");
         if starved > 0 {
@@ -1283,7 +1434,14 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
         going,
         kind: EntryKind::Command,
         title: order.title.clone(),
-        text: format!("{said}. {after}"),
+        text: match settled {
+            Some((found, of)) => format!(
+                "{said}. {found} of {} found a place, {} in all. {after}",
+                plural(of, "household", "households"),
+                plural(settlers, "person", "people")
+            ),
+            None => format!("{said}. {after}"),
+        },
         events: cited,
         causes: Vec::new(),
         people: Vec::new(),
@@ -1402,6 +1560,11 @@ fn order_name(command: Command) -> &'static str {
         Command::Rain { .. } => "The summoned rain",
         Command::GiftGrain { .. } => "The gift of grain",
         Command::Cold { .. } => "The ordered cold",
+        Command::Fair { .. } => "The fair weather",
+        Command::OpenStores { .. } => "The open stores",
+        Command::GiftMoney { .. } => "The gift of silver",
+        Command::Settlers { .. } => "The settlers",
+        Command::Fever { .. } => "The sent fever",
     }
 }
 
