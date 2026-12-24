@@ -239,7 +239,8 @@ pub struct Abroad(BTreeMap<(u32, Tick, Who), Entity>);
 pub(super) struct Baggage {
     bed: Handle<Mesh>,
     wheels: Handle<Mesh>,
-    loads: [Handle<Mesh>; 5],
+    /// From a quarter full to full: an empty bed shows nothing.
+    loads: [Handle<Mesh>; 4],
     bundles: [Handle<Mesh>; 2],
 }
 
@@ -247,7 +248,7 @@ pub(super) fn pack(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     commands.insert_resource(Baggage {
         bed: meshes.add(handcart().mesh()),
         wheels: meshes.add(handcart_wheels().mesh()),
-        loads: std::array::from_fn(|k| meshes.add(cart_load(k as u8).mesh())),
+        loads: std::array::from_fn(|k| meshes.add(cart_load(k as u8 + 1).mesh())),
         bundles: std::array::from_fn(|k| meshes.add(bundle(k).mesh())),
     });
 }
@@ -364,9 +365,13 @@ pub(super) fn walk(
             let full = filled(journey.food, usize::from(k));
             if cart.filled != full {
                 cart.filled = full;
-                commands
-                    .entity(cart.load)
-                    .insert(Mesh3d(baggage.loads[usize::from(full)].clone()));
+                let mut load = commands.entity(cart.load);
+                match usize::from(full).checked_sub(1) {
+                    Some(k) => {
+                        load.insert((Mesh3d(baggage.loads[k].clone()), Visibility::Inherited))
+                    }
+                    None => load.insert(Visibility::Hidden),
+                };
             }
             if let Ok(mut wheel) = wheels.get_mut(cart.wheels) {
                 // Rolled as far as it has come.
@@ -439,7 +444,7 @@ fn arrive(
             ))
             .id();
         let load = commands
-            .spawn((Mesh3d(baggage.loads[0].clone()), wood()))
+            .spawn((Mesh3d(baggage.loads[0].clone()), wood(), Visibility::Hidden))
             .id();
         let cart = Cart {
             wheels,

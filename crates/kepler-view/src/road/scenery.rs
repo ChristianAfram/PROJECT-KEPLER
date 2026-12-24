@@ -125,7 +125,7 @@ fn strip(valley: &Valley, track: &Track) -> Option<Mesh> {
         for k in 0..wide - 1 {
             let a = i * wide + k;
             // Counter-clockwise seen from above.
-            index.extend([a, a + 1, a + wide + 1, a, a + wide + 1, a + wide]);
+            index.extend([a, a + wide + 1, a + 1, a, a + wide, a + wide + 1]);
         }
     }
     let mesh = Mesh::new(
@@ -250,7 +250,17 @@ mod tests {
                 for home in &valley.homes {
                     assert!(plan::distance(at.to_array(), *home) > 5.0, "{land}");
                 }
-                assert!(strip(&valley, track).is_some(), "{land} to {}", track.to);
+                let mesh = strip(&valley, track).expect("every track outruns the worn map");
+                let at = mesh
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .and_then(|a| a.as_float3())
+                    .expect("positions");
+                let index: Vec<usize> = mesh.indices().expect("indices").iter().collect();
+                // Seen from above, or it is culled and there is no track.
+                for t in index.chunks(3) {
+                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(at[i]));
+                    assert!((b - a).cross(c - a).y > 0.0, "{land} to {}", track.to);
+                }
             }
         }
     }

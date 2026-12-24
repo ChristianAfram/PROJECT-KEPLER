@@ -10,7 +10,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
+use bevy::ui_widgets::{ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::road::{Journey, Load, way};
 use kepler_sim::world::Regime;
@@ -275,6 +275,7 @@ impl Canvas {
 }
 
 const PEN: [f32; 3] = [0.24, 0.17, 0.11];
+const PAPER_RGB: [f32; 3] = [0.89, 0.83, 0.68];
 const WASH_GREEN: [f32; 3] = [0.47, 0.50, 0.27];
 const WASH_SAND: [f32; 3] = [0.80, 0.60, 0.30];
 const WASH_WOOD: [f32; 3] = [0.25, 0.37, 0.22];
@@ -358,50 +359,93 @@ fn stream(page: &mut Canvas, points: &[Vec2]) {
     page.stroke(&line, 2.0, [0.80, 0.80, 0.70], 0.5);
 }
 
+/// A spruce as an engraver draws it: boughs hung from a trunk, over a thin wash.
 fn fir(page: &mut Canvas, foot: Vec2, tall: f32) {
     let top = foot - Vec2::Y * tall;
-    let (l, r) = (-0.34 * tall, 0.34 * tall);
-    page.triangle(
-        [top, foot + Vec2::new(l, -3.0), foot + Vec2::new(r, -3.0)],
-        WASH_WOOD,
-        0.85,
-    );
-    let left = [
-        top,
-        foot + Vec2::new(l, -3.0),
-        foot + Vec2::new(r, -3.0),
-        top,
-    ];
-    page.stroke(&left, 1.2, PEN, 0.8);
-    page.stroke(
-        &[foot + Vec2::new(0.0, -3.0), foot + Vec2::Y * 2.0],
-        1.4,
-        PEN,
-        0.8,
-    );
+    let wide = Vec2::X * tall * 0.3;
+    let low = foot - Vec2::Y * 3.0;
+    page.triangle([top, low - wide, low + wide], WASH_WOOD, 0.38);
+    page.stroke(&[top, foot + Vec2::Y * 2.0], 1.1, PEN, 0.85);
+    let boughs = 6;
+    for i in 1..=boughs {
+        let t = i as f32 / boughs as f32;
+        let from = top.lerp(low, t - 0.09);
+        for side in [-1.0, 1.0] {
+            let ragged = 0.8 + 0.4 * hash(i + (foot.x as u32), (side > 0.0) as u32 + foot.y as u32);
+            let tip = from + Vec2::new(side * wide.x * t * ragged, tall * 0.1);
+            // The side away from the light is drawn the heavier.
+            let pen = if side > 0.0 { 1.5 } else { 0.9 };
+            page.stroke(&[from, from.lerp(tip, 0.5) + Vec2::Y, tip], pen, PEN, 0.75);
+        }
+    }
 }
 
+/// A broad tree: a scalloped crown, shaded on one side, on a short trunk.
 fn oak(page: &mut Canvas, foot: Vec2, r: f32) {
     let crown = foot - Vec2::Y * (r + 3.0);
-    page.disc(crown, r, WASH_GREEN, 0.75);
-    page.ring(crown, r, 1.2, PEN);
-    page.stroke(&[crown + Vec2::Y * r * 0.4, foot], 1.4, PEN, 0.8);
+    page.disc(crown, r * 1.05, PAPER_RGB, 0.9);
+    page.disc(crown, r * 1.05, WASH_GREEN, 0.4);
+    let lobes = 7;
+    for i in 0..lobes {
+        let a = i as f32 / lobes as f32 * std::f32::consts::TAU;
+        let next = a + std::f32::consts::TAU / lobes as f32;
+        let p = crown + Vec2::from_angle(a) * r;
+        let q = crown + Vec2::from_angle(next) * r;
+        let out = crown + Vec2::from_angle((a + next) * 0.5) * r * 1.4;
+        page.stroke(&curve(p, out, q, 6), 1.0, PEN, 0.75);
+    }
+    for k in 0..3 {
+        let x = r * (0.15 + 0.25 * k as f32);
+        let line = [
+            crown + Vec2::new(x, -r * 0.1),
+            crown + Vec2::new(x - r * 0.25, r * 0.6),
+        ];
+        page.stroke(&line, 0.9, PEN, 0.55);
+    }
+    page.stroke(&[crown + Vec2::Y * r, foot + Vec2::Y], 1.3, PEN, 0.85);
 }
 
+/// A mountain: a broken ridge, the side away from the light hatched.
 fn peak(page: &mut Canvas, foot: Vec2, wide: f32, tall: f32) {
-    let (l, r) = (foot - Vec2::X * wide, foot + Vec2::X * wide);
+    let seed = (foot.x as u32) * 31 + foot.y as u32;
     let top = foot - Vec2::Y * tall;
-    page.triangle([l, top, r], [0.93, 0.91, 0.84], 0.9);
-    // The shaded side.
-    page.triangle([top, r, foot + Vec2::X * wide * 0.15], WASH_ICE, 0.7);
-    page.stroke(&[l, top, r], 1.8, PEN, 0.85);
-    let snow = [
-        top.lerp(l, 0.38),
-        top + Vec2::new(-wide * 0.08, tall * 0.3),
-        top + Vec2::new(wide * 0.07, tall * 0.42),
-        top.lerp(r, 0.38),
+    let flank = |end: Vec2, salt: u32| {
+        (0..=6)
+            .map(|i| {
+                let t = i as f32 / 6.0;
+                let p = top.lerp(end, t);
+                let sag = if i == 0 || i == 6 { 0.0 } else { 1.0 };
+                let rough = (hash(seed, salt + i) - 0.5) * tall * 0.13;
+                p + Vec2::new(rough * 0.4, rough + sag * tall * 0.09 * (t * 3.1).sin())
+            })
+            .collect::<Vec<_>>()
+    };
+    let left = flank(foot - Vec2::X * wide, 10);
+    let right = flank(foot + Vec2::X * wide, 30);
+    // What stands before hides what stands behind.
+    for side in [&left, &right] {
+        for pair in side.windows(2) {
+            page.triangle([pair[0], pair[1], foot], [0.92, 0.89, 0.80], 0.97);
+        }
+    }
+    for pair in right.windows(2) {
+        page.triangle([pair[0], pair[1], foot], WASH_ICE, 0.22);
+    }
+    for i in 0..10 {
+        let t = 0.08 + i as f32 * 0.088;
+        let at = right[((t * 6.0) as usize).min(5)]
+            .lerp(right[((t * 6.0) as usize).min(5) + 1], (t * 6.0).fract());
+        let long = (foot.y - at.y) * (0.45 + 0.3 * hash(seed, 50 + i));
+        page.stroke(&[at, at + Vec2::new(-long * 0.35, long)], 0.9, PEN, 0.6);
+    }
+    let spine = [
+        top,
+        top + Vec2::new(wide * 0.1, tall * 0.33),
+        top + Vec2::new(-wide * 0.04, tall * 0.58),
     ];
-    page.stroke(&snow, 1.2, PEN, 0.6);
+    page.stroke(&spine, 1.1, PEN, 0.65);
+    page.stroke(&left, 1.5, PEN, 0.9);
+    page.stroke(&right, 1.5, PEN, 0.9);
 }
 
 fn dune(page: &mut Canvas, at: Vec2, wide: f32) {
@@ -535,10 +579,10 @@ fn drawing() -> Image {
         dune(&mut page, at, 17.0 + 14.0 * hash(i as u32, 9));
     }
     for at in [
-        (-105.0, 62.0),
-        (-70.0, 92.0),
-        (-135.0, 28.0),
-        (-48.0, 135.0),
+        (125.0, -12.0),
+        (152.0, 12.0),
+        (-140.0, -25.0),
+        (132.0, 62.0),
     ] {
         palm(&mut page, desert + Vec2::from(at), 34.0);
     }
@@ -956,7 +1000,6 @@ fn page(
             ""
         };
         commands.spawn((
-            Button,
             Hovered::default(),
             Place(land),
             Node {
@@ -968,7 +1011,7 @@ fn page(
             BorderColor::all(FADED),
             ChildOf(sheet),
             observe(
-                move |_: On<Activate>, mut travel: ResMut<Travel>, mut map: ResMut<Map>| {
+                move |_: On<PointerClick>, mut travel: ResMut<Travel>, mut map: ResMut<Map>| {
                     travel.to(land);
                     map.close();
                 },
@@ -989,7 +1032,6 @@ fn page(
             caravan.clone()
         };
         commands.spawn((
-            Button,
             Hovered::default(),
             MapMark(journey.id),
             at(k, mark_at(journey, now) - MARK * 0.5, Vec2::splat(MARK)),
@@ -1027,7 +1069,6 @@ fn page(
             caravan.clone()
         };
         commands.spawn((
-            Button,
             Hovered::default(),
             Row(journey.id),
             Node {
@@ -1108,7 +1149,7 @@ fn keep(
             .take_while(|j| j.id != journey.id)
             .filter(|j| mark_at(j, now).distance(mark_at(journey, now)) < MARK * 0.6)
             .count();
-        let spot = mark_at(journey, now) - MARK * 0.5 + Vec2::splat(9.0 * alike as f32);
+        let spot = mark_at(journey, now) - MARK * 0.5 + Vec2::new(17.0, 13.0) * alike as f32;
         let (left, top) = (px(spot.x * k), px(spot.y * k));
         if node.left != left || node.top != top {
             (node.left, node.top) = (left, top);
