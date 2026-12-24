@@ -74,7 +74,7 @@ fn the_flight_begins_far_out_and_lands_softly_at_the_home_view() {
     let home = rig(&app).home;
     assert!(rig(&app).is_flying());
     assert!(rig(&app).shown.distance > 3.0 * home.distance);
-    let steps = steps(&mut app, (WORLD_S / 0.016) as usize + 2);
+    let steps = steps(&mut app, ((WORLD_S + BREATH_S) / 0.016) as usize + 2);
     assert!(!rig(&app).is_flying());
     assert_eq!(rig(&app).goal, home);
     assert!(eye(&mut app).distance(home.eye()) < 25.0);

@@ -7,7 +7,8 @@
 //! the far edge never shows, and take their colour from the same ground scans,
 //! month tint, dryness and snow as the ground under them. Their height and bloom
 //! follow the sim's month. The wind is decoration: it only blows harder while
-//! the sim says it rains. What a land grows, and how much, is its row of
+//! the sim says it rains, and so are the belts of reeds along the river, which
+//! only move with its level. What a land grows, and how much, is its row of
 //! `scans/biome.rs`.
 
 use std::collections::HashMap;

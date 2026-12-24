@@ -67,6 +67,8 @@ const GATHERS_S: f32 = 0.6;
 /// Seconds of the flight into another world, and into another land.
 const WORLD_S: f32 = 5.0;
 const LAND_S: f32 = 2.0;
+/// And a breath before it sets off, for the land to stand still once.
+const BREATH_S: f32 = 0.3;
 /// Nothing under the pointer farther than this many times the distance is
 /// zoomed in on.
 const POINTED: f32 = 1.5;
@@ -172,7 +174,7 @@ fn spring(at: &mut f32, pace: &mut f32, goal: f32, firm: f32, dt: f32) {
 struct Flight {
     from: View,
     seconds: f32,
-    /// Counts once the land can be seen.
+    /// Counts once the land can be seen, from below zero: the breath.
     spent: f32,
 }
 
@@ -241,7 +243,7 @@ impl Rig {
         self.flight = (seconds > 0.0).then(|| Flight {
             from: outlook::afar(self.home),
             seconds,
-            spent: 0.0,
+            spent: -BREATH_S,
         });
         if let Some(flight) = self.flight {
             self.shown = flight.from;
