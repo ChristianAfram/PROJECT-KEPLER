@@ -67,7 +67,8 @@ fn capture(
     run.frames.push(time.delta_secs() * 1000.0);
     let stops = tour.0.len() + 1;
     for (i, land) in tour.0.iter().enumerate() {
-        if run.frames.len() == (last as usize * (i + 1) / stops).max(1)
+        // At least a frame in each land.
+        if run.frames.len() == (last as usize * (i + 1) / stops).max(i + 1)
             && let Some(travel) = &mut travel
         {
             travel.to(*land);

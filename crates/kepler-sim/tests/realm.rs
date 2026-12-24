@@ -9,7 +9,7 @@ use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::DeathReason;
 use kepler_sim::ledger::{Account, Book, Food, Money, RoadFood, RoadMoney, Role};
 use kepler_sim::realm::{Found, land_seed};
-use kepler_sim::road::{Identity, Load, longest_way, way};
+use kepler_sim::road::{Identity, Load, Traveller, longest_way, way};
 use kepler_sim::save::{RealmArchive, TRUNK};
 use kepler_sim::{
     Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, Tradition, World,
@@ -24,6 +24,7 @@ struct Pair {
     seed: u64,
     open: Realm,
     closed: Realm,
+    company: [usize; 4],
 }
 
 fn pairs() -> &'static [Pair] {
@@ -38,8 +39,13 @@ fn pairs() -> &'static [Pair] {
                 while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut closed = Realm::found(seed, Tradition::Living, Roads::Closed);
                     closed.advance_years(YEARS);
-                    let open = watched(seed);
-                    done.push(Pair { seed, open, closed });
+                    let (open, company) = watched(seed);
+                    done.push(Pair {
+                        seed,
+                        open,
+                        closed,
+                        company,
+                    });
                 }
                 done
             };
@@ -145,15 +151,108 @@ impl Watch {
     }
 }
 
+/// The most that a day of three meals can mend, far above what
+/// `systems::people` allows and far below a fresh start.
+const MOST_HEALTH_REGAINED: i32 = 60;
+
+/// Who was on the road yesterday, to compare with who they are today.
+#[derive(Default)]
+struct Company {
+    yesterday: Vec<Traveller>,
+    /// Arrivals who were weak, arrivals with a partner, days of growing hunger,
+    /// saves with a refused family on its way home.
+    seen: [usize; 4],
+    /// The last journey home that was saved and loaded.
+    saved: Option<u32>,
+}
+
+impl Company {
+    fn check(&mut self, seed: u64, realm: &Realm) {
+        for before in &self.yesterday {
+            let what = format!("seed {seed} day {}: {}", realm.tick() / DAY, before.who);
+            let found = realm.find(before.who).expect("everybody is somewhere");
+            let now = found.person();
+            if !now.is_alive() {
+                continue;
+            }
+            let was = &before.person;
+            assert!(
+                now.health <= was.health + MOST_HEALTH_REGAINED,
+                "{what}: health {} became {} overnight",
+                was.health,
+                now.health
+            );
+            // Three good meals leave more than a tenth of any hunger.
+            assert!(
+                now.hunger >= was.hunger / 10,
+                "{what}: hunger {} became {} overnight",
+                was.hunger,
+                now.hunger
+            );
+            self.seen[2] += usize::from(now.hunger > was.hunger);
+            let Found::In(land, _) = found else {
+                continue;
+            };
+            self.seen[0] += usize::from(was.health < 900 - MOST_HEALTH_REGAINED);
+            let alive = |who: &Identity| realm.find(*who).is_some_and(|f| !f.person().is_dead());
+            let Some(partner) = before.partner.filter(alive) else {
+                continue;
+            };
+            self.seen[1] += 1;
+            let there = now.partner.unwrap_or_else(|| panic!("{what}: alone"));
+            assert_eq!(realm.identity(land, there), partner, "{what}: partner");
+            let back = realm.land(land).people[there.index()].partner;
+            assert_eq!(
+                back,
+                Some(now.id),
+                "{what}: the partner knows nothing of it"
+            );
+        }
+        self.yesterday = realm.road().people().cloned().collect();
+        let mut home = realm.road().under_way.iter();
+        let home = home.find(|j| matches!(j.load, Load::FamilyHome(_)));
+        if let Some(journey) = home.filter(|j| self.saved != Some(j.id)) {
+            self.saved = Some(journey.id);
+            self.seen[3] += 1;
+            let bytes = RealmArchive::new(realm.clone()).to_bytes();
+            let loaded = RealmArchive::from_bytes(&bytes).and_then(|a| a.sim(TRUNK));
+            let day = realm.tick() / DAY;
+            let loaded = loaded.unwrap_or_else(|e| panic!("seed {seed} day {day}: {e}"));
+            assert!(loaded == *realm, "seed {seed} day {day}: loads as another");
+        }
+        if realm.tick() % MONTH == 0 {
+            Self::nobody_is_bound_to_the_dead(seed, realm);
+        }
+    }
+
+    fn nobody_is_bound_to_the_dead(seed: u64, realm: &Realm) {
+        for w in realm.lands() {
+            for p in w.people.iter().filter(|p| p.is_resident()) {
+                let Some(partner) = p.partner else { continue };
+                let who = realm.identity(w.homeland, partner);
+                let found = realm.find(who).expect("everybody is somewhere");
+                assert!(
+                    !found.person().is_dead(),
+                    "seed {seed} day {}: {} is still bound to {who}, who is dead",
+                    realm.tick() / DAY,
+                    p.name()
+                );
+            }
+        }
+    }
+}
+
 /// Fifty years with roads open, recounted at every day end.
-fn watched(seed: u64) -> Realm {
+fn watched(seed: u64) -> (Realm, [usize; 4]) {
     let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
     let mut watch = Watch::new(seed, &realm);
+    let mut company = Company::default();
     for _ in 0..YEARS * YEAR / DAY {
         realm.advance(DAY);
         watch.check(&realm);
+        company.check(seed, &realm);
     }
-    realm
+    (realm, company.seen)
 }
 
 #[test]
@@ -335,21 +434,25 @@ fn moved(realm: &Realm) -> usize {
 
 #[test]
 fn l3_caravans_and_families_use_the_road() {
+    let mut taught = 0;
     for pair in pairs() {
         let caravans = count(&pair.open, |k| matches!(k, EventKind::CaravanSent { .. }));
         let moved = moved(&pair.open);
-        println!(
-            "seed {:2}: {caravans} caravans, {moved} families moved in, {} turned away, \
-             {} customs changed after newcomers",
-            pair.seed,
-            count(&pair.open, |k| matches!(k, EventKind::TurnedAway { .. })),
-            count(&pair.open, |k| matches!(
+        let shown = count(&pair.open, |k| {
+            matches!(
                 k,
                 EventKind::CustomChanged {
                     lesson: kepler_sim::customs::Lesson::Shown,
                     ..
                 }
-            )),
+            )
+        });
+        taught += shown;
+        println!(
+            "seed {:2}: {caravans} caravans, {moved} families moved in, {} turned away, \
+             {shown} customs changed after newcomers",
+            pair.seed,
+            count(&pair.open, |k| matches!(k, EventKind::TurnedAway { .. })),
         );
         assert!(
             caravans >= LEAST_CARAVANS,
@@ -359,6 +462,7 @@ fn l3_caravans_and_families_use_the_road() {
         assert!(moved >= 1, "seed {}: nobody moved", pair.seed);
         assert_eq!(count(&pair.closed, |k| k.far_cause().is_some()), 0);
     }
+    assert!(taught > 0, "nobody learnt anything from newcomers");
 }
 
 #[test]
@@ -559,6 +663,97 @@ fn l3_who_moves_stays_who_they_are() {
     }
     println!("{moved} people live in another land than the one they are from");
     assert!(moved > 0);
+}
+
+/// `watched` compared everybody on the road with who they were a day before.
+/// Here it is made sure that there was something to compare.
+#[test]
+fn l3_hunger_and_partners_come_along() {
+    let sum = |n: usize| pairs().iter().map(|p| p.company[n]).sum::<usize>();
+    let [weak, partnered, hungrier, saved] = [0, 1, 2, 3].map(sum);
+    println!("{weak} arrived weak, {partnered} with a partner, {hungrier} days of growing hunger");
+    println!("{saved} saves with a refused family on its way home");
+    assert!(weak > 0 && partnered > 0 && hungrier > 0 && saved > 0);
+}
+
+/// What sets out for another land names what is up there: a want for a caravan,
+/// what fills the store for a family. The founding is an answer only until
+/// something has been brought in.
+#[test]
+fn l3_the_road_is_taken_for_a_reason_of_the_other_land() {
+    let gift = |k: &EventKind| matches!(k, EventKind::Command(Command::GiftGrain { .. }));
+    let haul =
+        |k: &EventKind| matches!(k, EventKind::HarvestDone { .. } | EventKind::FoodWon { .. });
+    let want = |k: &EventKind| {
+        matches!(
+            k,
+            EventKind::PriceRose { .. } | EventKind::GranaryLow { .. } | EventKind::GranaryEmpty
+        )
+    };
+    let mut asked = [0; 2];
+    for pair in pairs() {
+        for w in pair.open.lands() {
+            for e in w.events.iter() {
+                let caravan = matches!(e.kind, EventKind::CaravanSent { .. });
+                if !caravan && !matches!(e.kind, EventKind::SetOut { .. }) {
+                    continue;
+                }
+                let at = e.kind.far_cause().expect("a reason");
+                let there = pair.open.land(at.land);
+                let reason = &there.events.get(at.event).expect("logged").kind;
+                let before = there.events.iter().take_while(|h| h.tick < e.tick);
+                let first =
+                    *reason == EventKind::Founding && !before.into_iter().any(|h| haul(&h.kind));
+                assert!(
+                    first || haul(reason) || if caravan { want(reason) } else { gift(reason) },
+                    "seed {} {}:{} is called by {reason:?}",
+                    pair.seed,
+                    w.homeland,
+                    e.id
+                );
+                asked[usize::from(caravan)] += 1;
+            }
+        }
+    }
+    println!(
+        "{} families and {} caravans had their reasons",
+        asked[0], asked[1]
+    );
+    assert!(asked[0] > 0 && asked[1] > 0);
+}
+
+/// A gift that dwarfs the harvests is why others come, not the harvest.
+#[test]
+fn l3_a_great_gift_is_what_draws_others() {
+    let mut realm = Realm::found(4, Tradition::Living, Roads::Open);
+    realm.apply(Homeland::Valley, Command::Drought { years: 3 });
+    realm.apply(Homeland::Desert, Command::Drought { years: 3 });
+    realm.apply(Homeland::Snow, Command::Cold { years: 3 });
+    realm.advance_days(640);
+    let gift = realm.apply(Homeland::Valley, Command::GiftGrain { tons: 5000 });
+    let from = realm.tick();
+    realm.advance_days(120);
+    let gift = Far {
+        land: Homeland::Valley,
+        event: gift,
+    };
+    let (mut sent, mut drawn) = (0, 0);
+    for w in realm.lands() {
+        for e in w.events.iter().filter(|e| e.tick > from) {
+            let at = Far {
+                land: w.homeland,
+                event: e.id,
+            };
+            match e.kind {
+                EventKind::CaravanSent { .. } if at.land == gift.land => sent += 1,
+                EventKind::SetOut { to, .. } if to == gift.land => drawn += 1,
+                _ => continue,
+            }
+            assert!(realm.causes(at).contains(&gift), "{at}");
+        }
+    }
+    println!("{sent} caravans and {drawn} families because of the gift");
+    assert!(sent > 0 && drawn > 0);
 }
 
 #[test]

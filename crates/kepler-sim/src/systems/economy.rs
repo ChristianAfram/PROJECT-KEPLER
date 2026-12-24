@@ -67,7 +67,7 @@
 //!   changed (the next harvest drew nearer), that one stands alone.
 
 use crate::clock::{DAY, Date, Tick, YEAR};
-use crate::commands::Recent;
+use crate::commands::{Command, Recent};
 use crate::customs::CustomKind;
 use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
@@ -111,6 +111,8 @@ const PRICE_STEP_PERCENT: i64 = 5;
 const PRICE_LOG_PERCENT: i64 = 25;
 /// How long a gift counts among what filled the store, days.
 const GIFT_MEMORY_DAYS: i64 = 60;
+/// How long a gift larger than the harvests counts as what fills a store.
+const GIFT_FEEDS: Tick = 3 * YEAR;
 /// Over this time comings and goings say whether the village has grown, days.
 const MOUTHS_MEMORY_DAYS: i64 = 3 * 360;
 /// How long those who went count as what relieved the store, days.
@@ -627,6 +629,11 @@ fn scarcities(world: &World) -> impl Iterator<Item = EventId> {
 /// The last harvest and the last seasons of the other livings, by how much food
 /// they brought; before the first of them the founding.
 fn last_hauls(world: &World) -> Vec<EventId> {
+    let hauls = weighed_hauls(world).into_iter();
+    hauls.map(|(_, event)| event).collect()
+}
+
+fn weighed_hauls(world: &World) -> Vec<(i64, EventId)> {
     let fields = &world.agriculture;
     let harvest = fields.last_harvest.map(|h| (fields.last_harvest_grams, h));
     let won = world.livings.hauls.iter().filter(|h| {
@@ -638,14 +645,30 @@ fn last_hauls(world: &World) -> Vec<EventId> {
     hauls.sort_by_key(|(grams, event)| (std::cmp::Reverse(*grams), *event));
     hauls.truncate(MAX_FOOD_CAUSES);
     if hauls.is_empty() {
-        return vec![FOUNDING];
+        return vec![(world.food.volume(Food::Founding), FOUNDING)];
     }
-    hauls.into_iter().map(|(_, event)| event).collect()
+    hauls
 }
 
 /// What the village mostly lives on: the largest of its last hauls.
 pub(crate) fn main_haul(world: &World) -> EventId {
     last_hauls(world)[0]
+}
+
+/// Where the food comes from that a village has to spare: the main haul, or a
+/// gift of late that was larger.
+pub(crate) fn main_supply(world: &World) -> EventId {
+    let haul = weighed_hauls(world)[0];
+    let lately = world.events.iter().rev();
+    let lately = lately.take_while(|e| world.tick - e.tick < GIFT_FEEDS);
+    let gifts = lately.filter_map(|e| match e.kind {
+        EventKind::Command(Command::GiftGrain { tons }) => {
+            Some((i64::from(tons) * 1_000_000, e.id))
+        }
+        _ => None,
+    });
+    let (_, event) = gifts.fold(haul, |a, b| if b.0 > a.0 { b } else { a });
+    event
 }
 
 /// What came in since `opened` and left the store short all the same, for a

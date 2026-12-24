@@ -216,6 +216,24 @@ impl<A: Account> Book<A> {
         }
     }
 
+    /// For loading: every account is there, and no stock is below
+    /// nothing. `transfer` keeps it so.
+    pub(crate) fn is_possible(&self) -> bool {
+        self.fixed.len() == A::FIXED.len()
+            && self.households.iter().all(|held| *held >= 0)
+            && A::FIXED
+                .iter()
+                .all(|a| a.role() != Role::Stock || self.balance(*a) >= 0)
+    }
+
+    /// What `transfer` refuses, for tests.
+    #[cfg(test)]
+    pub(crate) fn overdraw(&mut self, from: A, to: A) {
+        let all = self.balance(from) + 1;
+        *self.cell(from) -= all;
+        *self.cell(to) += all;
+    }
+
     fn cell(&mut self, account: A) -> &mut i64 {
         match account.slot() {
             Slot::Fixed(i) => &mut self.fixed[i],

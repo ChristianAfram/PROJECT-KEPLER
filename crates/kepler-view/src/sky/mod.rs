@@ -107,12 +107,7 @@ fn ease(time: Res<Time<Real>>, timeline: Res<Timeline>, mut mood: ResMut<Mood>) 
     mood.started = true;
     mood.cloud = mood.cloud.lerp(weather.cloud as f32, t);
     mood.rain_um_h = mood.rain_um_h.lerp(weather.rain_um_h as f32, t);
-    let may_snow = Biome::of(timeline.world().homeland).snowless.is_some();
-    let snowing = if may_snow {
-        rain::snowiness(weather.temperature_c)
-    } else {
-        0.0
-    };
+    let snowing = rain::snowiness(timeline.world().homeland, weather.temperature_c);
     mood.snow = mood.snow.lerp(snowing, t);
     let racing = smooth(RACING.0, RACING.1, timeline.speed() as f32);
     mood.racing = mood.racing.lerp(racing, t);

@@ -30,9 +30,10 @@
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kepler_sim::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
+use kepler_sim::road::Identity;
 use kepler_sim::save::{self, Archives, Diff, TRUNK};
 use kepler_sim::valley::Valley;
-use kepler_sim::{Command, EventId, Homeland, Realm, Roads, Sim, Tradition, World};
+use kepler_sim::{Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, World};
 
 use crate::moving::Leave;
 
@@ -148,6 +149,13 @@ impl Timeline {
     pub fn world_of(&self, land: Homeland) -> Option<&World> {
         let mut worlds = self.held.worlds().iter();
         worlds.find(|world| world.homeland == land)
+    }
+
+    /// Who stands behind a number of the shown land's register.
+    pub fn identity(&self, id: PersonId) -> Identity {
+        let land = self.shown();
+        self.realm()
+            .map_or(Identity { land, id }, |realm| realm.identity(land, id))
     }
 
     /// The four lands together with the roads between them; `None` for a land by

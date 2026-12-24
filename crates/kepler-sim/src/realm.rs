@@ -39,6 +39,7 @@ use crate::people::Person;
 use crate::road::{
     Family, Identity, Journey, Load, Offer, Road, Roads, Traveller, days_now, offer, plenty,
 };
+use crate::systems::economy;
 use crate::systems::migration;
 use crate::systems::people::travel_day;
 use crate::valley::Valley;
@@ -472,7 +473,7 @@ impl Realm {
                 if welcome && world.free_plot().is_some() {
                     self.settle(&journey);
                 } else {
-                    let event = world.turn_away(&journey);
+                    let event = world.turn_away(&journey, welcome);
                     let (food, money) = (journey.food, journey.money);
                     let Load::Family(mut family) = journey.load.clone() else {
                         return;
@@ -699,7 +700,7 @@ impl Realm {
         days: i64,
     ) {
         let now = self.tick();
-        let drawn_by = crate::systems::economy::main_haul(self.land(to));
+        let drawn_by = economy::main_supply(self.land(to));
         let world = &mut self.lands[land as usize];
         let surname = world.household(home).surname.clone();
         let customs = world.customs.held;
@@ -771,28 +772,20 @@ impl Realm {
         });
     }
 
-    /// Whoever lost a partner in another land hears of it.
+    /// Whoever lost a partner in another land hears of it. Only the survivor's
+    /// entry changes: the dead stay married, and the partner they name may long
+    /// have married somebody else.
     fn word_of_the_dead(&mut self) {
-        let movers = self.registers.movers.iter();
-        let dead: Vec<Identity> = movers
-            .filter(|(who, _)| {
-                let found = self.find(**who).map(Found::person);
-                found.is_some_and(Person::is_dead)
-            })
-            .map(|(who, _)| *who)
-            .collect();
-        for who in dead {
-            for land in 0..self.lands.len() {
-                let Some(id) = self.number(land, who) else {
-                    continue;
-                };
-                let people = &mut self.lands[land].people;
-                let Some(entry) = people.get_mut(id.index()) else {
-                    continue;
-                };
-                if let Some(partner) = entry.partner.take() {
-                    people[partner.index()].partner = None;
-                }
+        for land in Homeland::ALL {
+            let entries = self.land(land).people.iter().filter(|p| p.is_alive());
+            let bereft = entries.filter(|p| {
+                let partner = p.partner.map(|partner| self.identity(land, partner));
+                let found = partner.and_then(|who| self.find(who));
+                found.is_some_and(|f| f.person().is_dead())
+            });
+            let bereft: Vec<PersonId> = bereft.map(|p| p.id).collect();
+            for id in bereft {
+                self.lands[land as usize].people[id.index()].partner = None;
             }
         }
     }
@@ -822,5 +815,52 @@ impl World {
             .collect();
         left.reverse();
         left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::people::Status;
+
+    /// Somebody's partner stays behind in another land and dies there. The one who
+    /// left is told and may marry again, and stays married then, whatever name the
+    /// dead still carry.
+    #[test]
+    fn the_word_of_a_death_reaches_the_partner_and_no_one_else() {
+        let mut realm = Realm::found(1, Tradition::Living, Roads::Open);
+        let (valley, desert) = (Homeland::Valley, Homeland::Desert);
+        let couple = |world: &World| {
+            let mut people = world.people.iter();
+            let one = people.find(|p| p.partner.is_some()).expect("a couple");
+            (one.id, one.partner.expect("a partner"))
+        };
+        let (_, stayed) = couple(realm.land(valley));
+        let (left, other) = couple(realm.land(desert));
+        let there = Identity {
+            land: valley,
+            id: stayed,
+        };
+        let home = realm.land(desert).person(left).household;
+        let entry = realm.kin(desert as usize, there, home);
+        let partner = |realm: &Realm, id: PersonId| realm.land(desert).person(id).partner;
+        let people = &mut realm.lands[desert as usize].people;
+        people[left.index()].partner = Some(entry);
+        people[entry.index()].partner = Some(left);
+        people[other.index()].partner = None;
+
+        realm.word_of_the_dead();
+        assert_eq!(partner(&realm, left), Some(entry), "nobody has died");
+
+        realm.lands[valley as usize].people[stayed.index()].status = Status::Dead { at: 0 };
+        realm.word_of_the_dead();
+        assert_eq!(partner(&realm, left), None);
+
+        let people = &mut realm.lands[desert as usize].people;
+        people[left.index()].partner = Some(other);
+        people[other.index()].partner = Some(left);
+        realm.word_of_the_dead();
+        assert_eq!(partner(&realm, left), Some(other));
+        assert_eq!(partner(&realm, other), Some(left));
     }
 }

@@ -562,10 +562,11 @@ fn dyes(homeland: Homeland) -> [Dyes; 4] {
     }
 }
 
-/// The same person always wears the same.
-fn dress(person: &Person, age: i32, homeland: Homeland) -> Dress {
+/// The same person always wears the same. `who` is their number in the land they
+/// are from, which they keep wherever they move.
+fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
     let [coats, lowers, hats, hairs] = dyes(homeland);
-    let id = person.id.0;
+    let id = who;
     let pick = |colours: Dyes, salt| {
         let at = (jitter(id, 0, salt) * colours.len() as f32) as usize;
         let [r, g, b] = colours[at.min(colours.len() - 1)];
@@ -589,8 +590,8 @@ fn dress(person: &Person, age: i32, homeland: Homeland) -> Dress {
 }
 
 /// Width and height against the body's own.
-fn build(person: &Person, age: i32) -> Vec2 {
-    let vary = |salt| jitter(person.id.0, 0, salt) * 2.0 - 1.0;
+fn build(person: &Person, who: u32, age: i32) -> Vec2 {
+    let vary = |salt| jitter(who, 0, salt) * 2.0 - 1.0;
     let mut height = 1.0 + TALLER * vary(30);
     if person.occupation == Occupation::Child {
         // From a metre short of the portrait's size to a little above it.
@@ -664,7 +665,11 @@ fn follow(
         let home = home_of(world, valley, person);
         let goal = spot(valley, person, home, hour);
         let age = person.age(tick);
-        let (dress, size) = (dress(person, age, world.homeland), build(person, age));
+        let who = timeline.identity(id).id.0;
+        let (dress, size) = (
+            dress(person, who, age, world.homeland),
+            build(person, who, age),
+        );
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
             if goal.at != figure.goal.at {
@@ -740,7 +745,7 @@ fn follow(
         }
         let Some(entity) = entry.take() else { continue };
         match (person.status, people.get(entity)) {
-            (Status::Away { .. }, Ok(figure)) => {
+            (Status::Away { .. } | Status::Moved { .. }, Ok(figure)) => {
                 let (from, _) = figure.walk.at(start);
                 let far = [
                     from[0] + river.road[0] * ROAD_M,
@@ -1123,10 +1128,10 @@ mod tests {
         for &id in &world.residents {
             let person = world.person(id);
             let age = person.age(world.tick);
-            let first = dress(person, age, Homeland::Valley);
+            let first = dress(person, id.0, age, Homeland::Valley);
             assert_eq!(
                 first,
-                dress(person, age, Homeland::Valley),
+                dress(person, id.0, age, Homeland::Valley),
                 "{id} looks different every time"
             );
             hats.insert(first.body as u8);
@@ -1136,11 +1141,11 @@ mod tests {
             let mut worse = person.clone();
             worse.hungry = Some(kepler_sim::EventId(0));
             assert!(
-                dress(&worse, age, Homeland::Valley).pale
-                    > dress(person, age, Homeland::Valley).pale
+                dress(&worse, id.0, age, Homeland::Valley).pale
+                    > dress(person, id.0, age, Homeland::Valley).pale
                     || person.hungry.is_some()
             );
-            assert!(build(&worse, age).x <= build(person, age).x);
+            assert!(build(&worse, id.0, age).x <= build(person, id.0, age).x);
         }
         assert_eq!(hats.len(), 10, "every body is in use: {hats:?}");
     }

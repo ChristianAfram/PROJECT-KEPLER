@@ -8,6 +8,7 @@
 
 use bevy::prelude::*;
 use kepler_sim::clock::Date;
+use kepler_sim::ledger::Water;
 use kepler_sim::valley::{SIZE_M, Valley};
 
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
@@ -199,7 +200,20 @@ pub(super) fn spawn(
     ));
 }
 
-/// Snow cover the weather calls for, 0..=8. The sim has no snow of its own.
+/// Snow that hides the ground entirely, as millimetres of water: about 20 cm.
+const COVERED_MM: f64 = 20.0;
+
+/// The sim's snowpack as a look, 0..=8. One pack stands for the whole land, so
+/// it lies the same in the village and on the heights.
+fn snow_of_pack(pack_um: i64) -> u8 {
+    let mm = pack_um as f64 / 1000.0;
+    if mm < 1.0 {
+        return 0;
+    }
+    (8.0 * (mm / COVERED_MM).sqrt()).round().clamp(1.0, 8.0) as u8
+}
+
+/// Snow cover the weather calls for, 0..=8, in a land where the sim keeps none.
 fn snow_wanted(biome: &Biome, date: Date, temperature_c: f64) -> u8 {
     let Some((first, last)) = biome.snowless else {
         return 0;
@@ -229,11 +243,16 @@ pub(super) fn follow(
     let world = timeline.world();
     let date = timeline.date();
     let biome = Biome::of(world.homeland);
-    let wanted = snow_wanted(biome, date, world.weather.temperature_c);
-    let day = world.tick.div_euclid(kepler_sim::clock::DAY);
-    let last = last.of(&timeline);
-    let snow = lying(*last, day, wanted);
-    *last = Some((day, snow));
+    let snow = if world.homeland.profile().waters.snow_lies {
+        snow_of_pack(world.water.balance(Water::Snowpack))
+    } else {
+        let wanted = snow_wanted(biome, date, world.weather.temperature_c);
+        let day = world.tick.div_euclid(kepler_sim::clock::DAY);
+        let last = last.of(&timeline);
+        let snow = lying(*last, day, wanted);
+        *last = Some((day, snow));
+        snow
+    };
     let parched = match biome.dry_by_river {
         Some((dry, moist)) => smooth(dry, moist, super::river::level(&timeline) as f32),
         None => smooth(130.0, 450.0, world.hydrology.soil_permille as f32),
@@ -318,14 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn each_land_snows_by_its_own_year() {
-        let april = Date::at(3 * kepler_sim::clock::MONTH);
-        assert_eq!(snow_wanted(Biome::of(Homeland::Valley), april, -2.0), 0);
-        assert!(snow_wanted(Biome::of(Homeland::Snow), april, -2.0) > 0);
-        assert_eq!(
-            snow_wanted(Biome::of(Homeland::Desert), Date::at(0), -5.0),
-            0
-        );
+    fn where_the_sim_keeps_a_snowpack_that_is_what_lies() {
+        assert_eq!(snow_of_pack(900), 0);
+        assert_eq!(snow_of_pack(1_100), 2);
+        assert_eq!(snow_of_pack(20_000), 8);
+        assert_eq!(snow_of_pack(400_000), 8);
+        let desert = Biome::of(Homeland::Desert);
+        assert_eq!(snow_wanted(desert, Date::at(0), -5.0), 0);
     }
 
     #[test]

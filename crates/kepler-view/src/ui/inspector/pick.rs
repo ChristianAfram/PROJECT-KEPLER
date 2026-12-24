@@ -11,6 +11,7 @@ use super::super::{PointerOnUi, Selection, theme};
 use crate::bridge::Timeline;
 use crate::camera::{MainCamera, Rig};
 use crate::crowd::PersonMark;
+use crate::moving::{Moving, Travel};
 use crate::settlement::HouseholdMark;
 use crate::space;
 
@@ -112,9 +113,17 @@ pub fn click(
     timeline: Res<Timeline>,
     people: Query<(&PersonMark, &Transform, &Visibility)>,
     homes: Query<(&HouseholdMark, &GlobalTransform)>,
+    going: (Option<Res<Moving>>, Option<Res<Travel>>),
     mut pressed: Local<Option<Vec2>>,
     mut selection: ResMut<Selection>,
 ) {
+    // Nobody can point at a land behind the dark panel.
+    if let (Some(moving), Some(travel)) = &going
+        && !moving.settled(travel)
+    {
+        *pressed = None;
+        return;
+    }
     let cursor = window.cursor_position();
     if buttons.just_pressed(MouseButton::Left) {
         *pressed = cursor.filter(|_| !on_ui.0);

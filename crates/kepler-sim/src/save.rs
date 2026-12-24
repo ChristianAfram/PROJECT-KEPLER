@@ -22,9 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Date, Tick};
 use crate::customs::CustomKind;
 use crate::homeland::Homeland;
-use crate::ledger::{Account, Book};
 use crate::realm::Realm;
-use crate::road::{Journey, longest_way};
+use crate::road::{Journey, Load, longest_way};
 use crate::sim::Sim;
 use crate::world::World;
 
@@ -328,7 +327,8 @@ impl<W: Timeline> Archives<W> {
         Ok(archive)
     }
 
-    /// Write atomically: a crash leaves the old file or the new one.
+    /// Write atomically: a crash leaves the old file or the new one. What could
+    /// not be read again never replaces a file that can.
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let name = path
@@ -341,7 +341,9 @@ impl<W: Timeline> Archives<W> {
         // Same directory, because a rename is only atomic within a filesystem.
         let temp = path.with_file_name(temp_name);
 
-        let written = write_synced(&temp, &self.to_bytes()).and_then(|()| fs::rename(&temp, path));
+        let bytes = self.to_bytes();
+        Self::from_bytes(&bytes)?;
+        let written = write_synced(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
         if written.is_err() {
             // The first error is the one worth reporting.
             let _ = fs::remove_file(&temp);
@@ -543,8 +545,8 @@ impl Timeline for Realm {
                             .is_none_or(|far| self.event(far).is_some())
                     })
             })
-            && has_every_account(&self.road.food)
-            && has_every_account(&self.road.money)
+            && self.road.food.is_possible()
+            && self.road.money.is_possible()
             && self.road.under_way.iter().all(|j| self.is_possible(j))
             && self.registers_resolve()
     }
@@ -569,10 +571,15 @@ impl Realm {
                 kin.into_iter().flatten().all(|k| self.find(k).is_some())
             })
             && journey.family().is_none_or(|f| {
+                // Whoever was turned away is on the way back to their own land.
+                let own = match journey.load {
+                    Load::FamilyHome(_) => journey.to,
+                    _ => journey.from,
+                };
                 !f.people.is_empty()
                     && f.customs
                         .iter()
-                        .all(|c| self.land(journey.from).events.get(c.event).is_some())
+                        .all(|c| self.land(own).events.get(c.event).is_some())
                     && f.drawn_by
                         .is_none_or(|e| self.land(journey.to).events.get(e).is_some())
             })
@@ -597,9 +604,9 @@ fn references_resolve(world: &World) -> bool {
             .memories
             .iter()
             .all(|m| event(m.event) && m.with.is_none_or(event))
-        && has_every_account(&world.food)
-        && has_every_account(&world.water)
-        && has_every_account(&world.money)
+        && world.food.is_possible()
+        && world.water.is_possible()
+        && world.money.is_possible()
         && world.residents.iter().all(person)
         && world.people.iter().enumerate().all(|(i, p)| {
             p.id.index() == i
@@ -617,17 +624,6 @@ fn references_resolve(world: &World) -> bool {
                 && e.people.iter().all(person)
                 && e.household.iter().all(house)
         })
-}
-
-/// A book's balances are private, so its account list is read back from its
-/// serialised form.
-fn has_every_account<A: Account>(book: &Book<A>) -> bool
-where
-    Book<A>: Serialize,
-{
-    postcard::to_stdvec(book)
-        .and_then(|bytes| postcard::take_from_bytes::<Vec<i64>>(&bytes).map(|(fixed, _)| fixed))
-        .is_ok_and(|fixed| fixed.len() == A::FIXED.len())
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -649,6 +645,7 @@ mod tests {
     use crate::commands::Command;
     use crate::events::EventKind;
     use crate::ids::{EventId, PersonId};
+    use crate::ledger::Food;
 
     const GIFT: Command = Command::GiftGrain { tons: 5 };
     const RAIN: Command = Command::Rain { mm: 30 };
@@ -960,7 +957,7 @@ mod tests {
     #[test]
     fn well_formed_files_with_impossible_content_are_corrupt() {
         type Forgery = fn(&mut Archive);
-        let forgeries: [Forgery; 7] = [
+        let forgeries: [Forgery; 8] = [
             |a| {
                 let world = &mut a.branches.get_mut("other").unwrap().world;
                 let nobody = PersonId(world.people.len() as u32);
@@ -976,6 +973,10 @@ mod tests {
             |a| {
                 let world = &mut a.branches.get_mut(TRUNK).unwrap().world;
                 world.residents.push(PersonId(u32::MAX));
+            },
+            |a| {
+                let world = &mut a.branches.get_mut(TRUNK).unwrap().world;
+                world.food.overdraw(Food::Granary, Food::Eaten);
             },
         ];
         for (i, forge) in forgeries.iter().enumerate() {

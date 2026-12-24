@@ -16,9 +16,9 @@
 | Nuts and honey, dates | real | Ripen by warmth and water, picked in season, the rest rots |
 | Caravans from beyond the map | approximate | Paid from the treasury and logged, but they come on time, with a full load at a fixed price |
 | Four lands in one world, on one clock | real | Each lives its day by itself; once a day they exchange. The state is the same on one thread or four |
-| Caravans between the lands | real | Go where food is dearer by more than the way costs, from what a village has beyond the next haul and its customary reserve. Food, money and wages move through the ledgers, days under way included |
+| Caravans between the lands | real | Go where food is dearer by more than the way costs, from what a village has beyond the next haul and its customary reserve. A village spends at most 15 % of its treasury a month on them, so a poor one can go without while a neighbour has plenty. Food, money and wages move through the ledgers, days under way included |
 | The road itself | approximate | A number of days per pair of lands, half as many again in snow or in a dry summer at the oasis; no line on a map, no loss, no robbers. Drivers are paid but stay in the census and at work in their village. Nobody is born, dies or ages into an adult on the way; travellers do eat and hunger |
-| Families that move to another land | real | When a store fails, work stops paying or hunger lasts, and another land is better off. With their money, food, hunger and kin, days later. Those who find no house or no welcome go home the same way |
+| Families that move to another land | real | When a store fails, work stops paying or hunger lasts, and another land is better off. With their money, food, hunger and kin, days later. Those who find no house or no welcome go home the same way and, if the store there is still low, on beyond the map |
 | Who somebody is across the lands | real | Land of birth and number, for life; `Realm::find` gives the one entry where they live |
 | Customs that travel | approximate | Newcomers show one custom of their old land; a year in which they did counts as one lesson towards it. No single teacher |
 | Customs that change: sharing, stores, hearth, newcomers, rest, sparing | real | Every people starts alike; what it lives through moves its ways, each change with its causes and an effect on the numbers. `--customs fixed` holds them still |
@@ -32,7 +32,7 @@
 | Leaving, arriving, returning, resettling | real | What newcomers bring is logged as `CarriedIn` |
 | Save, load, branches, diff | real | |
 | CLI | real | |
-| Speed on the target CPU (G5) | needs-human | under 6 s per 100 years on the build machine. Command in `docs/PERFORMANCE.md` |
+| Speed on the target CPU (G5) | needs-human | under 6 s per 100 years for one land and SPEEDALL for all four on the build machine. Command in `docs/PERFORMANCE.md` |
 
 ## Viewer (`kepler-view`)
 
@@ -43,10 +43,10 @@
 | Cold command | approximate | CLI only, no button in the viewer |
 | Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
 | Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
-| Snow | approximate | The sim knows only rain and temperature. Below freezing the viewer shows and calls it snow, and whitens the ground |
+| Snow in the picture | approximate | In the woods and the fells the snow that lies is the sim's snowpack, one depth for the whole land. The valley has none in the sim and is whitened below freezing in winter. What falls is drawn and called snow below freezing, never in the desert |
 | Sun, daylight, cloud, rain | real | Follow sim time, cloud cover and hourly rain. Cloud shapes, morning mist, puddles, moon and stars are decoration |
 | Village | real | One house per home plot; empty plots are told by the sim. The grain column's fill is the stock. Windows light when someone is up at home after dark, chimneys smoke at the household's meals. House looks, yards, paths and lamps are decoration |
-| People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Hungry people are pale and thin, weak ones stoop or sit |
+| People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Who moves to another land keeps build and place in the palette, but takes on the body, dress and colours of the people there. Hungry people are pale and thin, weak ones stoop or sit |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
 | Event feed with cause chains | real | Repeated events on one day are grouped. Deaths away from the valley have their own row, marked approximate |

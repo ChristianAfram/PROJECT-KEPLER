@@ -329,7 +329,7 @@ impl World {
             wages,
             called_by: offer.called_by,
         };
-        (self.emit(kind, &[economy::main_haul(self)]), grams)
+        (self.emit(kind, &[economy::main_supply(self)]), grams)
     }
 
     /// The poorest homes with somebody who can work.
@@ -615,17 +615,14 @@ impl World {
     }
 
     /// Strangers are sent back: there is no house for them, or custom forbids it.
-    pub(crate) fn turn_away(&mut self, journey: &Journey) -> EventId {
+    pub(crate) fn turn_away(&mut self, journey: &Journey, welcome: bool) -> EventId {
         let kind = EventKind::TurnedAway {
             from: journey.from,
             heads: journey.people().len() as i32,
             set_out: journey.event,
         };
         let custom = self.customs.departure(CustomKind::Newcomers);
-        let causes: Vec<EventId> = custom
-            .filter(|_| !self.customs.takes_strangers())
-            .into_iter()
-            .collect();
+        let causes: Vec<EventId> = custom.filter(|_| !welcome).into_iter().collect();
         self.emit(kind, &causes)
     }
 

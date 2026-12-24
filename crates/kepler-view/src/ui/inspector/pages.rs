@@ -304,12 +304,37 @@ fn link_to(world: &World, id: EventId) -> Option<Block> {
     world.events.get(id).map(|e| event_link(world, e))
 }
 
+/// The land a household set out for when it was dissolved at `at`.
+fn went_to(world: &World, id: HouseholdId, at: Tick) -> Option<Homeland> {
+    let events = &world.events;
+    let (mut from, mut to) = (0, events.len() as u32);
+    while from < to {
+        let middle = from + (to - from) / 2;
+        if events.get(EventId(middle))?.tick < at {
+            from = middle + 1;
+        } else {
+            to = middle;
+        }
+    }
+    let that_day = (from..events.len() as u32).map_while(|n| events.get(EventId(n)));
+    that_day
+        .take_while(|e| e.tick == at)
+        .filter(|e| e.household == Some(id))
+        .find_map(|e| match e.kind {
+            EventKind::SetOut { to, .. } => Some(to),
+            _ => None,
+        })
+}
+
 fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
     let household = world.household(id);
     let state = match household.status {
         HouseholdStatus::Resident => count(household.members.len(), "person", "people"),
         HouseholdStatus::Away { .. } => "away".to_string(),
-        HouseholdStatus::Dissolved { .. } => "no longer exists".to_string(),
+        HouseholdStatus::Dissolved { at } => match went_to(world, id, at) {
+            Some(land) => format!("moved to {}", land.profile().place),
+            None => "no longer exists".to_string(),
+        },
     };
     Block::Link {
         lead: lead.map(str::to_string),
@@ -344,12 +369,30 @@ pub struct Family {
     pub children: Vec<PersonId>,
 }
 
-pub fn family(world: &World, id: PersonId) -> Family {
+/// Whether two people are a couple now, wherever they live.
+fn are_a_couple(world: &World, realm: Option<&Realm>, a: &Person, b: PersonId) -> bool {
+    let here = !a.is_dead() && !world.person(b).is_dead();
+    let Some(realm) = realm.filter(|_| matches!(a.status, Status::Moved { .. })) else {
+        return here;
+    };
+    let other = realm.identity(world.homeland, b);
+    match realm.find(realm.identity(world.homeland, a.id)) {
+        Some(Found::In(land, now)) => {
+            let bound = now.partner.map(|p| realm.identity(land, p));
+            !now.is_dead() && bound == Some(other)
+        }
+        Some(Found::OnRoad(journey, now)) => {
+            let known = journey.people().iter().find(|t| t.person.id == now.id);
+            known.is_some_and(|t| t.partner == Some(other))
+        }
+        None => false,
+    }
+}
+
+pub fn family(world: &World, realm: Option<&Realm>, id: PersonId) -> Family {
     let person = world.person(id);
     let partner = match person.partner {
-        Some(other) if person.is_alive() && world.person(other).is_alive() => {
-            Some(("Partner", other))
-        }
+        Some(other) if are_a_couple(world, realm, person, other) => Some(("Partner", other)),
         Some(other) => Some(("Was married to", other)),
         // The sim clears the survivor's partner; their marriage still names them.
         None => person
@@ -423,7 +466,7 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
     blocks.push(household_link(world, person.household, None));
 
     blocks.push(Block::Heading("Family".into()));
-    let family = family(world, person.id);
+    let family = family(world, realm, person.id);
     let before = blocks.len();
     if let Some((what, id)) = family.partner {
         blocks.push(person_link(world, id, Some(what)));
@@ -496,7 +539,10 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
             place(world)
         ),
         HouseholdStatus::Away { since } => format!("Left {} on {}", place(world), date_text(since)),
-        HouseholdStatus::Dissolved { at } => format!("Ceased to exist on {}", date_text(at)),
+        HouseholdStatus::Dissolved { at } => match went_to(world, id, at) {
+            Some(land) => format!("Moved to {} on {}", land.profile().place, date_text(at)),
+            None => format!("Ceased to exist on {}", date_text(at)),
+        },
     };
     let mut blocks = Vec::new();
     let purse = world.money.balance(Money::Purse(id));
@@ -543,18 +589,14 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
         }
         HouseholdStatus::Away { .. } => {
             blocks.push(fact("Purse", format!("{purse} pence")));
-            let last = index.household(id).last();
-            let kind = last.and_then(|e| Some(&world.events.get(*e)?.kind));
-            blocks.push(Block::Note(match kind {
-                Some(EventKind::SetOut { to, .. }) => {
-                    format!("They set out for {}.", to.profile().place)
-                }
-                _ => "Life beyond the map is not simulated.".into(),
-            }));
+            blocks.push(Block::Note("Life beyond the map is not simulated.".into()));
         }
-        HouseholdStatus::Dissolved { .. } => blocks.push(Block::Note(
-            "Everybody died or moved into another household.".into(),
-        )),
+        HouseholdStatus::Dissolved { at } => {
+            blocks.push(Block::Note(match went_to(world, id, at) {
+                Some(_) => "They live on in another land. Its register has them now.".into(),
+                None => "Everybody died or moved into another household.".into(),
+            }))
+        }
     }
 
     if !household.members.is_empty() {
@@ -898,8 +940,8 @@ mod tests {
             |p: &Person| matches!(p.status, Status::Away { .. }),
         ] {
             let (mother, child) = parent_of(gone);
-            assert!(family(world, mother).children.contains(&child));
-            assert_eq!(family(world, child).mother, Some(mother));
+            assert!(family(world, None, mother).children.contains(&child));
+            assert_eq!(family(world, None, child).mother, Some(mother));
             let page = page(
                 world,
                 None,
@@ -914,7 +956,9 @@ mod tests {
             .iter()
             .find(|p| p.is_alive() && p.partner.is_none() && p.married.is_some())
             .expect("a widow or widower");
-        let (_, late) = family(world, widowed.id).partner.expect("the late partner");
+        let (_, late) = family(world, None, widowed.id)
+            .partner
+            .expect("the late partner");
         assert!(!world.person(late).is_alive());
     }
 
@@ -1037,7 +1081,7 @@ mod tests {
             });
             links.collect()
         };
-        let mut crossed = 0;
+        let (mut crossed, mut couples) = (0, 0);
         for land in Homeland::ALL {
             let world = realm.land(land);
             for event in world.events.iter() {
@@ -1055,10 +1099,34 @@ mod tests {
                 }));
                 assert!(known.len() > LIST_ALL || !far(&there).is_empty());
             }
+            for home in &world.households {
+                let page = open(land, Selection::Household(home.id)).expect("a page");
+                let set_out = indexes[land as usize].household(home.id).iter().any(|e| {
+                    let event = world.events.get(*e).expect("logged");
+                    matches!(event.kind, EventKind::SetOut { .. })
+                });
+                let gone = matches!(home.status, HouseholdStatus::Dissolved { .. });
+                assert_eq!(page.subtitle.starts_with("Moved to"), set_out && gone);
+            }
             for person in &world.people {
                 let Status::Moved { .. } = person.status else {
                     continue;
                 };
+                // The register of where they are now has the say on couples.
+                if let Some(other) = person.partner {
+                    let who = realm.identity(land, person.id);
+                    let now = realm.find(who).expect("somewhere");
+                    let bound = match now {
+                        Found::In(there, p) => p.partner.map(|q| realm.identity(there, q)),
+                        Found::OnRoad(..) => Some(realm.identity(land, other)),
+                    };
+                    let couple =
+                        !now.person().is_dead() && bound == Some(realm.identity(land, other));
+                    let shown = family(world, Some(&realm), person.id).partner;
+                    let words = if couple { "Partner" } else { "Was married to" };
+                    assert_eq!(shown, Some((words, other)), "{who}");
+                    couples += usize::from(couple);
+                }
                 let page = open(land, Selection::Person(person.id)).expect("a page");
                 for (land, to) in far(&page) {
                     let there = open(land, to).expect("a page");
@@ -1070,6 +1138,6 @@ mod tests {
                 assert!(open(land, to).is_some());
             }
         }
-        assert!(crossed > 50, "{crossed}");
+        assert!(crossed > 50 && couples > 0, "{crossed} {couples}");
     }
 }
