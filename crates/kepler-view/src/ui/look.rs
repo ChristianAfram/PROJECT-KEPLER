@@ -503,7 +503,7 @@ fn vanish(
     time: Option<Res<Time<Real>>>,
     mut going: Query<(Entity, &mut Vanish)>,
 ) {
-    let step = time.map_or(1.0, |t| t.delta_secs().min(0.05));
+    let step = time.map_or(1.0, |t| t.delta_secs().min(0.1));
     for (entity, mut going) in &mut going {
         going.left -= step;
         if going.left <= 0.0 {
@@ -548,7 +548,7 @@ fn come_in(
 ) {
     let at_once = settings.is_none_or(|s| s.calm);
     // A frame that took long, as after a click that built much, is no reason to skip.
-    let step = time.map_or(1.0, |t| t.delta_secs().min(0.05));
+    let step = time.map_or(1.0, |t| t.delta_secs().min(0.1));
     for (entity, mut appear, mut place) in &mut coming {
         appear.age += step;
         let t = ((appear.age - appear.wait) / APPEAR_S).clamp(0.0, 1.0);

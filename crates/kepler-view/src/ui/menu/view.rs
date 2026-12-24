@@ -555,7 +555,7 @@ pub(super) fn page(world: &mut World, heading: &str) -> (Entity, Entity) {
                 border_radius: BorderRadius::all(px(14)),
                 ..default()
             },
-            BackgroundColor(theme::PANEL),
+            BackgroundColor(theme::PANEL.with_alpha(0.965)),
             BorderColor::all(theme::EDGE),
             shade(),
         ),

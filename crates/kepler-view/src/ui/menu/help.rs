@@ -91,6 +91,7 @@ pub(super) fn page(world: &mut World) {
         }
     }
     let more = "The arrow keys move too, and the number pad sets the speed. \
-        Escape leads back, and from the world to the pause menu.";
+        Escape leads back, and from the world to the pause menu. Letters are named by \
+        their place on an American keyboard.";
     text(world, body, more, theme::SMALL, theme::QUIET);
 }

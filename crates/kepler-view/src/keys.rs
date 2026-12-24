@@ -62,7 +62,8 @@ acts! {
     Help KeyH None, "Help";
 }
 
-/// Keys that can be given to an action, as they are called on the screen.
+/// Keys that can be given to an action, as they are called on the screen: by
+/// their place on an American keyboard, which the help says.
 /// Escape is not among them: it always leads out.
 const NAMED: [(KeyCode, &str); 78] = {
     use KeyCode::*;
