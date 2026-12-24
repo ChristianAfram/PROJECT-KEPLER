@@ -30,18 +30,36 @@ World files default to `world.kepler`. A year is 360 days.
 
 `needs-human`: H1 (60 fps at 1080p in budget on the RX 6650 XT) and H2 (it feels alive for ten minutes). Commands in `docs/PERFORMANCE.md`.
 
+## Milestone 2
+
+| Gate | Passes when | Command |
+|---|---|---|
+| L1 Every land lives | G1 to G4b and G6 to G8 pass in all four homelands with the numbers above, read as in the table below. G5 holds for each. | `cargo test -p kepler-sim --test gates`, `kepler-cli bench --land snow` |
+| L2 Customs differ | After 100 years no two lands share the same set of customs, and `why` walks from every custom to weather, land or a command. | step 2 |
+| L3 The road loses nothing | Food, money and people on the road are in the ledgers until they arrive. | step 3 |
+| L4 The valley is as it was | Events, people, households, ledgers, months and maps of valley worlds equal digests recorded before homelands existed: seeds 1..=5, and seed 7 with commands, over 50 years. | `cargo test -p kepler-sim --test valley_unchanged` |
+
+What L1 means in each land (written before the lands were balanced):
+
+| | valley | desert | woods | snow |
+|---|---|---|---|---|
+| Main food (G4b "harvests", G2 sums) | grain | grain from irrigated gardens | game | slaughter from the herds |
+| Main threat (G2, G6, G7 "drought") | `drought` | `drought`: the river fails | `cold`: cold wet summers | `cold`: early and long winters |
+
+G2 also sums every other source of food (hunted, gathered, fished, slaughtered, dates, caravans) from events against the ledger.
+
 ## Command line
 
-    new --seed 7 [--force]            found a world
+    new --seed 7 [--land valley|desert|woods|snow] [--force]   found a world
     run --years 50 [--days N] [--branch NAME|all]
-    do drought 3 | do rain 60 | do gift-grain 20   [--branch NAME]
+    do drought 3 | do rain 60 | do gift-grain 20 | do cold 3   [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
     why <e123 | death | migration> [--full] [--branch NAME]
     branch <name> [--from main] [--at-year 10]
     diff <a> <b>
     save <file> | load <file>
-    bench [--years 100] [--seed 1]
+    bench [--years 100] [--seed 1] [--land valley]
 
 All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
 `why death` and `why migration` explain the latest such event that hunger or lack of work caused.
