@@ -10,9 +10,9 @@ publish = false
 
 [workspace.dependencies]
 # One exact version: Bevy breaks its API every release. Audio, gamepads and glTF
-# are left out on purpose.
+# are left out on purpose, and the built-in font, whose licence is not on our list.
 bevy = { version = "=0.20.1", default-features = false, features = [
-  "default_app", "std", "multi_threaded", "bevy_winit", "x11", "wayland", "default_font",
+  "default_app", "std", "multi_threaded", "bevy_winit", "x11", "wayland",
   "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_light", "bevy_post_process", "bevy_anti_alias",
   "bevy_audio", "vorbis", "tonemapping_luts", "smaa_luts", "ktx2", "zstd_rust", "hdr", "png",
   "ui_api", "ui_bevy_render", "bevy_ui_widgets", "bevy_picking", "ui_picking",

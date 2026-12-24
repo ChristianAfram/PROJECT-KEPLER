@@ -17,6 +17,8 @@ periwinkle_plant and fern_02, all CC0.
 
 `fonts/` is Open Sans by Steve Matteson, Ascender Corp., licence Apache-2.0 (the text lies beside it).
 
+`ui/icons.png` is drawn by `scripts/icons.py`, our own work, CC0.
+
 ## Sounds
 
 `sounds/` is built by `scripts/sounds.py`, which lists every recording and its page. All are CC0 1.0

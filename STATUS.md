@@ -40,7 +40,7 @@
 | Feature | State | Note |
 |---|---|---|
 | Homelands (`--land`) | approximate | The world and its terrain are the sim's. Each has its own ground, plants, houses and air; dunes are painted light and shade on the sim's plain, and drifts likewise. Each has a people of its own build, skin, clothes and dyes, which are our choice and not measured from any real people. Hunters dress as woodcutters, fishers and herders as farmers; fishers stand on the river bank, herders in the fields. The feed tells winters, food won, scarce stocks and caravans |
-| A world of four lands | real | What the viewer opens, unless `--alone`. One land is on screen at a time (top bar or F1 to F4), all four and the road live on. Causes, consequences and people who moved are linked across the lands, the village page lists what is on the road. Caravans and families under way are not drawn, only told. A change of land stalls the picture behind a dark panel for about a second on the build machine; `needs-human` on the player's |
+| A world of four lands | real | What the viewer opens, unless `--alone`. One land is on screen at a time (top bar or F1 to F4), all four and the road live on. Causes, consequences and people who moved are linked across the lands, the village page lists what is on the road. A change of land stalls the picture for one or two seconds on the build machine, behind a dark panel that stays until everything is drawn; `needs-human` on the player's |
 | Interface sounds and music | approximate | Synthesised by `scripts/sounds.py`. Music is three short pieces, not composed by anybody |
 | Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
 | Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
@@ -50,7 +50,7 @@
 | People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Who moves to another land keeps their build, but takes on the body, dress and colours of the people there. Hungry people are pale and thin, weak ones stoop or sit |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
-| Event feed with cause chains | real | Repeated events on one day are grouped. Deaths away from the valley have their own row, marked approximate |
+| Event feed with cause chains | real | Repeated events on one day are grouped. Folded it shows the last four. Deaths away from the valley have their own row, marked approximate |
 | Powers: nine buttons | real | Sent as logged commands |
 | What if: compare with a copy | real | Runs a real branch in the background, the valley is untouched |
 | Windows build | real | Built in CI. The release workflow also starts it there for 60 frames. Nobody has played it |
@@ -64,4 +64,5 @@
 | Tracks, travellers, signposts | approximate | Who is under way, how many and how full their carts are is the sim's. The course of the tracks, the pace, the 3 to 6 drivers and where along the way a figure walks are drawn. Travellers wear the clothes of the land on screen and carry no lights |
 | Map | approximate | Every journey and its share of the way is the sim's, which knows ways as days only: where the lands lie and how the ways bend is drawn |
 | Chronicle | real | Read from the log and the month rows, every number and named person cited. "It began after" gives the most telling cause within eight links, not the only one. What ended a hunger is told only where the log shows it, in about six of ten. A command "played a part in" all that descends from it. Ten-year counts leave out deaths away |
+| Interface size | real | Grows with the window and never beyond the room there is, so in a small window the larger sizes look alike |
 | Aims | real | Measured from the state. No reward but the notice |
