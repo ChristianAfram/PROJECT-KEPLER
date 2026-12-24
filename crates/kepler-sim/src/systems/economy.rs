@@ -42,7 +42,7 @@
 //! for what the treasury holds. Caravans are
 //! bought from after spoilage. When the haul comes is the homeland's. The latest
 //! seasons of these livings stand next to the harvest among the causes, the
-//! largest first, and what they or caravans brought counts as relief.
+//! largest first, behind any stock that is scarce, and what they or caravans brought counts as relief.
 //!
 //! Causes point the way of their effect, most important first.
 //! - What goes wrong (`GranaryLow`, `GranaryEmpty`, `PriceRose`, `HouseholdShort`,
@@ -590,8 +590,14 @@ fn stocked_by(world: &World) -> Vec<EventId> {
             )
         }));
     }
+    causes.extend(scarcities(world));
     causes.extend(last_hauls(world));
     causes
+}
+
+/// Stocks that are scarce now. What they did not give no haul can tell.
+fn scarcities(world: &World) -> impl Iterator<Item = EventId> {
+    world.livings.stocks.iter().filter_map(|s| s.scarce)
 }
 
 /// The last harvest and the last seasons of the other livings, by how much food
@@ -626,7 +632,8 @@ pub(super) fn meagre_since(world: &World, opened: EventId) -> Vec<EventId> {
     if world.livings.stocks.is_empty() || world.economy.store_band == StoreBand::Ample {
         return Vec::new();
     }
-    let mut hauls = last_hauls(world);
+    let mut hauls: Vec<EventId> = scarcities(world).collect();
+    hauls.extend(last_hauls(world));
     hauls.retain(|h| *h > opened);
     hauls
 }
