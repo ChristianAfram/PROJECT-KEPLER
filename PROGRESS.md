@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0, 1, the realistic look (ADR 0002) and milestone 2, peoples of many lands (ADR 0003), are merged into `main` (PR #2 to #6).
-**Next action:** see that CI on `main` is green; PR #6 was merged while its long check, tests and gate V2, was still running. Then only what needs a human is left: H1 and H2, commands in `docs/PERFORMANCE.md`.
+**Next action:** none for an agent. CI is green on `main` (d3c707a: tests, gate V2, Windows build, licences). What is left needs a human: H1 and H2, commands in `docs/PERFORMANCE.md`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
