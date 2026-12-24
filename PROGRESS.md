@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 is done (`kepler/m0`, PR #2). 1 is done (`kepler/m1`, PR #3), except for what `BLOCKERS.md` and the needs-human rows list.
-**Next action:** none for an agent. A human decides B1, runs H1 and H2 (`docs/PERFORMANCE.md`), then merges PR #2 and PR #3 in that order. Milestone 2 is not started.
+**Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
+**Next action:** PR #5: CI green, then merge it. On `kepler/m2`: customs (34); on `m2/view` (realism + m2): the look of the four lands (35 to 37), then clothes per people by the orchestrator, then one PR for milestone 2 and step 3 (ADR 0003). For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -25,9 +25,13 @@
 ## Realistic look (branch `kepler/realism`, ADR 0002)
 The human rejected the stylised look on 23 December 2026 and wants realism. Core done: `scans/`
 (scanned ground and building materials), `worn.rs` (lanes, square, yards and fields as a map).
-Order: agents 25 to 29 in worktrees `../wt/r-*`, merge one at a time, then water, people's colours,
-review, new pictures in `docs/screens/`, PR ready. People stay simple figures: character models are
-on the never-build list.
+Agents 25 to 29 are merged; river shores and one meadow colour for ground and grass by the orchestrator.
+The human lifted the ban on character models; realistic people are in (`figures/`, `scripts/people.py`).
+
+**Asked by the human, for later:** people will live in different places (desert, woods, snow), and each
+place forms its own civilisation with its own looks, clothes and way of gathering. Nothing may assume
+that all people look like the valley's: `scripts/people.py` has one entry and one asset folder per people.
+The human lifted the never-build list on 24 December 2026. This is milestone 2, after the realistic look: `docs/adr/0003-peoples-of-many-lands.md`.
 
 ## Gates (run by the orchestrator on the final M0 commit)
 | Gate | Result |
@@ -41,11 +45,11 @@ on the never-build list.
 | Gate | Result |
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
-| V2 | pass: 600 frames on software Vulkan, exit code 0, in CI on every push |
-| V3 | pass: `docs/screens/`, looked at and corrected (night, grass, haze) |
+| V2 | passed in CI until the realistic scene grew; then `main` (eadad7c) ran out of the job's 90 minutes in it. Cause: drawing the ground took 3.7 s a frame, most of it anisotropic filtering done by a processor. Off on software renderers since: 1.0 s; result of the next CI run decides |
+| V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
-| `cargo deny` | red on MIT-0 only, B1 |
+| `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -74,8 +78,16 @@ on the never-build list.
 | 22 | viewer: inspector | sonnet | medium | pass |
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
 | 24 | review of M1 | opus | medium | 12 findings |
-| 25 | realism: ground and fields | sonnet | medium | running |
-| 26 | realism: grass | sonnet | medium | running |
-| 27 | realism: trees | sonnet | medium | running |
-| 28 | realism: buildings | sonnet | medium | running |
-| 29 | realism: sky, light, post and camera | sonnet | medium | running |
+| 25 | realism: ground and fields | sonnet | medium | pass; merged |
+| 26 | realism: grass | sonnet | medium | pass; merged |
+| 27 | realism: trees | sonnet | medium | pass; merged |
+| 28 | realism: buildings | sonnet | medium | pass; merged |
+| 29 | realism: sky, light, post and camera | sonnet | medium | pass; merged |
+| 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
+| 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | done: 4 homelands, suite re-run green by the orchestrator, on `kepler/m2` |
+| 32 | independent review of the realism branch | opus | medium | 2 medium, 5 low; 6 fixed, rebuild hitch left |
+| 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
+| 34 | M2 step 2: customs that change by causes | opus | high | running |
+| 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | running |
+| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | running |
+| 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | running |

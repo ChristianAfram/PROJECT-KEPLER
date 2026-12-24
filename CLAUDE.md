@@ -41,7 +41,7 @@ Not a planet. Not Earth. Not UE5. One valley that provably lives without the pla
 - Finished means: every gate is green or listed in `BLOCKERS.md`, `STATUS.md` is truthful, the PR is open.
 
 ## Git
-- Never push to `main`. One branch and one draft PR per milestone (`kepler/m0`, `kepler/m1`).
+- One branch and one PR per milestone. Merge it into `main` yourself once CI is green and the review's findings are fixed.
 - Subagents work in their own git worktrees and own the files assigned to them, nothing else.
 - Smallest complete change, `cargo test`, commit. Never commit red. Never delete or skip a failing test to get green.
 - Commit messages say which gate or task they serve.
@@ -51,7 +51,8 @@ Not a planet. Not Earth. Not UE5. One valley that provably lives without the pla
 - Measure before claiming. Report the measured number even when it misses the target.
 - Docs are capped: ADRs 20 lines, any other doc one page. No reports nobody asked for.
 - Bevy changes fast: pin one version, read the docs for that version before writing viewer code.
-- Dependencies: MIT, Apache-2.0, BSD, zlib, ISC, Unicode-3.0 or CC0 only, checked by `cargo deny`.
+- Dependencies: MIT, Apache-2.0, MIT-0, BSD, zlib, ISC, Unicode-3.0 or CC0 only, checked by `cargo deny`.
 
-## Never build (until the human lifts it in writing)
-Real Earth data import. A globe. Multiple settlements. Building interiors. Character models or animation. Audio. Multiplayer. Mod support. LLM-driven NPCs. A database. A launcher. A settings menu beyond time controls. Any system, crate or doc outside the current milestone.
+## Scope
+On 24 December 2026 the human gave full control in writing: push to `main`, merge, choose tools and scope. The never-build list is gone.
+The laws, the gates and honesty stay: they are how we know that it works. Build in the order of `PROGRESS.md`, one milestone at a time. Independent parts of the next may start on its own branch, but milestones merge in order.

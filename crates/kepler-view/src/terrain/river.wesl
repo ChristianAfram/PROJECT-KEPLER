@@ -1,6 +1,7 @@
 // Running water. See river.rs for the inputs.
-// uv is metres along the river and share of the half width across (-1 to 1);
-// uv_b is the half width in metres and the depth in mid-stream.
+// uv is metres along the river and share of the half width across (-1 to 1, and
+// beyond that the shore); uv_b is the half width in metres and the depth in
+// mid-stream.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -16,9 +17,23 @@ struct Stream {
     // Metres per second in mid-stream.
     speed: f32,
     rain: f32,
+    snow: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> stream: Stream;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var colours: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var repeat: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var normals: texture_2d_array<f32>;
+
+// Layers of the ground arrays, metres per repeat and mean colours, as in
+// scans/land.wesl.
+const EARTH: i32 = 4;
+const GRAVEL: i32 = 7;
+const SCAN_M: f32 = 2.6;
+const EARTH_MEAN: vec3<f32> = vec3(0.099, 0.051, 0.022);
+const GRAVEL_MEAN: vec3<f32> = vec3(0.197, 0.156, 0.110);
+// The shore gives way to grass between these, metres from the water.
+const SHORE_ENDS_M: vec2<f32> = vec2(2.4, 4.6);
 
 fn hash(p: vec2<f32>) -> vec2<f32> {
     let q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
@@ -65,8 +80,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let t = globals.time * stream.speed;
     let away = distance(in.world_position.xyz, view.world_position);
 
+    // Metres from the water's edge, negative in it; the edge has bays and spits.
+    let at = in.world_position.xz;
+    let fray = waves(at * 0.6).z;
+    let beyond = (across - 1.0) * half + 2.4 * waves(at * 0.13).z + 0.8 * fray;
+    let into = max(1.0 + beyond / half, 0.0);
     let bed = waves(flow * vec2(0.05, 0.13)).z;
-    let depth = max(in.uv_b.y * (1.0 - across * across) * (1.0 + 0.9 * bed), 0.0);
+    let depth = max(in.uv_b.y * (1.0 - into * into) * (1.0 + 0.9 * bed), 0.0);
     // Quick where it is shallow over stones.
     let riffle = smoothstep(0.7, 0.25, depth) * smoothstep(0.02, 0.2, depth);
 
@@ -94,7 +114,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let side = vec2(-along.y, along.x);
     let tilt = along * slope.x + side * slope.y;
-    pbr.N = normalize(vec3(-tilt.x, 1.0, -tilt.y));
+    let surface = vec3(-tilt.x, 1.0, -tilt.y);
+    let water = smoothstep(0.03, -0.25, beyond);
+
+    // Stones and earth, bent by the ripples where they lie under water.
+    let ground_at = (at + slope * min(depth, 1.0) * 1.5) / SCAN_M;
+    let gravel = textureSample(colours, repeat, ground_at, GRAVEL).rgb / GRAVEL_MEAN;
+    let earth = textureSample(colours, repeat, ground_at, EARTH).rgb / EARTH_MEAN;
+    let relief = textureSample(normals, repeat, ground_at, GRAVEL).xyz * 2.0 - 1.0;
+    let stony = smoothstep(-0.25, 0.2, waves(at * 0.21 + 7.0).z + 0.5 * fray);
+    var land = mix(vec3(0.120, 0.088, 0.056) * earth, vec3(0.200, 0.172, 0.132) * gravel, stony);
+    // Slime below the water, wet stones beside it, a dark lip of turf above.
+    land *= mix(vec3(1.0), vec3(0.62, 0.66, 0.48), smoothstep(0.0, 0.5, depth));
+    let wet = max(1.0 - smoothstep(0.1, 1.5, beyond + 0.8 * fray), 0.6 * stream.rain);
+    land *= 1.0 - 0.42 * wet;
+    let lip = smoothstep(1.6, 3.2, beyond + 1.6 * fray);
+    land = mix(land, vec3(0.050, 0.044, 0.022) * earth, lip * 0.75);
+    land = mix(land, vec3(0.60, 0.63, 0.69), 0.85 * smoothstep(0.1, 0.6, stream.snow) * smoothstep(0.4, 1.6, beyond));
 
     // What of the bed still shows, looking through more water at a slant.
     let slant = max(pbr.V.y, 0.18);
@@ -102,15 +138,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let foam_grain = waves(flow * vec2(2.3, 5.1) - vec2(t * 1.9, 0.0)).z + 0.5 * waves(flow * vec2(6.0, 11.0) - vec2(t * 4.8, 0.0)).z;
     let foam = riffle * smoothstep(0.32, 0.62, foam_grain) * smoothstep(400.0, 60.0, away) * 0.5;
 
-    let edge = smoothstep(1.0, 0.93, across);
-    pbr.material.base_color = vec4(mix(stream.deep, vec3(0.55, 0.58, 0.58), foam), 1.0);
-    pbr.material.perceptual_roughness = mix(mix(0.06, 0.22, smoothstep(60.0, 1500.0, away)), 0.7, foam);
+    // North is -z, and up in the scan.
+    let stones = vec3(relief.x, max(relief.z, 0.3), -relief.y);
+    pbr.N = normalize(mix(stones, surface, water));
+    let seen = mix(mix(stream.deep, land, clear), vec3(0.55, 0.58, 0.58), foam);
+    pbr.material.base_color = vec4(mix(land, seen, water), 1.0);
+    let smooth_ = mix(mix(0.06, 0.22, smoothstep(60.0, 1500.0, away)), 0.7, foam);
+    pbr.material.perceptual_roughness = mix(mix(0.92, 0.45, wet), smooth_, water);
     pbr.material.reflectance = vec3(0.35);
     pbr.material.metallic = 0.0;
+    // Seen from above, water hardly mirrors. Fading that out also hides the seam
+    // where the top face of the sky's cube map begins (at 0.58 to 0.71).
+    let mirrored = reflect(-pbr.V, pbr.N).y;
+    pbr.specular_occlusion *= mix(1.0, 1.0 - smoothstep(0.30, 0.57, mirrored), water);
 
-    // A mirror even where the water is clear.
-    let mirror = 0.02 + 0.98 * pow(1.0 - max(dot(pbr.N, pbr.V), 0.0), 5.0);
-    let alpha = edge * clamp(max(1.0 - clear, foam) + mirror, 0.0, 1.0);
+    let shore = 1.0 - smoothstep(SHORE_ENDS_M.x, SHORE_ENDS_M.y, beyond + 2.2 * fray);
+    // Never as far as the rim of the ribbon.
+    let alpha = max(water, shore) * smoothstep(9.0, 7.0, (across - 1.0) * half);
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4(apply_pbr_lighting(pbr).rgb, 1.0));

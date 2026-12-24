@@ -1,0 +1,80 @@
+// The colours of open grassland, shared by the ground (land.wesl) and the grass
+// that grows on it (terrain/grass.wesl), so that the two always agree.
+
+fn hash(p: vec2<f32>) -> f32 {
+    var q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+// Noise of a size in metres that fades to its mean before it can shimmer.
+fn detail(at: vec2<f32>, metres: f32, footprint: f32) -> f32 {
+    let seen = 1.0 - smoothstep(0.2, 0.6, footprint / metres);
+    if seen <= 0.0 { return 0.5; }
+    let turned = vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8);
+    return mix(0.5, noise(turned / metres + metres), seen);
+}
+
+fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+// How the meadow varies from the size of a garden to that of a farm.
+fn breadth(at: vec2<f32>) -> f32 { return noise(at / 610.0) * 0.6 + noise(at / 173.0) * 0.4; }
+
+// Where an aerial scan, its mean divided out, has its patches: read once at
+// NEAR_REPEAT_M and once, by `turned`, at WIDE_REPEAT_M.
+const NEAR_REPEAT_M: f32 = 97.0;
+const WIDE_REPEAT_M: f32 = 733.0;
+const AERIAL_LAYER: i32 = 10;
+const AERIAL_MEAN: vec3<f32> = vec3(0.171, 0.123, 0.028);
+
+fn turned(at: vec2<f32>) -> vec2<f32> { return vec2(at.x * 0.6 - at.y * 0.8, at.x * 0.8 + at.y * 0.6); }
+
+fn patches(near: vec3<f32>, wide: vec3<f32>, broad: f32) -> f32 {
+    return clamp(0.5 + 0.55 * (lum(near) - 1.0) + 0.9 * (lum(wide) - 1.0) + 0.5 * (broad - 0.5), 0.0, 1.0);
+}
+
+// Grass of every kind in one place: fresh, yellowing, clover, straw and bare.
+fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32) -> vec3<f32> {
+    let mid = detail(at, 23.0, f);
+    let small = detail(at, 6.0, f);
+    let tuft = detail(at, 1.3, f);
+    var c = vec3(0.125, 0.155, 0.050);
+    c = mix(c, vec3(0.210, 0.210, 0.072), smoothstep(0.42, 0.72, patchy + 0.25 * (mid - 0.5)));
+    c = mix(c, vec3(0.082, 0.128, 0.042), smoothstep(0.55, 0.85, broad * 0.5 + mid * 0.6 - 0.05));
+    // Clover in roundish colonies, its flowers paling it a little.
+    let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
+    c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
+    let straw = smoothstep(0.52, 0.8, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
+    c = mix(c, vec3(0.300, 0.245, 0.110), straw * 0.75);
+    let bare = smoothstep(0.70, 0.82, detail(at + 13.0, 3.7, f) * 0.6 + small * 0.4);
+    c *= tint;
+    // Earth keeps its colour whatever the month does to the grass.
+    c = mix(c, vec3(0.125, 0.092, 0.055), bare * 0.65);
+    let parched = clamp(dry * (0.75 + 0.9 * (broad - 0.35)) + 0.3 * dry * (mid - 0.5), 0.0, 1.0);
+    c = mix(c, vec3(0.250, 0.212, 0.105), parched * 0.75);
+    // The grain of blades and tufts, gone before it aliases.
+    return c * (0.80 + 0.40 * tuft) * (0.86 + 0.28 * detail(at, 0.45, f));
+}
+
+// Wild growth that changes a hillside's hue: bracken, heath, rushes, dry ridges.
+fn growth(c: vec3<f32>, at: vec2<f32>, steep: f32, damp: f32, f: f32, tint: vec3<f32>) -> vec3<f32> {
+    let far_out = smoothstep(450.0, 1300.0, length(at));
+    if far_out <= 0.0 { return c; }
+    let rag = detail(at, 41.0, f) - 0.5;
+    let heath = smoothstep(0.60, 0.80, noise(at / 290.0 + 5.0) + 0.55 * rag
+        + 0.35 * (noise(at / 97.0) - 0.5) + steep * 1.3);
+    let heath_colour = mix(vec3(0.100, 0.072, 0.048), vec3(0.135, 0.100, 0.038), noise(at / 131.0));
+    let ridge = smoothstep(0.60, 0.76, noise(at / 470.0 + 19.0) + 0.3 * rag);
+    let rush = smoothstep(0.66, 0.76, noise(at / 180.0 + 37.0) + 0.35 * rag + damp * 0.3);
+    var out = mix(c, vec3(0.215, 0.180, 0.075) * tint, ridge * 0.6 * far_out);
+    out = mix(out, vec3(0.055, 0.075, 0.032), rush * 0.7 * far_out);
+    return mix(out, heath_colour, heath * 0.65 * far_out);
+}

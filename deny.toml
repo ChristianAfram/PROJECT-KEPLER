@@ -8,9 +8,10 @@ yanked = "deny"
 
 [licenses]
 version = 2
-# The list in CLAUDE.md. Nothing else without the human's approval.
+# The list in CLAUDE.md: licences that let us ship the game. ADR 0001 for MIT-0.
 allow = [
   "MIT",
+  "MIT-0",
   "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",

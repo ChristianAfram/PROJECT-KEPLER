@@ -19,7 +19,8 @@ use bevy::image::{
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
+use bevy::render::renderer::RenderAdapterInfo;
+use bevy::shader::{ShaderRef, load_shader_library};
 
 use crate::worn::Worn;
 
@@ -38,6 +39,7 @@ pub enum Scan {
     Shingles,
     Tiles,
     Bark,
+    Chips,
 }
 
 /// The second uv of a [`Built`] vertex.
@@ -139,22 +141,27 @@ impl Scans {
 fn load(
     server: Res<AssetServer>,
     worn: Res<Worn>,
+    adapter: Option<Res<RenderAdapterInfo>>,
     mut commands: Commands,
     mut lands: ResMut<Assets<Land>>,
     mut builts: ResMut<Assets<Built>>,
 ) {
+    // Sharp ground at flat angles costs a graphics card next to nothing, but half
+    // the frame where the processor draws. Bevy does not export the type to compare.
+    let software = adapter.is_some_and(|a| format!("{:?}", a.device_type) == "Cpu");
+    let anisotropy = if software { 1 } else { 8 };
     let mut images = Vec::new();
     let mut array = |name: &str| -> Handle<Image> {
         let image = server
             .load_builder()
-            .with_settings(|settings: &mut ImageLoaderSettings| {
+            .with_settings(move |settings: &mut ImageLoaderSettings| {
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
                     address_mode_v: ImageAddressMode::Repeat,
                     mag_filter: ImageFilterMode::Linear,
                     min_filter: ImageFilterMode::Linear,
                     mipmap_filter: ImageFilterMode::Linear,
-                    anisotropy_clamp: 8,
+                    anisotropy_clamp: anisotropy,
                     ..default()
                 });
             })
@@ -214,6 +221,7 @@ pub struct ScansPlugin;
 
 impl Plugin for ScansPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "meadow.wesl");
         embedded_asset!(app, "land.wesl");
         embedded_asset!(app, "built.wesl");
         app.add_plugins((

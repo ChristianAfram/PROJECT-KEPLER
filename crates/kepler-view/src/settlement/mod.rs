@@ -1,32 +1,46 @@
 //! Settlement: homes, workshops, the square with its well and granary, lanes,
 //! the footbridge, and the signs of life.
 //!
-//! A home plot that a household holds is a small house (four shapes, warm walls
-//! and roofs picked from the plot index; a wing and a shed for large families)
-//! whose door faces the square. A plot nobody ever held is plain grass. One
-//! whose household left or died out stays grey and boarded up; who lived there
-//! last is the sim's own record. Every such house carries
-//! [`HouseholdMark`].
+//! A home plot that a household holds is a cottage (timber frame, stone or clay,
+//! under thatch, shingles or tiles, picked from the plot index; a wing and a
+//! lean-to for large families) whose door faces the square, with its yard. A
+//! plot nobody ever held is plain grass. A house whose household left or died
+//! out has a holed, mossy roof, boarded windows and weeds; who lived there last
+//! is the sim's own record. Every such house carries [`HouseholdMark`].
 //!
 //! Windows glow between dusk and dawn while somebody of the house is in and
 //! awake. Chimneys smoke around the household's meals when there is food, and a
-//! workshop's while a crafter works in it. The gold column beside the granary is
-//! the common store against one year's need. Lanes and the look of buildings are
-//! decoration.
+//! workshop's while a crafter works in it. The grain in the slatted crib beside
+//! the barn is the common store against one year's need. Lanes, clutter and the
+//! look of buildings are decoration.
 
-mod build;
+mod cottage;
+mod mesh;
 pub mod plan;
+mod props;
+mod roof;
+mod smoke;
+mod wall;
+mod works;
+mod yard;
 
 use std::collections::BTreeMap;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::clock::Date;
 use kepler_sim::ledger::Food;
 use kepler_sim::people::{Activity, Place};
+use kepler_sim::valley::Valley;
 use kepler_sim::{HouseholdId, World};
 
+use self::props::Prop;
+use self::smoke::Smoking;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
+use crate::scans::{Built, Scans};
 use crate::space;
 use crate::worn::Worn;
 
@@ -43,17 +57,18 @@ const MEAL_HOURS: [i64; 3] = [6, 12, 18];
 const FULL_DAYS: i64 = 360;
 /// What a hundred people eat in a day, grams.
 const EMPTY_NEED: i64 = 80_000;
-const PUFFS_PER_CHIMNEY: usize = 4;
-const MAX_PUFFS: usize = 240;
-/// Seconds a puff takes to rise and vanish.
-const PUFF_LIFE_S: f32 = 5.0;
-const PUFF_RISE_M: f32 = 8.0;
 const LAMPS: usize = 4;
-const LAMP_LUMENS: f32 = 150_000.0;
+const LAMP_LUMENS: f32 = 90_000.0;
+/// Light thrown out of a lit window onto the wall and the ground.
+const WINDOW_LUMENS: f32 = 14_000.0;
+/// Where the light version of a house takes over, and clutter ends, metres.
+const HOUSE_FAR_M: (f32, f32) = (190.0, 215.0);
+const CLUTTER_END_M: (f32, f32) = (260.0, 300.0);
+/// Fences still draw the plots from farther off.
+const FENCE_END_M: (f32, f32) = (380.0, 430.0);
 
-/// Linear colours of window glow, the light it throws and lamplight.
-const WINDOW: LinearRgba = LinearRgba::rgb(2.6, 1.05, 0.2);
-const SPILL: LinearRgba = LinearRgba::rgb(0.3, 0.12, 0.025);
+/// Linear colours of window glow and lamplight.
+const WINDOW: LinearRgba = LinearRgba::rgb(3.2, 1.45, 0.34);
 const LAMPLIGHT: LinearRgba = LinearRgba::rgb(1.0, 0.5, 0.16);
 
 /// Sunset and sunrise by month, hours, near enough for lighting lamps.
@@ -62,21 +77,36 @@ const SUNSET: [f32; 12] = [
 ];
 const SUNRISE: [f32; 12] = [7.9, 7.2, 6.2, 5.2, 4.4, 4.1, 4.4, 5.1, 5.9, 6.7, 7.4, 7.9];
 
+/// The meshes of one kind of house.
+#[derive(Clone)]
+struct HouseMeshes {
+    near: Handle<Mesh>,
+    far: Handle<Mesh>,
+    glass: Handle<Mesh>,
+}
+
 #[derive(Resource)]
 struct Kit {
-    solid: Handle<StandardMaterial>,
+    built: Handle<Built>,
     glass: Handle<StandardMaterial>,
     lit: Handle<StandardMaterial>,
-    spill: Handle<StandardMaterial>,
-    spill_mesh: Handle<Mesh>,
-    houses: BTreeMap<plan::Shape, build::HouseMeshes>,
+    houses: BTreeMap<plan::Shape, HouseMeshes>,
+    props: BTreeMap<Prop, Handle<Mesh>>,
+    ground: yard::Ground,
 }
 
 impl Kit {
-    fn house(&mut self, meshes: &mut Assets<Mesh>, shape: plan::Shape) -> build::HouseMeshes {
+    fn house(&mut self, meshes: &mut Assets<Mesh>, shape: plan::Shape) -> HouseMeshes {
         self.houses
             .entry(shape)
-            .or_insert_with(|| build::house(shape).add_to(meshes))
+            .or_insert_with(|| {
+                let house = cottage::house(shape);
+                HouseMeshes {
+                    near: meshes.add(house.near.mesh()),
+                    far: meshes.add(house.far.mesh()),
+                    glass: meshes.add(house.glass.mesh()),
+                }
+            })
             .clone()
     }
 }
@@ -92,18 +122,13 @@ struct Dwelling {
 struct Home {
     plot: usize,
     shown: Dwelling,
-    body: Entity,
+    near: Entity,
+    far: Entity,
     glass: Entity,
-    /// Light on the ground round the house.
-    spill: Entity,
+    /// The light that falls out of its windows.
+    light: Entity,
+    yard: Vec<Entity>,
 }
-
-/// Chimney tops that smoke right now, in render space.
-#[derive(Resource, Default)]
-struct Smoking(Vec<Vec3>);
-
-#[derive(Component)]
-struct Puff(usize);
 
 #[derive(Component)]
 struct WorkshopChimney {
@@ -111,7 +136,7 @@ struct WorkshopChimney {
     top: Vec3,
 }
 
-/// The gold column that shows the common store.
+/// The grain that shows the common store.
 #[derive(Component)]
 struct StoreColumn;
 
@@ -121,125 +146,146 @@ struct LampHead;
 #[derive(Component)]
 struct LampLight;
 
+/// Uneven candle and hearth light, one cell per window.
+fn window_glow() -> Image {
+    const CELL: usize = 32;
+    const STRENGTH: [f32; 8] = [1.0, 0.5, 0.8, 0.28, 0.9, 0.42, 0.65, 0.18];
+    let (w, h) = (CELL * wall::PANES.0, CELL * wall::PANES.1);
+    let data = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let cell = x / CELL + wall::PANES.0 * (y / CELL);
+            let p = Vec2::new((x % CELL) as f32, (y % CELL) as f32) / CELL as f32;
+            // The fire or candle sits low and to one side.
+            let flame = Vec2::new(0.25 + 0.5 * mesh::hash(cell as i32, 1), 0.72);
+            let glow = (1.15 - p.distance(flame)).clamp(0.12, 1.0);
+            // A cloth hangs over part of some windows.
+            let cloth = if cell % 3 == 1 && p.x > 0.6 {
+                0.35
+            } else {
+                1.0
+            };
+            let grain = 1.0 + 0.2 * mesh::noise(p.x * 7.0 + cell as f32 * 3.0, p.y * 7.0);
+            let v = (STRENGTH[cell % STRENGTH.len()] * glow * cloth * grain).clamp(0.0, 1.0);
+            let byte = |v: f32| (v * 255.0) as u8;
+            [byte(v.sqrt()), byte(v.sqrt() * 0.93), byte(v * 0.8), 255]
+        })
+        .collect();
+    Image::new(
+        Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 fn setup(
     mut commands: Commands,
     timeline: Res<Timeline>,
+    scans: Res<Scans>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let valley = timeline.valley();
-    let solid = materials.add(StandardMaterial {
-        perceptual_roughness: 0.95,
-        reflectance: 0.2,
-        ..default()
-    });
+    let built = scans.built.clone();
     let glass = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.10, 0.15, 0.22),
-        perceptual_roughness: 0.2,
+        base_color: Color::srgb(0.07, 0.085, 0.10),
+        perceptual_roughness: 0.12,
+        reflectance: 0.6,
         ..default()
     });
     // Emissive light ignores exposure, so it glows whatever the sky does.
     let lit = materials.add(StandardMaterial {
         base_color: Color::BLACK,
         emissive: WINDOW,
-        ..default()
-    });
-    let spill = materials.add(StandardMaterial {
-        base_color: SPILL.into(),
-        unlit: true,
-        alpha_mode: AlphaMode::Add,
+        emissive_texture: Some(images.add(window_glow())),
         ..default()
     });
 
     let square = plan::Square::new(valley);
     let bridge = plan::Bridge::new(valley);
-    for mesh in [
-        build::well(),
-        build::granary(valley, &square),
-        build::bridge(valley, &bridge),
+    let barn = plan::facing_square(valley, square.barn, works::BARN_HALF);
+    let crib = plan::facing_square(valley, square.silo, works::CRIB_HALF);
+    let well = Transform::from_translation(space::ground(valley, valley.square));
+    for (shell, here) in [
+        (works::well(), well),
+        (works::barn(), barn),
+        (works::crib(), crib),
+        (works::bridge(valley, &bridge), Transform::IDENTITY),
     ] {
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(solid.clone())));
+        commands.spawn((
+            Mesh3d(meshes.add(shell.mesh())),
+            MeshMaterial3d(built.clone()),
+            here,
+        ));
     }
     commands.spawn((
         StoreColumn,
-        Mesh3d(meshes.add(build::store_column())),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.98, 0.70, 0.16),
-            emissive: LinearRgba::rgb(0.05, 0.028, 0.0),
-            perceptual_roughness: 0.8,
-            ..default()
-        })),
-        Transform::from_translation(
-            space::ground(valley, square.silo) + Vec3::Y * build::STORE_BASE,
-        ),
+        Mesh3d(meshes.add(works::grain().mesh())),
+        MeshMaterial3d(built.clone()),
+        crib.mul_transform(Transform::from_xyz(0.0, works::STORE_BASE, 0.0)),
     ));
 
-    let shops = [build::workshop(0), build::workshop(1)].map(|m| meshes.add(m));
+    let shops = [0, 1].map(|k| meshes.add(works::workshop(k).mesh()));
     for (i, &at) in valley.workshops.iter().enumerate() {
         let here = plan::facing_square(valley, at, plan::WORKSHOP_HALF);
         commands.spawn((
             Mesh3d(shops[i % 2].clone()),
-            MeshMaterial3d(solid.clone()),
+            MeshMaterial3d(built.clone()),
             here,
         ));
         commands.spawn(WorkshopChimney {
             shop: i,
-            top: here.transform_point(build::WORKSHOP_CHIMNEY),
+            top: here.transform_point(works::WORKSHOP_CHIMNEY),
         });
     }
 
-    let lamp_post = meshes.add(build::lamp_post());
-    let lamp_head = meshes.add(build::lamp_head());
+    let lamp_post = meshes.add(works::lamp_post().mesh());
+    let lamp_head = meshes.add(works::lamp_head().mesh());
     for i in 0..LAMPS {
         commands.spawn((
             Mesh3d(lamp_post.clone()),
-            MeshMaterial3d(solid.clone()),
+            MeshMaterial3d(built.clone()),
             Transform::from_translation(space::ground(valley, square.lamp(i))),
             children![
                 (
                     LampHead,
                     Mesh3d(lamp_head.clone()),
                     MeshMaterial3d(glass.clone()),
+                    NotShadowCaster,
                 ),
                 (
                     LampLight,
                     PointLight {
                         color: LAMPLIGHT.into(),
                         intensity: LAMP_LUMENS,
-                        range: 32.0,
+                        range: 24.0,
                         ..default()
                     },
                     Visibility::Hidden,
-                    Transform::from_xyz(0.0, build::LAMP_HEIGHT, 0.0),
+                    Transform::from_xyz(0.0, works::LAMP_HEIGHT, 0.0),
                 )
             ],
         ));
     }
 
-    let puff = meshes.add(Sphere::new(1.0).mesh().uv(8, 6));
-    let smoke = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.88, 0.86, 0.85, 0.45),
-        alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 1.0,
-        ..default()
-    });
-    for i in 0..MAX_PUFFS {
-        commands.spawn((
-            Puff(i),
-            Mesh3d(puff.clone()),
-            MeshMaterial3d(smoke.clone()),
-            NotShadowCaster,
-            Visibility::Hidden,
-        ));
-    }
-
+    let props = Prop::ALL
+        .into_iter()
+        .map(|p| (p, meshes.add(p.shell().mesh())))
+        .collect();
     commands.insert_resource(Kit {
-        solid,
+        built,
         glass,
         lit,
-        spill,
-        spill_mesh: meshes.add(build::spill()),
         houses: BTreeMap::new(),
+        props,
+        ground: yard::Ground::new(valley, 0),
     });
 }
 
@@ -282,6 +328,11 @@ fn follow_homes(
     let mut plots = occupants(world);
     plots.truncate(valley.homes.len());
     let built = plots.len();
+    // A new house moves lanes, so every yard is looked over again.
+    let aged = kit.ground.built != built;
+    if aged {
+        kit.ground = yard::Ground::new(valley, built);
+    }
 
     let mut standing = vec![false; built];
     for (root, mut home) in &mut homes {
@@ -290,12 +341,19 @@ fn follow_homes(
         };
         standing[home.plot] = true;
         let now = dwelling(world, home.plot, household);
-        if now == home.shown {
+        if now == home.shown && !aged {
             continue;
         }
         let parts = kit.house(&mut meshes, now.shape);
-        commands.entity(home.body).insert(Mesh3d(parts.body));
+        commands.entity(home.near).insert(Mesh3d(parts.near));
+        commands.entity(home.far).insert(Mesh3d(parts.far));
         commands.entity(home.glass).insert(Mesh3d(parts.glass));
+        for thing in home.yard.drain(..) {
+            commands.entity(thing).despawn();
+        }
+        let here = plan::facing_square(valley, valley.homes[home.plot], now.shape.half());
+        home.yard = furnish(&mut commands, &kit, valley, home.plot, now.shape, here);
+        commands.entity(root).add_children(&home.yard);
         mark(&mut commands, root, now.household);
         home.shown = now;
     }
@@ -303,36 +361,108 @@ fn follow_homes(
         let now = dwelling(world, plot, plots[plot]);
         let parts = kit.house(&mut meshes, now.shape);
         let here = plan::facing_square(valley, valley.homes[plot], now.shape.half());
-        let body = commands
-            .spawn((Mesh3d(parts.body), MeshMaterial3d(kit.solid.clone())))
+        let level = |mesh: Handle<Mesh>, from: (f32, f32), to: (f32, f32)| {
+            (
+                Mesh3d(mesh),
+                MeshMaterial3d(kit.built.clone()),
+                VisibilityRange {
+                    start_margin: from.0..from.1,
+                    end_margin: to.0..to.1,
+                    use_aabb: false,
+                },
+            )
+        };
+        let near = commands
+            .spawn(level(parts.near, (0.0, 0.0), HOUSE_FAR_M))
+            .id();
+        let far = commands
+            .spawn(level(parts.far, HOUSE_FAR_M, (1e6, 1e6)))
             .id();
         let glass = commands
-            .spawn((Mesh3d(parts.glass), MeshMaterial3d(kit.glass.clone())))
-            .id();
-        let spill = commands
             .spawn((
-                Mesh3d(kit.spill_mesh.clone()),
-                MeshMaterial3d(kit.spill.clone()),
+                Mesh3d(parts.glass),
+                MeshMaterial3d(kit.glass.clone()),
                 NotShadowCaster,
-                Visibility::Hidden,
             ))
             .id();
+        let light = commands
+            .spawn((
+                PointLight {
+                    color: LAMPLIGHT.into(),
+                    intensity: WINDOW_LUMENS,
+                    range: 9.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                window_light(now.shape),
+            ))
+            .id();
+        let yard = furnish(&mut commands, &kit, valley, plot, now.shape, here);
         let home = Home {
             plot,
             shown: now,
-            body,
+            near,
+            far,
             glass,
-            spill,
+            light,
+            yard: yard.clone(),
         };
         let root = commands
             .spawn((home, here, Visibility::default()))
-            .add_children(&[body, glass, spill])
+            .add_children(&[near, far, glass, light])
+            .add_children(&yard)
             .id();
         mark(&mut commands, root, now.household);
     }
 
     // The lanes reach whatever has been built.
     worn.follow(valley, built, &mut images);
+}
+
+/// Just outside a front window.
+fn window_light(shape: plan::Shape) -> Transform {
+    let [w, d, ..] = shape.measures();
+    Transform::from_xyz(-w * 0.31, 1.35, d * 0.5 + 0.45)
+}
+
+/// Stand the yard's things on the ground round a house at `here`.
+fn furnish(
+    commands: &mut Commands,
+    kit: &Kit,
+    valley: &Valley,
+    plot: usize,
+    shape: plan::Shape,
+    here: Transform,
+) -> Vec<Entity> {
+    yard::layout(shape, plot)
+        .into_iter()
+        .filter_map(|item| {
+            let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
+            let at = space::to_valley(valley, world);
+            kit.ground
+                .clear(valley, plot, at, item.prop.radius())
+                .then(|| {
+                    let drop = space::height(valley, world) - here.translation.y;
+                    let end = match item.prop {
+                        Prop::Fence | Prop::BrokenFence => FENCE_END_M,
+                        _ => CLUTTER_END_M,
+                    };
+                    commands
+                        .spawn((
+                            Mesh3d(kit.props[&item.prop].clone()),
+                            MeshMaterial3d(kit.built.clone()),
+                            Transform::from_xyz(item.at.x, drop, item.at.y)
+                                .with_rotation(Quat::from_rotation_y(item.yaw)),
+                            VisibilityRange {
+                                start_margin: 0.0..0.0,
+                                end_margin: end.0..end.1,
+                                use_aabb: false,
+                            },
+                        ))
+                        .id()
+                })
+        })
+        .collect()
 }
 
 fn mark(commands: &mut Commands, root: Entity, household: Option<HouseholdId>) {
@@ -396,7 +526,7 @@ fn follow_life(
         commands
             .entity(home.glass)
             .insert(MeshMaterial3d(glass.clone()));
-        commands.entity(home.spill).insert(shown(lit));
+        commands.entity(home.light).insert(shown(lit));
         if held.is_some_and(|id| cooking(world, id)) {
             smoking
                 .0
@@ -456,31 +586,9 @@ fn follow_store(timeline: Res<Timeline>, mut column: Single<&mut Transform, With
     let world = timeline.world();
     let fill = fill(world.food.balance(Food::Granary), world.daily_need());
     // Never quite flat, so that an empty store still shows its floor.
-    let height = (fill * build::STORE_HEIGHT).max(0.05);
+    let height = (fill * works::STORE_HEIGHT).max(0.05);
     if column.scale.y != height {
         column.scale.y = height;
-    }
-}
-
-fn drift(
-    time: Res<Time>,
-    smoking: Res<Smoking>,
-    mut puffs: Query<(&Puff, &mut Transform, &mut Visibility)>,
-) {
-    let t = time.elapsed_secs() / PUFF_LIFE_S;
-    for (puff, mut at, mut visible) in &mut puffs {
-        let chimney = puff.0 / PUFFS_PER_CHIMNEY;
-        let Some(&top) = smoking.0.get(chimney) else {
-            visible.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        visible.set_if_neq(Visibility::Inherited);
-        let step = (puff.0 % PUFFS_PER_CHIMNEY) as f32 / PUFFS_PER_CHIMNEY as f32;
-        let age = (t + step + chimney as f32 * 0.37).fract();
-        // Swells as it rises, then thins away to nothing.
-        let size = (0.45 + 1.4 * age) * (1.0 - age.powi(4));
-        at.translation = top + Vec3::new(3.5 * age * age, PUFF_RISE_M * age, 1.2 * age);
-        at.scale = Vec3::splat(size);
     }
 }
 
@@ -489,7 +597,8 @@ pub struct SettlementPlugin;
 impl Plugin for SettlementPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Smoking>()
-            .add_systems(Startup, setup)
+            .add_plugins(smoke::plugin)
+            .add_systems(Startup, (setup, smoke::setup))
             .add_systems(
                 Update,
                 (
@@ -497,7 +606,7 @@ impl Plugin for SettlementPlugin {
                     // A gift shows at once, even while paused.
                     follow_store.run_if(resource_changed::<Timeline>),
                     follow_life.run_if(hour_passed),
-                    drift,
+                    smoke::drift,
                 )
                     .chain()
                     .in_set(Phase::Show),
@@ -511,7 +620,6 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
     use kepler_sim::Sim;
     use kepler_sim::clock::{DAY, HOUR, YEAR};
-    use kepler_sim::valley::Valley;
 
     #[test]
     fn the_store_column_is_a_year_of_food() {
@@ -530,23 +638,73 @@ mod tests {
     /// The crowd stands five metres and more in front of a plot's centre.
     #[test]
     fn houses_leave_room_at_the_door() {
-        for variant in 0..4 {
+        for variant in 0..plan::VARIANTS {
             for size in [None, Some(0), Some(2)] {
-                let shape = plan::Shape {
-                    variant,
-                    wall: 0,
-                    roof: 0,
-                    size,
-                };
-                let mesh = build::house(shape).body;
-                let Some(VertexAttributeValues::Float32x3(at)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                else {
-                    panic!("no positions");
-                };
-                let front = at.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
-                assert!(front < 5.0, "{variant} {size:?}: {front}");
+                let house = cottage::house(plan::Shape { variant, size });
+                for shell in [house.near, house.far, house.glass] {
+                    let front = positions(shell.mesh())
+                        .iter()
+                        .map(|p| p[2])
+                        .fold(f32::MIN, f32::max);
+                    assert!(front < 5.0, "{variant} {size:?}: {front}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn there_are_a_dozen_cottages_and_more_within_budget() {
+        let mut looks = std::collections::BTreeSet::new();
+        for variant in 0..plan::VARIANTS {
+            let shape = plan::Shape {
+                variant,
+                size: Some(0),
+            };
+            let measures = shape.measures().map(|m| (m * 100.0) as i32);
+            looks.insert((
+                measures,
+                cottage::tradition(shape) as u8,
+                shape.cover() as u8,
+            ));
+            let house = cottage::house(shape);
+            let (near, far) = (house.near.triangles(), house.far.triangles());
+            assert!((3_000..12_000).contains(&near), "{variant}: {near}");
+            assert!(far < 300, "{variant}: {far}");
+        }
+        assert!(looks.len() >= 12, "{} looks", looks.len());
+    }
+
+    #[test]
+    fn nothing_in_a_yard_stands_on_a_lane_or_a_neighbour() {
+        let valley = Valley::generate(7);
+        let ground = yard::Ground::new(&valley, valley.homes.len());
+        let lanes = plan::tracks(&valley, valley.homes.len());
+        let mut stood = 0;
+        for plot in 0..valley.homes.len() {
+            let shape = plan::Shape::of(plot, Some(0));
+            let here = plan::facing_square(&valley, valley.homes[plot], shape.half());
+            for item in yard::layout(shape, plot) {
+                let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
+                let p = space::to_valley(&valley, world);
+                if ground.clear(&valley, plot, p, item.prop.radius()) {
+                    stood += 1;
+                    // The line the worn map paints.
+                    let on = lanes.iter().enumerate().any(|(nth, t)| {
+                        crate::worn::wander(t, nth)
+                            .windows(2)
+                            .any(|s| plan::off_segment(p, s[0].into(), s[1].into()) < t.width * 0.5)
+                    });
+                    assert!(!on, "plot {plot}: {:?} on a lane", item.prop);
+                }
+            }
+        }
+        assert!(stood > 1_000, "{stood} things");
+    }
+
+    fn positions(mesh: Mesh) -> Vec<[f32; 3]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(at)) => at.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -581,7 +739,7 @@ mod tests {
                 assert!(steps <= tree.len(), "a lane goes round in circles");
             }
         }
-        assert!(build::deck_lift(plan::BRIDGE_HALF_M) < 0.2);
-        assert!(build::deck_lift(0.0) > 0.6);
+        assert!(works::deck_lift(plan::BRIDGE_HALF_M) < 0.2);
+        assert!(works::deck_lift(0.0) > 0.6);
     }
 }

@@ -9,6 +9,8 @@ pub mod bridge;
 pub mod camera;
 pub mod capture;
 pub mod crowd;
+pub mod figures;
+pub mod quality;
 pub mod scans;
 pub mod settlement;
 pub mod sky;
@@ -28,10 +30,12 @@ impl Plugin for ViewPlugins {
             scans::ScansPlugin,
             terrain::TerrainPlugin,
             settlement::SettlementPlugin,
+            figures::FiguresPlugin,
             crowd::CrowdPlugin,
             sky::SkyPlugin,
             ui::UiPlugin,
             capture::CapturePlugin,
+            quality::QualityPlugin,
         ));
     }
 }

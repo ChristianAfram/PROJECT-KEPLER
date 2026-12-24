@@ -14,10 +14,11 @@ from pathlib import Path
 
 SETS = {
     "ground": ["leafy_grass", "sparse_grass", "withered_grass", "forrest_ground_01", "farm_soil",
-               "grass_path_3", "rock_face_03", "river_small_rocks", "snow_02", "cobblestone_floor_08"],
+               "grass_path_3", "rock_face_03", "river_small_rocks", "snow_02", "cobblestone_floor_08",
+               "aerial_grass_rock"],
     "building": ["clay_plaster", "rough_plaster_broken", "old_stone_wall", "stacked_stone_wall",
                  "weathered_planks", "medieval_wood", "reed_roof_03", "thatch_roof_angled",
-                 "roof_slates_02", "clay_roof_tiles_02", "bark_brown_02"],
+                 "roof_slates_02", "clay_roof_tiles_02", "bark_brown_02", "wood_chips"],
 }
 MAPS = {"colour": ("Diffuse", "R8G8B8_SRGB", "srgb", "bc7"),
         "normal": ("nor_gl", "R8G8B8_UNORM", "linear", "bc7"),

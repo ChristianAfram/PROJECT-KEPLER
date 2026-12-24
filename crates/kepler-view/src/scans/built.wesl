@@ -3,7 +3,7 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
 };
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
@@ -14,8 +14,18 @@ struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var normals: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var arms: texture_2d_array<f32>;
 
+fn blot(p: vec3<f32>) -> f32 {
+    let a = sin(p.x * 1.7 + sin(p.z * 1.3 + p.y * 2.1) * 1.9);
+    let b = sin(p.z * 2.3 + sin(p.y * 1.1 + p.x * 0.7) * 2.3);
+    let c = sin(p.y * 2.9 + sin(p.x * 0.9 - p.z * 1.6) * 1.7);
+    return (a + b + c) / 3.0;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // Levels of detail dissolve into one another.
+    @if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
     // Image rows run downwards, the surface upwards.
     let uv = in.uv * vec2(1.0, -1.0) / in.uv_b.y;
@@ -39,7 +49,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let snow = smoothstep(0.35, 0.75, N.y) * smoothstep(0.1, 0.7, season.snow * 1.3 - 0.4 * (1.0 - arm.r));
     let wet = season.wet * (1.0 - snow);
-    let colour = scan * in.color.rgb * (1.0 - 0.3 * wet);
+    // Broad unevenness that hides the repeat of a scan.
+    let p = in.world_position.xyz;
+    let uneven = 1.0 + 0.1 * blot(p * 0.9) + 0.07 * blot(p * 2.7);
+    let colour = scan * in.color.rgb * uneven * (1.0 - 0.3 * wet);
     pbr.material.base_color = vec4(mix(colour, vec3(0.82, 0.86, 0.92), snow), in.color.a);
     pbr.material.perceptual_roughness = mix(max(arm.g, 0.3), 0.3, wet * 0.6);
     pbr.material.metallic = 0.0;

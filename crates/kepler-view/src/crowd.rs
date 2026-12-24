@@ -1,32 +1,40 @@
-//! Crowd: every resident as a small figure that follows the sim's routine.
+//! Crowd: every resident as a person who follows the sim's routine.
 //!
 //! One entity per resident, marked [`PersonMark`], spawned and removed as
-//! `world.residents` changes. The body is a plain figure in a coat dyed
-//! by occupation, wool and linen colours (paler when hungry, stooped when weak). Where somebody stands
+//! `world.residents` changes. Sex, age and occupation choose the body, clothes
+//! and tool from [`crate::figures`]; the id chooses build, dyes and hair, so
+//! that somebody always looks the same. The hungry are pale and thin, the weak
+//! walk stooped or sit. Where somebody stands
 //! follows from `place`, `activity`, their id and the hour, never from chance.
 //! A change of target is a walk in sim time of at most half a sim hour, over
-//! one bridge point if the straight line would cross the river. Posture tells
-//! what they do: workers stoop and swing a tool, resting people sit, children
-//! hop about, people on the square stand in small knots. Whoever sleeps or eats
-//! at home is indoors and not drawn.
+//! one bridge point if the straight line would cross the river. The motion tells
+//! what they do: farmers hoe, woodcutters chop, crafters hammer, resting people
+//! sit, children run about, people on the square talk in small knots. Whoever
+//! sleeps or eats at home is indoors and not drawn.
 //!
 //! The sim records what was done in the hour that just ended, so the picture
-//! runs up to an hour behind. Exact spots and footpaths are decoration.
+//! runs up to an hour behind. Exact spots and footpaths are decoration, and so
+//! is how fast legs move: an hour of the sim passes in a minute.
 
 use std::f32::consts::TAU;
 
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 use kepler_sim::clock::{DAY, HOUR, Tick};
-use kepler_sim::people::{Activity, Occupation, Person, Place, Status};
+use kepler_sim::people::{Activity, Occupation, Person, Place, Sex, Status};
 use kepler_sim::valley::{Field, Valley};
 use kepler_sim::{PersonId, World};
 
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::camera::Rig;
+use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
 use crate::space;
 
 /// Metres walked per sim minute when there is time to spare.
-const WALK_PACE: f32 = 60.0;
+const WALK_PACE: f32 = 8.0;
 /// Longest any walk takes, sim minutes; far goals are walked faster.
 const LONGEST_WALK: f64 = 30.0;
 /// Families come and go along this much of the valley road, metres.
@@ -34,17 +42,31 @@ const ROAD_M: f32 = 400.0;
 /// River further from the square than this is never in anybody's way, metres.
 const RIVER_REACH_M: f32 = 8_000.0;
 
-/// Camera distance up to which figures have their true size; beyond it they
-/// grow in proportion so that they stay a few pixels tall.
+/// Camera distance up to which people have their true size; beyond it they grow
+/// a little, so that they do not drown in the grass.
 const TRUE_SIZE_UP_TO: f32 = 160.0;
-const LARGEST_SCALE: f32 = 9.0;
-/// The crowd shrinks away between these camera distances, metres.
-const FADE: (f32, f32) = (4_500.0, 6_000.0);
-/// Height above the ground, so that raised fields and paving do not cut feet.
-const LIFT: f32 = 0.15;
+const LARGEST_SCALE: f32 = 1.5;
+/// Nobody can be made out beyond this distance, metres.
+const SEEN_UP_TO: f32 = 1_800.0;
+/// Height above the ground, so that ridges and paving do not cut feet.
+const LIFT: f32 = 0.02;
 
-const CHILD_SIZE: f32 = 0.68;
-const ELDER_SIZE: f32 = 0.92;
+/// Fastest legs, rounds per second. Beyond it feet slide rather than whirl.
+const CADENCE: f32 = 1.9;
+/// From one motion to the next.
+const CROSSFADE_S: f32 = 0.35;
+/// How fast people turn, per second.
+const TURNING: f32 = 7.0;
+/// A grown woman's or man's height varies by this share either way.
+const TALLER: f32 = 0.055;
+const STOUTER: f32 = 0.07;
+/// Age at which the script's boy and girl have their size.
+const PORTRAIT_AGE: f32 = 10.0;
+/// Hair turns grey from about here.
+const MIDDLE_AGED: i32 = 45;
+/// Children at play run round a circle of this radius, metres, at this many
+/// radians per second.
+const GAME: (f32, f32) = (2.0, 1.3);
 
 /// Which person this entity shows.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,14 +308,73 @@ struct Figure {
     walk: Walk,
     goal: Spot,
     activity: Activity,
+    occupation: Occupation,
     weak: bool,
-    size: f32,
+    dress: Dress,
+    /// Width and height against the figure's own.
+    size: Vec2,
     tool: Entity,
+}
+
+/// The motion on screen, which belongs to the picture and not to the sim.
+#[derive(Component)]
+struct Motion {
+    moment: Moment,
+    /// Last frame's, for motion blur and antialiasing.
+    shown: Moment,
+    at: Option<[f32; 2]>,
+    /// Where on their circle somebody at play is, radians.
+    round: f32,
+}
+
+impl Motion {
+    fn new(id: PersonId) -> Self {
+        let moment = Moment::new(Clip::Stand, jitter(id.0, 0, 11));
+        Self {
+            moment,
+            shown: moment,
+            at: None,
+            round: jitter(id.0, 0, 12) * TAU,
+        }
+    }
+
+    /// Go on for `dt` seconds with this clip, having walked so many metres of
+    /// a figure of true size.
+    fn step(&mut self, clip: Clip, metres: f32, dt: f32) {
+        self.shown = self.moment;
+        let m = &mut self.moment;
+        if m.clip != clip && dt == 0.0 {
+            // Time was skipped, or somebody just appeared: nothing to blend.
+            *m = Moment::new(clip, m.phase);
+        } else if m.clip != clip {
+            *m = Moment {
+                clip,
+                phase: m.phase,
+                from: m.clip,
+                from_phase: m.phase,
+                mix: 0.0,
+            };
+        }
+        m.mix = (m.mix + dt / CROSSFADE_S).min(1.0);
+        let rounds = match clip.stride() {
+            Some(stride) => (metres / stride).min(CADENCE * dt),
+            None => dt / clip.seconds(),
+        };
+        m.phase = (m.phase + rounds).fract();
+        if clip == Clip::Play {
+            self.round = (self.round + GAME.1 * dt) % TAU;
+        }
+    }
 }
 
 /// A figure walking out of the valley; no longer a resident.
 #[derive(Component)]
-struct Leaving(Walk);
+struct Leaving {
+    id: PersonId,
+    walk: Walk,
+    dress: Dress,
+    size: Vec2,
+}
 
 #[derive(Component)]
 struct Tool;
@@ -302,165 +383,135 @@ struct Tool;
 #[derive(Resource, Default)]
 struct Shown(Vec<Option<Entity>>);
 
-const OCCUPATIONS: usize = 5;
-
-fn slot(occupation: Occupation) -> usize {
-    match occupation {
-        Occupation::Child => 0,
-        Occupation::Farmer => 1,
-        Occupation::Woodcutter => 2,
-        Occupation::Crafter => 3,
-        Occupation::Elder => 4,
+/// Which body, by who somebody is.
+fn body(person: &Person, age: i32) -> Body {
+    let man = person.sex == Sex::Male;
+    match person.occupation {
+        Occupation::Child if man => Body::Boy,
+        Occupation::Child => Body::Girl,
+        Occupation::Elder if man => Body::Grandfather,
+        Occupation::Elder => Body::Grandmother,
+        Occupation::Farmer if man => Body::Farmer,
+        Occupation::Woodcutter if man => Body::Woodcutter,
+        Occupation::Crafter if man => Body::Crafter,
+        Occupation::Crafter => Body::Weaver,
+        _ if age < 28 => Body::Maid,
+        _ => Body::Farmwife,
     }
 }
 
-#[derive(Resource)]
-struct Looks {
-    /// By [`slot`], then fed or hungry.
-    bodies: [[Handle<Mesh>; 2]; OCCUPATIONS],
-    /// By [`slot`]; only those who work ever show theirs.
-    tools: [Handle<Mesh>; OCCUPATIONS],
-    material: Handle<StandardMaterial>,
-}
-
-fn part(mesh: impl Into<Mesh>, at: Vec3, colour: Color) -> Mesh {
-    let mesh: Mesh = mesh.into();
-    let colour = colour.to_linear().to_f32_array();
-    let colours = vec![colour; mesh.count_vertices()];
-    mesh.translated_by(at)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
-}
-
-fn joined(mut parts: Vec<Mesh>) -> Mesh {
-    let mut whole = parts.remove(0);
-    for other in &parts {
-        // All parts come from the same kind of builder, so attributes match.
-        if let Err(error) = whole.merge(other) {
-            error!("could not build a figure: {error}");
-        }
-    }
-    whole
-}
-
-fn ball(radius: f32) -> Mesh {
-    Sphere::new(radius).mesh().uv(10, 7)
-}
-
-fn body(occupation: Occupation, hungry: bool) -> Mesh {
-    let tint = |r: f32, g: f32, b: f32| {
-        let colour = Color::srgb(r, g, b);
-        if hungry {
-            colour.mix(&Color::srgb(0.78, 0.76, 0.72), 0.6)
-        } else {
-            colour
-        }
-    };
-    let coat = match occupation {
-        Occupation::Child => tint(0.55, 0.47, 0.32),
-        Occupation::Farmer => tint(0.27, 0.34, 0.42),
-        Occupation::Woodcutter => tint(0.41, 0.20, 0.15),
-        Occupation::Crafter => tint(0.36, 0.31, 0.25),
-        Occupation::Elder => tint(0.38, 0.38, 0.37),
-    };
-    let skin = tint(0.72, 0.53, 0.41);
-    let dark = tint(0.17, 0.13, 0.10);
-    let taper = |low: f32, high: f32, height: f32| {
-        ConicalFrustum {
-            radius_top: high,
-            radius_bottom: low,
-            height,
-        }
-        .mesh()
-        .resolution(12)
-        .build()
-    };
-    let mut parts = vec![
-        part(taper(0.13, 0.15, 0.4), Vec3::Y * 0.2, dark),
-        part(taper(0.25, 0.18, 0.62), Vec3::Y * 0.68, coat),
-        part(taper(0.18, 0.21, 0.4), Vec3::Y * 1.18, coat),
-        part(taper(0.21, 0.08, 0.1), Vec3::Y * 1.43, coat),
-        part(ball(0.125), Vec3::Y * 1.58, skin),
+/// Clothes in what the valley can dye: walnut, madder, woad, weld, and the grey
+/// and brown of undyed wool. The same person always wears the same.
+fn dress(person: &Person, age: i32) -> Dress {
+    const COATS: [[f32; 3]; 8] = [
+        [0.36, 0.27, 0.19],
+        [0.27, 0.23, 0.20],
+        [0.44, 0.38, 0.30],
+        [0.36, 0.22, 0.18],
+        [0.25, 0.28, 0.31],
+        [0.34, 0.32, 0.23],
+        [0.45, 0.43, 0.39],
+        [0.21, 0.19, 0.18],
     ];
-    match occupation {
-        // Straw hat, felt cap, leather apron, white hair.
-        Occupation::Farmer => {
-            let straw = tint(0.66, 0.55, 0.34);
-            let brim = Cylinder::new(0.25, 0.02).mesh().resolution(14);
-            parts.push(part(brim, Vec3::Y * 1.65, straw));
-            parts.push(part(taper(0.13, 0.10, 0.12), Vec3::Y * 1.71, straw));
-        }
-        Occupation::Woodcutter => {
-            parts.push(part(taper(0.135, 0.07, 0.16), Vec3::Y * 1.70, dark));
-        }
-        Occupation::Crafter => {
-            let apron = Cuboid::new(0.30, 0.75, 0.04).mesh().build();
-            let leather = tint(0.42, 0.29, 0.18);
-            parts.push(part(apron, Vec3::new(0.0, 0.85, -0.23), leather));
-        }
-        Occupation::Elder => {
-            let white = tint(0.72, 0.71, 0.68);
-            parts.push(part(ball(0.13), Vec3::new(0.0, 1.61, 0.03), white));
-        }
-        Occupation::Child => {}
-    }
-    joined(parts)
-}
-
-/// Hoe, axe or hammer, held at the hand, which is the origin.
-fn tool(occupation: Occupation) -> Mesh {
-    let wood = Color::srgb(0.38, 0.29, 0.20);
-    let steel = Color::srgb(0.32, 0.32, 0.33);
-    let shaft = Cuboid::new(0.04, 1.4, 0.04).mesh().build();
-    let head = match occupation {
-        Occupation::Woodcutter => Vec3::new(0.05, 0.16, 0.24),
-        Occupation::Crafter => Vec3::new(0.10, 0.10, 0.24),
-        _ => Vec3::new(0.22, 0.04, 0.14),
-    };
-    joined(vec![
-        part(shaft, Vec3::Y * 0.5, wood),
-        part(
-            Cuboid::from_size(head).mesh().build(),
-            Vec3::new(0.0, 1.25, -0.12),
-            steel,
-        ),
-    ])
-}
-
-fn setup(
-    mut commands: Commands,
-    timeline: Res<Timeline>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    const KINDS: [Occupation; OCCUPATIONS] = [
-        Occupation::Child,
-        Occupation::Farmer,
-        Occupation::Woodcutter,
-        Occupation::Crafter,
-        Occupation::Elder,
+    const LOWERS: [[f32; 3]; 6] = [
+        [0.29, 0.25, 0.21],
+        [0.26, 0.29, 0.33],
+        [0.42, 0.37, 0.30],
+        [0.33, 0.21, 0.18],
+        [0.33, 0.33, 0.31],
+        [0.22, 0.20, 0.18],
     ];
-    commands.insert_resource(Looks {
-        bodies: KINDS.map(|k| [false, true].map(|hungry| meshes.add(body(k, hungry)))),
-        tools: KINDS.map(|k| meshes.add(tool(k))),
-        material: materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.95,
-            reflectance: 0.2,
-            ..default()
-        }),
-    });
+    const HAIRS: [[f32; 3]; 5] = [
+        [0.17, 0.12, 0.09],
+        [0.28, 0.20, 0.13],
+        [0.40, 0.29, 0.18],
+        [0.50, 0.40, 0.26],
+        [0.33, 0.18, 0.10],
+    ];
+    let id = person.id.0;
+    let pick = |colours: &[[f32; 3]], salt| {
+        let at = (jitter(id, 0, salt) * colours.len() as f32) as usize;
+        let [r, g, b] = colours[at.min(colours.len() - 1)];
+        // No two vats of dye come out alike.
+        let vat = 0.85 + 0.3 * jitter(id, 0, salt + 1);
+        Color::srgb(r * vat, g * vat, b * vat)
+    };
+    let grey = ((age - MIDDLE_AGED) as f32 / 25.0 + jitter(id, 0, 26) * 0.4 - 0.2).clamp(0.0, 1.0);
+    Dress {
+        body: body(person, age),
+        coat: pick(&COATS, 20),
+        lower: pick(&LOWERS, 22),
+        hat: pick(&COATS, 28),
+        hair: pick(&HAIRS, 24).mix(&Color::srgb(0.66, 0.65, 0.62), grey),
+        pale: match (person.hungry.is_some(), person.weak.is_some()) {
+            (_, true) => 1.0,
+            (true, false) => 0.6,
+            _ => 0.0,
+        },
+    }
+}
+
+/// Width and height against the body's own.
+fn build(person: &Person, age: i32) -> Vec2 {
+    let vary = |salt| jitter(person.id.0, 0, salt) * 2.0 - 1.0;
+    let mut height = 1.0 + TALLER * vary(30);
+    if person.occupation == Occupation::Child {
+        // From a metre short of the portrait's size to a little above it.
+        height *= (0.50 + 0.50 * age as f32 / PORTRAIT_AGE).clamp(0.55, 1.15);
+    }
+    let thin = if person.hungry.is_some() { 0.90 } else { 1.0 };
+    Vec2::new(height * thin * (1.0 + STOUTER * vary(31)), height)
+}
+
+/// What the motion shows of what somebody does.
+fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
+    let child = figure.occupation == Occupation::Child;
+    if walking {
+        return match (figure.weak, child) {
+            (true, _) => Clip::Weak,
+            (false, true) => Clip::Run,
+            (false, false) => Clip::Walk,
+        };
+    }
+    match (figure.activity, figure.occupation) {
+        (Activity::Working, Occupation::Farmer) => Clip::Hoe,
+        (Activity::Working, Occupation::Woodcutter) => Clip::Chop,
+        (Activity::Working, Occupation::Crafter) => Clip::Hammer,
+        (Activity::Playing, _) if !figure.weak => Clip::Play,
+        // Whoever is weak sits down wherever others would stand about.
+        (Activity::Socialising | Activity::Working, _) if !figure.weak => {
+            if jitter(id.0, 0, 32) < 0.6 {
+                Clip::Talk
+            } else {
+                Clip::Stand
+            }
+        }
+        _ => Clip::Sit,
+    }
+}
+
+fn setup(mut commands: Commands, timeline: Res<Timeline>) {
     commands.insert_resource(River::new(timeline.valley()));
+}
+
+/// Large enough for any motion, so that nobody vanishes at the edge of the view.
+fn reach() -> (Aabb, NoAutoAabb) {
+    let bounds = Aabb {
+        center: Vec3::new(0.0, 1.0, -0.3).into(),
+        half_extents: Vec3::new(1.0, 1.3, 1.5).into(),
+    };
+    (bounds, NoAutoAabb)
 }
 
 /// Bring the figures into line with the sim: who is there, and where to.
 fn follow(
     mut commands: Commands,
     timeline: Res<Timeline>,
-    looks: Res<Looks>,
+    figures: Res<Figures>,
     river: Res<River>,
     mut shown: ResMut<Shown>,
-    mut figures: Query<(&mut Figure, &mut Mesh3d), Without<Tool>>,
-    mut tools: Query<&mut Mesh3d, With<Tool>>,
+    mut people: Query<&mut Figure>,
+    leavers: Query<(Entity, &Leaving)>,
     mut started: Local<bool>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
@@ -474,15 +525,10 @@ fn follow(
         let person = world.person(id);
         let home = home_of(world, valley, person);
         let goal = spot(valley, person, home, hour);
-        let kind = slot(person.occupation);
-        let mesh = &looks.bodies[kind][usize::from(person.hungry.is_some())];
-        let size = match person.occupation {
-            Occupation::Child => CHILD_SIZE,
-            Occupation::Elder => ELDER_SIZE,
-            _ => 1.0,
-        };
+        let age = person.age(tick);
+        let (dress, size) = (dress(person, age), build(person, age));
         let entity = shown.0[id.index()];
-        if let Some(Ok((mut figure, mut worn))) = entity.map(|e| figures.get_mut(e)) {
+        if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
             if goal.at != figure.goal.at {
                 let (from, _) = figure.walk.at(start);
                 figure.walk = Walk::new(&river, from, goal.at, start);
@@ -490,12 +536,14 @@ fn follow(
             figure.goal = goal;
             figure.activity = person.activity;
             figure.weak = person.weak.is_some();
+            figure.occupation = person.occupation;
+            figure.dress = dress;
             figure.size = size;
-            worn.set_if_neq(Mesh3d(mesh.clone()));
-            if let Ok(mut held) = tools.get_mut(figure.tool) {
-                held.set_if_neq(Mesh3d(looks.tools[kind].clone()));
-            }
             continue;
+        }
+        // Back before they were out of sight.
+        for (leaver, _) in leavers.iter().filter(|(_, l)| l.id == id) {
+            commands.entity(leaver).despawn();
         }
         // Newcomers come up the road; those already here are where they belong.
         let walk = if *started && person.age(tick) > 0 {
@@ -510,16 +558,21 @@ fn follow(
         let tool = commands
             .spawn((
                 Tool,
-                Mesh3d(looks.tools[kind].clone()),
-                MeshMaterial3d(looks.material.clone()),
+                Mesh3d(figures.props[0].clone()),
+                MeshMaterial3d(figures.material.clone()),
+                MeshTag::default(),
+                Transform::default(),
                 Visibility::Hidden,
+                reach(),
             ))
             .id();
         let figure = Figure {
             walk,
             goal,
             activity: person.activity,
+            occupation: person.occupation,
             weak: person.weak.is_some(),
+            dress,
             size,
             tool,
         };
@@ -527,10 +580,13 @@ fn follow(
             .spawn((
                 PersonMark(id),
                 figure,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(looks.material.clone()),
+                Motion::new(id),
+                Mesh3d(figures.mesh(dress.body, 0.0).clone()),
+                MeshMaterial3d(figures.material.clone()),
+                MeshTag::default(),
                 Transform::default(),
                 Visibility::Hidden,
+                reach(),
             ))
             .add_child(tool)
             .id();
@@ -544,8 +600,8 @@ fn follow(
             continue;
         }
         let Some(entity) = entry.take() else { continue };
-        match (person.status, figures.get(entity)) {
-            (Status::Away { .. }, Ok((figure, _))) => {
+        match (person.status, people.get(entity)) {
+            (Status::Away { .. }, Ok(figure)) => {
                 let (from, _) = figure.walk.at(start);
                 let far = [
                     from[0] + river.road[0] * ROAD_M,
@@ -556,7 +612,12 @@ fn follow(
                 commands
                     .entity(entity)
                     .remove::<(PersonMark, Figure)>()
-                    .insert(Leaving(walk));
+                    .insert(Leaving {
+                        id: PersonId(index as u32),
+                        walk,
+                        dress: figure.dress,
+                        size: figure.size,
+                    });
                 commands.entity(figure.tool).insert(Visibility::Hidden);
             }
             _ => commands.entity(entity).despawn(),
@@ -564,71 +625,97 @@ fn follow(
     }
 }
 
-/// How large figures are drawn at this camera distance; 0 means not at all.
+/// How large people are drawn at this camera distance; 0 means not at all.
 fn scale_at(distance: f32) -> f32 {
-    let grown = (distance / TRUE_SIZE_UP_TO).clamp(1.0, LARGEST_SCALE);
-    let gone = ((distance - FADE.0) / (FADE.1 - FADE.0)).clamp(0.0, 1.0);
-    grown * (1.0 - gone)
+    if distance > SEEN_UP_TO {
+        return 0.0;
+    }
+    (distance / TRUE_SIZE_UP_TO).clamp(1.0, LARGEST_SCALE)
 }
 
 fn yaw(direction: [f32; 2]) -> f32 {
     (-direction[0]).atan2(direction[1])
 }
 
-/// Body posture: offset in valley metres, hop, forward lean, height factor,
-/// heading, and the angle of a swung tool.
-struct Pose {
-    shift: [f32; 2],
-    hop: f32,
-    lean: f32,
-    squat: f32,
-    heading: f32,
-    swing: Option<f32>,
+type Shape = (
+    &'static mut Motion,
+    &'static mut Transform,
+    &'static mut Visibility,
+    &'static mut Mesh3d,
+    &'static mut MeshTag,
+);
+
+/// One person on screen this frame.
+struct Scene<'a> {
+    figures: &'a Figures,
+    timeline: &'a Timeline,
+    eye: Option<Vec3>,
+    /// Camera distance for when there is no camera, as in tests.
+    distance: f32,
+    dt: f32,
+    rows: Vec<Row>,
 }
 
-fn pose(figure: &Figure, walking: Option<[f32; 2]>, clock: f32, id: u32) -> Pose {
-    let phase = jitter(id, 0, 11) * TAU;
-    let wave = |rate: f32| (clock * rate + phase).sin();
-    let mut pose = Pose {
-        shift: [0.0; 2],
-        hop: 0.0,
-        lean: if figure.weak { 0.4 } else { 0.0 },
-        squat: 1.0,
-        heading: yaw(figure.goal.facing),
-        swing: None,
-    };
-    if let Some(step) = walking {
-        let length = step[0].hypot(step[1]).max(0.01);
-        let sway = wave(2.0) * 0.6;
-        pose.shift = [-step[1] / length * sway, step[0] / length * sway];
-        pose.hop = wave(9.0).abs() * 0.22;
-        pose.lean += 0.12;
-        pose.heading = yaw(step);
-        return pose;
+/// Where and how somebody is shown.
+struct Pose<'a> {
+    at: [f32; 2],
+    heading: f32,
+    clip: Clip,
+    dress: &'a Dress,
+    size: Vec2,
+    seen: bool,
+}
+
+impl Scene<'_> {
+    /// Returns the row of this person.
+    fn place(
+        &mut self,
+        pose: &Pose,
+        (mut motion, mut transform, mut visibility, mut mesh, mut tag): (
+            Mut<Motion>,
+            Mut<Transform>,
+            Mut<Visibility>,
+            Mut<Mesh3d>,
+            Mut<MeshTag>,
+        ),
+    ) -> MeshTag {
+        let feet = space::ground(self.timeline.valley(), pose.at) + Vec3::Y * LIFT;
+        let away = self.eye.map_or(self.distance, |eye| eye.distance(feet));
+        let scale = scale_at(away);
+        let metres = motion.at.map_or(0.0, |last| distance(last, pose.at));
+        let fresh = motion.at.is_none();
+        // A pause freezes everybody, even while the camera moves.
+        if self.dt > 0.0 || fresh || motion.moment.clip != pose.clip {
+            let dt = if fresh { 0.0 } else { self.dt };
+            motion.step(pose.clip, metres / (scale.max(1.0) * pose.size.y), dt);
+            motion.at = Some(pose.at);
+        } else if motion.shown != motion.moment {
+            motion.shown = motion.moment;
+        }
+        let wanted = Quat::from_rotation_y(pose.heading);
+        let rotation = if fresh || self.dt == 0.0 {
+            wanted
+        } else {
+            let turn = 1.0 - (-TURNING * self.dt).exp();
+            transform.rotation.slerp(wanted, turn)
+        };
+        transform.set_if_neq(Transform {
+            translation: feet,
+            rotation,
+            scale: Vec3::new(pose.size.x, pose.size.y, pose.size.x) * scale.max(1.0),
+        });
+        visibility.set_if_neq(if pose.seen && scale > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        mesh.set_if_neq(Mesh3d(self.figures.mesh(pose.dress.body, away).clone()));
+        let number = MeshTag::new(self.rows.len() as u32);
+        tag.set_if_neq(number.clone());
+        self.rows
+            .push(row(pose.dress, &motion.moment, &motion.shown));
+        number
     }
-    match figure.activity {
-        Activity::Working => {
-            // Raise slowly, strike fast.
-            let stroke = wave(3.2).max(-0.6);
-            pose.lean += 0.35 - 0.3 * stroke;
-            pose.swing = Some(-0.7 - 0.9 * -stroke);
-        }
-        Activity::Resting | Activity::Sleeping | Activity::Eating => {
-            pose.squat = 0.6;
-            pose.lean -= 0.12;
-        }
-        Activity::Playing => {
-            let turn = clock * 1.3 + phase;
-            pose.shift = [turn.cos() * 2.2, turn.sin() * 2.2];
-            pose.hop = wave(7.0).abs() * 0.55;
-            pose.heading = yaw([-turn.sin(), turn.cos()]);
-        }
-        Activity::Socialising => {
-            pose.heading += wave(0.9) * 0.35;
-            pose.hop = wave(2.3).max(0.0) * 0.08;
-        }
-    }
-    pose
 }
 
 fn animate(
@@ -636,67 +723,80 @@ fn animate(
     timeline: Res<Timeline>,
     rig: Res<Rig>,
     time: Res<Time<Real>>,
-    mut clock: Local<f32>,
-    mut figures: Query<(&PersonMark, &Figure, &mut Transform, &mut Visibility), Without<Tool>>,
-    mut leavers: Query<
-        (Entity, &Leaving, &mut Transform, &mut Visibility),
-        (Without<Figure>, Without<Tool>),
-    >,
-    mut tools: Query<(&mut Transform, &mut Visibility), With<Tool>>,
+    figures: Res<Figures>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    camera: Query<&GlobalTransform, With<Camera3d>>,
+    mut people: Query<(&PersonMark, &Figure, Shape), Without<Tool>>,
+    mut leavers: Query<(Entity, &Leaving, Shape), (Without<Figure>, Without<Tool>)>,
+    mut tools: Query<(&mut Mesh3d, &mut Visibility, &mut MeshTag), With<Tool>>,
 ) {
+    let now = timeline.now();
     // Gestures run in real time, and stop with the world.
-    if timeline.speed() > 0 {
-        *clock += time.delta_secs().min(0.1);
-    }
-    let (now, valley) = (timeline.now(), timeline.valley());
-    let scale = scale_at(rig.distance());
-    let ground = |at| space::ground(valley, at) + Vec3::Y * LIFT;
-    let visible = |yes: bool| {
-        if yes && scale > 0.0 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        }
+    let dt = if timeline.speed() > 0 {
+        time.delta_secs().min(0.1)
+    } else {
+        0.0
+    };
+    let mut scene = Scene {
+        figures: &figures,
+        timeline: &timeline,
+        eye: camera.iter().next().map(GlobalTransform::translation),
+        distance: rig.distance(),
+        dt,
+        rows: Vec::new(),
     };
 
-    for (mark, figure, mut transform, mut visibility) in &mut figures {
-        let (at, step) = figure.walk.at(now);
-        let walking = (!figure.walk.arrived(now)).then_some(step);
-        let seen = walking.is_some() || !figure.goal.indoors;
-        visibility.set_if_neq(visible(seen));
-        let pose = pose(figure, walking, *clock, mark.0.0);
-        let size = scale * figure.size;
-        let mut feet = ground([at[0] + pose.shift[0], at[1] + pose.shift[1]]);
-        feet.y += pose.hop * size;
-        transform.set_if_neq(Transform {
-            translation: feet,
-            rotation: Quat::from_rotation_y(pose.heading) * Quat::from_rotation_x(-pose.lean),
-            scale: Vec3::new(size, size * pose.squat, size),
-        });
-        if let Ok((mut held, mut shown)) = tools.get_mut(figure.tool) {
-            shown.set_if_neq(visible(seen && pose.swing.is_some()));
-            if let Some(swing) = pose.swing {
-                held.set_if_neq(
-                    Transform::from_xyz(0.42, 0.9, -0.2)
-                        .with_rotation(Quat::from_rotation_x(swing)),
-                );
+    for (mark, figure, shape) in &mut people {
+        let (mut at, step) = figure.walk.at(now);
+        let walking = !figure.walk.arrived(now);
+        let clip = clip(figure, walking, mark.0);
+        let mut heading = yaw(if walking { step } else { figure.goal.facing });
+        if clip == Clip::Play {
+            let turn = shape.0.round;
+            at = polar(at, turn, GAME.0);
+            heading = yaw([-turn.sin(), turn.cos()]);
+        }
+        let pose = Pose {
+            at,
+            heading,
+            clip,
+            dress: &figure.dress,
+            size: figure.size,
+            seen: walking || !figure.goal.indoors,
+        };
+        let number = scene.place(&pose, shape);
+        let Ok((mut held, mut shown, mut tag)) = tools.get_mut(figure.tool) else {
+            continue;
+        };
+        match clip.prop() {
+            Some(prop) => {
+                held.set_if_neq(Mesh3d(figures.props[prop].clone()));
+                tag.set_if_neq(number);
+                shown.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                shown.set_if_neq(Visibility::Hidden);
             }
         }
     }
 
-    for (entity, leaving, mut transform, mut visibility) in &mut leavers {
-        if leaving.0.arrived(now) {
+    for (entity, leaving, shape) in &mut leavers {
+        if leaving.walk.arrived(now) {
             commands.entity(entity).despawn();
             continue;
         }
-        let (at, step) = leaving.0.at(now);
-        visibility.set_if_neq(visible(true));
-        transform.set_if_neq(
-            Transform::from_translation(ground(at))
-                .with_rotation(Quat::from_rotation_y(yaw(step)))
-                .with_scale(Vec3::splat(scale)),
-        );
+        let (at, step) = leaving.walk.at(now);
+        let pose = Pose {
+            at,
+            heading: yaw(step),
+            clip: Clip::Walk,
+            dress: &leaving.dress,
+            size: leaving.size,
+            seen: true,
+        };
+        scene.place(&pose, shape);
     }
+    figures.show(&mut buffers, &scene.rows);
 }
 
 pub struct CrowdPlugin;
@@ -719,6 +819,7 @@ mod tests {
     use super::*;
     use crate::bridge::world_at;
     use crate::camera::View;
+    use crate::figures::Skin;
     use bevy::asset::AssetPlugin;
     use kepler_sim::Sim;
 
@@ -793,13 +894,70 @@ mod tests {
         assert_eq!(Walk::new(&river, from, from, 0.0).via, None);
     }
 
+    /// The figures without their pictures.
+    fn bare_figures(
+        mut commands: Commands,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<Skin>>,
+        mut buffers: ResMut<Assets<ShaderBuffer>>,
+    ) -> Result {
+        let images = [Handle::default(), Handle::default()];
+        commands.insert_resource(Figures::new(
+            &mut meshes,
+            &mut materials,
+            &mut buffers,
+            images,
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn who_somebody_is_shows_in_body_clothes_and_motion() {
+        let t = timeline(10);
+        let world = t.world();
+        let mut hats = std::collections::BTreeSet::new();
+        for &id in &world.residents {
+            let person = world.person(id);
+            let age = person.age(world.tick);
+            let first = dress(person, age);
+            assert_eq!(first, dress(person, age), "{id} looks different every time");
+            hats.insert(first.body as u8);
+            let child = matches!(first.body, Body::Boy | Body::Girl);
+            assert_eq!(child, person.occupation == Occupation::Child);
+
+            let mut worse = person.clone();
+            worse.hungry = Some(kepler_sim::EventId(0));
+            assert!(dress(&worse, age).pale > dress(person, age).pale || person.hungry.is_some());
+            assert!(build(&worse, age).x <= build(person, age).x);
+        }
+        assert_eq!(hats.len(), 10, "every body is in use: {hats:?}");
+    }
+
+    #[test]
+    fn a_motion_blends_into_the_next_and_legs_never_whirl() {
+        let mut motion = Motion::new(PersonId(3));
+        motion.step(Clip::Hoe, 0.0, 0.0);
+        let at_once = (motion.moment.clip, motion.moment.mix);
+        assert_eq!(at_once, (Clip::Hoe, 1.0), "no idling when paused");
+        motion.step(Clip::Walk, 0.13, 0.1);
+        let before = motion.moment;
+        assert!(before.mix > 0.0 && before.mix < 1.0);
+        // A very fast world: a hundred metres in a tenth of a second.
+        motion.step(Clip::Walk, 100.0, 0.1);
+        assert_eq!(motion.shown, before);
+        let gone = (motion.moment.phase - before.phase).rem_euclid(1.0);
+        assert!(gone <= CADENCE * 0.1 + 1e-4, "{gone}");
+    }
+
     fn app(speed: u32) -> App {
         let mut timeline = Timeline::of(Sim::new(7));
         timeline.set_speed(speed);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), CrowdPlugin))
             .init_asset::<Mesh>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Skin>()
+            .init_asset::<ShaderBuffer>()
+            .add_systems(PreStartup, bare_figures)
             .insert_resource(timeline)
             .insert_resource(Rig::at(View::VILLAGE));
         app
@@ -853,5 +1011,30 @@ mod tests {
         for (id, entity) in stayed {
             assert_eq!(last[id], *entity);
         }
+    }
+
+    #[test]
+    fn whoever_turns_back_on_the_road_is_drawn_once() {
+        let mut app = app(0);
+        app.update();
+        let id = app.world().resource::<Timeline>().world().residents[0];
+        let entity = app.world().resource::<Shown>().0[id.index()].unwrap();
+        // As if this one had just set out.
+        let world = app.world_mut();
+        let figure = world.entity_mut(entity).take::<Figure>().unwrap();
+        world
+            .entity_mut(entity)
+            .remove::<PersonMark>()
+            .insert(Leaving {
+                id,
+                walk: figure.walk,
+                dress: figure.dress,
+                size: figure.size,
+            });
+        world.resource_mut::<Shown>().0[id.index()] = None;
+        pass(&mut app, HOUR);
+        assert!(app.world().get_entity(entity).is_err());
+        let drawn = places(&mut app).iter().filter(|p| p.0 == id.0).count();
+        assert_eq!(drawn, 1);
     }
 }
