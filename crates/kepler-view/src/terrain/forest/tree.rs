@@ -2,6 +2,7 @@
 //! or hedge is a skeleton of tapered limbs and of cards that carry a cluster of
 //! leaves (`assets/foliage`), grown once from a fixed seed and meshed at three
 //! levels of detail; `impostor.rs` draws the fourth from the same skeleton.
+//! Those of the valley are here, those of the other homelands in `abroad.rs`.
 //!
 //! Vertex layout, read by `leaves.wesl`: uv 0 into the card or along the bark,
 //! uv 1 = (layer, kind + a number per card), colour = tint of wood, or for
@@ -42,6 +43,19 @@ pub enum Species {
     Thorn,
     Fir,
     Pine,
+    Birch,
+    Aspen,
+    Willow,
+    DwarfBirch,
+    Bilberry,
+    Juniper,
+    Palm,
+    /// Dead palm leaves: straw, whatever the month.
+    Straw,
+    Tamarisk,
+    Acacia,
+    DryThorn,
+    Date,
 }
 
 /// Every individual that is grown.
@@ -65,8 +79,50 @@ pub enum Variant {
     Dead,
     StumpA,
     StumpB,
+    // The desert.
+    PalmA,
+    PalmB,
+    PalmTall,
+    PalmYoung,
+    Tamarisk,
+    Acacia,
+    ThornBush,
+    DryBush,
+    // The woods.
+    SpruceTall,
+    SpruceMid,
+    SpruceYoung,
+    PineTall,
+    BirchA,
+    BirchB,
+    BirchYoung,
+    Aspen,
+    Bilberry,
+    Fallen,
+    // Snow.
+    DwarfBirch,
+    Willow,
+    Juniper,
+    BentBirch,
+    Heath,
 }
 
+impl Variant {
+    /// Small things have no far picture: they are gone before it would show.
+    pub fn pictured(self) -> bool {
+        !matches!(
+            self,
+            Self::StumpA
+                | Self::StumpB
+                | Self::Fallen
+                | Self::Bilberry
+                | Self::Heath
+                | Self::DryBush
+        )
+    }
+}
+
+/// The plants of the valley.
 pub const VARIANTS: [Variant; 18] = {
     use Variant::*;
     [
@@ -127,6 +183,10 @@ pub struct Card {
     pub core: Vec3,
     pub light: f32,
     pub random: f32,
+    /// How far its tip hangs below a straight line, metres.
+    pub droop: f32,
+    /// Another layer and species than the plant's own.
+    pub other: Option<(u8, Species)>,
 }
 
 pub struct Skeleton {
@@ -139,6 +199,13 @@ pub struct Skeleton {
     pub bark: Vec3,
     /// Share of cards that keep brown leaves in winter.
     pub retain: f32,
+    /// Layer of the bark of the trunk and the main limbs.
+    pub trunk_bark: u8,
+    /// Every how many of its own cards the middle and the far level keep, and
+    /// how much those grow; `None` leaves it to [`DETAIL`].
+    pub far: Option<[(usize, f32); 2]>,
+    /// Share of a card that its leaves cover, for the far picture.
+    pub cover: f32,
 }
 
 impl Skeleton {
@@ -152,7 +219,14 @@ impl Skeleton {
 }
 
 /// A gentle curve from `a` to `b`, bowed by `lift` and shaken by `crooked`.
-fn curve(rng: &mut Rng, a: Vec3, b: Vec3, lift: Vec3, crooked: f32, steps: usize) -> Vec<Vec3> {
+pub(super) fn curve(
+    rng: &mut Rng,
+    a: Vec3,
+    b: Vec3,
+    lift: Vec3,
+    crooked: f32,
+    steps: usize,
+) -> Vec<Vec3> {
     let mid = a.lerp(b, 0.5) + lift;
     (0..=steps)
         .map(|i| {
@@ -164,7 +238,7 @@ fn curve(rng: &mut Rng, a: Vec3, b: Vec3, lift: Vec3, crooked: f32, steps: usize
         .collect()
 }
 
-fn tapered(points: Vec<Vec3>, from: f32, to: f32, order: u8) -> Limb {
+pub(super) fn tapered(points: Vec<Vec3>, from: f32, to: f32, order: u8) -> Limb {
     let last = (points.len() - 1).max(1) as f32;
     let path = points
         .into_iter()
@@ -191,22 +265,24 @@ fn card(rng: &mut Rng, at: Vec3, core: Vec3, size: f32, light: f32) -> Card {
         core,
         light,
         random: rng.next(),
+        droop: 0.0,
+        other: None,
     }
 }
 
 /// A round-crowned tree: a short trunk, limbs that each carry a lobe of foliage.
-struct Crown {
-    height: f32,
+pub(super) struct Crown {
+    pub height: f32,
     /// Radius of the whole crown.
-    spread: f32,
+    pub spread: f32,
     /// Where the crown starts, as a share of the height.
-    base: f32,
-    trunk: f32,
-    lobes: usize,
-    cards: usize,
-    leaf: f32,
+    pub base: f32,
+    pub trunk: f32,
+    pub lobes: usize,
+    pub cards: usize,
+    pub leaf: f32,
     /// Flatness of the lobes: 1 is round.
-    flat: f32,
+    pub flat: f32,
 }
 
 /// Lobes of one crown: centre and radius.
@@ -229,7 +305,7 @@ fn lobes(rng: &mut Rng, c: &Crown) -> Vec<(Vec3, f32)> {
     out
 }
 
-fn crowned(rng: &mut Rng, c: &Crown, mut tree: Skeleton) -> Skeleton {
+pub(super) fn crowned(rng: &mut Rng, c: &Crown, mut tree: Skeleton) -> Skeleton {
     let lean = Vec3::new(rng.within(-0.5, 0.5), 0.0, rng.within(-0.5, 0.5));
     let fork = Vec3::Y * c.height * c.base * 0.9 + lean;
     let foot = Vec3::Y * -0.4;
@@ -277,7 +353,7 @@ fn crowned(rng: &mut Rng, c: &Crown, mut tree: Skeleton) -> Skeleton {
 }
 
 /// A spruce or fir: one straight stem and whorls of drooping boughs.
-fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleton {
+pub(super) fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleton {
     let top = Vec3::Y * height;
     let trunk = curve(rng, Vec3::Y * -0.4, top, Vec3::ZERO, 0.08, 8);
     tree.limbs.push(tapered(trunk, height * 0.017, 0.03, 0));
@@ -317,6 +393,8 @@ fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleto
                 core,
                 light,
                 random: rng.next(),
+                droop: 0.0,
+                other: None,
             });
             tree.cards.push(Card {
                 foot: foot + along * 0.2 - Vec3::Y * 0.25,
@@ -326,6 +404,8 @@ fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleto
                 core,
                 light: light * 0.75,
                 random: rng.next(),
+                droop: 0.0,
+                other: None,
             });
         }
         y += (0.48 + 0.3 * (1.0 - t)) * rng.within(0.75, 1.25);
@@ -341,6 +421,8 @@ fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleto
             core: top - Vec3::Y * 1.5,
             light: 0.95,
             random: rng.next(),
+            droop: 0.0,
+            other: None,
         });
     }
     tree
@@ -348,7 +430,7 @@ fn spire(rng: &mut Rng, height: f32, spread: f32, mut tree: Skeleton) -> Skeleto
 
 /// Several stems from the ground under overlapping clumps of small leaves.
 /// `long` stretches it into a length of hedge along x.
-fn shrub(
+pub(super) fn shrub(
     rng: &mut Rng,
     height: f32,
     spread: f32,
@@ -397,7 +479,13 @@ fn shrub(
     tree
 }
 
-fn bare(species: Species, kind: f32, leaves: [u8; 2], bark: Vec3, retain: f32) -> Skeleton {
+pub(super) fn bare(
+    species: Species,
+    kind: f32,
+    leaves: [u8; 2],
+    bark: Vec3,
+    retain: f32,
+) -> Skeleton {
     Skeleton {
         limbs: Vec::new(),
         cards: Vec::new(),
@@ -406,10 +494,13 @@ fn bare(species: Species, kind: f32, leaves: [u8; 2], bark: Vec3, retain: f32) -
         leaves,
         bark,
         retain,
+        trunk_bark: layer::BARK,
+        far: None,
+        cover: 0.62,
     }
 }
 
-fn stump(rng: &mut Rng, radius: f32, height: f32, mut tree: Skeleton) -> Skeleton {
+pub(super) fn stump(rng: &mut Rng, radius: f32, height: f32, mut tree: Skeleton) -> Skeleton {
     let top = Vec3::Y * height;
     let trunk = curve(rng, Vec3::Y * -0.3, top, Vec3::ZERO, 0.02, 3);
     tree.limbs.push(tapered(trunk, radius * 1.1, radius, 0));
@@ -504,10 +595,11 @@ pub fn grow(variant: Variant) -> Skeleton {
         }
         V::StumpA => stump(rng, 0.42, 0.55, conifer(Fir, layer::FIR, 0.95)),
         V::StumpB => stump(rng, 0.3, 0.4, conifer(Fir, layer::FIR, 0.8)),
+        _ => super::abroad::grow(rng, variant),
     }
 }
 
-fn conifer(species: Species, leaves: u8, bark: f32) -> Skeleton {
+pub(super) fn conifer(species: Species, leaves: u8, bark: f32) -> Skeleton {
     bare(species, EVERGREEN, [leaves; 2], Vec3::splat(bark), 0.0)
 }
 
@@ -543,7 +635,7 @@ impl Wood {
         }
     }
 
-    fn tube(&mut self, path: &[(Vec3, f32)], sides: u32, tint: Vec3, flare: f32) {
+    fn tube(&mut self, path: &[(Vec3, f32)], sides: u32, tint: Vec3, flare: f32, bark: u8) {
         let first = self.positions.len() as u32;
         let around = (path[0].1 * TAU / 1.6).round().max(1.0);
         let mut run = 0.0;
@@ -570,7 +662,7 @@ impl Wood {
                     p + out * r * ribs,
                     out,
                     [around * k as f32 / sides as f32, run / 1.6],
-                    [f32::from(layer::BARK), WOOD],
+                    [f32::from(bark), WOOD],
                     shade.extend(0.0),
                 );
             }
@@ -595,12 +687,26 @@ impl Wood {
         }
     }
 
-    fn card(&mut self, tree: &Skeleton, card: &Card, grow: f32, layer: u8, fine: bool) {
+    fn card(
+        &mut self,
+        tree: &Skeleton,
+        card: &Card,
+        grow: f32,
+        layer: u8,
+        lod: usize,
+        conifer_sag: bool,
+    ) {
         let first = self.positions.len() as u32;
-        let (columns, rows) = match (fine, tree.cards.len()) {
+        let fine = lod == 0;
+        let (columns, mut rows) = match (fine, tree.cards.len()) {
             (true, _) => (3u32, 3u32),
             _ => (2, 2),
         };
+        // A hanging leaf needs rows to bend along.
+        if conifer_sag {
+            rows = [6, 4, 3][lod];
+        }
+        let (layer, species) = card.other.unwrap_or((layer, tree.species));
         let middle = card.foot + card.along * 0.5;
         for r in 0..rows {
             let v = r as f32 / (rows - 1) as f32;
@@ -611,9 +717,10 @@ impl Wood {
                 if columns == 3 && c == 1 {
                     p += card.cup;
                 }
-                if rows == 3 && r == 1 {
+                if rows == 3 && r == 1 && !conifer_sag {
                     p += card.cup * 0.7;
                 }
+                p.y -= card.droop * grow * (1.0 - v) * (1.0 - v);
                 p.y = p.y.max(0.05);
                 let normal =
                     ((p - card.core).normalize_or(Vec3::Y) + Vec3::Y * 0.35).normalize_or(Vec3::Y);
@@ -623,12 +730,7 @@ impl Wood {
                     normal,
                     [u, v],
                     [f32::from(layer), tree.kind + 0.9 * card.random],
-                    Vec4::new(
-                        card.light,
-                        f32::from(tree.species as u8),
-                        tree.retain,
-                        flutter,
-                    ),
+                    Vec4::new(card.light, f32::from(species as u8), tree.retain, flutter),
                 );
             }
         }
@@ -701,6 +803,12 @@ pub fn mesh(tree: &Skeleton, lod: usize) -> Wood {
     let mut out = Wood::default();
     let stump = tree.cards.is_empty() && tree.limbs.first().is_some_and(|l| is_stump(&l.path));
     let flare = if stump { 0.5 } else { 0.7 };
+    // Thin trunks and palms stand straight out of the ground.
+    let flare = if tree.trunk_bark == layer::BARK {
+        flare
+    } else {
+        0.2
+    };
     for limb in &tree.limbs {
         let sides = detail.sides[usize::from(limb.order)];
         // A dead tree or a shrub far off still needs its main wood.
@@ -714,7 +822,17 @@ pub fn mesh(tree: &Skeleton, lod: usize) -> Wood {
         }
         let path = thinned(&limb.path, detail.skip);
         let flare = if limb.order == 0 { flare } else { 0.0 };
-        out.tube(&path, sides, tree.bark, flare);
+        let bark = if limb.order < 2 {
+            tree.trunk_bark
+        } else {
+            layer::BARK
+        };
+        let tint = if limb.order < 2 || tree.trunk_bark == layer::BARK {
+            tree.bark
+        } else {
+            Vec3::splat(0.8)
+        };
+        out.tube(&path, sides, tint, flare, bark);
     }
     if stump && let Some(&(top, radius)) = tree.limbs.first().and_then(|l| l.path.last()) {
         out.cut(top, radius, detail.sides[0].max(5));
@@ -727,19 +845,26 @@ pub fn mesh(tree: &Skeleton, lod: usize) -> Wood {
         (true, 2) if tree.species == Species::Fir => (6, 2.1),
         _ => (detail.every, detail.grow),
     };
+    let own = tree.far.filter(|_| !near);
+    let (every, grow) = own.map_or((every, grow), |far| far[lod - 1]);
     for (i, card) in tree.cards.iter().enumerate().step_by(every) {
-        let layer = if near || conifer {
+        let layer = if near || conifer || own.is_some() {
             tree.leaves[i % 2]
         } else {
             tree.clump()
         };
-        out.card(tree, card, grow, layer, near);
+        out.card(tree, card, grow, layer, lod, card.droop > 0.0);
     }
     out
 }
 
+/// An upright trunk that ends near the ground; a log lies flat.
 fn is_stump(path: &[(Vec3, f32)]) -> bool {
-    path.last().is_some_and(|p| p.0.y < 1.0)
+    let (Some(foot), Some(top)) = (path.first(), path.last()) else {
+        return false;
+    };
+    let run = top.0 - foot.0;
+    top.0.y < 1.0 && run.y > run.xz().length()
 }
 
 #[cfg(test)]

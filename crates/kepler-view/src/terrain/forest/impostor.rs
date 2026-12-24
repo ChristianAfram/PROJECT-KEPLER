@@ -11,15 +11,15 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 
-use super::tree::{self, BROADLEAF, EVERGREEN, FRUIT, Skeleton, VARIANTS, Variant, Wood, layer};
+use super::Stock;
+use super::tree::{self, BROADLEAF, EVERGREEN, FRUIT, Skeleton, Species, WOOD, Wood};
 
 /// Texels per side of a picture, and samples per texel along each side.
 const SIZE: usize = 128;
 const SAMPLES: usize = 2;
 /// The height from which the pictures are taken, radians above the horizon.
 const ELEVATION: f32 = 0.45;
-/// Share of a card that its leaves cover, in leaf and bare.
-const COVER: f32 = 0.62;
+/// Share of a card that its leaves cover when bare; in leaf it is the plant's.
 const COVER_BARE: f32 = 0.22;
 /// Coverage kept by the card on screen, as in the shader.
 const CUTOFF: f32 = 0.4;
@@ -31,14 +31,12 @@ pub struct Frame {
     pub radius: f32,
 }
 
-/// Which pair of layers (in leaf, bare) belongs to a variant; none for stumps.
-pub fn layer_of(variant: Variant) -> Option<u8> {
-    let stump = matches!(variant, Variant::StumpA | Variant::StumpB);
-    (!stump).then(|| 2 * variant as u8)
-}
-
-fn pictured() -> impl Iterator<Item = Variant> {
-    VARIANTS.into_iter().filter(|&v| layer_of(v).is_some())
+/// The picture of one variant: its quad, and the first of its pair of layers
+/// (in leaf, bare).
+#[derive(Clone, Copy, Debug)]
+pub struct Picture {
+    pub frame: Frame,
+    pub layer: u8,
 }
 
 /// Camera-plane coordinates in -1..1 and nearness of a point.
@@ -82,7 +80,7 @@ struct Canvas {
 const WIDE: usize = SIZE * SAMPLES;
 
 impl Canvas {
-    fn triangle(&mut self, mesh: &Wood, tri: [usize; 3], frame: Frame, bare: bool) {
+    fn triangle(&mut self, mesh: &Wood, tri: [usize; 3], frame: Frame, cover: [f32; 2]) {
         let p = tri.map(|i| {
             let q = project(Vec3::from(mesh.positions[i]), frame);
             let at = Vec2::new(q.x + 1.0, 1.0 - q.y) * 0.5 * WIDE as f32;
@@ -96,14 +94,10 @@ impl Canvas {
         let high = p[0].0.max(p[1].0).max(p[2].0).ceil().max(Vec2::ZERO);
         let high = high.as_uvec2().min(UVec2::splat(WIDE as u32));
         let data = mesh.data[tri[0]];
-        let leaf = data[0] as u8 != layer::BARK;
+        let leaf = data[1].floor() != WOOD;
         let card = data[1].fract();
         let evergreen = data[1].floor() == EVERGREEN;
-        let cover = if bare && !evergreen {
-            COVER_BARE
-        } else {
-            COVER
-        };
+        let cover = cover[usize::from(evergreen)];
         for y in low.y..high.y {
             for x in low.x..high.x {
                 let at = Vec2::new(x as f32, y as f32) + 0.5;
@@ -158,14 +152,15 @@ impl Canvas {
     }
 }
 
-fn picture(mesh: &Wood, frame: Frame, bare: bool) -> Vec<Vec4> {
+/// `cover` is that of the deciduous and of the evergreen cards.
+fn picture(mesh: &Wood, frame: Frame, cover: [f32; 2]) -> Vec<Vec4> {
     let mut canvas = Canvas {
         depth: vec![f32::MIN; WIDE * WIDE],
         texel: vec![None; WIDE * WIDE],
     };
     for tri in mesh.indices.as_chunks::<3>().0 {
         let tri = tri.map(|i| i as usize);
-        canvas.triangle(mesh, tri, frame, bare);
+        canvas.triangle(mesh, tri, frame, cover);
     }
     canvas.shrink()
 }
@@ -216,25 +211,25 @@ fn append_mips(out: &mut Vec<u8>, mut level: Vec<Vec4>) {
     }
 }
 
-/// The picture array and the quad of every variant, indexed like `VARIANTS`.
-pub fn bake(skeletons: &[Skeleton]) -> (Image, Vec<Frame>) {
+/// The picture array, and the picture of every variant of the stock that has one.
+pub fn bake(stock: &Stock) -> (Image, Vec<Option<Picture>>) {
     let mut data = Vec::new();
-    let mut frames = vec![
-        Frame {
-            middle: 0.0,
-            radius: 1.0
-        };
-        VARIANTS.len()
-    ];
+    let mut frames = Vec::with_capacity(stock.variants.len());
     let mut layers = 0;
-    for variant in pictured() {
-        let skeleton = &skeletons[variant as usize];
+    for (variant, skeleton) in stock.variants.iter().zip(&stock.skeletons) {
+        if !variant.pictured() {
+            frames.push(None);
+            continue;
+        }
         debug_assert!([BROADLEAF, EVERGREEN, FRUIT].contains(&skeleton.kind));
         let mesh = tree::mesh(skeleton, 0);
         let frame = frame_of(&mesh);
-        frames[variant as usize] = frame;
-        for bare in [false, true] {
-            append_mips(&mut data, picture(&mesh, frame, bare));
+        frames.push(Some(Picture {
+            frame,
+            layer: layers as u8,
+        }));
+        for cover in [[skeleton.cover; 2], [COVER_BARE, skeleton.cover]] {
+            append_mips(&mut data, picture(&mesh, frame, cover));
             layers += 1;
         }
     }
@@ -259,17 +254,16 @@ pub fn bake(skeletons: &[Skeleton]) -> (Image, Vec<Frame>) {
 
 /// Add the card of one plant to a mesh of many. All four corners are at its
 /// middle, `root` being where it stands; the shader spreads them by half the
-/// side, which goes with the colour. Returns that half, if the plant has a picture.
+/// side, which goes with the colour. Returns that half.
 pub fn picture_at(
     out: &mut Wood,
     skeleton: &Skeleton,
-    variant: Variant,
-    frame: Frame,
+    picture: Picture,
     root: Vec3,
     scale: Vec3,
-) -> Option<f32> {
-    let pair = layer_of(variant)?;
+) -> f32 {
     let kind = if skeleton.kind == EVERGREEN { 4.0 } else { 3.0 };
+    let frame = picture.frame;
     let half = frame.radius * scale.x;
     let first = out.positions.len() as u32;
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
@@ -277,29 +271,33 @@ pub fn picture_at(
             .push((root + Vec3::Y * frame.middle * scale.y).to_array());
         out.normals.push([0.0, 1.0, 0.0]);
         out.uv.push([u, v]);
-        out.data.push([f32::from(pair), kind]);
+        out.data.push([f32::from(picture.layer), kind]);
+        // A birch's stem stays pale far off.
+        let pale = f32::from(skeleton.species == Species::Birch);
         out.colours.push([
             half,
             f32::from(skeleton.species as u8),
             skeleton.retain,
-            0.0,
+            pale,
         ]);
     }
     out.indices
         .extend([0, 2, 3, 0, 3, 1].map(|corner| first + corner));
-    Some(half)
+    half
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain::forest::tree::Variant;
 
     #[test]
     fn pictures_keep_their_cover_down_the_mips() {
-        let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
-        let (image, frames) = bake(&skeletons);
+        let stock = Stock::grow(&tree::VARIANTS);
+        let (image, frames) = bake(&stock);
         assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 32);
-        assert!(frames[Variant::OakA as usize].radius > 5.0);
+        let oak = stock.index(Variant::OakA).and_then(|i| frames[i]);
+        assert!(oak.is_some_and(|p| p.frame.radius > 5.0));
         let data = image.data.unwrap();
         let share = |texels: &[u8]| {
             let n = texels.chunks(4).filter(|t| t[3] >= 102).count();
