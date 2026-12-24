@@ -3,6 +3,9 @@
 //! sheaves stand on what has been reaped while the harvest goes on. Which field
 //! comes first is decoration: the nearest to the square.
 //!
+//! Its colours, and the earth banks of irrigated plots, are the land's row of
+//! `scans/biome.rs`.
+//!
 //! The surface is drawn by `fields.wesl`. Near the camera stalks stand on it, in
 //! small shared patches; far off it is the surface alone.
 
@@ -15,7 +18,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use kepler_sim::valley::{Field, Valley};
 use kepler_sim::world::{FieldStage, World};
@@ -24,6 +27,7 @@ use super::ground::{Snow, normal};
 use super::{Builder, apart, hash, srgb};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
+use crate::scans::biome::{self, Biome};
 use crate::scans::{self, Land, Scans};
 use crate::space;
 
@@ -344,6 +348,28 @@ fn stook() -> Mesh {
     mesh.build()
 }
 
+/// The land's colours of a field, as `fields.wesl` reads them.
+#[derive(Clone, Copy, Debug, ShaderType)]
+struct Plots {
+    soil_wet: Vec4,
+    soil_dry: Vec4,
+    margin: [Vec4; 3],
+    /// 1 where little banks cut the strips into basins.
+    basins: Vec4,
+}
+
+impl Plots {
+    fn of(plot: &biome::Plot) -> Self {
+        let colour = |c: [f32; 3]| Vec3::from(c).extend(0.0);
+        Self {
+            soil_wet: colour(plot.soil_wet),
+            soil_dry: colour(plot.soil_dry),
+            margin: plot.margin.map(colour),
+            basins: Vec4::splat(f32::from(u8::from(plot.basins))),
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 pub(super) struct FieldScans {
     #[uniform(100)]
@@ -353,6 +379,8 @@ pub(super) struct FieldScans {
     colour: Handle<Image>,
     #[texture(103, dimension = "2d_array")]
     normal: Handle<Image>,
+    #[uniform(104)]
+    plots: Plots,
 }
 
 impl MaterialExtension for FieldScans {
@@ -428,6 +456,7 @@ pub(super) fn spawn(
             // Loaded, with their sampler, by the scans.
             colour: server.load("textures/ground_colour.ktx2"),
             normal: server.load("textures/ground_normal.ktx2"),
+            plots: Plots::of(&Biome::of(timeline.world().homeland).plot),
         },
     });
     let kinds = [Blades::Green, Blades::Ripe, Blades::Stubble];

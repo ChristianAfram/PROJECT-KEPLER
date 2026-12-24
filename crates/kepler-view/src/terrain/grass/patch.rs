@@ -59,6 +59,8 @@ pub enum Kind {
     Stalk,
     Weed,
     Fern,
+    /// Thorn, bilberry or heather: woody, the same all year.
+    Shrub,
 }
 
 /// One mesh per cell per tier.
@@ -265,6 +267,18 @@ fn rank(p: [f32; 2]) -> f32 {
     (0.5 + 0.8 * noise(p, 9.0, 204) + 0.45 * noise(p, 31.0, 205)).clamp(0.0, 1.0)
 }
 
+/// A low woody shrub: a few crossed tufts leaning apart, `height` tall.
+fn shrub(out: &mut Plants, plant: Plant, height: f32, dice: &mut Dice) {
+    let plant = Plant {
+        kind: Kind::Shrub,
+        ..plant
+    };
+    let yaw = dice.between(0.0, TAU);
+    let tile = dice.pick([Tile::Thistle, Tile::Clumps, Tile::Bunch]);
+    out.cross(&plant, tile, height, yaw, dice.lean(0.3));
+    out.card(&plant, Tile::Tall, height * 0.8, yaw + 0.8, dice.lean(0.6));
+}
+
 /// Grass as thick as the sward is here: a tuft and, close by, single blades.
 fn sward(out: &mut Plants, plant: &Plant, tier: Tier, p: [f32; 2], thick: f32, dice: &mut Dice) {
     let tall = rank(p);
@@ -344,6 +358,19 @@ fn near(out: &mut Plants, plant: Plant, growth: Growth, p: [f32; 2], dice: &mut 
                 out.card(&plant, tile, dice.between(0.45, 0.95), yaw, dice.lean(0.2));
             }
         }
+        Growth::Scrub { thick } => {
+            if dice.roll() < thick {
+                shrub(out, plant, dice.between(0.3, 0.9), dice);
+            } else if dice.roll() < 0.25 * thick {
+                // Dry tufts between the thorns.
+                let tuft = Plant {
+                    kind: Kind::Stalk,
+                    ..plant
+                };
+                out.stalk(&tuft, dice.lean(0.5), dice.between(0.15, 0.35));
+                out.stalk(&tuft, dice.lean(0.5), dice.between(0.15, 0.35));
+            }
+        }
         Growth::Woodland => {
             if dice.roll() < 0.07 {
                 let fern = Plant {
@@ -405,6 +432,11 @@ fn middle(out: &mut Plants, plant: Plant, growth: Growth, p: [f32; 2], dice: &mu
                 out.card(&plant, tile, dice.between(0.35, 0.95), yaw, dice.lean(0.2));
             }
         }
+        Growth::Scrub { thick } => {
+            if dice.roll() < thick {
+                shrub(out, plant, dice.between(0.35, 1.0), dice);
+            }
+        }
         Growth::Woodland => {
             if dice.roll() < 0.16 {
                 let fern = Plant {
@@ -437,6 +469,15 @@ fn far(out: &mut Plants, plant: Plant, growth: Growth, p: [f32; 2], dice: &mut D
         ),
         Growth::Fringe { thick } if dice.roll() < thick => {
             (Tile::Clumps, low * (0.35 + 0.65 * thick))
+        }
+        Growth::Scrub { thick } if dice.roll() < thick => {
+            let plant = Plant {
+                kind: Kind::Shrub,
+                ..plant
+            };
+            let height = dice.between(0.5, 1.2);
+            out.card(&plant, Tile::Thistle, height, yaw, dice.lean(0.2));
+            return;
         }
         _ => return,
     };
@@ -531,7 +572,7 @@ pub fn build(site: &Site, tier: Tier, cell: (i32, i32), reach_share: f32) -> Opt
                 (i as f32 + dice.roll()) * step,
                 (j as f32 + dice.roll()) * step,
             ];
-            let Some(growth) = site.growth(p) else {
+            let Some(growth) = site.growth(p).map(|g| site.cultivated(g, p)) else {
                 continue;
             };
             let (stand, normal) = site.stand(p);

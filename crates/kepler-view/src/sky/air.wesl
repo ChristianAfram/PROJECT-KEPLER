@@ -18,7 +18,7 @@ struct Air {
     glow: vec4<f32>,       // haze about the sun, star turn
     mist: vec4<f32>,       // floor, depth, density per metre, height of the haze
     drift: vec4<f32>,      // wind, metres east and south; fall of rain; snow
-    weather: vec4<f32>,    // rain share, daylight, pixel size, unused
+    weather: vec4<f32>,    // rain share, daylight, pixel size, veil over the sky
     march: vec4<f32>,      // steps through the clouds, steps towards the sun
 }
 
@@ -225,6 +225,9 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         night *= mix(vec3<f32>(1.0), DEEP_BLUE, air.weather.y * smoothstep(0.02, 0.35, ray.y));
         var sky = (colour.rgb * night + stars(ray)) * cloud.a + cloud.rgb;
         sky = mix(sky, air.haze.rgb, low);
+        // Dust or thin cold air over the whole sky, thickest low down.
+        let dust = air.weather.w * (0.3 + 0.7 * exp(-max(ray.y, 0.0) * 6.0));
+        sky = mix(sky, air.haze.rgb * 1.08, dust);
         return vec4<f32>(sky, colour.a);
     }
 
