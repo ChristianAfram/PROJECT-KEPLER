@@ -1191,8 +1191,8 @@ mod tests {
         press(&mut app, KeyCode::KeyC);
         click(&mut app, |w| w == Want::Filter(Some(Homeland::Snow)));
         let lines = texts(&mut app);
-        assert!(lines.iter().any(|t| t.starts_with("The fells")));
-        assert!(!lines.iter().any(|t| t.starts_with("The valley")));
+        assert!(lines.iter().any(|t| t.starts_with("The fells, ")));
+        assert!(!lines.iter().any(|t| t.starts_with("The valley, ")));
         press(&mut app, KeyCode::ArrowRight);
         assert_eq!(app.world().resource::<Book>().filter, None);
     }
