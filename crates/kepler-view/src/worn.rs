@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::valley::Valley;
 
+use crate::road::track as road;
 use crate::settlement::{plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
@@ -113,6 +114,17 @@ impl Worn {
                 });
             }
         }
+        // The tracks to the other lands, worn like a broad lane. Where the map
+        // ends a strip on the ground takes over, see `road`.
+        for track in road::tracks(valley).iter() {
+            let half = road::WIDTH_M * 0.5;
+            for pair in track.points.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                self.mark(LANE, a.min(b) - half, a.max(b) + half, |p| {
+                    half - plan::off_segment(p.into(), a.into(), b.into())
+                });
+            }
+        }
         let disc = |worn: &mut Self, channel, at: Vec2, r: f32| {
             worn.mark(channel, at - r, at + r, |p| r - p.distance(at));
         };
@@ -193,6 +205,14 @@ mod tests {
                 worn.at(plan::doorstep(&valley, 3))[LANE] > 0.5,
                 "{land}: no lane"
             );
+            for track in road::tracks(&valley).iter() {
+                let on = track.at(700.0).0;
+                assert!(
+                    worn.at(on.into())[LANE] > 0.5,
+                    "{land}: no track to {}",
+                    track.to
+                );
+            }
             let beside = plan::polar(valley.square, 2_000.0, 1.0);
             assert_eq!(worn.at(beside), [0.0; 4], "{land}");
             let inside = valley

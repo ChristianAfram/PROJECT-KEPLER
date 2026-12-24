@@ -15,6 +15,7 @@ use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::{ArriveSet, OfLand, on_arrival};
+use crate::road::track as road;
 use crate::scans::Scans;
 use crate::settlement::plan;
 use crate::worn;
@@ -286,7 +287,17 @@ impl Lanes {
                 .map(|i| (points[i - 1], points[i], half))
                 .collect::<Vec<_>>()
         });
-        let pieces: Vec<_> = pieces.collect();
+        // And the tracks to the other lands, with room for a cart.
+        let out = road::tracks(valley);
+        let out = out.iter().flat_map(|track| {
+            let ends = track
+                .points
+                .iter()
+                .step_by(3)
+                .zip(track.points.iter().skip(3).step_by(3));
+            ends.map(|(a, b)| (*a, *b, road::WIDTH_M))
+        });
+        let pieces: Vec<_> = pieces.chain(out).collect();
         let middle = Vec2::from(valley.square);
         let reach = pieces
             .iter()

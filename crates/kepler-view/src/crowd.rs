@@ -12,6 +12,10 @@
 //! sit, children run about, people on the square talk in small knots. Whoever
 //! sleeps or eats at home is indoors and not drawn.
 //!
+//! Whoever takes the road to another land is handed over to [`crate::road`],
+//! which also shows newcomers until they reach the square; from there they walk
+//! home. Who goes beyond the map walks off down the river.
+//!
 //! The sim records what was done in the hour that just ended, so the picture
 //! runs up to an hour behind. Exact spots and footpaths are decoration, and so
 //! is how fast legs move: an hour of the sim passes in a minute.
@@ -24,6 +28,7 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use kepler_sim::clock::{DAY, HOUR, Tick};
+use kepler_sim::events::EventKind;
 use kepler_sim::homeland::Homeland;
 use kepler_sim::people::{Activity, Occupation, Person, Place, Sex, Status};
 use kepler_sim::valley::{Field, Valley};
@@ -354,7 +359,7 @@ struct Figure {
 
 /// The motion on screen, which belongs to the picture and not to the sim.
 #[derive(Component)]
-struct Motion {
+pub(crate) struct Motion {
     moment: Moment,
     /// Last frame's, for motion blur and antialiasing.
     shown: Moment,
@@ -364,7 +369,7 @@ struct Motion {
 }
 
 impl Motion {
-    fn new(id: PersonId) -> Self {
+    pub(crate) fn new(id: PersonId) -> Self {
         let moment = Moment::new(Clip::Stand, jitter(id.0, 0, 11));
         Self {
             moment,
@@ -418,6 +423,15 @@ struct Tool;
 /// Entity of each resident, by person id.
 #[derive(Resource, Default)]
 struct Shown(Vec<Option<Entity>>);
+
+/// The rows of everybody on screen this frame, by their `MeshTag`. The crowd
+/// starts them afresh; [`Guests`] add theirs before they are handed over.
+#[derive(Resource, Default)]
+pub(crate) struct Rows(pub Vec<Row>);
+
+/// Systems that draw figures of their own, in `Phase::Show`.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Guests;
 
 /// Which body, by who somebody is.
 fn body(person: &Person, age: i32) -> Body {
@@ -562,9 +576,38 @@ fn dyes(homeland: Homeland) -> [Dyes; 4] {
     }
 }
 
+/// Somebody who walks with a caravan. The sim counts no drivers one by one, so
+/// their looks follow from the journey.
+pub(crate) fn driver(seed: u32, homeland: Homeland) -> (Dress, Vec2) {
+    const BODIES: [Body; 6] = [
+        Body::Farmer,
+        Body::Woodcutter,
+        Body::Farmer,
+        Body::Crafter,
+        Body::Farmwife,
+        Body::Woodcutter,
+    ];
+    let [coats, lowers, hats, hairs] = dyes(homeland);
+    let pick = |colours: Dyes, salt| {
+        let at = (jitter(seed, 1, salt) * colours.len() as f32) as usize;
+        let [r, g, b] = colours[at.min(colours.len() - 1)];
+        Color::srgb(r, g, b)
+    };
+    let dress = Dress {
+        body: BODIES[(jitter(seed, 1, 40) * BODIES.len() as f32) as usize % BODIES.len()],
+        coat: pick(coats, 20),
+        lower: pick(lowers, 22),
+        hat: pick(hats, 28),
+        hair: pick(hairs, 24),
+        pale: 0.0,
+    };
+    let height = 1.0 + TALLER * (jitter(seed, 1, 30) * 2.0 - 1.0);
+    (dress, Vec2::new(height, height))
+}
+
 /// The same person always wears the same. `who` is their number in the land they
 /// are from, which they keep wherever they move.
-fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
+pub(crate) fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
     let [coats, lowers, hats, hairs] = dyes(homeland);
     let id = who;
     let pick = |colours: Dyes, salt| {
@@ -590,7 +633,7 @@ fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
 }
 
 /// Width and height against the body's own.
-fn build(person: &Person, who: u32, age: i32) -> Vec2 {
+pub(crate) fn build(person: &Person, who: u32, age: i32) -> Vec2 {
     let vary = |salt| jitter(who, 0, salt) * 2.0 - 1.0;
     let mut height = 1.0 + TALLER * vary(30);
     if person.occupation == Occupation::Child {
@@ -633,7 +676,7 @@ fn setup(mut commands: Commands, timeline: Res<Timeline>) {
 }
 
 /// Large enough for any motion, so that nobody vanishes at the edge of the view.
-fn reach() -> (Aabb, NoAutoAabb) {
+pub(crate) fn reach() -> (Aabb, NoAutoAabb) {
     let bounds = Aabb {
         center: Vec3::new(0.0, 1.0, -0.3).into(),
         half_extents: Vec3::new(1.0, 1.3, 1.5).into(),
@@ -689,7 +732,14 @@ fn follow(
             commands.entity(leaver).despawn();
         }
         // Newcomers come up the road; those already here are where they belong.
-        let walk = if *started && person.age(tick) > 0 {
+        let by_track = world
+            .events
+            .get(person.origin)
+            .is_some_and(|e| matches!(e.kind, EventKind::Settled { .. }));
+        let walk = if *started && by_track {
+            // The road has brought them as far as the square.
+            Walk::new(&river, valley.square, goal.at, start)
+        } else if *started && person.age(tick) > 0 {
             let far = [
                 goal.at[0] + river.road[0] * ROAD_M,
                 goal.at[1] + river.road[1] * ROAD_M,
@@ -744,8 +794,9 @@ fn follow(
             continue;
         }
         let Some(entity) = entry.take() else { continue };
+        // Who moved to another land is on the track there, or out of sight.
         match (person.status, people.get(entity)) {
-            (Status::Away { .. } | Status::Moved { .. }, Ok(figure)) => {
+            (Status::Away { .. }, Ok(figure)) => {
                 let (from, _) = figure.walk.at(start);
                 let far = [
                     from[0] + river.road[0] * ROAD_M,
@@ -770,18 +821,18 @@ fn follow(
 }
 
 /// How large people are drawn at this camera distance; 0 means not at all.
-fn scale_at(distance: f32) -> f32 {
+pub(crate) fn scale_at(distance: f32) -> f32 {
     if distance > SEEN_UP_TO {
         return 0.0;
     }
     (distance / TRUE_SIZE_UP_TO).clamp(1.0, LARGEST_SCALE)
 }
 
-fn yaw(direction: [f32; 2]) -> f32 {
+pub(crate) fn yaw(direction: [f32; 2]) -> f32 {
     (-direction[0]).atan2(direction[1])
 }
 
-type Shape = (
+pub(crate) type Shape = (
     &'static mut Motion,
     &'static mut Transform,
     &'static mut Visibility,
@@ -790,29 +841,29 @@ type Shape = (
 );
 
 /// One person on screen this frame.
-struct Scene<'a> {
-    figures: &'a Figures,
-    timeline: &'a Timeline,
-    eye: Option<Vec3>,
+pub(crate) struct Scene<'a> {
+    pub figures: &'a Figures,
+    pub timeline: &'a Timeline,
+    pub eye: Option<Vec3>,
     /// Camera distance for when there is no camera, as in tests.
-    distance: f32,
-    dt: f32,
-    rows: Vec<Row>,
+    pub distance: f32,
+    pub dt: f32,
+    pub rows: &'a mut Vec<Row>,
 }
 
 /// Where and how somebody is shown.
-struct Pose<'a> {
-    at: [f32; 2],
-    heading: f32,
-    clip: Clip,
-    dress: &'a Dress,
-    size: Vec2,
-    seen: bool,
+pub(crate) struct Pose<'a> {
+    pub at: [f32; 2],
+    pub heading: f32,
+    pub clip: Clip,
+    pub dress: &'a Dress,
+    pub size: Vec2,
+    pub seen: bool,
 }
 
 impl Scene<'_> {
     /// Returns the row of this person.
-    fn place(
+    pub(crate) fn place(
         &mut self,
         pose: &Pose,
         (mut motion, mut transform, mut visibility, mut mesh, mut tag): (
@@ -868,11 +919,11 @@ fn animate(
     rig: Res<Rig>,
     time: Res<Time<Real>>,
     figures: Res<Figures>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
     mut people: Query<(&PersonMark, &Figure, Shape), Without<Tool>>,
     mut leavers: Query<(Entity, &Leaving, Shape), (Without<Figure>, Without<Tool>)>,
     mut tools: Query<(&mut Mesh3d, &mut Visibility, &mut MeshTag), With<Tool>>,
+    mut rows: ResMut<Rows>,
 ) {
     let now = timeline.now();
     // Gestures run in real time, and stop with the world.
@@ -881,13 +932,14 @@ fn animate(
     } else {
         0.0
     };
+    rows.0.clear();
     let mut scene = Scene {
         figures: &figures,
         timeline: &timeline,
         eye: camera.iter().next().map(GlobalTransform::translation),
         distance: rig.distance(),
         dt,
-        rows: Vec::new(),
+        rows: &mut rows.0,
     };
 
     for (mark, figure, shape) in &mut people {
@@ -940,7 +992,10 @@ fn animate(
         };
         scene.place(&pose, shape);
     }
-    figures.show(&mut buffers, &scene.rows);
+}
+
+fn show(figures: Res<Figures>, mut buffers: ResMut<Assets<ShaderBuffer>>, rows: Res<Rows>) {
+    figures.show(&mut buffers, &rows.0);
 }
 
 pub struct CrowdPlugin;
@@ -949,14 +1004,35 @@ impl Plugin for CrowdPlugin {
     fn build(&self, app: &mut App) {
         on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Shown>()
+            .init_resource::<Rows>()
             .add_systems(Leave, forget::<Shown>)
             .add_systems(
                 Update,
-                (follow.run_if(hour_passed), animate)
+                (follow.run_if(hour_passed), animate, show)
                     .chain()
                     .in_set(Phase::Show),
-            );
+            )
+            .configure_sets(Update, Guests.after(animate).before(show));
     }
+}
+
+/// The figures without their pictures.
+#[cfg(test)]
+pub(crate) fn bare_figures(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<crate::figures::Skin>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) -> Result {
+    let images = [Handle::default(), Handle::default()];
+    commands.insert_resource(Figures::new(
+        Homeland::Valley,
+        &mut meshes,
+        &mut materials,
+        &mut buffers,
+        images,
+    )?);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1100,24 +1176,6 @@ mod tests {
         );
         assert_eq!(Walk::new(&river, from, to, 0.0).via, Some(b));
         assert_eq!(Walk::new(&river, from, from, 0.0).via, None);
-    }
-
-    /// The figures without their pictures.
-    fn bare_figures(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<Skin>>,
-        mut buffers: ResMut<Assets<ShaderBuffer>>,
-    ) -> Result {
-        let images = [Handle::default(), Handle::default()];
-        commands.insert_resource(Figures::new(
-            Homeland::Valley,
-            &mut meshes,
-            &mut materials,
-            &mut buffers,
-            images,
-        )?);
-        Ok(())
     }
 
     #[test]
