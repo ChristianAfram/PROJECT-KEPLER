@@ -3,8 +3,15 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat,
+};
 
 use super::mesh::{hash, noise};
 use crate::camera::MainCamera;
@@ -27,8 +34,36 @@ pub struct Smoking(pub Vec<Vec3>);
 #[derive(Component)]
 pub struct Wisp(usize);
 
+/// Bevy 0.20.1 lights see-through things by the normals of what is behind them
+/// once a normal prepass runs, and nothing sound is there behind smoke: it came
+/// out black. This keeps the smoke's own normals.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
+pub struct Airy {}
+
+type Smoke = ExtendedMaterial<StandardMaterial, Airy>;
+
+impl MaterialExtension for Airy {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment
+                .shader_defs
+                .retain(|def| *def != "LOAD_PREPASS_NORMALS".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<Smoke>::default());
+}
+
 #[derive(Resource)]
-pub struct Ages(Vec<Handle<StandardMaterial>>);
+pub struct Ages(Vec<Handle<Smoke>>);
 
 /// Four ragged soft puffs, two by two, in the alpha of a white picture.
 fn puffs() -> Image {
@@ -78,11 +113,11 @@ pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Smoke>>,
 ) {
     let picture = images.add(puffs());
     let ages = FADE.map(|alpha| {
-        materials.add(StandardMaterial {
+        let base = StandardMaterial {
             base_color: Color::srgba(0.80, 0.80, 0.82, alpha),
             base_color_texture: Some(picture.clone()),
             alpha_mode: AlphaMode::Blend,
@@ -91,6 +126,10 @@ pub fn setup(
             double_sided: true,
             cull_mode: None,
             ..default()
+        };
+        materials.add(Smoke {
+            base,
+            extension: Airy {},
         })
     });
     let cards = [0, 1, 2, 3].map(|k| meshes.add(card(k)));
@@ -129,7 +168,7 @@ pub fn drift(
         &Wisp,
         &mut Transform,
         &mut Visibility,
-        &mut MeshMaterial3d<StandardMaterial>,
+        &mut MeshMaterial3d<Smoke>,
     )>,
 ) {
     let t = time.elapsed_secs();

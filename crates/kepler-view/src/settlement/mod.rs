@@ -597,6 +597,7 @@ pub struct SettlementPlugin;
 impl Plugin for SettlementPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Smoking>()
+            .add_plugins(smoke::plugin)
             .add_systems(Startup, (setup, smoke::setup))
             .add_systems(
                 Update,
