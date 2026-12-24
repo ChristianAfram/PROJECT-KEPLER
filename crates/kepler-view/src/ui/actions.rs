@@ -45,9 +45,14 @@ enum Kind {
     Rain,
     Grain,
     Cold,
+    Fair,
+    Stores,
+    Silver,
+    Settlers,
+    Fever,
 }
 
-/// Those that have a button. Cold can only be ordered from the command line.
+/// Those that have a button. The others can only be ordered from the command line.
 const KINDS: [Kind; 3] = [Kind::Drought, Kind::Rain, Kind::Grain];
 
 /// Smallest, largest, step and starting amount.
@@ -65,6 +70,11 @@ impl Kind {
             Self::Rain => "Rain",
             Self::Grain => "Gift of grain",
             Self::Cold => "Cold",
+            Self::Fair => "Fair weather",
+            Self::Stores => "Open stores",
+            Self::Silver => "Gift of silver",
+            Self::Settlers => "Settlers",
+            Self::Fever => "Fever",
         }
     }
 
@@ -75,14 +85,23 @@ impl Kind {
             Self::Rain => "rain",
             Self::Grain => "grain",
             Self::Cold => "cold",
+            Self::Fair => "fair weather",
+            Self::Stores => "order to open the stores",
+            Self::Silver => "silver",
+            Self::Settlers => "party of settlers",
+            Self::Fever => "fever",
         }
     }
 
     fn limits(self) -> Limits {
         let (min, max, step, start) = match self {
-            Self::Drought | Self::Cold => (1, 5, 1, 3),
+            Self::Drought | Self::Cold | Self::Fair => (1, 5, 1, 3),
             Self::Rain => (20, 200, 20, 60),
             Self::Grain => (5, 100, 5, 20),
+            Self::Stores => (1, 24, 1, 6),
+            Self::Silver => (1_000, 20_000, 1_000, 5_000),
+            Self::Settlers => (1, 10, 1, 4),
+            Self::Fever => (1, 3, 1, 1),
         };
         Limits {
             min,
@@ -94,10 +113,16 @@ impl Kind {
 
     fn amount_text(self, amount: u32) -> String {
         match self {
-            Self::Drought | Self::Cold if amount == 1 => "1 year".into(),
-            Self::Drought | Self::Cold => format!("{amount} years"),
+            Self::Drought | Self::Cold | Self::Fair if amount == 1 => "1 year".into(),
+            Self::Drought | Self::Cold | Self::Fair => format!("{amount} years"),
             Self::Rain => format!("{amount} mm"),
             Self::Grain => format!("{amount} t"),
+            Self::Stores if amount == 1 => "1 month".into(),
+            Self::Stores => format!("{amount} months"),
+            Self::Silver => format!("{amount} pounds"),
+            Self::Settlers if amount == 1 => "1 household".into(),
+            Self::Settlers => format!("{amount} households"),
+            Self::Fever => format!("severity {amount}"),
         }
     }
 
@@ -107,6 +132,11 @@ impl Kind {
             Self::Rain => Command::Rain { mm: amount },
             Self::Grain => Command::GiftGrain { tons: amount },
             Self::Cold => Command::Cold { years: amount },
+            Self::Fair => Command::Fair { years: amount },
+            Self::Stores => Command::OpenStores { months: amount },
+            Self::Silver => Command::GiftMoney { pounds: amount },
+            Self::Settlers => Command::Settlers { households: amount },
+            Self::Fever => Command::Fever { severity: amount },
         }
     }
 }
@@ -117,6 +147,11 @@ fn kind_of(command: Command) -> Kind {
         Command::Rain { .. } => Kind::Rain,
         Command::GiftGrain { .. } => Kind::Grain,
         Command::Cold { .. } => Kind::Cold,
+        Command::Fair { .. } => Kind::Fair,
+        Command::OpenStores { .. } => Kind::Stores,
+        Command::GiftMoney { .. } => Kind::Silver,
+        Command::Settlers { .. } => Kind::Settlers,
+        Command::Fever { .. } => Kind::Fever,
     }
 }
 
@@ -286,6 +321,11 @@ fn what_was_tried(command: Command) -> String {
         Command::Rain { mm } => format!("{mm} mm of extra rain"),
         Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
         Command::Cold { years } => format!("A {years} year cold"),
+        Command::Fair { years } => format!("A {years} year spell of fair weather"),
+        Command::OpenStores { months } => format!("A {months} month opening of the stores"),
+        Command::GiftMoney { pounds } => format!("A gift of {pounds} pounds of silver"),
+        Command::Settlers { households } => format!("A {households} household party of settlers"),
+        Command::Fever { severity } => format!("A fever of severity {severity}"),
     }
 }
 

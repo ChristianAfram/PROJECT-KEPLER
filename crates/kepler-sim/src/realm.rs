@@ -54,7 +54,7 @@ const REFUSAL_REMEMBERED: Tick = 5 * YEAR;
 
 /// Who is who across the lands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Registers {
+pub(crate) struct Registers {
     /// By land: the identity behind each local number that was given to someone
     /// from elsewhere. All other numbers are identities of that land.
     strangers: [BTreeMap<PersonId, Identity>; 4],
@@ -100,7 +100,7 @@ pub struct Realm {
     /// In the order of `Homeland::ALL`.
     pub(crate) lands: Vec<World>,
     pub(crate) road: Road,
-    registers: Registers,
+    pub(crate) registers: Registers,
 }
 
 impl Realm {

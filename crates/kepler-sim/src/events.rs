@@ -64,6 +64,8 @@ pub enum DeathReason {
     OldAge,
     /// The background risk everybody runs: accident, childbirth, disease.
     Misfortune,
+    /// A fever the player sent, or the weakness it left.
+    Fever,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +80,8 @@ pub enum ArriveReason {
     Plenty,
     /// Drawn by unworked land or good wages.
     Work,
+    /// Sent by the player.
+    Sent,
 }
 
 /// Where food comes from that is not sown. Which of them a village has is up to
@@ -296,6 +300,16 @@ pub enum EventKind {
         /// What set that custom there.
         kept: EventId,
     },
+
+    // What the player's powers bring.
+    /// How many of the households that were sent found a place.
+    SettlersCame {
+        households: i32,
+        of: i32,
+    },
+    FellIll,
+    /// The fever is over for this person, and they are not in danger any more.
+    Recovered,
 }
 
 impl EventKind {

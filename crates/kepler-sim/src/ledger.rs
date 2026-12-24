@@ -138,6 +138,8 @@ accounts! {
         Treasury: Stock,
         /// The road to other lands: what it was given, less what it brought.
         Road: External,
+        /// Player command `gift-money`.
+        Gift: Source,
     } per_household Purse
 }
 

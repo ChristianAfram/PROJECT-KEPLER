@@ -160,11 +160,60 @@ fn amounts_without_sense_are_refused_and_change_nothing() {
             assert!(err.contains(limit) && err.contains(amount), "{err}");
         }
     }
+    for (what, limit, above) in [
+        ("cold", "100 years", "101"),
+        ("fair", "100 years", "101"),
+        ("open-stores", "24 months", "25"),
+        ("gift-money", "100000 pounds", "100001"),
+        ("settlers", "10 households", "11"),
+        ("fever", "3 in severity", "4"),
+    ] {
+        for amount in ["0", above, "4294967295"] {
+            let err = refused(&dir, &format!("do {what} {amount}"));
+            assert!(err.contains(limit) && err.contains(amount), "{err}");
+        }
+    }
     assert_eq!(hash(&dir, ""), before);
     for _ in 0..3 {
         ok(&dir, "do gift-grain 10000");
     }
     ok(&dir, "run --years 4");
+    assert!(ok(&dir, "status").contains("ledger audit:   ok"));
+}
+
+#[test]
+fn p3_every_power_is_ordered_and_explained_from_the_command_line() {
+    let dir = Dir::new("powers");
+    ok(&dir, "new --seed 3");
+    ok(&dir, "run --years 1");
+    for (order, told) in [
+        ("fair 3", "3 years of fair weather"),
+        (
+            "open-stores 6",
+            "opened the stores to the poor for 6 months",
+        ),
+        ("gift-money 50", "50 pounds of silver"),
+        ("settlers 4", "4 households of settlers"),
+        ("fever 2", "a hard fever"),
+    ] {
+        let line = ok(&dir, &format!("do {order}"));
+        assert!(line.contains(told), "{line}");
+    }
+    ok(&dir, "run --days 20");
+    let status = ok(&dir, "status");
+    assert!(status.contains("open to the poor until"), "{status}");
+    assert!(!status.contains(" 0 ill"), "{status}");
+    ok(&dir, "run --days 100");
+    for (kind, root) in [
+        ("settlers-came", "settlers"),
+        ("fell-ill", "a hard fever"),
+        ("recovered", "a hard fever"),
+    ] {
+        let events = ok(&dir, &format!("events --last 1 --kind {kind}"));
+        let id = events.split_whitespace().next().expect("an event");
+        let why = ok(&dir, &format!("why {id}"));
+        assert!(why.contains(root), "{why}");
+    }
     assert!(ok(&dir, "status").contains("ledger audit:   ok"));
 }
 
