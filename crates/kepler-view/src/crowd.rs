@@ -343,7 +343,10 @@ impl Motion {
     fn step(&mut self, clip: Clip, metres: f32, dt: f32) {
         self.shown = self.moment;
         let m = &mut self.moment;
-        if m.clip != clip {
+        if m.clip != clip && dt == 0.0 {
+            // Time was skipped, or somebody just appeared: nothing to blend.
+            *m = Moment::new(clip, m.phase);
+        } else if m.clip != clip {
             *m = Moment {
                 clip,
                 phase: m.phase,
@@ -675,8 +678,9 @@ impl Scene<'_> {
         let metres = motion.at.map_or(0.0, |last| distance(last, pose.at));
         let fresh = motion.at.is_none();
         // A pause freezes everybody, even while the camera moves.
-        if self.dt > 0.0 || fresh {
-            motion.step(pose.clip, metres / (scale.max(1.0) * pose.size.y), self.dt);
+        if self.dt > 0.0 || fresh || motion.moment.clip != pose.clip {
+            let dt = if fresh { 0.0 } else { self.dt };
+            motion.step(pose.clip, metres / (scale.max(1.0) * pose.size.y), dt);
             motion.at = Some(pose.at);
         } else if motion.shown != motion.moment {
             motion.shown = motion.moment;
@@ -925,8 +929,9 @@ mod tests {
     #[test]
     fn a_motion_blends_into_the_next_and_legs_never_whirl() {
         let mut motion = Motion::new(PersonId(3));
-        motion.step(Clip::Walk, 0.0, 0.0);
-        assert_eq!((motion.moment.from, motion.moment.mix), (Clip::Stand, 0.0));
+        motion.step(Clip::Hoe, 0.0, 0.0);
+        let at_once = (motion.moment.clip, motion.moment.mix);
+        assert_eq!(at_once, (Clip::Hoe, 1.0), "no idling when paused");
         motion.step(Clip::Walk, 0.13, 0.1);
         let before = motion.moment;
         assert!(before.mix > 0.0 && before.mix < 1.0);
