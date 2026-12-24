@@ -38,6 +38,7 @@ pub enum Scan {
     Shingles,
     Tiles,
     Bark,
+    Chips,
 }
 
 /// The second uv of a [`Built`] vertex.
