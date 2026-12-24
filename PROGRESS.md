@@ -94,3 +94,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | L3 pass, first design failed point 5 and was changed; lands outside the gate's seeds can still fall below 50 |
 | 39 | Orchestrator: cloud shadows without cut-out edges (they were the camouflage), snow on turf, guard against pixels that are no number | - | - | done |
 | 40 | M2 viewer: change the shown land while it runs (`lands/switch`) | sonnet | medium | running |
+| 41 | independent review of M2, the simulation half | opus | medium | running |
