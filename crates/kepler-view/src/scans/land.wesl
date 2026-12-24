@@ -52,9 +52,12 @@ const MEANS = array<vec3<f32>, 8>(
 // How much of the scan's own colour differences stay.
 const KEEP = array<f32, 8>(0.35, 0.5, 0.8, 0.7, 0.35, 0.8, 0.8, 0.3);
 
-// Beyond these distances from the village the woods are drawn as a canopy.
+// Beyond these distances from the village the woods are drawn as a canopy, but
+// whoever stands in them sees their floor.
 const CANOPY_FROM_M: f32 = 1100.0;
 const CANOPY_FULL_M: f32 = 2400.0;
+const FLOOR_FROM_M: f32 = 180.0;
+const FLOOR_TO_M: f32 = 550.0;
 const CROWN_M: f32 = 13.0;
 
 struct Sum { colour: vec3<f32>, slope: vec2<f32>, ao: f32, rough: f32 }
@@ -209,7 +212,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let poke = detail(at, 0.7, footprint) * 0.55 + detail(at, 4.0, footprint) * 0.45;
     let snow = smoothstep(0.0, 0.35, season.snow * 1.6 * made_of.a - 1.7 * (poke - 0.5) - 0.38
         - 0.45 * max(lane, cobbles) - 0.2 * trodden) * smoothstep(0.0, 0.1, season.snow);
-    let far_woods = smoothstep(CANOPY_FROM_M, CANOPY_FULL_M, length(at)) * woods;
+    let far_woods = smoothstep(CANOPY_FROM_M, CANOPY_FULL_M, length(at)) * woods
+        * smoothstep(FLOOR_FROM_M, FLOOR_TO_M, distance(view.world_position, world));
 
     var weights = array<f32, 8>(open, forest, soil, earth, rock, gravel, paved, 0.0);
     for (var k = 0; k < KINDS; k++) { weights[k] *= 1.0 - snow; }
