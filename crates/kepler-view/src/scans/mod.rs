@@ -19,7 +19,7 @@ use bevy::image::{
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
+use bevy::shader::{ShaderRef, load_shader_library};
 
 use crate::worn::Worn;
 
@@ -215,6 +215,7 @@ pub struct ScansPlugin;
 
 impl Plugin for ScansPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "meadow.wesl");
         embedded_asset!(app, "land.wesl");
         embedded_asset!(app, "built.wesl");
         app.add_plugins((

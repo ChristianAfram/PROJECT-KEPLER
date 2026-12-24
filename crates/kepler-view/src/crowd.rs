@@ -373,6 +373,7 @@ impl Motion {
 /// A figure walking out of the valley; no longer a resident.
 #[derive(Component)]
 struct Leaving {
+    id: PersonId,
     walk: Walk,
     dress: Dress,
     size: Vec2,
@@ -513,6 +514,7 @@ fn follow(
     river: Res<River>,
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
+    leavers: Query<(Entity, &Leaving)>,
     mut started: Local<bool>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
@@ -541,6 +543,10 @@ fn follow(
             figure.dress = dress;
             figure.size = size;
             continue;
+        }
+        // Back before they were out of sight.
+        for (leaver, _) in leavers.iter().filter(|(_, l)| l.id == id) {
+            commands.entity(leaver).despawn();
         }
         // Newcomers come up the road; those already here are where they belong.
         let walk = if *started && person.age(tick) > 0 {
@@ -610,6 +616,7 @@ fn follow(
                     .entity(entity)
                     .remove::<(PersonMark, Figure)>()
                     .insert(Leaving {
+                        id: PersonId(index as u32),
                         walk,
                         dress: figure.dress,
                         size: figure.size,
@@ -1007,5 +1014,30 @@ mod tests {
         for (id, entity) in stayed {
             assert_eq!(last[id], *entity);
         }
+    }
+
+    #[test]
+    fn whoever_turns_back_on_the_road_is_drawn_once() {
+        let mut app = app(0);
+        app.update();
+        let id = app.world().resource::<Timeline>().world().residents[0];
+        let entity = app.world().resource::<Shown>().0[id.index()].unwrap();
+        // As if this one had just set out.
+        let world = app.world_mut();
+        let figure = world.entity_mut(entity).take::<Figure>().unwrap();
+        world
+            .entity_mut(entity)
+            .remove::<PersonMark>()
+            .insert(Leaving {
+                id,
+                walk: figure.walk,
+                dress: figure.dress,
+                size: figure.size,
+            });
+        world.resource_mut::<Shown>().0[id.index()] = None;
+        pass(&mut app, HOUR);
+        assert!(app.world().get_entity(entity).is_err());
+        let drawn = places(&mut app).iter().filter(|p| p.0 == id.0).count();
+        assert_eq!(drawn, 1);
     }
 }

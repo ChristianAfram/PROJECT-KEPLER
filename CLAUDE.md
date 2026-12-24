@@ -55,4 +55,4 @@ Not a planet. Not Earth. Not UE5. One valley that provably lives without the pla
 
 ## Scope
 On 24 December 2026 the human gave full control in writing: push to `main`, merge, choose tools and scope. The never-build list is gone.
-The laws, the gates and honesty stay: they are how we know that it works. Build in the order of `PROGRESS.md`, one milestone at a time, finished before the next.
+The laws, the gates and honesty stay: they are how we know that it works. Build in the order of `PROGRESS.md`, one milestone at a time. Independent parts of the next may start on its own branch, but milestones merge in order.

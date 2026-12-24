@@ -10,6 +10,7 @@ pub mod camera;
 pub mod capture;
 pub mod crowd;
 pub mod figures;
+pub mod quality;
 pub mod scans;
 pub mod settlement;
 pub mod sky;
@@ -34,6 +35,7 @@ impl Plugin for ViewPlugins {
             sky::SkyPlugin,
             ui::UiPlugin,
             capture::CapturePlugin,
+            quality::QualityPlugin,
         ));
     }
 }

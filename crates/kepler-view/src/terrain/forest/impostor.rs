@@ -257,25 +257,37 @@ pub fn bake(skeletons: &[Skeleton]) -> (Image, Vec<Frame>) {
     (image, frames)
 }
 
-/// The quad that shows a variant: its middle and reach are in the positions,
-/// which also give it the bounds that culling needs.
-pub fn quad(skeleton: &Skeleton, variant: Variant, frame: Frame) -> Option<Mesh> {
+/// Add the card of one plant to a mesh of many. All four corners are at its
+/// middle, `root` being where it stands; the shader spreads them by half the
+/// side, which goes with the colour. Returns that half, if the plant has a picture.
+pub fn picture_at(
+    out: &mut Wood,
+    skeleton: &Skeleton,
+    variant: Variant,
+    frame: Frame,
+    root: Vec3,
+    scale: Vec3,
+) -> Option<f32> {
     let pair = layer_of(variant)?;
-    let mut out = Wood::default();
     let kind = if skeleton.kind == EVERGREEN { 4.0 } else { 3.0 };
-    let r = frame.radius;
+    let half = frame.radius * scale.x;
+    let first = out.positions.len() as u32;
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-        let side = 2.0 * u - 1.0;
         out.positions
-            .push([side * r, frame.middle + r * (1.0 - 2.0 * v), side * r]);
+            .push((root + Vec3::Y * frame.middle * scale.y).to_array());
         out.normals.push([0.0, 1.0, 0.0]);
         out.uv.push([u, v]);
         out.data.push([f32::from(pair), kind]);
-        out.colours
-            .push([1.0, f32::from(skeleton.species as u8), skeleton.retain, 0.0]);
+        out.colours.push([
+            half,
+            f32::from(skeleton.species as u8),
+            skeleton.retain,
+            0.0,
+        ]);
     }
-    out.indices.extend([0, 2, 3, 0, 3, 1]);
-    Some(out.build())
+    out.indices
+        .extend([0, 2, 3, 0, 3, 1].map(|corner| first + corner));
+    Some(half)
 }
 
 #[cfg(test)]

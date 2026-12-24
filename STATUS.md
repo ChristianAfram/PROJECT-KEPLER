@@ -31,12 +31,13 @@
 
 | Feature | State | Note |
 |---|---|---|
-| Terrain, river, fields, forest | real | From the sim's valley. River width follows its level, field colours the crop. Single trees and hills between grid points are decoration |
 | Homelands (`--land`) | approximate | The world and its terrain are the sim's. Dunes are drawn as rock; hunters, fishers and herders have no look of their own, and those at the shore or on pasture are drawn in the fields. The feed tells winters, food won, scarce stocks and caravans |
 | Cold command | approximate | CLI only, no button in the viewer |
+| Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
+| Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
 | Snow | approximate | The sim knows only rain and temperature. Below freezing the viewer shows and calls it snow, and whitens the ground |
-| Sun, daylight, rain | real | Follow sim time, regime and hourly rain. Moon, stars and cloud shapes are decoration |
-| Village | real | One house per home plot; empty plots are told by the sim. The granary fill is its stock. House looks, paths and lamps are decoration |
+| Sun, daylight, cloud, rain | real | Follow sim time, cloud cover and hourly rain. Cloud shapes, morning mist, puddles, moon and stars are decoration |
+| Village | real | One house per home plot; empty plots are told by the sim. The grain column's fill is the stock. Windows light when someone is up at home after dark, chimneys smoke at the household's meals. House looks, yards, paths and lamps are decoration |
 | People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Hungry people are pale and thin, weak ones stoop or sit |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |

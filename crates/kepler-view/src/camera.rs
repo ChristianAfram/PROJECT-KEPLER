@@ -3,26 +3,38 @@
 //! Drag with the right button (or Q/E, R/F) to turn, WASD, arrows or a middle
 //! drag to move, wheel to zoom, Home for the village, End for the valley.
 
-use bevy::anti_alias::smaa::Smaa;
+use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Exposure;
+use bevy::core_pipeline::prepass::NormalPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
-use bevy::light::AtmosphereEnvironmentMapLight;
-use bevy::pbr::AtmosphereSettings;
+use bevy::light::{AtmosphereEnvironmentMapLight, ShadowFilteringMethod};
+use bevy::pbr::{AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use kepler_sim::valley::SIZE_M;
 
 use crate::bridge::{Phase, Timeline};
+use crate::quality::{Quality, Setting};
 use crate::space;
 use crate::ui::PointerOnUi;
 
-const NEAREST: f32 = 25.0;
+const NEAREST: f32 = 12.0;
 const FARTHEST: f32 = 60_000.0;
-/// Keep this far above the ground, metres.
-const CLEARANCE: f32 = 3.0;
+/// Keep the eye this far above the ground, metres.
+const CLEARANCE: f32 = 1.8;
+/// The least steep and steepest look down, radians.
+const PITCH: (f32, f32) = (0.087, 1.5);
+/// Vertical field of view, radians: a slightly long lens, as of a photograph.
+const LENS: f32 = 0.65;
+/// The eye looks this far above the ground at the focus, metres.
+const LOOK_ABOVE: f32 = 1.5;
 /// How quickly the view catches up with the input, 1/s.
 const EASE: f32 = 9.0;
+/// Light bleeding about bright things, and how much the picture is sharpened.
+const BLOOM: f32 = 0.06;
+const SHARPEN: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -38,15 +50,15 @@ pub struct View {
 impl View {
     pub const VILLAGE: Self = Self {
         focus: Vec3::ZERO,
-        distance: 900.0,
-        yaw: 0.6,
-        pitch: 0.42,
+        distance: 170.0,
+        yaw: -0.9,
+        pitch: 0.21,
     };
     pub const VALLEY: Self = Self {
         focus: Vec3::ZERO,
-        distance: 26_000.0,
-        yaw: 0.25,
-        pitch: 0.45,
+        distance: 9_000.0,
+        yaw: -0.9,
+        pitch: 0.27,
     };
 }
 
@@ -85,19 +97,67 @@ fn spawn(mut commands: Commands) {
         MainCamera,
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
-            near: 1.0,
+            near: 0.4,
             far: 150_000.0,
-            fov: 0.75,
+            fov: LENS,
             ..default()
         }),
         Msaa::Off,
-        Smaa::default(),
+        (
+            TemporalAntiAliasing::default(),
+            ContrastAdaptiveSharpening {
+                sharpening_strength: SHARPEN,
+                ..default()
+            },
+            ScreenSpaceAmbientOcclusion::default(),
+            contact_shadows(),
+            ShadowFilteringMethod::Temporal,
+        ),
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
         Exposure { ev100: 13.0 },
-        Tonemapping::AcesFitted,
-        Bloom::NATURAL,
+        // Keeps bright roofs and sky from turning garish; grading adds the bite.
+        Tonemapping::AgX,
+        Bloom {
+            intensity: BLOOM,
+            ..Bloom::NATURAL
+        },
     ));
+}
+
+fn contact_shadows() -> ContactShadows {
+    ContactShadows {
+        length: 0.6,
+        thickness: 0.25,
+        ..default()
+    }
+}
+
+/// Give the camera the passes its level asks for, and take away the rest.
+fn equip(
+    mut commands: Commands,
+    setting: Res<Setting>,
+    camera: Single<Entity, With<MainCamera>>,
+    mut equipped: Local<Option<Quality>>,
+) {
+    if equipped.replace(setting.level()) == Some(setting.level()) {
+        return;
+    }
+    let levers = setting.levers();
+    let mut camera = commands.entity(*camera);
+    match levers.ssao {
+        Some(quality_level) => camera.insert(ScreenSpaceAmbientOcclusion {
+            quality_level,
+            ..default()
+        }),
+        // The normals are drawn for it alone.
+        None => camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>(),
+    };
+    if levers.contact_shadows {
+        camera.insert(contact_shadows());
+    } else {
+        camera.remove::<ContactShadows>();
+    }
 }
 
 fn steer(
@@ -137,7 +197,7 @@ fn steer(
         goal.distance *= (-0.16 * lines).exp();
     }
     goal.yaw += turn.x;
-    goal.pitch = (goal.pitch + turn.y).clamp(0.06, 1.5);
+    goal.pitch = (goal.pitch + turn.y).clamp(PITCH.0, PITCH.1);
     goal.distance = goal.distance.clamp(NEAREST, FARTHEST);
     let slide = slide * goal.distance;
     goal.focus += Quat::from_rotation_y(goal.yaw) * Vec3::new(slide.x, 0.0, -slide.y);
@@ -173,7 +233,9 @@ fn place(
     rig.shown = shown;
 
     let valley = timeline.valley();
-    let focus = shown.focus.with_y(space::height(valley, shown.focus));
+    let focus = shown
+        .focus
+        .with_y(space::height(valley, shown.focus) + LOOK_ABOVE);
     let turn = Quat::from_euler(EulerRot::YXZ, shown.yaw, -shown.pitch, 0.0);
     let mut eye = focus + turn * Vec3::Z * shown.distance;
     eye.y = eye.y.max(space::height(valley, eye) + CLEARANCE);
@@ -186,7 +248,10 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn).add_systems(
             Update,
-            (steer.in_set(Phase::Input), place.in_set(Phase::Show)),
+            (
+                steer.in_set(Phase::Input),
+                (place, equip).in_set(Phase::Show),
+            ),
         );
     }
 }

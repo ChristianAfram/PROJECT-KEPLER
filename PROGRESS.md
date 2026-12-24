@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
-**Next action:** merge the realism agents 25 to 29 one at a time as they finish, see below. For a human: H1, H2.
+**Next action:** fix the findings of review 32, merge `real/quality` (33), new pictures in `docs/screens/`, CI green, merge PR #5. Then `kepler/m2` (31, ADR 0003). For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -25,9 +25,8 @@
 ## Realistic look (branch `kepler/realism`, ADR 0002)
 The human rejected the stylised look on 23 December 2026 and wants realism. Core done: `scans/`
 (scanned ground and building materials), `worn.rs` (lanes, square, yards and fields as a map).
-Order: agents 25 to 29 in worktrees `../wt/r-*`, merge one at a time, then water, people's colours,
-review, new pictures in `docs/screens/`, PR ready. The human lifted the ban on
-character models; realistic people are in (`figures/`, `scripts/people.py`).
+Agents 25 to 29 are merged; river shores and one meadow colour for ground and grass by the orchestrator.
+The human lifted the ban on character models; realistic people are in (`figures/`, `scripts/people.py`).
 
 **Asked by the human, for later:** people will live in different places (desert, woods, snow), and each
 place forms its own civilisation with its own looks, clothes and way of gathering. Nothing may assume
@@ -79,9 +78,13 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 22 | viewer: inspector | sonnet | medium | pass |
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
 | 24 | review of M1 | opus | medium | 12 findings |
-| 25 | realism: ground and fields | sonnet | medium | running |
-| 26 | realism: grass | sonnet | medium | running |
+| 25 | realism: ground and fields | sonnet | medium | pass; merged |
+| 26 | realism: grass | sonnet | medium | pass; merged |
 | 27 | realism: trees | sonnet | medium | pass; merged |
 | 28 | realism: buildings | sonnet | medium | pass; merged |
-| 29 | realism: sky, light, post and camera | sonnet | medium | running |
+| 29 | realism: sky, light, post and camera | sonnet | medium | pass; merged |
 | 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
+| 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | done: 4 homelands, suite re-run green by the orchestrator, on `kepler/m2` |
+| 32 | independent review of the realism branch | opus | medium | 2 medium, 5 low; 6 fixed, rebuild hitch left |
+| 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
+| 34 | M2 step 2: customs that change by causes | opus | high | running |
