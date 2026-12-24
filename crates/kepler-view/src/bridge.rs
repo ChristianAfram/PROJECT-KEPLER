@@ -34,6 +34,8 @@ use kepler_sim::save::{Archive, Diff, TRUNK};
 use kepler_sim::valley::Valley;
 use kepler_sim::{Command, EventId, Homeland, Sim, World};
 
+use crate::moving::Leave;
+
 /// Multiples of the base rate: 1x is one sim minute per real second, which is
 /// one sim hour per real minute.
 pub const SPEEDS: [u32; 5] = [0, 1, 5, 25, 100];
@@ -50,9 +52,42 @@ pub enum Phase {
     Show,
 }
 
+/// What the timeline holds. All of them keep one tick.
+enum Lands {
+    One(Box<Sim>),
+    /// Never empty, one of each homeland at most.
+    Several(Vec<Sim>),
+}
+
+impl Lands {
+    fn all(&self) -> &[Sim] {
+        match self {
+            Lands::One(sim) => std::slice::from_ref(sim),
+            Lands::Several(sims) => sims,
+        }
+    }
+
+    fn all_mut(&mut self) -> &mut [Sim] {
+        match self {
+            Lands::One(sim) => std::slice::from_mut(sim),
+            Lands::Several(sims) => sims,
+        }
+    }
+
+    fn advance(&mut self, ticks: Tick) {
+        for sim in self.all_mut() {
+            sim.advance(ticks);
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct Timeline {
-    sim: Sim,
+    lands: Lands,
+    /// Which of them is on screen, and how often that has changed.
+    shown: usize,
+    visit: u32,
+    /// Of the shown land.
     valley: Valley,
     speed: u32,
     /// Speed to return to after a pause.
@@ -68,9 +103,16 @@ impl Timeline {
     }
 
     fn new(sim: Sim) -> Self {
-        let valley = Valley::generate_in(sim.world().homeland, sim.world().seed);
+        Self::holding(Lands::One(Box::new(sim)), 0)
+    }
+
+    fn holding(lands: Lands, shown: usize) -> Self {
+        let world = lands.all()[shown].world();
+        let valley = Valley::generate_in(world.homeland, world.seed);
         Self {
-            sim,
+            lands,
+            shown,
+            visit: 0,
             valley,
             speed: 1,
             resume: 1,
@@ -78,8 +120,46 @@ impl Timeline {
         }
     }
 
+    fn sim(&self) -> &Sim {
+        &self.lands.all()[self.shown]
+    }
+
+    /// The shown land.
     pub fn world(&self) -> &World {
-        self.sim.world()
+        self.sim().world()
+    }
+
+    /// The homelands held, one when there is only one.
+    pub fn lands(&self) -> impl Iterator<Item = Homeland> {
+        self.lands.all().iter().map(|sim| sim.world().homeland)
+    }
+
+    pub fn shown(&self) -> Homeland {
+        self.world().homeland
+    }
+
+    pub fn world_of(&self, land: Homeland) -> Option<&World> {
+        let mut worlds = self.lands.all().iter().map(Sim::world);
+        worlds.find(|world| world.homeland == land)
+    }
+
+    /// Put another land on screen. False if it is not held or already shown.
+    pub fn show(&mut self, land: Homeland) -> bool {
+        let Some(at) = self.lands().position(|held| held == land) else {
+            return false;
+        };
+        if at == self.shown {
+            return false;
+        }
+        self.shown = at;
+        self.visit += 1;
+        self.valley = Valley::generate_in(land, self.world().seed);
+        true
+    }
+
+    /// Changes with every successful [`Self::show`].
+    pub fn visit(&self) -> u32 {
+        self.visit
     }
 
     pub fn valley(&self) -> &Valley {
@@ -112,14 +192,14 @@ impl Timeline {
         self.speed = if self.speed == 0 { self.resume } else { 0 };
     }
 
-    /// An intervention: logged by the sim, visible as an event.
+    /// An intervention in the shown land: logged by the sim, visible as an event.
     pub fn command(&mut self, command: Command) -> EventId {
-        self.sim.apply(command)
+        self.lands.all_mut()[self.shown].apply(command)
     }
 
     /// Run the same systems at once, without drawing the time in between.
     pub fn skip(&mut self, ticks: Tick) {
-        self.sim.advance(ticks);
+        self.lands.advance(ticks);
     }
 
     /// Let real time pass. Returns whether the world moved.
@@ -127,7 +207,7 @@ impl Timeline {
         self.carry += (real_seconds * f64::from(self.speed)).min(MAX_STEP);
         let whole = self.carry.floor();
         self.carry -= whole;
-        self.sim.advance(whole as Tick);
+        self.lands.advance(whole as Tick);
         whole > 0.0
     }
 }
@@ -137,6 +217,29 @@ pub fn install(app: &mut App, sim: Sim, speed: u32) {
     let mut timeline = Timeline::new(sim);
     timeline.set_speed(speed);
     app.insert_resource(timeline);
+}
+
+/// Make these lands the ones this app can show, `shown` first. Each must be of
+/// another homeland and all at one tick; false, and nothing installed, if not.
+pub fn install_lands(app: &mut App, sims: Vec<Sim>, shown: Homeland, speed: u32) -> bool {
+    let lands: Vec<_> = sims.iter().map(|sim| sim.world().homeland).collect();
+    let alike = lands
+        .iter()
+        .enumerate()
+        .any(|(i, l)| lands[..i].contains(l));
+    let apart = sims
+        .windows(2)
+        .any(|s| s[0].world().tick != s[1].world().tick);
+    let Some(at) = lands.iter().position(|land| *land == shown) else {
+        return false;
+    };
+    if alike || apart {
+        return false;
+    }
+    let mut timeline = Timeline::holding(Lands::Several(sims), at);
+    timeline.set_speed(speed);
+    app.insert_resource(timeline);
+    true
 }
 
 fn flow(time: Res<Time<Real>>, mut timeline: ResMut<Timeline>) {
@@ -151,17 +254,17 @@ fn flow(time: Res<Time<Real>>, mut timeline: ResMut<Timeline>) {
 
 /// Run condition: true once at the start and whenever the sim hour differs from
 /// last time, which is when people and weather can have changed.
-pub fn hour_passed(timeline: Res<Timeline>, last: Local<Option<Tick>>) -> bool {
+pub fn hour_passed(timeline: Res<Timeline>, last: Local<Option<(u32, Tick)>>) -> bool {
     changed_unit(&timeline, HOUR, last)
 }
 
 /// Like [`hour_passed`], for things that change with the day.
-pub fn day_passed(timeline: Res<Timeline>, last: Local<Option<Tick>>) -> bool {
+pub fn day_passed(timeline: Res<Timeline>, last: Local<Option<(u32, Tick)>>) -> bool {
     changed_unit(&timeline, DAY, last)
 }
 
-fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<Tick>>) -> bool {
-    let now = Some(timeline.world().tick.div_euclid(unit));
+fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<(u32, Tick)>>) -> bool {
+    let now = Some((timeline.visit, timeline.world().tick.div_euclid(unit)));
     std::mem::replace(&mut *last, now) != now
 }
 
@@ -195,7 +298,7 @@ impl WhatIf {
     }
 
     pub fn start(&mut self, timeline: &Timeline, command: Command, years: i64) {
-        let sim = timeline.sim.clone();
+        let sim = timeline.sim().clone();
         let task = AsyncComputeTaskPool::get().spawn(async move { explore(sim, command, years) });
         self.running = Some(Running {
             command,
@@ -253,6 +356,7 @@ pub struct BridgePlugin;
 impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WhatIf>()
+            .add_systems(Leave, |mut what_if: ResMut<WhatIf>| what_if.clear())
             .configure_sets(Update, (Phase::Input, Phase::Time, Phase::Show).chain())
             .add_systems(Update, (flow, collect).in_set(Phase::Time));
     }
@@ -299,6 +403,30 @@ mod tests {
         assert!(!t.flow(10.0));
         t.toggle_pause();
         assert_eq!(t.speed(), 100);
+    }
+
+    #[test]
+    fn only_a_held_land_can_be_shown() {
+        let mut t = Timeline::new(Sim::new(1));
+        assert_eq!(t.lands().collect::<Vec<_>>(), [Homeland::Valley]);
+        assert!(!t.show(Homeland::Desert) && !t.show(Homeland::Valley));
+        assert!(t.world_of(Homeland::Desert).is_none());
+        assert_eq!((t.visit(), t.shown()), (0, Homeland::Valley));
+
+        let sims = Homeland::ALL.map(|land| Sim::found(land, 1)).to_vec();
+        let mut t = Timeline::holding(Lands::Several(sims), 0);
+        assert!(t.show(Homeland::Snow) && !t.show(Homeland::Snow));
+        assert_eq!((t.visit(), t.shown()), (1, Homeland::Snow));
+        assert_eq!(t.valley().homeland, Homeland::Snow);
+        t.command(Command::Drought { years: 1 });
+        t.skip(DAY);
+        let commands = |land| t.world_of(land).map(|w| w.events.len());
+        assert!(commands(Homeland::Snow) > commands(Homeland::Desert));
+        assert!(
+            Homeland::ALL
+                .iter()
+                .all(|l| t.world_of(*l).is_some_and(|w| w.tick == DAY))
+        );
     }
 
     #[test]

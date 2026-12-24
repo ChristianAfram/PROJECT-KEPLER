@@ -18,6 +18,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
+use crate::moving::{Leave, Moving, Travel};
 use crate::scans::Scans;
 use crate::ui::{label, panel, theme};
 
@@ -375,13 +376,16 @@ fn govern(
     server: Res<AssetServer>,
     store: Option<Res<DiagnosticsStore>>,
     window: Query<&Window, With<PrimaryWindow>>,
+    moving: Option<Res<Moving>>,
+    travel: Option<Res<Travel>>,
     mut watch: ResMut<Watch>,
     mut setting: ResMut<Setting>,
 ) {
     let tick = timeline.world().tick;
     let ran = (tick - std::mem::replace(&mut watch.tick, tick)) as f64;
     // Loading is not the game.
-    if !matches!(scans.loaded(&server), Ok(true)) {
+    let veiled = moving.zip(travel).is_some_and(|(m, t)| !m.settled(&t));
+    if veiled || !matches!(scans.loaded(&server), Ok(true)) {
         return;
     }
     watch.frames += 1;
@@ -464,10 +468,17 @@ fn choose(
     time: Res<Time<Real>>,
     mut setting: ResMut<Setting>,
     mut watch: ResMut<Watch>,
+    timeline: Res<Timeline>,
     mut notice: Single<&mut Notice>,
     mut text: Single<&mut Text, With<NoticeText>>,
 ) {
-    if !keys.just_pressed(KeyCode::F2) {
+    // With several lands F1 to F4 are theirs.
+    let key = if timeline.lands().count() > 1 {
+        KeyCode::F5
+    } else {
+        KeyCode::F2
+    };
+    if !keys.just_pressed(key) {
         return;
     }
     setting.cycle();
@@ -500,6 +511,10 @@ impl Plugin for QualityPlugin {
         }
         app.init_resource::<Setting>()
             .init_resource::<Watch>()
+            // Moving house is a hitch like any other.
+            .add_systems(Leave, |mut watch: ResMut<Watch>| {
+                watch.governor.settle(HITCH_GRACE_S);
+            })
             .add_systems(Startup, spawn_notice)
             .add_systems(
                 Update,

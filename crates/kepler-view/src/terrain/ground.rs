@@ -12,6 +12,7 @@ use kepler_sim::valley::{SIZE_M, Valley};
 
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
 use crate::bridge::{Phase, Timeline, day_passed};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::scans::biome::Biome;
 use crate::scans::{Built, Land, Scans, Season, land_weights};
 use crate::space;
@@ -184,12 +185,17 @@ pub(super) fn spawn(
                 &xs[i..(i + CHUNK + 1).min(xs.len())],
                 &ys[j..(j + CHUNK + 1).min(ys.len())],
             );
-            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(scans.land.clone())));
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(scans.land.clone()),
+                OfLand::of(&timeline),
+            ));
         }
     }
     commands.spawn((
         Mesh3d(meshes.add(skirt(valley, &xs, &ys))),
         MeshMaterial3d(materials.add(matte())),
+        OfLand::of(&timeline),
     ));
 }
 
@@ -218,13 +224,14 @@ pub(super) fn follow(
     timeline: Res<Timeline>,
     mut shown: ResMut<Look>,
     mut snow_lies: ResMut<Snow>,
-    mut last: Local<Option<(i64, u8)>>,
+    mut last: Local<Visited<Option<(i64, u8)>>>,
 ) {
     let world = timeline.world();
     let date = timeline.date();
     let biome = Biome::of(world.homeland);
     let wanted = snow_wanted(biome, date, world.weather.temperature_c);
     let day = world.tick.div_euclid(kepler_sim::clock::DAY);
+    let last = last.of(&timeline);
     let snow = lying(*last, day, wanted);
     *last = Some((day, snow));
     let parched = match biome.dry_by_river {
@@ -269,9 +276,10 @@ pub(super) fn dress(
 }
 
 pub(super) fn plugin(app: &mut App) {
+    on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.init_resource::<Snow>()
         .init_resource::<Look>()
-        .add_systems(Startup, spawn)
+        .add_systems(Leave, (forget::<Look>, forget::<Snow>))
         .add_systems(
             Update,
             (follow.run_if(day_passed), dress)

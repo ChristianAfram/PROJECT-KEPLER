@@ -23,6 +23,7 @@ use bevy::shader::ShaderRef;
 use kepler_sim::homeland::Homeland;
 
 use crate::bridge::Timeline;
+use crate::moving::{ArriveSet, on_arrival};
 use crate::scans::Scans;
 
 /// Bodies and motions of a homeland's people.
@@ -446,8 +447,8 @@ pub struct FiguresPlugin;
 impl Plugin for FiguresPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "figures.wesl");
-        app.add_plugins(MaterialPlugin::<Skin>::default())
-            .add_systems(Startup, load);
+        app.add_plugins(MaterialPlugin::<Skin>::default());
+        on_arrival(app, load.in_set(ArriveSet::Build));
     }
 }
 

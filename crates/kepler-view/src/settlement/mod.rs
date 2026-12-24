@@ -48,6 +48,7 @@ use kepler_sim::{HouseholdId, World};
 use self::props::Prop;
 use self::smoke::Smoking;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
+use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
 use crate::scans::{Built, Scans};
 use crate::space;
 use crate::worn::Worn;
@@ -223,6 +224,7 @@ fn setup(
     let crib = plan::facing_square(valley, square.silo, works::CRIB_HALF);
     let well = Transform::from_translation(space::ground(valley, valley.square));
     let ways = lands::ways(valley.homeland);
+    let of = OfLand::of(&timeline);
     for (shell, here) in [
         ((ways.well)(), well),
         ((ways.hall)(), barn),
@@ -233,10 +235,12 @@ fn setup(
             Mesh3d(meshes.add(shell.mesh())),
             MeshMaterial3d(built.clone()),
             here,
+            of,
         ));
     }
     commands.spawn((
         StoreColumn,
+        of,
         Mesh3d(meshes.add(works::heap(ways.bin.half, ways.bin.height).mesh())),
         MeshMaterial3d(built.clone()),
         crib.mul_transform(Transform::from_xyz(0.0, ways.bin.base, 0.0)),
@@ -249,17 +253,20 @@ fn setup(
             Mesh3d(shops[i % 2].clone()),
             MeshMaterial3d(built.clone()),
             here,
+            of,
         ));
-        commands.spawn(WorkshopChimney {
+        let chimney = WorkshopChimney {
             shop: i,
             top: here.transform_point(ways.workshop_smoke),
-        });
+        };
+        commands.spawn((chimney, of));
     }
 
     let lamp_post = meshes.add(works::lamp_post().mesh());
     let lamp_head = meshes.add(works::lamp_head().mesh());
     for i in 0..LAMPS {
         commands.spawn((
+            of,
             Mesh3d(lamp_post.clone()),
             MeshMaterial3d(built.clone()),
             Transform::from_translation(space::ground(valley, square.lamp(i))),
@@ -431,7 +438,7 @@ fn follow_homes(
             yard: yard.clone(),
         };
         let root = commands
-            .spawn((home, here, Visibility::default()))
+            .spawn((home, here, Visibility::default(), OfLand::of(&timeline)))
             .add_children(&[near, far, glass, light])
             .add_children(&yard)
             .id();
@@ -627,9 +634,11 @@ pub struct SettlementPlugin;
 
 impl Plugin for SettlementPlugin {
     fn build(&self, app: &mut App) {
+        on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Smoking>()
             .add_plugins(smoke::plugin)
-            .add_systems(Startup, (setup, smoke::setup))
+            .add_systems(Startup, smoke::setup)
+            .add_systems(Leave, |mut smoking: ResMut<Smoking>| smoking.0.clear())
             .add_systems(
                 Update,
                 (

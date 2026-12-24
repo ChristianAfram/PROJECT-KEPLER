@@ -32,6 +32,7 @@ use kepler_sim::{PersonId, World};
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::camera::Rig;
 use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::space;
 
 /// Metres walked per sim minute when there is time to spare.
@@ -648,7 +649,7 @@ fn follow(
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
     leavers: Query<(Entity, &Leaving)>,
-    mut started: Local<bool>,
+    mut started: Local<Visited<bool>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
     let tick: Tick = world.tick;
@@ -656,6 +657,7 @@ fn follow(
     // Walks date from the change of hour, however late the frame comes.
     let start = (hour * HOUR) as f64;
     shown.0.resize(world.people.len(), None);
+    let started = started.of(&timeline);
 
     for &id in &world.residents {
         let person = world.person(id);
@@ -715,6 +717,7 @@ fn follow(
         let entity = commands
             .spawn((
                 PersonMark(id),
+                OfLand::of(&timeline),
                 figure,
                 Motion::new(id),
                 Mesh3d(figures.mesh(dress.body, 0.0).clone()),
@@ -939,8 +942,9 @@ pub struct CrowdPlugin;
 
 impl Plugin for CrowdPlugin {
     fn build(&self, app: &mut App) {
+        on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Shown>()
-            .add_systems(Startup, setup)
+            .add_systems(Leave, forget::<Shown>)
             .add_systems(
                 Update,
                 (follow.run_if(hour_passed), animate)

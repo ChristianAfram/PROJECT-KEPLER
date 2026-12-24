@@ -25,6 +25,7 @@ use bevy::render::renderer::RenderAdapterInfo;
 use bevy::shader::{ShaderRef, load_shader_library};
 
 use crate::bridge::Timeline;
+use crate::moving::{ArriveSet, on_arrival};
 use crate::worn::Worn;
 
 pub mod biome;
@@ -128,7 +129,8 @@ impl MaterialExtension for BuiltScans {
 pub type Land = ExtendedMaterial<StandardMaterial, LandScans>;
 pub type Built = ExtendedMaterial<StandardMaterial, BuiltScans>;
 
-/// The one material of each kind, ready before any `Startup` system.
+/// The one material of each kind of the shown land, ready before any `Startup`
+/// system.
 #[derive(Resource)]
 pub struct Scans {
     pub land: Handle<Land>,
@@ -262,7 +264,10 @@ impl Plugin for ScansPlugin {
         app.add_plugins((
             MaterialPlugin::<Land>::default(),
             MaterialPlugin::<Built>::default(),
-        ))
-        .add_systems(PreStartup, (crate::worn::load, load).chain());
+        ));
+        on_arrival(
+            app,
+            (crate::worn::load, load).chain().in_set(ArriveSet::Scans),
+        );
     }
 }

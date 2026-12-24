@@ -14,6 +14,7 @@ use super::tree::{LODS, Variant};
 use super::{Planted, Stock, Tree, range};
 use super::{impostor, tree};
 use crate::camera::MainCamera;
+use crate::moving::OfLand;
 use crate::space;
 
 /// Side of a square of far pictures drawn as one mesh, metres.
@@ -44,6 +45,8 @@ pub(super) struct Woods {
     cells: HashMap<Cell, Vec<Plant>>,
     standing: HashMap<(Cell, usize), Vec<Entity>>,
     filled: bool,
+    /// The visit its plants are of.
+    pub(super) of: OfLand,
 }
 
 fn cell_of(at: Vec3, size: f32) -> Cell {
@@ -95,6 +98,7 @@ impl Woods {
             cells: sorted(plants, CELL_M),
             standing: HashMap::new(),
             filled: false,
+            of: OfLand::default(),
         }
     }
 
@@ -165,6 +169,7 @@ pub(super) fn stream(
                     MeshMaterial3d(planted.0.clone()),
                     plant.transform,
                     range(&woods.changes, lod),
+                    woods.of,
                 ));
                 Some(entity.id())
             })
@@ -213,6 +218,7 @@ pub(super) fn spawn_pictures(
     tiles: Vec<(Mesh, Aabb, Transform)>,
     meshes: &mut Assets<Mesh>,
     material: &Handle<Greenery>,
+    of: OfLand,
 ) {
     for (mesh, bounds, transform) in tiles {
         commands.spawn((
@@ -221,6 +227,7 @@ pub(super) fn spawn_pictures(
             transform,
             bounds,
             NotShadowCaster,
+            of,
         ));
     }
 }

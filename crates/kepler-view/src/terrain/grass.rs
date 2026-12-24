@@ -22,6 +22,7 @@ use bevy::shader::ShaderRef;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::moving::{ArriveSet, Leave, OfLand, forget, on_arrival};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
@@ -345,6 +346,7 @@ fn stream(
                         Transform::from_translation(patch::origin(&site, tier, cell)),
                         bounds,
                         NotShadowCaster,
+                        OfLand::of(&timeline),
                     ))
                     .id()
             });
@@ -363,9 +365,10 @@ fn stream(
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "grass.wesl");
+    on_arrival(app, setup.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Grass>::default())
         .init_resource::<Patches>()
-        .add_systems(Startup, setup)
+        .add_systems(Leave, forget::<Patches>)
         .add_systems(Update, blow.in_set(Phase::Show))
         // After the houses have been built and the camera placed.
         .add_systems(PostUpdate, stream.before(TransformSystems::Propagate));

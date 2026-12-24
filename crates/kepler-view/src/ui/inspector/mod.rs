@@ -22,6 +22,7 @@ use kepler_sim::clock::{HOUR, Tick};
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
+use crate::moving::Leave;
 use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
 
@@ -384,6 +385,25 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
     }
 }
 
+/// The index is of the old land's log, and history leads into it.
+fn leave(
+    mut commands: Commands,
+    mut shown: ResMut<Shown>,
+    mut history: ResMut<History>,
+    mut following: ResMut<Following>,
+    list: Query<Entity, With<List>>,
+) {
+    *shown = Shown {
+        limit: PAGE,
+        ..default()
+    };
+    *history = History::default();
+    *following = Following::default();
+    for list in &list {
+        commands.entity(list).despawn_related::<Children>();
+    }
+}
+
 fn track(selection: Res<Selection>, mut history: ResMut<History>, mut shown: ResMut<Shown>) {
     history.note(*selection);
     if selection.is_changed() {
@@ -497,6 +517,7 @@ impl Plugin for InspectorPlugin {
         })
         .init_resource::<History>()
         .init_resource::<Following>()
+        .add_systems(Leave, leave)
         .add_systems(Startup, spawn)
         // The world is only there with a window and a renderer, so that the
         // panel can be driven without either.

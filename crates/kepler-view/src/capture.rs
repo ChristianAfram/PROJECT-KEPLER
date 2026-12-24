@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 
+use kepler_sim::Homeland;
+
+use crate::moving::{Moving, Travel};
 use crate::scans::Scans;
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -16,6 +19,11 @@ pub struct Capture {
     /// Save a picture of the last frame here before quitting.
     pub shot: Option<PathBuf>,
 }
+
+/// Lands to visit during a run with a set number of frames, at even intervals;
+/// the run ends in the last. Frames behind the panel of a move are not counted.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Tour(pub Vec<Homeland>);
 
 /// Frames at the start that are not timed: uploads and first layouts.
 const WARM_UP: usize = 60;
@@ -32,12 +40,18 @@ fn capture(
     scans: Res<Scans>,
     server: Res<AssetServer>,
     time: Res<Time<Real>>,
+    tour: Res<Tour>,
+    moving: Option<Res<Moving>>,
+    mut travel: Option<ResMut<Travel>>,
     mut run: Local<Run>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(last) = plan.frames else { return };
-    if run.asked {
+    let veiled = moving
+        .zip(travel.as_ref())
+        .is_some_and(|(m, t)| !m.settled(t));
+    if run.asked || veiled {
         return;
     }
     match scans.loaded(&server) {
@@ -51,6 +65,14 @@ fn capture(
         }
     }
     run.frames.push(time.delta_secs() * 1000.0);
+    let stops = tour.0.len() + 1;
+    for (i, land) in tour.0.iter().enumerate() {
+        if run.frames.len() == (last as usize * (i + 1) / stops).max(1)
+            && let Some(travel) = &mut travel
+        {
+            travel.to(*land);
+        }
+    }
     if run.frames.len() < last as usize {
         return;
     }
@@ -89,7 +111,9 @@ pub struct CapturePlugin;
 
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Capture>().add_systems(Last, capture);
+        app.init_resource::<Capture>()
+            .init_resource::<Tour>()
+            .add_systems(Last, capture);
     }
 }
 
