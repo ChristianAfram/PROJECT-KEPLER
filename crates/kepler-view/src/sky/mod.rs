@@ -26,12 +26,15 @@ use std::f32::consts::TAU;
 use bevy::camera::Exposure;
 use bevy::diagnostic::FrameCount;
 use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, CascadeShadowConfig, CascadeShadowConfigBuilder, SunDisk};
+use bevy::light::{
+    Atmosphere, CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, SunDisk,
+};
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::quality::Setting;
 use air::Air;
 use sun::{Look, elevation_deg, smooth};
 
@@ -298,6 +301,8 @@ fn air(
         mist: Vec4::new(MIST_FLOOR, MIST_DEPTH, mist, HAZE_HEIGHT),
         drift: Vec4::new(wind(WIND.x), wind(WIND.y), mood.fallen, mood.snow),
         weather: Vec4::new(rain, mood.daylight, lens.fov / height, 0.0),
+        // Set by `air`, from the quality level.
+        march: air.march,
     };
 }
 
@@ -312,17 +317,24 @@ fn shadow_reach(distance: f32) -> (f32, f32) {
 fn shadows(
     mut commands: Commands,
     rig: Res<Rig>,
+    setting: Res<Setting>,
+    mut map: ResMut<DirectionalLightShadowMap>,
     lights: Query<Entity, With<DirectionalLight>>,
-    mut built_for: Local<f32>,
+    mut built_for: Local<(f32, usize)>,
 ) {
+    let levers = setting.levers();
+    if map.size != levers.shadow_map {
+        map.size = levers.shadow_map;
+    }
     let distance = rig.distance();
-    if (distance / built_for.max(1.0) - 1.0).abs() < 0.15 {
+    let (built_at, cascades) = *built_for;
+    if cascades == levers.cascades && (distance / built_at.max(1.0) - 1.0).abs() < 0.15 {
         return;
     }
-    *built_for = distance;
+    *built_for = (distance, levers.cascades);
     let (first, farthest) = shadow_reach(distance);
     let cascades: CascadeShadowConfig = CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: levers.cascades,
         minimum_distance: 0.5,
         maximum_distance: farthest,
         first_cascade_far_bound: first.min(farthest * 0.5),

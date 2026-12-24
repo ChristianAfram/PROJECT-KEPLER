@@ -21,6 +21,7 @@ use bevy::shader::ShaderRef;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::quality::Setting;
 use crate::scans::{Land, Scans, Season};
 use crate::settlement::plan::Square;
 use crate::space;
@@ -32,7 +33,7 @@ mod site;
 use patch::{TIERS, Tier};
 use site::{Block, Site};
 
-/// Beyond this camera distance there is no grass at all.
+/// Beyond this camera distance there is no grass at all, at full reach.
 const FARTHEST_M: f32 = 400.0;
 /// A patch is kept until it is this much beyond its reach.
 const KEEP_M: f32 = 12.0;
@@ -112,6 +113,9 @@ struct Meadow(Handle<Grass>);
 struct Stamp {
     built: usize,
     level: i32,
+    /// The quality's share of the full reach, as bits: it is baked into the
+    /// plants.
+    reach: u32,
 }
 
 struct Standing {
@@ -124,7 +128,9 @@ struct Standing {
 
 impl Standing {
     fn outdated(&self, now: Stamp) -> bool {
-        self.stamp.built != now.built || (self.by_river && self.stamp.level != now.level)
+        self.stamp.built != now.built
+            || self.stamp.reach != now.reach
+            || (self.by_river && self.stamp.level != now.level)
     }
 }
 
@@ -149,20 +155,20 @@ fn gap(eye: Vec3, height: f32, tier: Tier, cell: (i32, i32), valley_eye: Vec2) -
     flat.length().hypot((eye.y - height).max(0.0))
 }
 
-/// The cells of a tier with something within `beyond` of its reach, nearest
-/// first. `ground` gives the height under a point of the valley.
+/// The cells of a tier with something within `beyond` of its reach, of which
+/// `share` is in use, nearest first. `ground` gives the height under a point of the valley.
 fn wanted(
     eye: Vec3,
     valley_eye: [f32; 2],
     zoom: f32,
-    tier: Tier,
+    (tier, share): (Tier, f32),
     beyond: f32,
     ground: impl Fn([f32; 2]) -> f32,
 ) -> Vec<(i32, i32)> {
-    if zoom > FARTHEST_M {
+    if zoom > FARTHEST_M * share {
         return Vec::new();
     }
-    let (size, reach) = (tier.cell_m(), tier.reach_m() + beyond);
+    let (size, reach) = (tier.cell_m(), tier.reach_m() * share + beyond);
     let at = Vec2::from(valley_eye);
     let low = ((at - reach) / size).floor().as_ivec2();
     let high = ((at + reach) / size).floor().as_ivec2();
@@ -261,6 +267,7 @@ fn stream(
     timeline: Res<Timeline>,
     rig: Res<Rig>,
     worn: Res<Worn>,
+    setting: Res<Setting>,
     meadow: Res<Meadow>,
     camera: Single<&Transform, With<MainCamera>>,
     mut patches: ResMut<Patches>,
@@ -274,7 +281,11 @@ fn stream(
             .iter()
             .filter(|at| worn.at(**at)[worn::YARD] > 0.9)
             .count();
-        let stamp = Stamp { built, level };
+        let stamp = Stamp {
+            built,
+            level,
+            ..patches.stamp
+        };
         if patches.stamp != stamp || patches.blocks.is_empty() {
             patches.blocks = site::blocks(valley, &worn);
             let square = Square::new(valley);
@@ -282,6 +293,8 @@ fn stream(
             patches.stamp = stamp;
         }
     }
+    let share = setting.levers().grass_reach;
+    patches.stamp.reach = share.to_bits();
     let eye = camera.translation;
     let under = space::to_valley(valley, eye);
     let base = valley.height_at(valley.square);
@@ -290,7 +303,7 @@ fn stream(
     let first = !patches.filled;
     patches.filled = true;
     for tier in TIERS {
-        let keep = wanted(eye, under, rig.distance(), tier, KEEP_M, ground);
+        let keep = wanted(eye, under, rig.distance(), (tier, share), KEEP_M, ground);
         patches.standing.retain(|key, patch| {
             let stays = key.0 != tier || keep.contains(&(key.1, key.2));
             if !stays && let Some(entity) = patch.entity {
@@ -298,7 +311,7 @@ fn stream(
             }
             stays
         });
-        let due: Vec<_> = wanted(eye, under, rig.distance(), tier, 0.0, ground)
+        let due: Vec<_> = wanted(eye, under, rig.distance(), (tier, share), 0.0, ground)
             .into_iter()
             .filter(|c| {
                 let standing = patches.standing.get(&(tier, c.0, c.1));
@@ -318,7 +331,7 @@ fn stream(
                 mid,
                 size,
             );
-            let entity = patch::build(&site, tier, cell).map(|(mesh, bounds)| {
+            let entity = patch::build(&site, tier, cell, share).map(|(mesh, bounds)| {
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
@@ -364,7 +377,7 @@ mod tests {
         let under = [0.0, -eye.z];
         let (mut all, mut seen) = (0, 0);
         for tier in TIERS {
-            for cell in wanted(eye, under, zoom, tier, KEEP_M, |_| 0.0) {
+            for cell in wanted(eye, under, zoom, (tier, 1.0), KEEP_M, |_| 0.0) {
                 let size = tier.cell_m();
                 let mid = Vec2::new(cell.0 as f32 + 0.5, cell.1 as f32 + 0.5) * size;
                 let to = mid - Vec2::from(under);
@@ -389,6 +402,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_reach_keeps_fewer_patches_and_no_clumps_close_by() {
+        use crate::quality::Quality;
+        let standing = |share| {
+            let eye = Vec3::new(0.0, 30.0, 0.0);
+            TIERS.map(|tier| wanted(eye, [0.0; 2], 90.0, (tier, share), 0.0, |_| 0.0).len())
+        };
+        let low = Quality::Low.levers().grass_reach;
+        for (fewer, all) in standing(low).into_iter().zip(standing(1.0)) {
+            assert!(fewer > 0 && fewer < all);
+        }
+        // grass.wesl fades a plant near the eye only if it ends beyond 150 m,
+        // which every broad far clump must.
+        for level in Quality::ALL {
+            let share = level.levers().grass_reach;
+            assert!(Tier::Far.end_m(share, 0.0) > 150.0, "{level:?}");
+        }
+    }
+
+    #[test]
     fn june_is_taller_than_january_and_has_flowers() {
         let june = look(Season::default(), 6, 0.0, 10.0);
         let january = look(Season::default(), 1, 2_000.0, 10.0);
@@ -410,7 +442,7 @@ mod tests {
             let under = centre - Vec2::new(0.0, zoom * pitch.cos());
             let (mut all, mut seen, mut vertices) = (0, 0, 0);
             for tier in TIERS {
-                for cell in wanted(eye, under.to_array(), zoom, tier, 0.0, |_| 0.0) {
+                for cell in wanted(eye, under.to_array(), zoom, (tier, 1.0), 0.0, |_| 0.0) {
                     let size = tier.cell_m();
                     let mid = Vec2::new(cell.0 as f32 + 0.5, cell.1 as f32 + 0.5) * size;
                     let site = Site::around(
@@ -422,7 +454,7 @@ mod tests {
                         mid.to_array(),
                         size,
                     );
-                    let Some((mesh, _)) = patch::build(&site, tier, cell) else {
+                    let Some((mesh, _)) = patch::build(&site, tier, cell, 1.0) else {
                         continue;
                     };
                     let triangles = patch::triangles(&mesh);

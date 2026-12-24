@@ -87,9 +87,8 @@ impl Tier {
     }
 
     /// Each plant picks its own end in this range, so no edge shows.
-    fn end_m(self, r: f32) -> f32 {
-        let reach = self.reach_m();
-        reach * (0.7 + 0.3 * r)
+    pub fn end_m(self, reach_share: f32, r: f32) -> f32 {
+        self.reach_m() * reach_share * (0.7 + 0.3 * r)
     }
 }
 
@@ -445,7 +444,13 @@ fn far(out: &mut Plants, plant: Plant, growth: Growth, p: [f32; 2], dice: &mut D
 }
 
 /// Nettles and long grass along the foot of the walls.
-fn walls(out: &mut Plants, site: &Site, tier: Tier, origin: Vec3, cell: (i32, i32)) {
+fn walls(
+    out: &mut Plants,
+    site: &Site,
+    (tier, reach_share): (Tier, f32),
+    origin: Vec3,
+    cell: (i32, i32),
+) {
     let size = tier.cell_m();
     let step = if tier == Tier::Near { 0.24 } else { 0.6 };
     for (n, block) in site.blocks.iter().enumerate() {
@@ -481,7 +486,7 @@ fn walls(out: &mut Plants, site: &Site, tier: Tier, origin: Vec3, cell: (i32, i3
                 let plant = Plant {
                     root: stand - origin,
                     normal,
-                    end: tier.end_m(dice.roll()),
+                    end: tier.end_m(reach_share, dice.roll()),
                     tone: dice.roll(),
                     kind: Kind::Weed,
                 };
@@ -500,8 +505,9 @@ pub fn origin(site: &Site, tier: Tier, cell: (i32, i32)) -> Vec3 {
     space::flat(site.valley, mid) + Vec3::Y * site.surface(mid).0
 }
 
-/// The plants of one cell, or `None` if nothing grows there.
-pub fn build(site: &Site, tier: Tier, cell: (i32, i32)) -> Option<(Mesh, Aabb)> {
+/// The plants of one cell, or `None` if nothing grows there. `reach_share` is
+/// how much of the tier's full reach they last.
+pub fn build(site: &Site, tier: Tier, cell: (i32, i32), reach_share: f32) -> Option<(Mesh, Aabb)> {
     let (size, step) = (tier.cell_m(), tier.step_m());
     let origin = origin(site, tier, cell);
     let mut out = Plants {
@@ -532,7 +538,7 @@ pub fn build(site: &Site, tier: Tier, cell: (i32, i32)) -> Option<(Mesh, Aabb)> 
             let plant = Plant {
                 root: stand - origin,
                 normal,
-                end: tier.end_m(dice.roll()),
+                end: tier.end_m(reach_share, dice.roll()),
                 tone: dice.roll(),
                 kind: Kind::Grass,
             };
@@ -544,7 +550,7 @@ pub fn build(site: &Site, tier: Tier, cell: (i32, i32)) -> Option<(Mesh, Aabb)> 
         }
     }
     if tier != Tier::Far {
-        walls(&mut out, site, tier, origin, cell);
+        walls(&mut out, site, (tier, reach_share), origin, cell);
     }
     out.mesh()
 }

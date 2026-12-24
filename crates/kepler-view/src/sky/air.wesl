@@ -19,6 +19,7 @@ struct Air {
     mist: vec4<f32>,       // floor, depth, density per metre, height of the haze
     drift: vec4<f32>,      // wind, metres east and south; fall of rain; snow
     weather: vec4<f32>,    // rain share, daylight, pixel size, unused
+    march: vec4<f32>,      // steps through the clouds, steps towards the sun
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -36,9 +37,8 @@ const MAP_M: f32 = 14000.0;
 const BILLOW_M: f32 = 1400.0;
 // As in noise.rs.
 const EDGE: vec2<f32> = vec2<f32>(-0.03, 0.14);
-const STEPS: i32 = 32;
-const LIGHT_STEPS: i32 = 4;
-const LIGHT_STEP_M: f32 = 110.0;
+// How far towards the sun the shade of a cloud is gathered, metres.
+const LIGHT_REACH_M: f32 = 440.0;
 // Extinction per metre of the densest cloud.
 const EXTINCTION: f32 = 0.018;
 // Clouds farther than this melt into the haze, metres.
@@ -102,9 +102,11 @@ fn density(p: vec3<f32>, fine: bool) -> f32 {
 // Light left after the way from p towards the sun.
 fn lit(p: vec3<f32>) -> f32 {
     var depth = 0.0;
-    for (var i = 0; i < LIGHT_STEPS; i++) {
-        let along = LIGHT_STEP_M * (f32(i) + 0.5);
-        depth += density(p + air.sun.xyz * along, false) * LIGHT_STEP_M;
+    let steps = max(i32(air.march.y), 1);
+    let step_m = LIGHT_REACH_M / f32(steps);
+    for (var i = 0; i < steps; i++) {
+        let along = step_m * (f32(i) + 0.5);
+        depth += density(p + air.sun.xyz * along, false) * step_m;
     }
     let tau = depth * EXTINCTION;
     // A second, weaker term stands for light scattered many times over.
@@ -125,13 +127,14 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     if fade < 0.01 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let stride = (far - near) / f32(STEPS);
+    let steps = max(i32(air.march.x), 1);
+    let stride = (far - near) / f32(steps);
     let towards = dot(ray, air.sun.xyz);
     // Bright rims looking towards the sun.
     let phase = 0.75 + 0.9 * pow(max(towards, 0.0), 6.0) + 0.1 * towards;
     var through = 1.0;
     var light = vec3<f32>(0.0);
-    for (var i = 0; i < STEPS; i++) {
+    for (var i = 0; i < steps; i++) {
         let p = origin + ray * (near + stride * (f32(i) + noise));
         let d = density(p, true);
         if d <= 0.001 {
