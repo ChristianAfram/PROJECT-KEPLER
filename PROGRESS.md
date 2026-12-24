@@ -80,9 +80,9 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 23 | viewer: interventions and what-if | sonnet | medium | pass |
 | 24 | review of M1 | opus | medium | 12 findings |
 | 25 | realism: ground and fields | sonnet | medium | pass; merged |
-| 26 | realism: grass | sonnet | medium | running |
+| 26 | realism: grass | sonnet | medium | pass; merging |
 | 27 | realism: trees | sonnet | medium | pass; merged |
 | 28 | realism: buildings | sonnet | medium | pass; merged |
-| 29 | realism: sky, light, post and camera | sonnet | medium | running |
+| 29 | realism: sky, light, post and camera | sonnet | medium | pass; merged |
 | 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
 | 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | running |
