@@ -87,3 +87,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 30 | realism: people | - | - | done by the orchestrator: ten dressed figures, ten motions, own skinning |
 | 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | running |
 | 32 | independent review of the realism branch | opus | medium | running |
+| 33 | realism: quality levels that hold 60 fps | sonnet | medium | running |
