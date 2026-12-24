@@ -147,7 +147,8 @@ fn watch(
             Hint::Faster => timeline.speed() > 1,
             Hint::Why => matches!(*selection, Selection::Event(_)),
             Hint::Change => changed,
-            Hint::Visit => timeline.shown() != start.land,
+            // A land by itself has no other to visit.
+            Hint::Visit => timeline.shown() != start.land || timeline.lands().count() < 2,
         };
     }
     if done != before {
@@ -277,11 +278,15 @@ mod tests {
 
     /// A kept world with the hints over it.
     fn app(name: &str) -> App {
+        let realm = Realm::found(7, Tradition::Living, Roads::Open);
+        app_of(name, Saved::Realm(Archives::new(realm)))
+    }
+
+    fn app_of(name: &str, saved: Saved) -> App {
         let folder = std::env::temp_dir().join(format!("kepler-hints-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{name}.kepler"));
-        let realm = Realm::found(7, Tradition::Living, Roads::Open);
-        Saved::Realm(Archives::new(realm)).write(&path).unwrap();
+        saved.write(&path).unwrap();
         let mut app = App::new();
         install_file(&mut app, &path, 1).unwrap();
         fs::remove_file(&path).unwrap();
@@ -357,5 +362,22 @@ mod tests {
         app.insert_resource(Here::default());
         app.update();
         assert_eq!(line(&mut app), None);
+    }
+
+    #[test]
+    fn a_land_by_itself_asks_for_no_visit() {
+        let sim = kepler_sim::Sim::new(7);
+        let mut app = app_of("alone", Saved::Land(Archives::new(sim)));
+        app.world_mut()
+            .resource_mut::<Here>()
+            .notes
+            .insert(NOTE.into(), "111100".into());
+        starts(&mut app, "Open Powers");
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::GiftGrain { tons: 5 });
+        app.update();
+        assert_eq!(line(&mut app), None);
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "111111");
     }
 }
