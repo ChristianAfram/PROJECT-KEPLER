@@ -97,8 +97,10 @@ accounts! {
         Slaughtered: Source,
         /// Picked from the palms.
         Dates: Source,
-        /// Grain that caravans sold to the village.
+        /// Grain that caravans from beyond the map sold to the village.
         Bought: Source,
+        /// The road to other lands: what it was given, less what it brought.
+        Road: External,
     } per_household Pantry
 }
 
@@ -134,7 +136,30 @@ accounts! {
         Hinterland: External,
         /// The village treasury: takes in grain sales, pays out farm wages.
         Treasury: Stock,
+        /// The road to other lands: what it was given, less what it brought.
+        Road: External,
     } per_household Purse
+}
+
+accounts! {
+    /// Food on the road between lands, grams.
+    RoadFood {
+        /// All lands together, as the other side of their `Food::Road`.
+        Lands: External,
+        /// On the backs of animals and people, now.
+        Carried: Stock,
+        /// By travellers.
+        Eaten: Sink,
+    }
+}
+
+accounts! {
+    /// Money on the road between lands, pence.
+    RoadMoney {
+        /// All lands together, as the other side of their `Money::Road`.
+        Lands: External,
+        Carried: Stock,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +206,14 @@ impl<A: Account> Book<A> {
         *self.cell(from) -= moved;
         *self.cell(to) += moved;
         moved
+    }
+
+    /// Give a book from an older save the accounts added since, all of them new
+    /// and empty. Accounts are only ever added at the end.
+    pub(crate) fn add_new_accounts(&mut self) {
+        if self.fixed.len() < A::FIXED.len() {
+            self.fixed.resize(A::FIXED.len(), 0);
+        }
     }
 
     fn cell(&mut self, account: A) -> &mut i64 {

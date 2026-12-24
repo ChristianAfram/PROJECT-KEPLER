@@ -199,9 +199,13 @@ pub enum Lesson {
     Heat,
     Frost,
     StockScarce,
+    /// Newcomers from another land kept to a way of their own.
+    Shown,
 }
 
 impl Lesson {
+    pub(crate) const COUNT: usize = Self::Shown as usize + 1;
+
     /// To follow "after two years" or "after a year".
     pub fn lived(self) -> &'static str {
         match self {
@@ -218,6 +222,7 @@ impl Lesson {
             Self::Heat => "of great heat",
             Self::Frost => "of hard frost",
             Self::StockScarce => "in which the animals grew scarce",
+            Self::Shown => "in which newcomers showed another way",
         }
     }
 }

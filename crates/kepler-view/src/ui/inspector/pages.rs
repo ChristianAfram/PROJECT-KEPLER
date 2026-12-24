@@ -208,6 +208,11 @@ fn standing(world: &World, person: &Person) -> String {
             person.age(world.tick),
             Date::at(since).year
         ),
+        Status::Moved { to, at } => format!(
+            "moved to {} in year {}",
+            to.profile().place,
+            Date::at(at).year
+        ),
         Status::Dead { at } => format!(
             "died {} in year {}",
             age_at_death(person, at),
@@ -329,6 +334,9 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
             person.age(world.tick),
             date_text(since)
         ),
+        Status::Moved { to, at } => {
+            format!("Moved to {} on {}", to.profile().place, date_text(at))
+        }
         Status::Dead { at } => {
             format!("Died {} on {}", age_at_death(person, at), date_text(at))
         }
@@ -347,6 +355,9 @@ fn person_page(world: &World, person: &Person, limit: usize) -> Page {
         }
         Status::Away { .. } => blocks.push(Block::Note(
             "Lives beyond the valley. What happens there is not simulated.".into(),
+        )),
+        Status::Moved { .. } => blocks.push(Block::Note(
+            "Lives in another land, whose register tells the rest.".into(),
         )),
         Status::Dead { .. } => {}
     }

@@ -1,12 +1,11 @@
 //! The handle everything outside the crate holds. It can look at the world,
 //! let time pass, and give commands. Nothing else.
 
-use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
+use crate::clock::{DAY, Tick, YEAR};
 use crate::commands::{self, Command};
 use crate::customs::Tradition;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
-use crate::systems;
 use crate::valley::Valley;
 use crate::world::{StateHash, World};
 
@@ -48,20 +47,7 @@ impl Sim {
     /// Let `ticks` sim minutes pass. How a span is cut up never matters:
     /// `advance(a + b)` equals `advance(a); advance(b)`.
     pub fn advance(&mut self, ticks: Tick) {
-        let end = self.world.tick + ticks.max(0);
-        while self.world.tick < end {
-            // HOUR divides every period, so nothing can be due in between.
-            self.world.tick = next_due(self.world.tick, HOUR).min(end);
-            let now = self.world.tick;
-            for system in systems::ORDER {
-                if is_due(now, system.period) {
-                    (system.run)(&mut self.world);
-                }
-            }
-            if is_due(now, MONTH) {
-                self.world.close_month();
-            }
-        }
+        self.world.advance(ticks);
     }
 
     pub fn advance_days(&mut self, days: i64) {
@@ -70,6 +56,10 @@ impl Sim {
 
     pub fn advance_years(&mut self, years: i64) {
         self.advance(years * YEAR);
+    }
+
+    pub(crate) fn into_world(self) -> World {
+        self.world
     }
 
     pub(crate) fn from_world(mut world: World) -> Self {

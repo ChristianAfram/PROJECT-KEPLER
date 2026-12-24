@@ -53,7 +53,7 @@ use crate::customs::{CustomKind, Form};
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
-use crate::people::{Activity, MAX, Occupation, Place, daily_need};
+use crate::people::{Activity, MAX, Occupation, Person, Place, daily_need};
 use crate::systems::{System, economy, livings};
 use crate::world::{FieldStage, World};
 
@@ -104,7 +104,7 @@ const CEILING_LOSS_PER_YEAR: i32 = 6;
 /// The ceiling never sinks below this. Must exceed `REGAINED_AT`.
 const CEILING_FLOOR: i32 = 650;
 
-const HUNGRY_AT: i32 = 350;
+pub(crate) const HUNGRY_AT: i32 = 350;
 const FED_BELOW: i32 = 100;
 const WEAK_AT: i32 = 450;
 const REGAINED_AT: i32 = 600;
@@ -251,6 +251,48 @@ fn serve_meal(world: &mut World, home: HouseholdId, meal: i64, midnight: Tick) {
         person.health = next_health(person.health, person.hunger, age, meal);
         note_changes(world, id);
     }
+}
+
+/// A day of people on the road, its three meals taken from `pack` grams that have
+/// to last `days_left` days, as at home: the same share for all up to what does no
+/// lasting harm, then children first. Returns what they ate.
+pub(crate) fn travel_day(
+    people: &mut [&mut Person],
+    pack: i64,
+    days_left: i64,
+    midnight: Tick,
+) -> i64 {
+    let daily = |p: &Person| daily_need(p.age(midnight));
+    let need: i64 = people.iter().map(|p| daily(p)).sum();
+    let ration = need.min(pack / days_left.max(1));
+    let mut eaten = 0;
+    for meal in 0..MEAL_HOURS.len() as i64 {
+        let (mut child_need, mut adult_need) = (0, 0);
+        for p in people.iter() {
+            if p.age(midnight) < ADULT_AGE {
+                child_need += third(daily(p), meal);
+            } else {
+                adult_need += third(daily(p), meal);
+            }
+        }
+        let need = child_need + adult_need;
+        let got = third(ration, meal).min(need);
+        let child_got = children_get(got, child_need, need);
+        let child_missed = shortfall(child_need, child_got);
+        let adult_missed = shortfall(adult_need, got - child_got);
+        for p in people.iter_mut() {
+            let age = p.age(midnight);
+            let missed = if age < ADULT_AGE {
+                child_missed
+            } else {
+                adult_missed
+            };
+            p.hunger = next_hunger(p.hunger, missed, meal);
+            p.health = next_health(p.health, p.hunger, age, meal);
+        }
+        eaten += got;
+    }
+    eaten
 }
 
 fn next_hunger(hunger: i32, missed_permille: i64, meal: i64) -> i32 {
@@ -500,6 +542,28 @@ mod tests {
 
     fn count(world: &World, kind: &EventKind) -> usize {
         world.events.iter().filter(|e| e.kind == *kind).count()
+    }
+
+    #[test]
+    fn a_day_on_the_road_is_like_a_day_at_home_with_the_same_food() {
+        for permille in [0, 400, 700, 1000] {
+            let mut world = village();
+            world.tick = DAY;
+            let home = world.households[0].id;
+            let members = world.household(home).members.clone();
+            let mut away: Vec<Person> = members.iter().map(|p| world.person(*p).clone()).collect();
+            let need = world.household_need(home);
+            let pack = need * permille / 1000 * 4;
+            let mut people: Vec<&mut Person> = away.iter_mut().collect();
+            let eaten = travel_day(&mut people, pack, 4, world.tick);
+            assert!((eaten - pack / 4).abs() <= 3, "{eaten} g of {pack}");
+            live_day(&mut world, permille);
+            for (p, id) in away.iter().zip(members) {
+                let at_home = world.person(id);
+                assert!((p.hunger - at_home.hunger).abs() <= 3, "{permille}");
+                assert!((p.health - at_home.health).abs() <= 3, "{permille}");
+            }
+        }
     }
 
     #[test]

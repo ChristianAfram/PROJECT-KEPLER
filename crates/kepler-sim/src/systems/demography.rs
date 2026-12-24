@@ -535,7 +535,7 @@ fn left_alone_by(world: &World, home: HouseholdId, members: &[PersonId]) -> Vec<
         })
     };
     let child_gone = |q: &Person| {
-        q.is_alive() && !q.is_resident() && members.iter().any(|m| is_parent(world.person(*m), q))
+        !q.is_dead() && !q.is_resident() && members.iter().any(|m| is_parent(world.person(*m), q))
     };
     // The dead keep the household they died in; widowhood clears `partner`.
     let died_here = |q: &Person| match q.status {

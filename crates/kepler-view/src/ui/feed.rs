@@ -118,6 +118,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::HarvestDone { .. }
         | K::FoodWon { .. }
         | K::CaravanCame { .. }
+        | K::CaravanSent { .. }
+        | K::CaravanSold { .. }
+        | K::CaravanHome { .. }
         | K::StockTurned {
             band: StockBand::Plenty,
             ..
@@ -141,6 +144,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::Left { reason } => class(Tone::Moving, Filter::People, Some(Group::Left(*reason))),
         K::Arrived { .. } => class(Tone::Moving, Filter::People, Some(Group::Arrived)),
         K::Returned { .. } => class(Tone::Moving, Filter::People, Some(Group::Returned)),
+        K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } => {
+            class(Tone::Moving, Filter::People, None)
+        }
         K::Command(_) => class(Tone::Player, Filter::Player, None),
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
@@ -153,7 +159,8 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Weakened
         | K::Regained
         | K::CameOfAge { .. }
-        | K::Retired => None,
+        | K::Retired
+        | K::WayShown { .. } => None,
     }
 }
 
