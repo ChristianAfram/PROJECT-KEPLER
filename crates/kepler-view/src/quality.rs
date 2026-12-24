@@ -335,6 +335,22 @@ fn gpu_ms(store: &DiagnosticsStore, seen: &mut Option<Instant>) -> Option<f32> {
     Some(total as f32)
 }
 
+/// The render passes that cost the GPU most, averaged over the last frames.
+fn costliest(store: &DiagnosticsStore) -> String {
+    let mut passes: Vec<(f64, &str)> = store
+        .iter()
+        .filter_map(|d| {
+            let pass = d.path().as_str().strip_prefix("render/")?;
+            Some((d.average()?, pass.strip_suffix("/elapsed_gpu")?))
+        })
+        .collect();
+    passes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let lines = passes.iter().take(12);
+    lines
+        .map(|(ms, pass)| format!("\n  {ms:9.2} ms  {pass}"))
+        .collect()
+}
+
 #[derive(Resource, Default)]
 struct Watch {
     governor: Governor,
@@ -369,7 +385,7 @@ fn govern(
         return;
     }
     watch.frames += 1;
-    let gpu = store.and_then(|s| gpu_ms(&s, &mut watch.gpu_seen));
+    let gpu = store.as_ref().and_then(|s| gpu_ms(s, &mut watch.gpu_seen));
     let ended = plan.frames == Some(watch.frames);
     // The frames after a picture was asked for are the picture's, not the game's.
     let capturing = plan.frames.is_some_and(|last| watch.frames > last);
@@ -406,6 +422,9 @@ fn govern(
             setting.words(),
             setting.changes
         );
+        if let Some(store) = store {
+            info!("costliest passes on the GPU:{}", costliest(&store));
+        }
     }
 }
 
