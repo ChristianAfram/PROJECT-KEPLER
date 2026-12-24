@@ -246,7 +246,7 @@ fn load(
 
 /// Whether a scan holds colours. The others hold numbers: read as colours, level
 /// ground would lean to one side and every hollow be too dark.
-fn is_colour(name: &str) -> bool {
+pub fn is_colour(name: &str) -> bool {
     name.ends_with("_colour")
 }
 

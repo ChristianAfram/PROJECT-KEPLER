@@ -24,7 +24,7 @@ use kepler_sim::homeland::Homeland;
 
 use crate::bridge::Timeline;
 use crate::moving::{ArriveSet, on_arrival};
-use crate::scans::Scans;
+use crate::scans::{Scans, is_colour};
 
 /// Bodies and motions of a homeland's people.
 fn people_of(homeland: Homeland) -> [&'static [u8]; 2] {
@@ -417,7 +417,8 @@ fn load(
     let images = ["people_colour", "people_normal"].map(|name| {
         let image = server
             .load_builder()
-            .with_settings(|settings: &mut ImageLoaderSettings| {
+            .with_settings(move |settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = is_colour(name);
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
                     address_mode_v: ImageAddressMode::Repeat,
