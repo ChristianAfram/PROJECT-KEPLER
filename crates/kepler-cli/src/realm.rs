@@ -12,8 +12,8 @@ use kepler_sim::save::{RealmArchive, SaveError};
 use kepler_sim::{Command, EventId, EventKind, Far, Homeland, Realm, Roads, World, narrate};
 
 use crate::{
-    Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, kind_name, sample, subject,
-    timed, told_diff, tonnes, write,
+    Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, followed, kind_name, sample,
+    subject, timed, told_diff, tonnes, write,
 };
 
 pub const NAME_A_LAND: &str = "this world has four lands; name one with --land";
@@ -131,10 +131,12 @@ pub fn intervene(
     let land = land.ok_or(NAME_A_LAND)?;
     let mut realm = archive.sim(branch).map_err(|e| explain(e, file))?;
     let event = realm.apply(land, command);
-    let line = line(&realm, Far { land, event });
+    let told: String = followed(realm.land(land), command, event)
+        .map(|event| line(&realm, Far { land, event }) + "\n")
+        .collect();
     archive.put(branch, realm).map_err(|e| explain(e, file))?;
     write(&archive, file)?;
-    Ok(format!("{line}\n"))
+    Ok(told)
 }
 
 pub fn status(realm: &Realm) -> String {
@@ -255,6 +257,14 @@ pub fn customs(realm: &Realm) -> String {
         return "no custom has changed since the founding\n".into();
     }
     changes
+}
+
+/// The works of every land, each under its name.
+pub fn works(realm: &Realm) -> String {
+    let lands = realm.lands().iter();
+    lands
+        .map(|w| format!("homeland: {}\n{}", w.homeland, crate::works(w)))
+        .collect()
 }
 
 pub fn why(

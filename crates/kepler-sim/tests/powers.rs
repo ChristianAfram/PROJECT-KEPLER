@@ -2,18 +2,22 @@
 //! power does what it says, through the systems there are, and `why` finds it.
 //! That worlds without them are as they were is `valley_unchanged.rs`; ledgers,
 //! causes and lands together are in `gates.rs` and `realm.rs`.
+//! Gate F2, for strike, heal and inspire, is at the end; what a stroke does to
+//! houses is in `fire.rs`, to works in the fire system's own tests.
 
 use std::collections::BTreeMap;
 
 use kepler_sim::clock::{DAY, HOUR, MONTH, Tick, YEAR};
-use kepler_sim::commands::{HeldWeather, PENCE_PER_POUND};
+use kepler_sim::commands::{HeldWeather, Mark, PENCE_PER_POUND};
 use kepler_sim::events::{ArriveReason, DeathReason, FoodSource};
 use kepler_sim::ledger::{Food, Money};
-use kepler_sim::people::Activity;
+use kepler_sim::people::{Activity, Occupation};
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
+use kepler_sim::works::WorkKind;
 use kepler_sim::world::Regime;
 use kepler_sim::{
     Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, Tradition, World,
+    narrate,
 };
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
@@ -504,4 +508,213 @@ fn a_realm_with_every_power_is_the_same_through_a_save_and_a_branch() {
         realm.hash()
     };
     assert_eq!(run(false), run(true));
+}
+
+// ---- gate F2: powers that are pointed at something -------------------------
+
+/// Everybody but `spared`, every household, every ledger and every work.
+fn untouched(before: &World, after: &World, spared: &[PersonId]) {
+    for p in &before.people {
+        if !spared.contains(&p.id) {
+            assert_eq!(after.person(p.id), p, "seed {}", after.seed);
+        }
+    }
+    assert_eq!(after.households, before.households);
+    assert_eq!(after.food, before.food);
+    assert_eq!(after.money, before.money);
+    assert_eq!(after.weather, before.weather);
+    assert_eq!(after.economy, before.economy);
+}
+
+/// Somebody hungry, weak and ill: a fever in the hungry year of a drought.
+fn sick_and_starving(seed: u64) -> (Sim, PersonId) {
+    let mut sim = in_a_hungry_year(seed);
+    sim.apply(Command::Fever { severity: 3 });
+    for _ in 0..3 * YEAR / DAY {
+        sim.advance(DAY);
+        let w = sim.world();
+        let found = w.powers.ill.iter().map(|i| i.person).find(|p| {
+            let p = w.person(*p);
+            p.hungry.is_some() && p.weak.is_some()
+        });
+        if let Some(person) = found {
+            return (sim, person);
+        }
+        if w.powers.ill.is_empty() {
+            sim.apply(Command::Fever { severity: 3 });
+        }
+    }
+    panic!("seed {seed}: nobody was ever hungry, weak and ill at once");
+}
+
+#[test]
+fn healing_gives_one_person_all_their_health_and_closes_what_ailed_them() {
+    for seed in 1..=3 {
+        let (mut sim, person) = sick_and_starving(seed);
+        let before = sim.world().clone();
+        let command = sim.apply(Command::Heal { person });
+        let w = sim.world();
+        let p = w.person(person);
+        assert_eq!((p.health, p.hunger), (1000, 0));
+        assert!(p.hungry.is_none() && p.weak.is_none());
+        assert!(w.powers.illness(person).is_none());
+        untouched(&before, w, &[person]);
+        sound(w);
+
+        let new: Vec<&Event> = w.events.iter().skip(before.events.len() + 1).collect();
+        let kinds: Vec<&EventKind> = new.iter().map(|e| &e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                &EventKind::Healed,
+                &EventKind::Recovered,
+                &EventKind::HungerEnded,
+                &EventKind::Regained
+            ]
+        );
+        assert_eq!(new[0].causes, [command]);
+        for event in &new[1..] {
+            assert_eq!(event.causes[0], new[0].id, "{:?}", event.kind);
+            assert_eq!(event.people, [person]);
+        }
+        let person_was = before.person(person);
+        assert!(new[2].causes.contains(&person_was.hungry.unwrap()));
+        assert!(new[3].causes.contains(&person_was.weak.unwrap()));
+    }
+}
+
+#[test]
+fn an_idea_is_put_into_one_head_and_costs_nothing() {
+    let mut sim = Sim::new(1);
+    sim.advance_days(40);
+    let before = sim.world().clone();
+    let person = somebody_grown(&before);
+    let command = sim.apply(Command::Inspire {
+        person,
+        work: WorkKind::Mill,
+    });
+    let w = sim.world();
+    let idea = w.works.idea.expect("an idea");
+    assert_eq!((idea.kind, idea.person), (WorkKind::Mill, person));
+    let came = w.events.get(idea.event).unwrap();
+    assert_eq!(
+        came.kind,
+        EventKind::IdeaCame {
+            work: WorkKind::Mill
+        }
+    );
+    assert_eq!(came.causes, [command]);
+    assert_eq!(came.people, [person]);
+    assert_eq!(w.works.built, before.works.built);
+    untouched(&before, w, &[]);
+    sound(w);
+
+    // Where the ways are fixed nobody builds, whatever is whispered.
+    let mut fixed = Sim::found_with(Homeland::Valley, 1, Tradition::Fixed);
+    let person = somebody_grown(fixed.world());
+    fixed.apply(Command::Inspire {
+        person,
+        work: WorkKind::Mill,
+    });
+    assert_eq!(fixed.world().works.idea, None);
+}
+
+fn somebody_grown(w: &World) -> PersonId {
+    let mut residents = w.residents.iter().copied();
+    let adult = residents.find(|p| w.person(*p).age(w.tick) >= 20);
+    adult.expect("an adult")
+}
+
+#[test]
+fn aimed_at_nothing_a_power_is_logged_and_does_nothing() {
+    let mut sim = Sim::new(2);
+    sim.advance_years(2);
+    let w = sim.world();
+    let dead = w.people.iter().find(|p| !p.is_alive()).expect("a death").id;
+    let child = w.residents.iter().copied();
+    let child = child
+        .into_iter()
+        .find(|p| w.person(*p).occupation == Occupation::Child)
+        .expect("a child");
+    let nobody = PersonId(u32::MAX);
+    let empty = w.free_plot().expect("an empty plot");
+    let aimed_at_nothing = [
+        Command::Strike {
+            at: Mark::Home(u32::MAX),
+        },
+        Command::Strike { at: Mark::Work(99) },
+        Command::Heal { person: dead },
+        Command::Heal { person: nobody },
+        Command::Inspire {
+            person: dead,
+            work: WorkKind::Mill,
+        },
+        Command::Inspire {
+            person: nobody,
+            work: WorkKind::Mill,
+        },
+        Command::Inspire {
+            person: child,
+            work: WorkKind::Mill,
+        },
+    ];
+    let before = w.clone();
+    for command in aimed_at_nothing {
+        let logged = sim.apply(command);
+        let w = sim.world();
+        assert_eq!(logged.index(), w.events.len() - 1, "{command}");
+        narrate::line(w, logged);
+    }
+    let w = sim.world();
+    assert_eq!(w.works, before.works);
+    assert_eq!(w.hydrology, before.hydrology);
+    untouched(&before, w, &[]);
+
+    // An empty house is struck, and there is nobody to burn out.
+    let before = sim.world().events.len();
+    sim.apply(Command::Strike {
+        at: Mark::Home(empty),
+    });
+    assert_eq!(sim.world().events.len(), before + 2);
+    assert!(sim.world().works.burnt.is_empty());
+    sound(sim.world());
+}
+
+#[test]
+fn pointed_powers_are_the_same_again_from_a_save() {
+    let mut sim = Sim::new(4);
+    sim.advance_days(400);
+    let person = somebody_grown(sim.world());
+    for command in [
+        Command::Strike { at: Mark::Store },
+        Command::Heal { person },
+        Command::Inspire {
+            person,
+            work: WorkKind::Hall,
+        },
+        Command::Strike { at: Mark::Home(0) },
+    ] {
+        sim.apply(command);
+        sim.advance_days(30);
+    }
+    let end = sim.world().tick;
+    let mut archive = Archive::new(sim.clone());
+    archive
+        .branch(TRUNK, "again", Some(end - 50 * DAY))
+        .unwrap();
+    let archive = Archive::from_bytes(&archive.to_bytes()).unwrap();
+    let mut again = archive.sim("again").unwrap();
+    for logged in sim
+        .world()
+        .commands
+        .iter()
+        .skip(again.world().commands.len())
+    {
+        again.advance(logged.tick - again.world().tick);
+        again.apply(logged.command);
+    }
+    again.advance(end - again.world().tick);
+    assert_eq!(again.hash(), sim.hash());
+    let loaded = archive.sim(TRUNK).unwrap();
+    assert_eq!(loaded.hash(), sim.hash());
 }

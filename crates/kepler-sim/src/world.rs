@@ -407,12 +407,17 @@ impl World {
 
     pub fn free_plots(&self) -> usize {
         let held = self.households.iter().filter(|h| h.plot.is_some()).count();
-        (self.land.home_plots as usize).saturating_sub(held)
+        let ruins = self.works.burnt.iter();
+        let ruins = ruins
+            .filter(|b| self.households.iter().all(|h| h.plot != Some(b.plot)))
+            .count();
+        (self.land.home_plots as usize).saturating_sub(held + ruins)
     }
 
-    /// Homes nobody owns, lowest first.
+    /// Homes nobody owns, lowest first. Nobody moves into a burnt house.
     pub fn free_plot(&self) -> Option<u32> {
-        (0..self.land.home_plots).find(|n| self.households.iter().all(|h| h.plot != Some(*n)))
+        let empty = |n: &u32| self.households.iter().all(|h| h.plot != Some(*n));
+        (0..self.land.home_plots).find(|n| !self.works.is_burnt(*n) && empty(n))
     }
 
     /// The household that holds this home plot or, if it stands empty, held it

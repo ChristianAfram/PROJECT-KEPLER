@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Date, MONTH, Tick};
-use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Powers, Recent};
+use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Mark, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
 use crate::events::{EventKind, EventLog};
 use crate::homeland::Homeland;
@@ -801,9 +801,10 @@ fn works_are_possible(world: &World) -> bool {
             .idea
             .is_none_or(|i| person(i.person) && event(i.event) && past(i.since))
         && works.burnt.iter().enumerate().all(|(i, b)| {
+            let burned = world.events.get(b.event);
             plot(b.plot)
                 && b.left >= 0
-                && event(b.event)
+                && burned.is_some_and(|e| e.kind == EventKind::HouseBurned)
                 && works.burnt[..i].iter().all(|o| o.plot != b.plot)
         })
         && world.events.iter().all(|e| match e.kind {
@@ -812,6 +813,13 @@ fn works_are_possible(world: &World) -> bool {
             | EventKind::WorkWorn { work, nth }
             | EventKind::WorkMended { work, nth }
             | EventKind::WorkRuined { work, nth } => nth < work.most(),
+            // A work never leaves the list, so what was struck is still there.
+            EventKind::LightningStruck { mark } => match mark {
+                Mark::Home(struck) => plot(struck),
+                Mark::Work(index) => (index as usize) < works.built.len(),
+                Mark::Store => true,
+            },
+            EventKind::StoreBurned { grams } => grams > 0,
             _ => true,
         })
 }
@@ -850,6 +858,7 @@ mod tests {
     use crate::clock::{DAY, HOUR, MONTH, YEAR};
     use crate::commands::{Command, Fever, OpenStores};
     use crate::events::EventKind;
+    use crate::works::Burnt;
 
     const GIFT: Command = Command::GiftGrain { tons: 5 };
     const RAIN: Command = Command::Rain { mm: 30 };
@@ -1274,6 +1283,50 @@ mod tests {
             let read = Archive::from_bytes(&archive.to_bytes());
             assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
         }
+    }
+
+    #[test]
+    fn a_fire_that_cannot_have_been_is_refused() {
+        type Forgery = fn(&mut World);
+        let forgeries: [Forgery; 4] = [
+            |w| {
+                w.works.burnt.push(Burnt {
+                    plot: 0,
+                    left: 1,
+                    // The founding is no fire.
+                    event: EventId(0),
+                })
+            },
+            |w| {
+                forged(
+                    w,
+                    EventKind::LightningStruck {
+                        mark: Mark::Home(9_999),
+                    },
+                )
+            },
+            |w| {
+                forged(
+                    w,
+                    EventKind::LightningStruck {
+                        mark: Mark::Work(0),
+                    },
+                )
+            },
+            |w| forged(w, EventKind::StoreBurned { grams: -1 }),
+        ];
+        for (i, forge) in forgeries.iter().enumerate() {
+            let mut archive = Archive::new(busy());
+            forge(&mut archive.branches.get_mut(TRUNK).unwrap().world);
+            let read = Archive::from_bytes(&archive.to_bytes());
+            assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
+        }
+    }
+
+    fn forged(world: &mut World, kind: EventKind) {
+        world
+            .events
+            .push(world.tick, kind, &[EventId(0)], &[], None, false);
     }
 
     /// A world with everything at work whose time a save keeps.
