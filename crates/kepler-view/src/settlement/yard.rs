@@ -72,6 +72,16 @@ pub fn layout(shape: Shape, plot: usize) -> Vec<Item> {
     let (hw, hd) = (w * 0.5, d * 0.5);
     let roll = |n: i32| hash(plot as i32, n + 100);
     let mut items = Vec::new();
+    let lived = shape.lived();
+
+    // A paling fence round the back and sides, open to the lane.
+    let (left, back) = (-hw - 3.8, -hd - 5.2);
+    let prop = if lived {
+        Prop::Fence
+    } else {
+        Prop::BrokenFence
+    };
+    enclose(&mut items, shape, plot, prop);
     let mut put = |prop, x: f32, z: f32, yaw: f32| {
         items.push(Item {
             prop,
@@ -79,35 +89,6 @@ pub fn layout(shape: Shape, plot: usize) -> Vec<Item> {
             yaw,
         });
     };
-    let lived = shape.lived();
-
-    // A paling fence round the back and sides, open to the lane.
-    let (left, right, back) = (-hw - 3.8, hw + 4.9, -hd - 5.2);
-    let side_end = hd + 0.8;
-    let prop = if lived {
-        Prop::Fence
-    } else {
-        Prop::BrokenFence
-    };
-    let mut run = |from: Vec2, to: Vec2, salt: i32| {
-        let n = (from.distance(to) / PANEL_M).round() as i32;
-        let step = (to - from) / n as f32;
-        let yaw = (-step.y).atan2(step.x);
-        for k in 0..n {
-            let gone = roll(salt + k) > if lived { 0.97 } else { 0.55 };
-            if !gone {
-                let at = from + step * (k as f32 + 0.5);
-                put(prop, at.x, at.y, yaw);
-            }
-        }
-    };
-    if roll(1) < 0.85 {
-        run(Vec2::new(left, back), Vec2::new(right, back), 200);
-        run(Vec2::new(left, side_end), Vec2::new(left, back), 300);
-    }
-    if roll(2) < 0.7 {
-        run(Vec2::new(right, back), Vec2::new(right, side_end), 400);
-    }
 
     if !lived {
         for k in 0..28 {
@@ -157,4 +138,33 @@ pub fn layout(shape: Shape, plot: usize) -> Vec<Item> {
         put(Prop::Weeds, left + 0.6, back + 0.7, 0.0);
     }
     items
+}
+
+/// A run of panels round the back and sides of a yard, open to the lane, with
+/// gaps in it, more when nobody mends it.
+pub(super) fn enclose(items: &mut Vec<Item>, shape: Shape, plot: usize, prop: Prop) {
+    let [w, d, ..] = shape.measures();
+    let (hw, hd) = (w * 0.5, d * 0.5);
+    let roll = |n: i32| hash(plot as i32, n + 100);
+    let (left, right, back) = (-hw - 3.8, hw + 4.9, -hd - 5.2);
+    let side_end = hd + 0.8;
+    let lost = if shape.lived() { 0.97 } else { 0.55 };
+    let mut run = |from: Vec2, to: Vec2, salt: i32| {
+        let n = (from.distance(to) / PANEL_M).round() as i32;
+        let step = (to - from) / n as f32;
+        let yaw = (-step.y).atan2(step.x);
+        for k in 0..n {
+            if roll(salt + k) <= lost {
+                let at = from + step * (k as f32 + 0.5);
+                items.push(Item { prop, at, yaw });
+            }
+        }
+    };
+    if roll(1) < 0.85 {
+        run(Vec2::new(left, back), Vec2::new(right, back), 200);
+        run(Vec2::new(left, side_end), Vec2::new(left, back), 300);
+    }
+    if roll(2) < 0.7 {
+        run(Vec2::new(right, back), Vec2::new(right, side_end), 400);
+    }
 }

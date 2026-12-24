@@ -6,6 +6,9 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
 };
 
+// Scan::Turf in scans/mod.rs.
+const TURF: i32 = 12;
+
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> season: Season;
@@ -52,7 +55,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Broad unevenness that hides the repeat of a scan.
     let p = in.world_position.xyz;
     let uneven = 1.0 + 0.1 * blot(p * 0.9) + 0.07 * blot(p * 2.7);
-    let colour = scan * in.color.rgb * uneven * (1.0 - 0.3 * wet);
+    var colour = scan * in.color.rgb * uneven * (1.0 - 0.3 * wet);
+    if layer == TURF {
+        // Grass on a roof or a wall greens and withers with the month.
+        let straw = vec3(1.7, 1.15, 0.8);
+        colour = colour * mix(season.tint, straw, season.dry);
+    }
     pbr.material.base_color = vec4(mix(colour, vec3(0.82, 0.86, 0.92), snow), in.color.a);
     pbr.material.perceptual_roughness = mix(max(arm.g, 0.3), 0.3, wet * 0.6);
     pbr.material.metallic = 0.0;

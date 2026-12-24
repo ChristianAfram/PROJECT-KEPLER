@@ -613,7 +613,7 @@ fn porch(body: &mut Shell, shape: Shape, style: &Style, door_x: f32) {
 }
 
 /// Things that have come down on an abandoned house.
-fn wreckage(body: &mut Shell, shape: Shape) {
+pub(super) fn wreckage(body: &mut Shell, shape: Shape) {
     let [w, d, high, _] = shape.measures();
     let grey = SILVERED.shade(0.55);
     let lean = Vec3::new(w * 0.28, 0.0, d * 0.5 + 0.55);

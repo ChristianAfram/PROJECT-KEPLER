@@ -23,7 +23,9 @@ SETS = {
     "ground_snow": ["forest_leaves_02", "rock_ground_02", "mossy_rock"],
     "building": ["clay_plaster", "rough_plaster_broken", "old_stone_wall", "stacked_stone_wall",
                  "weathered_planks", "medieval_wood", "reed_roof_03", "thatch_roof_angled",
-                 "roof_slates_02", "clay_roof_tiles_02", "bark_brown_02", "wood_chips"],
+                 "roof_slates_02", "clay_roof_tiles_02", "bark_brown_02", "wood_chips",
+                 # Roofs of turf and walls of sun-dried mud, for the other homelands.
+                 "leafy_grass", "clay_block_wall"],
 }
 MAPS = {"colour": ("Diffuse", "R8G8B8_SRGB", "srgb", "bc7"),
         "normal": ("nor_gl", "R8G8B8_UNORM", "linear", "bc7"),
