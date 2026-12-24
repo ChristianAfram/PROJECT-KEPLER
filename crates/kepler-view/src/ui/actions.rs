@@ -474,8 +474,21 @@ fn words(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (label(text, size, color), TextLayout::no_wrap())
 }
 
-fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>) {
-    move |_, mut choices| choices.open = open
+fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>, ResMut<Selection>) {
+    move |_, mut choices, mut selection| {
+        choices.open = open;
+        if open {
+            selection.set_if_neq(Selection::None);
+        }
+    }
+}
+
+/// The powers and what is told of a selection stand at the same side: the one
+/// asked for last has the room.
+fn give_way(selection: Res<Selection>, mut choices: ResMut<Choices>) {
+    if choices.open && *selection != Selection::None {
+        choices.open = false;
+    }
 }
 
 fn spawn_folded(commands: &mut Commands, slot: Entity) {
@@ -956,7 +969,11 @@ impl Plugin for ActionsPlugin {
             .add_systems(
                 Update,
                 (
-                    show_choices.run_if(resource_changed::<Choices>),
+                    (
+                        give_way.run_if(resource_changed::<Selection>),
+                        show_choices.run_if(resource_changed::<Choices>),
+                    )
+                        .chain(),
                     show_result.run_if(resource_changed::<WhatIf>),
                     tick_dots,
                 )

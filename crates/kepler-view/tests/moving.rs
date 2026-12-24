@@ -62,6 +62,10 @@ fn settle(app: &mut App) {
             .resource::<Moving>()
             .settled(world.resource::<Travel>());
         if frame > 8 && loaded && settled {
+            // Until the name of the land has faded, some seconds after.
+            for _ in 0..80 {
+                app.update();
+            }
             return;
         }
         if !loaded {

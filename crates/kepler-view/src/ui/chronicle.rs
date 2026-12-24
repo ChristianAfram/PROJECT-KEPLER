@@ -24,7 +24,7 @@ use super::map::Map;
 use super::{Active, PointerOnUi, Selection, button, date_text, label, panel, theme};
 use crate::bridge::worlds::{Here, Worlds};
 use crate::bridge::{Phase, Timeline};
-use crate::keys::{Act, Clicked, Keys};
+use crate::keys::{Act, CAMERA, Clicked, Keys};
 use crate::moving::Travel;
 use crate::notebook::Lines;
 use crate::screen::{Screen, playing};
@@ -341,21 +341,7 @@ fn shield(
     if !book.open {
         return;
     }
-    let moves = [
-        Act::Forward,
-        Act::Back,
-        Act::Left,
-        Act::Right,
-        Act::TurnLeft,
-        Act::TurnRight,
-        Act::Rise,
-        Act::Sink,
-        Act::Closer,
-        Act::Away,
-        Act::Village,
-        Act::Wide,
-    ];
-    let moved = moves.map(|act| keys.as_ref().map_or(act.usual(), |k| k.of(act)));
+    let moved = CAMERA.map(|act| keys.as_ref().map_or(act.usual(), |k| k.of(act)));
     let follow = keys
         .as_ref()
         .map_or(Act::Follow.usual(), |k| k.of(Act::Follow));

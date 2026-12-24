@@ -20,9 +20,11 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::Homeland;
 use kepler_sim::clock::{HOUR, Tick};
 
+use super::look::{Icon, Tip, icon_button};
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
+use crate::keys::Act;
 use crate::moving::{Leave, Travel};
 use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
@@ -150,14 +152,15 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     let bar = commands
         .spawn((
             Node {
-                column_gap: px(4),
+                column_gap: px(8),
                 ..fixed()
             },
             ChildOf(body),
         ))
         .id();
     commands.spawn((
-        button("Back"),
+        icon_button(Icon::Back, 16.0),
+        Tip("Back to what was shown before", None),
         BackButton,
         observe(
             |_: On<Activate>, mut history: ResMut<History>, mut selection: ResMut<Selection>| {
@@ -169,7 +172,21 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
         ChildOf(bar),
     ));
     commands.spawn((
+        Node {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_width: px(0),
+            ..column(2.0)
+        },
+        children![
+            (Title, label("", theme::TITLE, theme::INK)),
+            (Subtitle, label("", theme::SMALL, theme::QUIET)),
+        ],
+        ChildOf(bar),
+    ));
+    commands.spawn((
         button("Follow"),
+        Tip("The camera goes along", Some(Act::Follow)),
         FollowButton,
         observe(
             |_: On<Activate>, selection: Res<Selection>, mut following: ResMut<Following>| {
@@ -181,27 +198,13 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
         ChildOf(bar),
     ));
     commands.spawn((
-        Node {
-            flex_grow: 1.0,
-            ..default()
-        },
-        ChildOf(bar),
-    ));
-    commands.spawn((
-        button("Close"),
+        icon_button(Icon::Close, 16.0),
+        Tip("Close", None),
         CloseButton,
         observe(|_: On<Activate>, mut selection: ResMut<Selection>| {
             *selection = Selection::None;
         }),
         ChildOf(bar),
-    ));
-    commands.spawn((
-        column(2.0),
-        children![
-            (Title, label("", theme::TITLE, theme::INK)),
-            (Subtitle, label("", theme::SMALL, theme::QUIET)),
-        ],
-        ChildOf(body),
     ));
     commands.spawn((
         List,

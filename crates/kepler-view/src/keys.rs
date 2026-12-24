@@ -227,8 +227,25 @@ impl Clicked {
     }
 }
 
+/// What moves the camera while its key is held. A page over the world takes
+/// these, or the picture behind it would wander off.
+pub const CAMERA: [Act; 12] = [
+    Act::Forward,
+    Act::Back,
+    Act::Left,
+    Act::Right,
+    Act::TurnLeft,
+    Act::TurnRight,
+    Act::Rise,
+    Act::Sink,
+    Act::Closer,
+    Act::Away,
+    Act::Village,
+    Act::Wide,
+];
+
 impl Acts<'_> {
-    fn key(&self, act: Act) -> KeyCode {
+    pub fn key(&self, act: Act) -> KeyCode {
         self.keys.as_ref().map_or(act.usual(), |keys| keys.of(act))
     }
 

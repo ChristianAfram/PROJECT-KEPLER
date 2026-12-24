@@ -19,7 +19,7 @@ use kepler_sim::{Homeland, World};
 
 use super::{PointerOnUi, date_text, label};
 use crate::bridge::{Phase, Timeline};
-use crate::keys::{Act, Acts};
+use crate::keys::{Act, Acts, CAMERA};
 use crate::moving::{Leave, Travel};
 use crate::screen::playing;
 
@@ -789,6 +789,7 @@ fn keys(
 ) {
     let acts = heard.p0();
     let (toggle, escape) = (acts.just(Act::Map), acts.escape());
+    let moved = CAMERA.map(|act| acts.key(act));
     let mut input = heard.p1();
     if toggle {
         if map.open {
@@ -825,7 +826,7 @@ fn keys(
         map.focus = Some((from + step) % many);
     }
     // The camera behind the page stays where it was.
-    for key in forward.into_iter().chain(back) {
+    for key in forward.into_iter().chain(back).chain(moved) {
         input.reset(key);
     }
     if input.just_pressed(KeyCode::Enter)
