@@ -102,3 +102,5 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 39 | Orchestrator: cloud shadows without cut-out edges (they were the camouflage), snow on turf, guard against pixels that are no number | - | - | done |
 | 40 | M2 viewer: change the shown land while it runs (`lands/switch`) | sonnet | medium | merged: one mechanism for all modules; a change stalls the frame 0.6 to 1.2 s behind a dark panel |
 | 41 | independent review of M2, the simulation half | opus | medium | running |
+| 42 | Orchestrator: the realm behind the viewer, causes and people linked across lands, what is on the road | - | - | done |
+| 43 | independent review of M2, the viewer half | opus | medium | running |
