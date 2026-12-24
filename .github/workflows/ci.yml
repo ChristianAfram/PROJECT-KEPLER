@@ -18,8 +18,15 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # Line tables make every test program three times as big and fill the disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
