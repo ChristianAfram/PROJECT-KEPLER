@@ -17,6 +17,7 @@ mod caravans;
 pub mod customs;
 pub mod demography;
 pub mod economy;
+pub mod fever;
 pub mod hydrology;
 pub mod livings;
 pub mod migration;
@@ -48,13 +49,14 @@ const fn schedule<S: System>() -> Scheduled {
 }
 
 /// Fixed for good: causes run before effects within one tick.
-pub const ORDER: [Scheduled; 9] = [
+pub const ORDER: [Scheduled; 10] = [
     schedule::<weather::Weather>(),
     schedule::<hydrology::Hydrology>(),
     schedule::<agriculture::Agriculture>(),
     schedule::<livings::Livings>(),
     schedule::<economy::Economy>(),
     schedule::<people::People>(),
+    schedule::<fever::Fever>(),
     schedule::<demography::Demography>(),
     schedule::<migration::Migration>(),
     schedule::<customs::Customs>(),

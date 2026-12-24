@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0, 1, the realistic look (ADR 0002) and milestone 2, peoples of many lands (ADR 0003), are merged into `main` (PR #2 to #6).
-**Next action:** none for an agent. CI is green on `main` (d3c707a: tests, gate V2, Windows build, licences). What is left needs a human: H1 and H2, commands in `docs/PERFORMANCE.md`.
+**Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
+**Next action:** wave 1 (rows 44 to 48) is running, each on its own branch `m3/*`. Merge them one at a time into `kepler/m3`, run the suite after each, add buttons for the new powers in `ui/actions.rs`. Then pictures, independent review, PR, merge, tag `v1.0.0` (workflow `release` makes the downloads).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -107,3 +107,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 41 | independent review of M2, the simulation half | opus | medium | 8 findings, 2 high (saves that would not load, marriages across lands); fixed or stated in `STATUS.md` |
 | 42 | Orchestrator: the realm behind the viewer, causes and people linked across lands, what is on the road | - | - | done |
 | 43 | independent review of M2, the viewer half | opus | medium | 9 findings, 1 high (moved families called dissolved); all fixed |
+| 44 | M3 menus, settings, keys, help, hints | sonnet | medium | running |
+| 45 | M3 sound: recordings, mixer | sonnet | medium | running |
+| 46 | M3 new powers in the sim, save version | opus | high | running |
+| 47 | M3 chronicle and aims | sonnet | medium | running |
+| 48 | M3 tracks, travellers, map | sonnet | medium | running |

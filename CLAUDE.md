@@ -3,8 +3,8 @@
 Always loaded. Keep under 90 lines. Vision: `docs/VISION.md` (read sections on demand). Swarm and model routing: `docs/SWARM.md`. Live state: `PROGRESS.md`.
 
 ## What we are building right now
-A headless, deterministic world simulation of one valley, then a viewer on top of it.
-Not a planet. Not Earth. Not UE5. One valley that provably lives without the player.
+KEPLER 1.0: four lands on one clock that live without the player, and a finished game around them (ADR 0004).
+Not a planet. Not Earth. Not UE5.
 
 ## Locked decisions (change only via an ADR the human approves)
 - Sim core: pure Rust crate `kepler-sim`. Zero engine, rendering or windowing dependencies.

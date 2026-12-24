@@ -16,6 +16,7 @@
 //! - `seed_reserve`: from harvest to sowing, the seed for the land the village
 //!   needs and has the farmers to sow. The economy does not count it as food when
 //!   it plans, but starving people do eat it.
+//! - A fever among the farmers is noted in `labour_lost` too, by its command.
 //! - Growing, months 5 to mid 8: `growth` gains a daily share that reaches 1.0
 //!   in a perfect season, times a moisture factor from `soil_permille` (1.0 from
 //!   450 to 850, 0.1 at 100, 0.7 when waterlogged) and a weeding factor (0.8..1.0
@@ -418,7 +419,10 @@ fn finish_harvest(world: &mut World) {
     // A missing farmer costs less than bad soil does.
     causes.sort_by_key(|c| {
         let kind = world.events.get(*c).map(|e| &e.kind);
-        matches!(kind, Some(EventKind::Died { .. } | EventKind::Left { .. }))
+        matches!(
+            kind,
+            Some(EventKind::Died { .. } | EventKind::Left { .. } | EventKind::Command(_))
+        )
     });
     causes.extend(fields.last_sowing);
     if causes.is_empty() {

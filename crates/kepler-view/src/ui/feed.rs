@@ -146,7 +146,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::Left { reason } => class(Tone::Moving, Filter::People, Some(Group::Left(*reason))),
         K::Arrived { .. } => class(Tone::Moving, Filter::People, Some(Group::Arrived)),
         K::Returned { .. } => class(Tone::Moving, Filter::People, Some(Group::Returned)),
-        K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } => {
+        K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } | K::SettlersCame { .. } => {
             class(Tone::Moving, Filter::People, None)
         }
         K::Command(_) => class(Tone::Player, Filter::Player, None),
@@ -162,7 +162,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Regained
         | K::CameOfAge { .. }
         | K::Retired
-        | K::WayShown { .. } => None,
+        | K::WayShown { .. }
+        | K::FellIll
+        | K::Recovered => None,
     }
 }
 
@@ -324,6 +326,7 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             DeathReason::Weakness => format!("{events} people died weakened by hunger"),
             DeathReason::OldAge => format!("{events} people died of old age"),
             DeathReason::Misfortune => format!("{events} people died of misfortune"),
+            DeathReason::Fever => format!("{events} people died of the fever"),
         },
         Group::Left(reason) => {
             let why = match reason {

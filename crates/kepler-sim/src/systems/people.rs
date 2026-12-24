@@ -15,7 +15,7 @@
 //!   Fields, Woodcutters to Forest, Crafters to Workshop; Children play on the
 //!   square or at home; Elders rest at home or on the square. Heavy rain (over
 //!   4 mm/h) keeps people at home, except farmers in Harvesting and crafters,
-//!   whose workshop is indoors. `weak` people stay home.
+//!   whose workshop is indoors. `weak` people and those with a fever stay home.
 //! - Custom can change that (`customs::Form`): in the hot months nobody works from
 //!   13 to 15 and all go on until 20; in the frost work ends at 15 and people sit
 //!   together at home; or for three days after the time in which the year's food
@@ -42,11 +42,12 @@
 //! - Events with hysteresis: `WentHungry` at hunger 350, `HungerEnded` under 100,
 //!   `Weakened` at health 450, `Regained` over 600; the open one is stored in
 //!   `hungry` / `weak`. Causes: hungry from `household.short`, else what
-//!   `economy::why_hungry` says; weak from `hungry` (if none, `origin`: age);
+//!   `economy::why_hungry` says; weak from a fever and `hungry` (if neither,
+//!   `origin`: age);
 //!   both also from what came in since those and still left the store short.
 //!   `HungerEnded` cites the `HouseholdFed`, or the move to another household,
 //!   that came since; `Regained` the `HungerEnded` (or else the `HouseholdFed`);
-//!   both then their opening.
+//!   both then their opening. After a fever `Regained` cites the `Recovered` too.
 
 use crate::clock::{DAY, Date, HOUR, Tick};
 use crate::customs::{CustomKind, Form};
@@ -366,9 +367,13 @@ fn note_changes(world: &mut World, id: PersonId) {
     let person = world.person(id);
     match person.weak {
         None if health <= WEAK_AT => {
-            let cause = person.hungry.unwrap_or(person.origin);
-            let mut causes = vec![cause];
-            causes.extend(economy::meagre_since(world, cause));
+            let ill = world.powers.illness(id).map(|i| i.event);
+            let mut causes: Vec<EventId> = ill.into_iter().collect();
+            if ill.is_none() || person.hungry.is_some() {
+                let cause = person.hungry.unwrap_or(person.origin);
+                causes.push(cause);
+                causes.extend(economy::meagre_since(world, cause));
+            }
             let event = world.emit_person(EventKind::Weakened, &causes, id);
             world.people[id.index()].weak = Some(event);
         }
@@ -377,6 +382,7 @@ fn note_changes(world: &mut World, id: PersonId) {
             if causes.is_empty() {
                 causes = ended_by(world, id, opened, |k| *k == EventKind::HouseholdFed);
             }
+            causes.extend(ended_by(world, id, opened, |k| *k == EventKind::Recovered));
             causes.push(opened);
             world.emit_person(EventKind::Regained, &causes, id);
             world.people[id.index()].weak = None;
@@ -407,7 +413,7 @@ fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
         let person = &mut world.people[id.index()];
         let (place, activity) = routine(
             person.occupation,
-            person.weak.is_some(),
+            person.weak.is_some() || world.powers.illness(*id).is_some(),
             local,
             // Half the village goes out while the other half stays in.
             (i64::from(id.0) + hour.day) % 2 == 0,

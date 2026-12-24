@@ -93,6 +93,9 @@ pub struct RegimeRow {
 #[derive(Debug)]
 pub struct Climate {
     pub regimes: [RegimeRow; 5],
+    /// The regime under which the land yields most food, or as much as under any
+    /// other. Checked in `tests/powers.rs`.
+    pub fair: Regime,
     /// Rain of a year in which the regime is always Normal, micrometres.
     pub normal_year_um: f64,
     /// Share of days that are wet in the Normal regime.
@@ -335,6 +338,7 @@ static VALLEY: Profile = Profile {
             regime(Regime::Wet, 0.22, 1.45, 0.0),
             regime(Regime::Cold, 0.0, 1.00, -4.0),
         ],
+        fair: Regime::Wet,
         normal_year_um: 800_000.0,
         wet_day_share: 0.40,
         season_rain: [0.95, 0.80, 1.15, 1.10],
@@ -415,6 +419,7 @@ static DESERT: Profile = Profile {
             regime(Regime::Wet, 0.22, 1.40, 0.0),
             regime(Regime::Cold, 0.0, 1.00, -4.0),
         ],
+        fair: Regime::Normal,
         normal_year_um: 60_000.0,
         wet_day_share: 0.05,
         season_rain: [1.1, 0.2, 0.9, 1.8],
@@ -503,6 +508,7 @@ static WOODS: Profile = Profile {
             regime(Regime::Wet, 0.17, 1.30, -1.0),
             regime(Regime::Cold, 0.12, 1.35, -5.5),
         ],
+        fair: Regime::Normal,
         normal_year_um: 950_000.0,
         wet_day_share: 0.48,
         season_rain: [0.95, 0.95, 1.10, 1.00],
@@ -622,6 +628,7 @@ static SNOW: Profile = Profile {
             regime(Regime::Wet, 0.15, 1.40, 0.5),
             regime(Regime::Cold, 0.12, 1.10, -5.5),
         ],
+        fair: Regime::Wet,
         normal_year_um: 500_000.0,
         wet_day_share: 0.40,
         season_rain: [0.85, 1.20, 1.10, 0.85],

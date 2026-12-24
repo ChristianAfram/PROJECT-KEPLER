@@ -46,7 +46,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 43] = [
+const KINDS: [&str; 46] = [
     "founding",
     "command",
     "weather-turned",
@@ -90,6 +90,9 @@ const KINDS: [&str; 43] = [
     "settled",
     "turned-away",
     "way-shown",
+    "settlers-came",
+    "fell-ill",
+    "recovered",
 ];
 
 #[derive(Parser)]
@@ -135,7 +138,9 @@ enum Action {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
-    /// Intervene: drought <years>, cold <years>, rain <mm> or gift-grain <tonnes>.
+    /// Intervene: drought <years>, cold <years>, fair <years>, rain <mm>,
+    /// gift-grain <tonnes>, open-stores <months>, gift-money <pounds>,
+    /// settlers <households> or fever <1 to 3>.
     Do {
         what: Intervention,
         amount: u32,
@@ -251,6 +256,11 @@ enum Intervention {
     Rain,
     GiftGrain,
     Cold,
+    Fair,
+    OpenStores,
+    GiftMoney,
+    Settlers,
+    Fever,
 }
 
 #[derive(Clone, Copy)]
@@ -781,6 +791,11 @@ fn intervene(
         Intervention::Rain => Command::Rain { mm: amount },
         Intervention::GiftGrain => Command::GiftGrain { tons: amount },
         Intervention::Cold => Command::Cold { years: amount },
+        Intervention::Fair => Command::Fair { years: amount },
+        Intervention::OpenStores => Command::OpenStores { months: amount },
+        Intervention::GiftMoney => Command::GiftMoney { pounds: amount },
+        Intervention::Settlers => Command::Settlers { households: amount },
+        Intervention::Fever => Command::Fever { severity: amount },
     };
     command.check()?;
     let mut archive = match read(file)? {
@@ -840,6 +855,12 @@ fn status(w: &World) -> String {
         })
         .collect();
     let held = held.concat();
+    let stores = w.powers.open_stores.iter().filter(|o| o.until > w.tick);
+    let stores = stores.map(|o| o.until).max();
+    let open = stores.map_or(String::new(), |until| {
+        format!(", open to the poor until {}", Date::at(until))
+    });
+    let ill = w.powers.ill.len();
     let away = w
         .people
         .iter()
@@ -900,7 +921,7 @@ fn status(w: &World) -> String {
         (
             "granary",
             format!(
-                "{} days, {:.1} t ({:?})",
+                "{} days, {:.1} t ({:?}){open}",
                 w.economy.days_of_food,
                 tonnes(w.food.balance(Food::Granary)),
                 w.economy.store_band
@@ -914,7 +935,7 @@ fn status(w: &World) -> String {
         (
             "open troubles",
             format!(
-                "{hungry} hungry, {weak} weakened, {short} households short of food, \
+                "{hungry} hungry, {weak} weakened, {ill} ill, {short} households short of food, \
                  {workless} without work"
             ),
         ),
@@ -1029,6 +1050,9 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::Settled { .. } => 40,
         EventKind::TurnedAway { .. } => 41,
         EventKind::WayShown { .. } => 42,
+        EventKind::SettlersCame { .. } => 43,
+        EventKind::FellIll => 44,
+        EventKind::Recovered => 45,
     };
     KINDS[index]
 }

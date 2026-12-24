@@ -13,8 +13,8 @@
 //!   single adult of 18-30 (no partner, no child at home) who lives with others
 //!   goes alone (5 % a month), or else the whole household goes (2 %):
 //!   `LeaveReason::NoWork`, causes `workless` and whatever has decided its
-//!   livelihood since. `weak` people cannot travel and stay behind, so travellers
-//!   always include an adult who is not weak, and children are never left
+//!   livelihood since. `weak` and ill people cannot travel and stay behind, so
+//!   travellers always include an adult who is neither, and children are never left
 //!   without an adult.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
@@ -259,8 +259,12 @@ fn able(world: &World, home: HouseholdId) -> Vec<PersonId> {
         .members
         .iter()
         .copied()
-        .filter(|p| world.person(*p).weak.is_none())
+        .filter(|p| is_fit(world, *p))
         .collect()
+}
+
+fn is_fit(world: &World, id: PersonId) -> bool {
+    world.person(id).weak.is_none() && world.powers.illness(id).is_none()
 }
 
 /// An adult goes along, and any child who stays still has one.
@@ -288,7 +292,7 @@ fn may_go_alone(world: &World, home: HouseholdId, id: PersonId) -> bool {
     members.len() > 1
         && (ADULT_AGE..=LONE_LEAVER_MAX_AGE).contains(&person.age(world.tick))
         && person.partner.is_none()
-        && person.weak.is_none()
+        && is_fit(world, id)
         && !has_child_at_home
         && may_travel(world, home, &[id])
 }
@@ -343,13 +347,38 @@ fn resettle(world: &mut World, dice: &mut Dice) {
     let Some(home) = welcome(world, ArriveReason::Work, causes, dice) else {
         return;
     };
+    provision(world, &[home]);
+}
+
+/// The first to settle an empty valley bring food and seed.
+fn provision(world: &mut World, homes: &[HouseholdId]) {
     let days = horizon_days(world) + PROVISIONS_SPARE_DAYS;
-    let food = days * world.household_need(home);
-    world
-        .food
-        .transfer(Food::CarriedIn, Food::Pantry(home), food);
+    for home in homes {
+        let food = days * world.household_need(*home);
+        world
+            .food
+            .transfer(Food::CarriedIn, Food::Pantry(*home), food);
+    }
     let seed = seed_reserve(world);
     world.food.transfer(Food::CarriedIn, Food::Granary, seed);
+}
+
+/// Households sent by the player, as many as find a plot, whatever custom says of
+/// strangers. A valley that stands empty they settle like anybody else.
+pub(crate) fn send_settlers(world: &mut World, wanted: u32, command: EventId) {
+    let mut dice = world.dice(&format!("settlers {command}"));
+    let deserted = world.residents.is_empty();
+    let homes: Vec<HouseholdId> = (0..wanted)
+        .map_while(|_| strangers(world, ArriveReason::Sent, &[command], &mut dice))
+        .collect();
+    if deserted && !homes.is_empty() {
+        provision(world, &homes);
+    }
+    let came = EventKind::SettlersCame {
+        households: homes.len() as i32,
+        of: wanted as i32,
+    };
+    world.emit(came, &[command]);
 }
 
 /// Someone who left comes back, or strangers settle. `None` if there is no room,
@@ -368,14 +397,24 @@ fn welcome(
     } else if !world.residents.is_empty() && !world.customs.takes_strangers() {
         None
     } else {
-        let couple = dice.chance(COUPLE_SHARE);
-        let children = if couple {
-            dice.below(world.homeland.profile().founding.newcomer_children + 1)
-        } else {
-            0
-        };
-        world.newcomers(couple, children, reason, &causes, dice)
+        strangers(world, reason, &causes, dice)
     }
+}
+
+/// A household nobody here knows. `None` if there is no room.
+fn strangers(
+    world: &mut World,
+    reason: ArriveReason,
+    causes: &[EventId],
+    dice: &mut Dice,
+) -> Option<HouseholdId> {
+    let couple = dice.chance(COUPLE_SHARE);
+    let children = if couple {
+        dice.below(world.homeland.profile().founding.newcomer_children + 1)
+    } else {
+        0
+    };
+    world.newcomers(couple, children, reason, causes, dice)
 }
 
 fn plenty_pulls(world: &World) -> bool {
@@ -409,8 +448,21 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
             let recovered = (store > harvest).then_some(store);
             recovered.into_iter().chain([harvest]).collect()
         }
-        ArriveReason::Work if !fields.labour_lost.is_empty() => fields.labour_lost.clone(),
-        ArriveReason::Work => vec![fields.last_sowing.unwrap_or(EventId(0))],
+        ArriveReason::Work => {
+            // The ill still hold their land: only who is gone leaves it to others.
+            let gone = |e: &&EventId| {
+                let kind = world.events.get(**e).map(|e| &e.kind);
+                !matches!(kind, Some(EventKind::Command(_)))
+            };
+            let lost: Vec<EventId> = fields.labour_lost.iter().filter(gone).copied().collect();
+            if lost.is_empty() {
+                vec![fields.last_sowing.unwrap_or(EventId(0))]
+            } else {
+                lost
+            }
+        }
+        // The command is the whole reason, see `send_settlers`.
+        ArriveReason::Sent => Vec::new(),
     }
 }
 
@@ -646,6 +698,25 @@ mod tests {
         let days = w.food.balance(Food::Pantry(home)) / w.household_need(home);
         assert!(days >= horizon_days(&w), "{days} days");
         assert_eq!(w.food.balance(Food::Granary), seed_reserve(&w));
+    }
+
+    #[test]
+    fn settlers_sent_to_an_empty_valley_bring_food_and_seed() {
+        let mut w = village(3);
+        for id in w.residents.clone() {
+            let origin = w.person(id).origin;
+            w.death(id, crate::events::DeathReason::Misfortune, &[origin]);
+        }
+        w.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        let order = crate::commands::Command::Settlers { households: 3 };
+        crate::commands::apply(&mut w, order);
+        assert_eq!(w.resident_households().count(), 3);
+        for home in w.resident_households() {
+            let days = w.food.balance(Food::Pantry(home.id)) / w.household_need(home.id);
+            assert!(days >= horizon_days(&w), "{days} days");
+        }
+        assert_eq!(w.food.balance(Food::Granary), seed_reserve(&w));
+        assert_eq!(w.food.error(), 0);
     }
 
     #[test]
