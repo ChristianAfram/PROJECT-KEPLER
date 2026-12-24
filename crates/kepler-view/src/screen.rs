@@ -2,8 +2,12 @@
 
 use bevy::prelude::*;
 
+use crate::bridge::Timeline;
+use crate::camera::Rig;
+use crate::camera::outlook::{self, Shot};
+use crate::capture::Capture;
 use crate::keys::{Act, Acts};
-use crate::moving::Moving;
+use crate::moving::{Moving, Visited};
 use crate::settings::Settings;
 use crate::ui::{Selection, SlotRoot};
 
@@ -74,16 +78,32 @@ fn show_panels(
     }
 }
 
-/// The world behind the title, drifting past.
+/// The world behind the title: a few slow shots, one after the other. Those who
+/// asked for less motion, and unattended runs, have the first of them standing.
 fn drift(
     time: Res<Time<Real>>,
+    timeline: Option<Res<Timeline>>,
     settings: Option<Res<Settings>>,
-    rig: Option<ResMut<crate::camera::Rig>>,
+    plan: Option<Res<Capture>>,
+    rig: Option<ResMut<Rig>>,
+    mut shots: Local<Visited<Option<(Vec<Shot>, f32)>>>,
 ) {
-    let Some(mut rig) = rig else { return };
-    if settings.is_none_or(|s| !s.calm) {
-        rig.goal.yaw += 0.012 * time.delta_secs().min(0.1);
+    let (Some(mut rig), Some(timeline)) = (rig, timeline) else {
+        return;
+    };
+    let (shots, spent) = shots
+        .of(&timeline)
+        .get_or_insert_with(|| (outlook::shots(timeline.valley()).into(), 0.0));
+    let still = settings.is_some_and(|s| s.calm) || plan.is_some_and(|p| p.frames.is_some());
+    if still {
+        if let Some(first) = shots.first() {
+            rig.show(first.from.towards(first.to, 0.5), 1.0);
+        }
+        return;
     }
+    let (view, light) = outlook::title(shots, *spent);
+    *spent += time.delta_secs().min(0.05);
+    rig.show(view, light);
 }
 
 pub struct ScreenPlugin;

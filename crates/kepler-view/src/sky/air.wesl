@@ -44,6 +44,12 @@ const EXTINCTION: f32 = 0.018;
 // Clouds farther than this melt into the haze, metres.
 const CLOUD_FADE_M: f32 = 32000.0;
 const WARP_M: f32 = 450.0;
+// Metres over which the banks of mist repeat, how finely they are gathered, and
+// the most the mist hides.
+const BANKS_M: f32 = 9000.0;
+const MIST_STEPS: i32 = 4;
+const MIST_COVERS: f32 = 0.86;
+const VIGNETTE: f32 = 0.26;
 const DEEP_BLUE: vec3<f32> = vec3<f32>(0.68, 0.86, 1.08);
 // What is left of the moonlit sky.
 const NIGHT_SKY: vec3<f32> = vec3<f32>(0.3, 0.36, 0.5);
@@ -206,6 +212,37 @@ fn layer(from_y: f32, to_y: f32, length_: f32, floor_: f32, depth: f32, thick: f
     return thick * length_ * mean;
 }
 
+// Optical depth of the mist along the way: it fills the low ground, thins with
+// height and drifts in banks. The banks are gathered along the whole way through
+// it; taken where the way ends they would lie on the plain as streaks.
+fn mist(ray: vec3<f32>, distance: f32, noise: f32) -> f32 {
+    let depth = air.mist.y;
+    let top = air.mist.x + 4.0 * depth;
+    var from_ = 0.0;
+    var to = distance;
+    if air.eye.y > top {
+        if ray.y >= 0.0 { return 0.0; }
+        from_ = (top - air.eye.y) / ray.y;
+    } else if ray.y > 0.0 {
+        to = min(to, (top - air.eye.y) / ray.y);
+    }
+    if to <= from_ { return 0.0; }
+    let stride = (to - from_) / f32(MIST_STEPS);
+    var banks = 0.0;
+    for (var i = 0; i < MIST_STEPS; i++) {
+        let p = air.eye.xz + ray.xz * (from_ + stride * (f32(i) + noise));
+        banks += textureSampleLevel(cloud_map, repeat, (p + air.drift.xy * 0.2) / BANKS_M, 0.0).g;
+    }
+    let thick = air.mist.z * mix(0.45, 1.5, smoothstep(0.3, 0.62, banks / f32(MIST_STEPS)));
+    return layer(air.eye.y + ray.y * from_, air.eye.y + ray.y * to, to - from_, air.mist.x, depth, thick);
+}
+
+// A lens gathers a little less light towards the corners.
+fn vignette(ndc: vec2<f32>) -> f32 {
+    let off = dot(ndc, ndc) * 0.5;
+    return 1.0 - VIGNETTE * off * off;
+}
+
 // Whether every channel is a number; `x != x` may be optimised away.
 fn sound(c: vec4<f32>) -> bool {
     return all((bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u));
@@ -245,7 +282,7 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         // Dust or thin cold air over the whole sky, thickest low down.
         let dust = air.weather.w * (0.3 + 0.7 * exp(-max(ray.y, 0.0) * 6.0));
         sky = mix(sky, air.haze.rgb * 1.08, dust);
-        return vec4<f32>(sky, colour.a);
+        return vec4<f32>(sky * vignette(ndc), colour.a);
     }
 
     let at = air.eye.xyz + through_pixel * (air.eye.w / depth);
@@ -272,15 +309,13 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let towards = pow(max(dot(ray, air.sun.xyz), 0.0), 8.0);
     rgb = mix(rgb, air.haze.rgb + air.glow.rgb * towards, veil);
 
-    // Mist lies in the low ground, thicker in some places than others.
     if air.mist.z > 0.0 {
-        let patches = textureSampleLevel(cloud_map, repeat, (at.xz + air.drift.xy * 0.2) / 2800.0, 0.0).g;
-        let thick = air.mist.z * smoothstep(0.3, 0.62, patches);
-        let fog = 1.0 - exp(-layer(air.eye.y, at.y, distance, air.mist.x, air.mist.y, thick));
-        let white = mix(air.haze.rgb, air.above.rgb + air.sunlit.rgb * 0.3, 0.6);
-        rgb = mix(rgb, white + air.glow.rgb * towards, min(fog, 0.7));
+        let fog = 1.0 - exp(-mist(ray, distance, interleaved_noise(in.position.xy, air.forward.w)));
+        // Lit from above like a cloud, and through by a low sun.
+        let white = mix(air.haze.rgb, air.above.rgb + air.sunlit.rgb * 0.35, 0.65);
+        rgb = mix(rgb, white + 1.6 * air.glow.rgb * towards, fog * MIST_COVERS);
     }
-    return vec4<f32>(rgb, colour.a);
+    return vec4<f32>(rgb * vignette(ndc), colour.a);
 }
 
 // One curtain of falling water or snow, `away` metres off.
