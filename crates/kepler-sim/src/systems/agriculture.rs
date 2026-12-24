@@ -464,6 +464,7 @@ fn labour_wanted(world: &World) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::customs::Tradition;
     use crate::sim::Sim;
     use crate::valley::Valley;
     use crate::world::{Regime, SoilBand};
@@ -471,7 +472,7 @@ mod tests {
     const FULL: i64 = 60 * 600;
 
     fn valley() -> World {
-        let mut world = World::found(1, &Valley::generate(1));
+        let mut world = World::found(1, &Valley::generate(1), Tradition::Living);
         // The yields below are for this much land, whatever the seed gives.
         world.land.arable_ha = 170;
         world

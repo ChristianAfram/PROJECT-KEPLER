@@ -12,6 +12,7 @@
 
 pub mod clock;
 pub mod commands;
+pub mod customs;
 pub mod dice;
 pub mod events;
 pub mod homeland;
@@ -26,6 +27,7 @@ pub mod valley;
 pub mod world;
 
 pub use commands::Command;
+pub use customs::Tradition;
 pub use events::{Event, EventKind};
 pub use homeland::Homeland;
 pub use ids::{EventId, HouseholdId, PersonId};

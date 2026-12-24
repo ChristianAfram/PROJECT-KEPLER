@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use kepler_sim::clock::YEAR;
+use kepler_sim::customs::CustomKind;
 use kepler_sim::ledger::Food;
 use kepler_sim::save::{Archive, TRUNK};
 use kepler_sim::{EventId, EventKind};
@@ -286,6 +287,47 @@ fn a_closed_pipe_is_not_a_panic() {
     let out = child.wait_with_output().expect("binary ends");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && err.is_empty(), "{err}");
+}
+
+#[test]
+fn l2_customs_are_told_from_the_command_line() {
+    let dir = Dir::new("l2");
+    ok(&dir, "new --seed 7");
+    assert!(ok(&dir, "customs").contains("no custom has changed"));
+    ok(&dir, "run --years 10");
+    ok(&dir, "branch dry");
+    ok(&dir, "do drought 3 --branch dry");
+    ok(&dir, "run --years 10 --branch all");
+
+    let changes = ok(&dir, "customs");
+    assert!(changes.contains(", the village "), "{changes}");
+    assert_eq!(
+        changes,
+        ok(&dir, "events --kind custom-changed --last 1000")
+    );
+    let status = ok(&dir, "status");
+    assert!(status.contains("customs:        living"), "{status}");
+    assert!(status.contains("(since the founding)"), "{status}");
+    assert!(status.contains("(since Y"), "{status}");
+
+    // One chain per custom in force, each with an end that explains it.
+    let why = ok(&dir, "why custom --branch dry");
+    for kind in CustomKind::ALL {
+        assert!(
+            why.contains(&format!("{}: the village ", kind.name())),
+            "{why}"
+        );
+    }
+    assert!(why.contains("ordered 3 years of drought"), "{why}");
+    let diff = ok(&dir, "diff main dry");
+    assert!(diff.contains("sharing: main "), "{diff}");
+    assert!(diff.contains("sharing: dry "), "{diff}");
+
+    ok(&dir, "new --seed 7 --customs fixed --file fixed.kepler");
+    ok(&dir, "run --years 20 --file fixed.kepler");
+    let none = ok(&dir, "customs --file fixed.kepler");
+    assert_eq!(none, "customs were fixed at the founding\n");
+    assert_ne!(hash(&dir, ""), hash(&dir, "--file fixed.kepler"));
 }
 
 #[test]

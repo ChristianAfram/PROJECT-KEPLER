@@ -16,6 +16,10 @@
 //!   square or at home; Elders rest at home or on the square. Heavy rain (over
 //!   4 mm/h) keeps people at home, except farmers in Harvesting and crafters,
 //!   whose workshop is indoors. `weak` people stay home.
+//! - Custom can change that (`customs::Form`): in the hot months nobody works from
+//!   13 to 15 and all go on until 20; in the frost work ends at 15 and people sit
+//!   together at home; or for three days after the time in which the year's food
+//!   comes in nobody works and all are on the square.
 //! - Hunters go to the Forest, fishers to the Shore, herders to the Pasture, like
 //!   woodcutters: not in heavy rain.
 //! - An hour of work is 60 minutes x health/1000. Those who fill the common store
@@ -45,6 +49,7 @@
 //!   both then their opening.
 
 use crate::clock::{DAY, Date, HOUR, Tick};
+use crate::customs::{CustomKind, Form};
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
@@ -60,6 +65,13 @@ const BEDTIME_HOUR: i64 = 21;
 const WAKE_HOUR: i64 = 5;
 /// Every this many days, the last one is a day of rest.
 const DAYS_PER_WEEK: i64 = 7;
+/// By custom: hours of rest in the heat, the hour at which work ends in the frost,
+/// and the days of the feast.
+const MIDDAY_HOURS: std::ops::Range<i64> = 13..15;
+const HEARTH_HOUR: i64 = 15;
+const FEAST_DAYS: i64 = 3;
+/// Running mean of the temperature from which people rest at midday, degrees C.
+const HOT_C: f64 = 24.0;
 /// Rain above this (micrometres per hour) keeps people at home.
 const HEAVY_RAIN_UM_H: i64 = 4_000;
 /// Minutes of work in an hour at full health.
@@ -130,6 +142,31 @@ struct Hour {
     rest_day: bool,
     downpour: bool,
     stage: FieldStage,
+    /// What custom makes of this hour besides.
+    rest: Rest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    Usual,
+    /// No work in the worst of the heat, some in the evening.
+    Midday,
+    /// Work ends early; then everybody sits at home together.
+    Fireside,
+    /// No work; everybody is on the square.
+    Feast,
+}
+
+/// How people rest at present, if their custom has anything to say today.
+fn rest(world: &World, day_of_year: i64) -> Rest {
+    let in_store = world.homeland.profile().haul.closes;
+    let mean_c = world.weather.mean_c;
+    match world.customs.form(CustomKind::Rest) {
+        Form::MiddayRest if mean_c >= HOT_C => Rest::Midday,
+        Form::Fireside if mean_c < 0.0 => Rest::Fireside,
+        Form::Feast if (in_store..in_store + FEAST_DAYS).contains(&day_of_year) => Rest::Feast,
+        _ => Rest::Usual,
+    }
 }
 
 impl Hour {
@@ -145,6 +182,7 @@ impl Hour {
             rest_day: day.rem_euclid(DAYS_PER_WEEK) == DAYS_PER_WEEK - 1,
             downpour: world.weather.rain_um_h > HEAVY_RAIN_UM_H,
             stage: world.agriculture.stage,
+            rest: rest(world, i64::from(date.day_of_year())),
         }
     }
 }
@@ -383,8 +421,13 @@ fn routine(
             (workplace, Activity::Working)
         };
     }
-    let out = goes_out && !hour.downpour;
+    let out = !hour.downpour && (goes_out || hour.rest == Rest::Feast);
+    let by_the_fire = hour.rest == Rest::Fireside && local >= HEARTH_HOUR;
+    let midday = hour.rest == Rest::Midday && MIDDAY_HOURS.contains(&local);
     match (occupation, out) {
+        (Occupation::Child, _) if by_the_fire => (Place::Home, Activity::Playing),
+        _ if by_the_fire => (Place::Home, Activity::Socialising),
+        _ if midday => (Place::Home, Activity::Resting),
         (Occupation::Child, true) => (Place::Square, Activity::Playing),
         (Occupation::Child, false) => (Place::Home, Activity::Playing),
         (_, true) => (Place::Square, Activity::Socialising),
@@ -395,7 +438,13 @@ fn routine(
 /// Where this occupation is due to work in this hour, if anywhere.
 fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
     let (start, end) = if hour.winter { (8, 16) } else { (7, 18) };
-    if !(start..end).contains(&local) {
+    let at_work = match hour.rest {
+        Rest::Usual => (start..end).contains(&local),
+        Rest::Midday => (start..end + 2).contains(&local) && !MIDDAY_HOURS.contains(&local),
+        Rest::Fireside => (start..end.min(HEARTH_HOUR)).contains(&local),
+        Rest::Feast => false,
+    };
+    if !at_work {
         return None;
     }
     let busy_fields = matches!(hour.stage, FieldStage::Sowing | FieldStage::Harvesting);
@@ -416,10 +465,11 @@ fn workplace(occupation: Occupation, local: i64, hour: &Hour) -> Option<Place> {
 mod tests {
     use super::*;
     use crate::clock::{MONTH, YEAR};
+    use crate::customs::Tradition;
     use crate::valley::Valley;
 
     fn village() -> World {
-        World::found(5, &Valley::generate(5))
+        World::found(5, &Valley::generate(5), Tradition::Living)
     }
 
     fn set_pantry(world: &mut World, home: HouseholdId, grams: i64) {

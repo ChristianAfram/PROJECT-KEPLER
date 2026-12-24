@@ -6,8 +6,9 @@
 //!    Hinterland pays 0.45 pence per `craft_minutes`, on which a working couple
 //!    feeds three children at the normal price. Both are zeroed. `income` is a
 //!    30-day running average, started at the first payday.
-//! 2. Granary loses 12 % a year to spoilage. Of the food beyond 600 days, 2 % a
-//!    day is sold to the hinterland at half price into the treasury.
+//! 2. Granary loses 12 % a year to spoilage. Of the food beyond 600 days (or
+//!    what custom says), 2 % a day is sold to the hinterland at half price into
+//!    the treasury.
 //! 3. Food is what the granary holds beyond `agriculture::seed_reserve`.
 //!    `days_of_food` = food / `daily_need()`. The horizon is the days to the next
 //!    harvest (mid month 9, or the end of month 10 while it is late), at least
@@ -25,7 +26,8 @@
 //!    holds less than that for everyone); at that level the seed gets eaten. Who
 //!    cannot pay gets free relief grain up to 90 % of need, or 50 % when the store
 //!    is Low or Empty, which wears people down within months. Households without
-//!    anyone of a working occupation get the same share as those who pay.
+//!    anyone of a working occupation get the same share as those who pay. These
+//!    shares are a custom, and other customs share otherwise.
 //! 6. Purses above 60 days of food cost spend 1 % of the excess a day on goods,
 //!    `Purse -> Hinterland`.
 //! 7. `short_days` counts days with under 85 % of need in the pantry after
@@ -66,6 +68,7 @@
 
 use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::commands::Recent;
+use crate::customs::CustomKind;
 use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
@@ -81,8 +84,6 @@ const CRAFT_PENCE_PER_100_MIN: i64 = 45;
 const INCOME_DAYS: i64 = 30;
 /// Daily spoilage is one part in this many (12 % a year).
 const SPOIL_DIVISOR: i64 = 3_000;
-/// Days of need the village keeps before it sells.
-const EXPORT_ABOVE_DAYS: i64 = 600;
 /// Share of the excess sold per day, percent.
 const EXPORT_PERCENT: i64 = 2;
 /// A harvest logged this recently is this season's, days.
@@ -129,10 +130,9 @@ const MAX_HOME_CAUSES: usize = 2;
 const PANTRY_DAYS: i64 = 7;
 /// Shares of daily need, permille. People can live on the floor for long.
 const RATION_FLOOR: i64 = 600;
-/// The old and the orphaned share alike with those who can pay.
-const RELIEF_WORKERLESS: i64 = 1000;
-const RELIEF_AMPLE: i64 = 900;
-const RELIEF_SCARCE: i64 = 500;
+/// Relief to homes without a worker while the store is ample: they share alike
+/// with those who can pay.
+const RELIEF_KEPT: i64 = 1000;
 const SHORT_BELOW: i64 = 850;
 const FED_FROM: i64 = 880;
 const SHORT_AFTER_DAYS: i32 = 3;
@@ -227,7 +227,7 @@ fn edible(world: &World) -> i64 {
 fn spoil_and_export(world: &mut World, need: i64) {
     let spoiled = world.food.balance(Food::Granary) / SPOIL_DIVISOR;
     world.food.transfer(Food::Granary, Food::Spoiled, spoiled);
-    let excess = edible(world) - EXPORT_ABOVE_DAYS * need;
+    let excess = edible(world) - world.customs.sell_above_days() * need;
     if excess > 0 {
         let sold =
             world
@@ -289,7 +289,7 @@ fn lasting_days(world: &World, need: i64, horizon: i64) -> (i64, i64) {
 fn lacking(world: &World, need: i64, horizon: i64) -> i64 {
     let held = edible(world);
     let gap = |day: i64, haul: i64| {
-        (day + SPARE_DAYS) * need - held - haul - livings::expected(world, day)
+        (day + world.customs.spare_days()) * need - held - haul - livings::expected(world, day)
     };
     let to_haul = checkpoints(horizon).map(|day| gap(day, 0)).max();
     let beyond = livings::herd_haul(world, horizon).map(|h| gap(horizon + YEAR / DAY, h));
@@ -448,12 +448,13 @@ fn shop(world: &mut World, home: HouseholdId, need: i64, ration: i64) -> Shop {
         .transfer(purse, Money::Treasury, (bought * price + 999) / 1000);
 
     if affordable < want {
-        let relief = if !has_worker(world, home) {
-            RELIEF_WORKERLESS
-        } else if world.economy.store_band == StoreBand::Ample {
-            RELIEF_AMPLE
-        } else {
-            RELIEF_SCARCE
+        let custom = world.customs.relief();
+        let ample = world.economy.store_band == StoreBand::Ample;
+        let relief = match (has_worker(world, home), ample) {
+            (true, true) => custom.ample,
+            (true, false) => custom.scarce,
+            (false, true) => RELIEF_KEPT,
+            (false, false) => custom.workerless,
         };
         let gap = need * relief.min(ration) / 1000 - held - bought;
         world.food.transfer(Food::Granary, pantry, gap.max(0));
@@ -504,6 +505,10 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
             causes.extend(meagre_since(world, store));
+            if world.customs.relief().workerless < SHORT_BELOW && !has_worker(world, home) {
+                // The founders would have fed them like everybody else.
+                causes.extend(world.customs.departure(CustomKind::Sharing));
+            }
             let permille = shop.obtained as i32;
             let event = world.emit_household(EventKind::HouseholdShort { permille }, &causes, home);
             world.households[home.index()].short = Some(event);

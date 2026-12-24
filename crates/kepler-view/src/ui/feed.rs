@@ -135,6 +135,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::WorkScarce => class(Tone::Hardship, Filter::Food, Some(Group::WorkScarce)),
         K::Born => class(Tone::Life, Filter::People, Some(Group::Born)),
         K::Married => class(Tone::Life, Filter::People, Some(Group::Married)),
+        K::CustomChanged { .. } => class(Tone::Life, Filter::People, None),
         K::TakenIn => class(Tone::Life, Filter::People, Some(Group::TakenIn)),
         K::Died { reason, .. } => class(Tone::Hardship, Filter::People, Some(Group::Died(*reason))),
         K::Left { reason } => class(Tone::Moving, Filter::People, Some(Group::Left(*reason))),

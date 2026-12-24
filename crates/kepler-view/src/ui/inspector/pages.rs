@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
 
 use kepler_sim::clock::{Date, MONTH, Tick, YEAR};
+use kepler_sim::customs::CustomKind;
 use kepler_sim::events::EventLog;
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
@@ -501,6 +502,24 @@ fn chart(
     }
 }
 
+/// A custom in force; leads to what brought it about.
+fn custom_link(world: &World, kind: CustomKind) -> Block {
+    let custom = world.customs.get(kind);
+    let since = match custom.since {
+        0 => "since the founding".to_string(),
+        tick => format!("since {}", date_text(tick)),
+    };
+    let mut words = custom.form.practice().to_string();
+    if let Some(first) = words.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Block::Link {
+        lead: Some(since),
+        words,
+        to: Selection::Event(custom.event),
+    }
+}
+
 fn village(world: &World) -> Page {
     let economy = &world.economy;
     let water = &world.hydrology;
@@ -562,6 +581,9 @@ fn village(world: &World) -> Page {
         Some(event) => blocks.extend(link_to(world, event)),
         None => blocks.push(Block::Note("No harvest yet.".into())),
     }
+
+    blocks.push(Block::Heading("Their ways".into()));
+    blocks.extend(CustomKind::ALL.map(|kind| custom_link(world, kind)));
 
     blocks.push(Block::Heading("Over the years".into()));
     if world.months.len() < 2 {
@@ -769,6 +791,25 @@ mod tests {
         let home = event.household.expect("household");
         assert!(to.contains(&Selection::Household(home)));
         assert!(to.contains(&Selection::Person(event.people[0])));
+    }
+
+    #[test]
+    fn the_village_page_leads_to_the_reason_of_every_custom() {
+        let sim = crisis();
+        let world = sim.world();
+        let mut index = Index::default();
+        index.update(&world.events);
+        let all = links(&page(world, &index, Selection::Village, PAGE).expect("page"));
+        for kind in CustomKind::ALL {
+            let custom = world.customs.get(kind);
+            assert!(all.contains(&Selection::Event(custom.event)), "{kind:?}");
+            if custom.since > 0 {
+                let why = page(world, &index, Selection::Event(custom.event), PAGE);
+                assert!(!links(&why.expect("page")).is_empty(), "{kind:?}");
+            }
+        }
+        let changed = CustomKind::ALL.map(|k| world.customs.get(k).since > 0);
+        assert!(changed.contains(&true), "nothing changed in 27 years");
     }
 
     #[test]
