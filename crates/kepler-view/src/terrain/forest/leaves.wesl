@@ -31,7 +31,7 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> globals: Globals;
 
-struct Foliage { tint: vec4<f32>, autumn: f32, bare: f32, blossom: f32, snow: f32 }
+struct Foliage { tint: vec4<f32>, autumn: f32, bare: f32, blossom: f32, snow: f32, pictures_from: f32 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> season: Foliage;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var leaves: texture_2d_array<f32>;
@@ -55,14 +55,21 @@ const PICTURE: f32 = 3.0;
 const PICTURE_EVERGREEN: f32 = 4.0;
 const FRUIT: f32 = 5.0;
 
-// Where the last grown level begins to give way, as CHANGES_M in forest.rs.
-const PICTURES_FROM_M: f32 = 875.0;
-
 const LUMA: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
-// Summer leaves of oak, beech, ash, thorn, fir and pine, linear.
-const SUMMER = array<vec3<f32>, 6>(
+// Summer leaves, linear, in the order of `Species` in tree.rs: oak, beech, ash,
+// thorn, fir, pine, birch, aspen, willow, dwarf birch, bilberry, juniper, date
+// palm, its dead leaves, tamarisk, acacia, desert thorn and dates.
+const SUMMER = array<vec3<f32>, 18>(
     vec3(0.080, 0.112, 0.026), vec3(0.092, 0.142, 0.024), vec3(0.118, 0.160, 0.040),
-    vec3(0.062, 0.096, 0.024), vec3(0.040, 0.070, 0.034), vec3(0.050, 0.078, 0.042));
+    vec3(0.062, 0.096, 0.024), vec3(0.040, 0.070, 0.034), vec3(0.050, 0.078, 0.042),
+    vec3(0.105, 0.150, 0.030), vec3(0.100, 0.140, 0.055), vec3(0.125, 0.165, 0.075),
+    vec3(0.085, 0.110, 0.024), vec3(0.050, 0.095, 0.022), vec3(0.050, 0.072, 0.030),
+    vec3(0.085, 0.125, 0.042), vec3(0.250, 0.165, 0.065), vec3(0.115, 0.150, 0.095),
+    vec3(0.095, 0.120, 0.038), vec3(0.135, 0.130, 0.065), vec3(0.250, 0.085, 0.012));
+const BIRCH: u32 = 6u;
+const DWARF_BIRCH: u32 = 9u;
+const BILBERRY: u32 = 10u;
+const PALE_BARK: vec3<f32> = vec3(0.30, 0.29, 0.26);
 // What a broadleaf may turn to in autumn.
 const AUTUMN = array<vec3<f32>, 4>(
     vec3(0.36, 0.23, 0.020), vec3(0.30, 0.11, 0.014),
@@ -133,7 +140,11 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         // Each tree turns, and drops its leaves, at its own time.
         let turned = clamp(season.autumn * 1.9 - h.z * 0.9 + (random - 0.5) * 0.5, 0.0, 1.0)
             * step(0.001, season.autumn);
-        let pick = u32(fract(h.x * 13.7) * 3.999);
+        var pick = u32(fract(h.x * 13.7) * 3.999);
+        // Northern leaves have their own colours: yellow birches, red scrub.
+        if species >= BIRCH {
+            pick = select(0u, 1u, species == DWARF_BIRCH || species == BILBERRY);
+        }
         target_colour = mix(target_colour, AUTUMN[pick] * (0.75 + 0.5 * h.y), turned);
         strength = mix(0.7, 0.95, turned);
         let own = (h.z - 0.5) * 0.5 * step(0.001, season.bare) * step(season.bare, 0.999);
@@ -149,7 +160,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     if pictured {
         let centre = origin;
         // Folded away while the grown plant stands there.
-        let near = distance(view.world_position, centre) < PICTURES_FROM_M;
+        let near = distance(view.world_position, centre) < season.pictures_from;
         let size = select(colour.r, 0.0, near);
         let towards = normalize(view.world_position - centre);
         let right = normalize(cross(vec3(0.0, 1.0, 0.0), towards));
@@ -162,7 +173,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
             target_colour *= 1.12;
         }
         out.data = vec2(layer + LAYERS * kind, 1.0);
-        out.colour = vec4(target_colour, 0.0);
+        out.colour = vec4(target_colour, colour.a);
         return out;
     }
 
@@ -312,7 +323,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             + N * 0.55 + vec3(0.0, 0.3, 0.0));
         leafy = found.colour.g;
         light = found.colour.r;
-        colour = mix(BARK_FAR, in.color.rgb, leafy);
+        colour = mix(select(BARK_FAR, PALE_BARK, in.color.a > 0.5), in.color.rgb, leafy);
     } else if in.color.a < 0.0 {
         colour = found.colour.rgb * in.color.rgb;
         leafy = 0.0;

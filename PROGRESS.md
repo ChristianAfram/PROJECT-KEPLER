@@ -89,6 +89,6 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
 | 34 | M2 step 2: customs that change by causes | opus | high | done: six customs, gate L2; its wording for sharing was corrected after measuring, see GATES |
 | 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | running |
-| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | running |
+| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | merged: palms, spruce and birch, dwarf scrub; shrubs of the snow land look like cushions up close |
 | 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | running |
 | 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | running |

@@ -26,6 +26,8 @@ pub struct Foliage {
     pub blossom: f32,
     /// Snow lying, 0..=1.
     pub snow: f32,
+    /// Metres from the eye at which far pictures begin to show.
+    pub pictures_from: f32,
 }
 
 /// The look of a month, without snow.
@@ -47,6 +49,8 @@ pub fn season(month: u8) -> Foliage {
         bare,
         blossom,
         snow: 0.0,
+        // Set from the land's levels of detail before anything is shown.
+        pictures_from: 875.0,
     }
 }
 
@@ -79,8 +83,8 @@ impl MaterialExtension for Leaves {
 
 pub type Greenery = ExtendedMaterial<StandardMaterial, Leaves>;
 
-/// The leaf scans packed by `scripts/foliage.py`.
-pub fn load_scans(server: &AssetServer) -> Handle<Image> {
+/// The leaf scans of a land, packed by `scripts/foliage.py`.
+pub fn load_scans(server: &AssetServer, path: &'static str) -> Handle<Image> {
     server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -94,7 +98,7 @@ pub fn load_scans(server: &AssetServer) -> Handle<Image> {
                 ..default()
             });
         })
-        .load("foliage/leaves.ktx2")
+        .load(path)
 }
 
 pub fn material(scans: Handle<Image>, pictures: Handle<Image>) -> Greenery {

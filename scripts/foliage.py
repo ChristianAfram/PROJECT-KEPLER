@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Compose the foliage cards of the viewer from CC0 leaf scans and pack them.
 
-    python3 scripts/foliage.py KTX_BINARY
+    python3 scripts/foliage.py KTX_BINARY [LAND ...]
 
 Needs curl, PIL, numpy and `ktx` 4.3 from Khronos. The game needs none of them:
 crates/kepler-view/assets/foliage/leaves.ktx2 is committed. Leaves and bark are
 scans (ambientCG LeafSets, Poly Haven bark); the twigs that hold them are drawn
-here. One array, BC7 sRGB with alpha; the mipmaps keep the share of covered
-pixels, so that crowns do not thin out with distance. The order of `LAYERS` is
-the order of the constants in terrain/forest/tree.rs.
+here. One array for each homeland (valley: leaves.ktx2, else leaves_LAND.ktx2;
+without LAND, all four), BC7 sRGB with alpha; the mipmaps keep the share of
+covered pixels, so that crowns do not thin out with distance. The order of the
+layers is the order of the constants in terrain/forest/tree.rs. Every array has
+the same 14 slots: twigs, brown leaves, blossom and bark sit where the shader
+looks for them; the others hold what that land grows.
 """
 import io, json, math, os, random, subprocess, sys, tempfile, zipfile
 from collections import deque
@@ -370,30 +373,260 @@ def cards():
     return [made[n] for n in LAYERS]
 
 
-def main(ktx):
+# ---- the other homelands ----------------------------------------------------
+
+def stretched(sprites, wide):
+    """Scanned leaves made long and narrow: palm leaflets, willow leaves."""
+    return [s.resize((max(2, round(s.height * wide)), s.height), Image.LANCZOS) for s in sprites]
+
+
+def frond(seed, sprites, dead=False):
+    """A date palm's leaf seen flat, foot at the bottom: a midrib with two rows of
+    stiff narrow leaflets, ragged and with gaps; a dead one is torn and limp."""
+    card = Card(seed)
+    rng = card.rng
+    rib = (150, 122, 80) if dead else (128, 132, 70)
+    stem = card.twig((SIZE / 2, SIZE - 4), (SIZE / 2 + rng.uniform(-12, 12), 24), 15, 0.03, rib)
+    leaflets = stretched(sprites, 0.14)
+    spots = []
+    for i in range(46):
+        t = (i + rng.uniform(0, 0.8)) / 46
+        at = stem[0][0] + (stem[-1][0] - stem[0][0]) * t
+        for side in (-1, 1):
+            if rng.random() < (0.28 if dead else 0.07):
+                continue
+            spread = rng.uniform(0.95, 1.25) - 0.6 * t
+            if dead:
+                spread = rng.uniform(0.15, 1.3)
+            long = 270 * (1 - 0.55 * t * t) * min(1.0, 0.45 + 2.2 * t) * rng.uniform(0.75, 1.1)
+            spots.append((at, -math.pi / 2 + side * spread, long))
+    for at, heading, long in spots:
+        tip = at + long * np.array([math.cos(heading), math.sin(heading)])
+        over = max(1.0, abs(tip[0] - SIZE / 2) / (SIZE / 2 - 12), (14 - tip[1]) / long + 1)
+        card.leaf(rng.choice(leaflets), at, heading, long / over, rng.uniform(0.7, 1.2))
+    card.twig((SIZE / 2, SIZE - 4), tuple(stem[-4][0]), 9, 0.02, rib)
+    return card.big
+
+
+def feathers(seed, sprites):
+    """Tamarisk: fine drooping plumes of tiny scale leaves."""
+    card = Card(seed)
+    rng = card.rng
+    stem = card.twig((SIZE / 2, SIZE - 8), (SIZE / 2 + rng.uniform(-30, 30), SIZE * 0.34), 8)
+    fine = stretched(sprites, 0.22)
+    for k in range(26):
+        a, head = stem[rng.randrange(1, 12)]
+        angle = head + rng.choice((-1, 1)) * rng.uniform(0.3, 1.4)
+        b = np.clip(a + rng.uniform(70, 200) * np.array([math.cos(angle), math.sin(angle)]), 45, SIZE - 45)
+        points = card.twig(a, b, 3, 0.25, (112, 84, 66))
+        for p, h in points:
+            for side in (-1, 1):
+                heading = h + side * rng.uniform(0.25, 0.8)
+                long = rng.uniform(26, 46)
+                if inside(p + long * np.array([math.cos(heading), math.sin(heading)]), 8):
+                    card.leaf(rng.choice(fine), p, heading, long, rng.uniform(0.75, 1.25))
+    return card.big
+
+
+def sparse(seed, sprites, length, leaves, thorns=True):
+    """A dry crooked twig fan with a few small leaves and thorns."""
+    card = Card(seed)
+    rng = card.rng
+    card.big = twigs(seed)
+    draw = ImageDraw.Draw(card.big)
+    px = np.asarray(card.big.getchannel("A"))
+    ys, xs = np.nonzero(px > 200)
+    for _ in range(leaves):
+        i = rng.randrange(len(xs))
+        p = np.array([xs[i], ys[i]], float)
+        heading = rng.uniform(0, math.tau)
+        if inside(p, length + 4):
+            card.leaf(rng.choice(sprites), p, heading, length * rng.uniform(0.7, 1.2), rng.uniform(0.7, 1.2))
+    for _ in range(150 if thorns else 0):
+        i = rng.randrange(len(xs))
+        a = rng.uniform(0, math.tau)
+        draw.line([(int(xs[i]), int(ys[i])), (int(xs[i] + 17 * math.cos(a)), int(ys[i] + 17 * math.sin(a)))],
+                  fill=(150, 132, 104, 255), width=2)
+    return card.big
+
+
+def dates(seed):
+    """Stalks hanging from the crown, heavy with small fruit."""
+    card = Card(seed)
+    rng = card.rng
+    draw = ImageDraw.Draw(card.big)
+    for _ in range(16):
+        x = SIZE / 2 + rng.gauss(0, 55)
+        end = np.array([x + rng.gauss(0, 50), rng.uniform(SIZE * 0.55, SIZE - 30)])
+        card.twig((SIZE / 2, 12), tuple(end), 5, 0.1, (186, 142, 60))
+        for _ in range(40):
+            t = rng.uniform(0.45, 1.0)
+            p = np.array([SIZE / 2, 12]) * (1 - t) + end * t + [rng.gauss(0, 14), rng.gauss(0, 14)]
+            if inside(p, 14):
+                k = rng.uniform(0.6, 1.15)
+                draw.ellipse([*(p - (7, 11)), *(p + (7, 11))], fill=(int(160 * k), int(92 * k), int(30 * k), 255))
+    return card.big
+
+
+def diffuse(name):
+    files = json.loads(curl(f"https://api.polyhaven.com/files/{name}"))
+    im = Image.open(io.BytesIO(curl(files["Diffuse"]["1k"]["png"]["url"])))
+    if im.mode.startswith("I"):
+        im = Image.fromarray((np.asarray(im) >> 8).astype("uint8"))
+    return im.convert("RGB").resize((SIZE, SIZE), Image.LANCZOS)
+
+
+def grain(name):
+    """The light and dark of a scan around 1."""
+    g = np.asarray(diffuse(name).convert("L")).astype(np.float32)
+    return g / g.mean()
+
+
+def birch_bark():
+    """White, with dark lenticels across and black patches."""
+    rng = random.Random(31)
+    base = np.array([196, 192, 182], np.float32) * (0.55 + 0.45 * grain("palm_tree_bark"))[..., None]
+    im = Image.fromarray(np.clip(base, 0, 255).astype("uint8"))
+    draw = ImageDraw.Draw(im)
+    for _ in range(330):
+        x, y = rng.uniform(0, SIZE), rng.uniform(0, SIZE)
+        long, thick = rng.uniform(6, 46), rng.uniform(1, 4)
+        v = rng.randint(34, 96)
+        for dx in (-SIZE, 0, SIZE):
+            draw.ellipse([x + dx - long / 2, y - thick / 2, x + dx + long / 2, y + thick / 2], fill=(v, v - 4, v - 10))
+    for _ in range(16):
+        x, y = rng.uniform(40, SIZE - 40), rng.uniform(40, SIZE - 40)
+        for _ in range(14):
+            u, v = x + rng.gauss(0, 14), y + rng.gauss(0, 6)
+            draw.ellipse([u - rng.uniform(4, 16), v - 4, u + rng.uniform(4, 16), v + 4], fill=(44, 40, 36))
+    return im.convert("RGBA")
+
+
+def palm_bark():
+    """The diamond stubs of cut leaves round a date palm's trunk."""
+    rng = random.Random(33)
+    im = Image.new("RGB", (SIZE, SIZE), (52, 40, 30))
+    draw = ImageDraw.Draw(im)
+    w, h = SIZE / 6, SIZE / 8
+    for row in range(-1, 9):
+        for col in range(-1, 7):
+            x = (col + 0.5 * (row % 2)) * w + rng.uniform(-6, 6)
+            y = row * h + rng.uniform(-4, 4)
+            k = random.Random((row % 8) * 17 + col % 6).uniform(0.75, 1.2)
+            shade = lambda c: tuple(int(v * k) for v in c)
+            draw.polygon([(x - w * 0.56, y), (x, y - h * 0.75), (x + w * 0.56, y), (x, y + h * 0.75)],
+                         fill=shade((126, 104, 78)))
+            draw.polygon([(x - w * 0.56, y), (x, y + h * 0.15), (x + w * 0.56, y), (x, y + h * 0.75)],
+                         fill=shade((82, 66, 50)))
+    px = np.asarray(im.filter(ImageFilter.GaussianBlur(1.5))).astype(np.float32) * grain("bark_brown_02")[..., None]
+    return Image.fromarray(np.clip(px, 0, 255).astype("uint8")).convert("RGBA")
+
+
+def tinted(card, mean):
+    """Recolour everything on a card to a mean colour, keeping its shades."""
+    px = np.asarray(card).astype(np.float32)
+    rgb, a = px[..., :3], px[..., 3]
+    light = rgb @ np.array([0.21, 0.72, 0.07])
+    px[..., :3] = light[..., None] * (np.array(mean) / max(light[a > 128].mean(), 1))
+    return Image.fromarray(np.clip(px, 0, 255).astype("uint8"))
+
+
+def land_cards(land):
+    """The fourteen slots of a land's array, filled or empty."""
+    sets = {n: leaves_of(n) for n in SETS}
+    elm, brown, oak, spray, beech = (sets[n] for n in SETS)
+    common = {8: twigs(9), 9: twigs(10, brown), 10: toned(blossom(11, beech), MEAN["beech"]), 13: bark()}
+    if land == "desert":
+        own = {
+            0: toned(frond(21, beech), (96, 110, 62)),
+            1: toned(frond(22, elm), (108, 118, 70)),
+            2: tinted(frond(23, beech, True), (158, 128, 80)),
+            3: toned(feathers(24, spray), (112, 126, 96)),
+            4: toned(ash_small(25, elm), (104, 116, 62)),
+            5: toned(sparse(26, beech, 22, 260), (118, 120, 82)),
+            6: palm_bark(),
+            7: dates(27),
+        }
+    elif land == "woods":
+        own = {
+            0: toned(broadleaf(41, beech, 40, 15, 11, 225), (106, 124, 46)),
+            1: toned(broadleaf(42, oak, 42, 13, 10, 220), (112, 134, 62)),
+            2: toned(broadleaf(43, elm, 46, 12, 9, 220), (116, 132, 80)),
+            3: birch_bark(),
+            4: toned(broadleaf(44, beech, 30, 18, 14, 225), (70, 96, 44)),
+            5: toned(broadleaf(6, beech, 40, 15, 13, 225), MEAN["thorn"]),
+            6: toned(bough(7, spray, False), MEAN["fir"]),
+            7: toned(bough(8, spray, True), MEAN["pine"]),
+            11: toned(clump(45, beech + elm, 26, 800, False), (110, 128, 56)),
+            12: toned(clump(13, spray, 90, 240, True), MEAN["fir"]),
+        }
+    else:
+        own = {
+            0: toned(broadleaf(51, beech, 28, 18, 14, 225), (96, 106, 46)),
+            1: toned(broadleaf(52, stretched(elm, 0.3), 58, 15, 11, 220), (118, 130, 100)),
+            2: toned(clump(53, spray, 62, 430, True), (74, 94, 70)),
+            3: birch_bark(),
+            4: toned(sparse(54, beech, 24, 340, False), (92, 92, 52)),
+            6: toned(broadleaf(55, beech, 38, 14, 10, 220), (102, 120, 48)),
+            11: toned(clump(56, beech, 22, 900, False), (100, 114, 48)),
+            12: toned(clump(57, spray, 58, 420, True), (74, 94, 70)),
+        }
+    own.update(common)
+    empty = Image.new("RGBA", (SIZE, SIZE))
+    return [own.get(n, empty) for n in range(len(LAYERS))]
+
+
+def ash_small(seed, sprites):
+    """Acacia: many tiny leaflets along fine stalks, airy."""
+    card = Card(seed)
+    rng = card.rng
+    stem = card.twig((SIZE / 2, SIZE - 8), (SIZE / 2 + 10, SIZE * 0.3), 7)
+    for k in range(34):
+        a, head = stem[rng.randrange(1, 12)]
+        angle = head + rng.choice((-1, 1)) * rng.uniform(0.3, 1.5)
+        b = np.clip(a + rng.uniform(80, 200) * np.array([math.cos(angle), math.sin(angle)]), 40, SIZE - 40)
+        rachis = card.twig(a, b, 3, 0.2, (108, 96, 64))
+        light = rng.uniform(0.75, 1.2)
+        for p, h in rachis[2::2]:
+            for side in (-1, 1):
+                heading = h + side * rng.uniform(1.0, 1.5)
+                if inside(p + 26 * np.array([math.cos(heading), math.sin(heading)])):
+                    card.leaf(rng.choice(sprites), p, heading, rng.uniform(18, 27), light)
+    return card.big
+
+
+def pack(ktx, pictures, name, tmp):
+    chains = [mips(c) for c in pictures]
+    files = []
+    for level in range(len(chains[0])):
+        for n, chain in enumerate(chains):
+            p = f"{tmp}/{name}_{level:02}_{n:02}.png"
+            chain[level].save(p)
+            files.append(p)
+    raw, out = f"{tmp}/{name}.raw.ktx2", OUT / f"{name}.ktx2"
+    subprocess.run([ktx, "create", "--format", "R8G8B8A8_SRGB", "--assign-oetf", "srgb",
+                    "--assign-primaries", "bt709", "--levels", str(len(chains[0])),
+                    "--layers", str(len(chains)), "--encode", "uastc", "--uastc-quality", "1",
+                    *files, raw], check=True)
+    subprocess.run([ktx, "transcode", "--target", "bc7", "--zstd", "19", raw, str(out)], check=True)
+    print(out.name, round(out.stat().st_size / 1e6, 2), "MB")
+    sheet = os.environ.get("FOLIAGE_SHEET")
+    if sheet:
+        s = Image.new("RGB", (SIZE * 5, SIZE * 3), (150, 170, 200))
+        for n, chain in enumerate(chains):
+            s.paste(chain[0], ((n % 5) * SIZE, (n // 5) * SIZE), chain[0])
+        s.resize((SIZE * 5 // 2, SIZE * 3 // 2)).save(f"{sheet}.{name}.png")
+
+
+def main(ktx, lands):
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        chains = [mips(c) for c in cards()]
-        files = []
-        for level in range(len(chains[0])):
-            for n, chain in enumerate(chains):
-                p = f"{tmp}/{level:02}_{n:02}.png"
-                chain[level].save(p)
-                files.append(p)
-        raw, out = f"{tmp}/raw.ktx2", OUT / "leaves.ktx2"
-        subprocess.run([ktx, "create", "--format", "R8G8B8A8_SRGB", "--assign-oetf", "srgb",
-                        "--assign-primaries", "bt709", "--levels", str(len(chains[0])),
-                        "--layers", str(len(chains)), "--encode", "uastc", "--uastc-quality", "1",
-                        *files, raw], check=True)
-        subprocess.run([ktx, "transcode", "--target", "bc7", "--zstd", "19", raw, str(out)], check=True)
-        print(out.name, round(out.stat().st_size / 1e6, 2), "MB")
-        sheet = os.environ.get("FOLIAGE_SHEET")
-        if sheet:
-            s = Image.new("RGB", (SIZE * 5, SIZE * 3), (150, 170, 200))
-            for n, chain in enumerate(chains):
-                s.paste(chain[0], ((n % 5) * SIZE, (n // 5) * SIZE), chain[0])
-            s.resize((SIZE * 5 // 2, SIZE * 3 // 2)).save(sheet)
+        for land in lands:
+            if land == "valley":
+                pack(ktx, cards(), "leaves", tmp)
+            else:
+                pack(ktx, land_cards(land), f"leaves_{land}", tmp)
 
 
 if __name__ == "__main__":
-    main(os.path.abspath(sys.argv[1]))
+    main(os.path.abspath(sys.argv[1]), sys.argv[2:] or ["valley", "desert", "woods", "snow"])

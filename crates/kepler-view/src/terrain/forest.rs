@@ -1,8 +1,9 @@
 //! Trees, bushes and hedges: a few grown individuals, each shared by thousands
-//! of plants at four levels of detail, see `stand`. Woods are thick at the village edge and
-//! where woodcutters work and thin with distance, with a ragged edge of bushes
-//! and young trees; hedgerows run along fields, orchards and old oaks stand
-//! between the houses. Where a plant stands is decoration.
+//! of plants at four levels of detail, see `stand`. What grows in each homeland
+//! is in `flora`; the valley's own rule is here: woods are thick at the village
+//! edge and where woodcutters work and thin with distance, with a ragged edge of
+//! bushes and young trees; hedgerows run along fields, orchards and old oaks
+//! stand between the houses. Where a plant stands is decoration.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -17,6 +18,8 @@ use crate::scans::Scans;
 use crate::settlement::plan;
 use crate::worn;
 
+mod abroad;
+mod flora;
 mod impostor;
 mod material;
 mod stand;
@@ -24,7 +27,7 @@ mod tree;
 
 use material::Greenery;
 use stand::Woods;
-use tree::{LODS, VARIANTS, Variant};
+use tree::{LODS, Skeleton, Variant};
 
 const MOST_TREES: usize = 12_000;
 /// Loose trees, orchards and hedges, taken from [`MOST_TREES`].
@@ -40,6 +43,8 @@ const FELLING_M: f32 = 260.0;
 /// Where one level of detail gives way to the next, metres from the eye, with
 /// the width of the dithered change on either side.
 const CHANGES_M: [(f32, f32); LODS] = [(60.0, 4.0), (250.0, 9.0), (900.0, 25.0)];
+/// No tree stands closer to the middle of the river than this, metres.
+const BANK_M: f32 = 75.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Tree {
@@ -51,6 +56,71 @@ struct Tree {
 
 #[derive(Resource)]
 pub(super) struct Planted(Handle<Greenery>);
+
+/// The individuals a land grows, and their skeletons in the same order.
+struct Stock {
+    variants: &'static [Variant],
+    skeletons: Vec<Skeleton>,
+}
+
+impl Stock {
+    fn grow(variants: &'static [Variant]) -> Self {
+        Self {
+            variants,
+            skeletons: variants.iter().map(|&v| tree::grow(v)).collect(),
+        }
+    }
+
+    /// Where a variant of this land is kept.
+    fn index(&self, variant: Variant) -> Option<usize> {
+        self.variants.iter().position(|&v| v == variant)
+    }
+}
+
+/// Where the plants of one world may go.
+struct Site<'a> {
+    valley: &'a Valley,
+    /// The river within reach of the village.
+    river: Vec<[f32; 2]>,
+    lanes: Lanes,
+    /// Beyond this from the river nothing green grows, metres.
+    green_half: f32,
+}
+
+impl<'a> Site<'a> {
+    fn of(valley: &'a Valley) -> Self {
+        let river = valley
+            .river
+            .iter()
+            .copied()
+            .filter(|p| apart(*p, valley.square) < REACH_M + 300.0)
+            .collect();
+        let ground = &valley.homeland.profile().terrain;
+        Self {
+            valley,
+            river,
+            lanes: Lanes::of(valley),
+            green_half: ground.green_half.unwrap_or(f32::MAX),
+        }
+    }
+
+    fn river_distance(&self, p: [f32; 2]) -> f32 {
+        self.river
+            .windows(2)
+            .map(|s| to_segment(p, s[0], s[1]))
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// Open country, well away from the village.
+    fn open(&self, p: [f32; 2]) -> bool {
+        open(self.valley, &self.river, p) && self.lanes.clear(p, 5.0)
+    }
+
+    /// Between the houses, with `room` metres round the plant.
+    fn garden(&self, p: [f32; 2], room: f32) -> bool {
+        garden(self.valley, &self.river, &self.lanes, p, room)
+    }
+}
 
 fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (p, a, b) = (Vec2::from(p), Vec2::from(a), Vec2::from(b));
@@ -74,7 +144,7 @@ fn open(valley: &Valley, river: &[[f32; 2]], p: [f32; 2]) -> bool {
             let at = in_field(f, p).abs();
             at.x > f.size[0] / 2.0 + 5.0 || at.y > f.size[1] / 2.0 + 5.0
         })
-        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > 75.0)
+        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > BANK_M)
 }
 
 /// How thickly the forest at a point is planted, 0..=1.
@@ -288,7 +358,7 @@ fn garden(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, p: [f32; 2], room:
             let at = in_field(f, p).abs();
             at.x > f.size[0] / 2.0 + room || at.y > f.size[1] / 2.0 + room
         })
-        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > 75.0)
+        && river.windows(2).all(|s| to_segment(p, s[0], s[1]) > BANK_M)
         && lanes.clear(p, room)
 }
 
@@ -370,25 +440,25 @@ fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> 
     out
 }
 
-fn plant(valley: &Valley) -> Vec<Tree> {
-    let river: Vec<_> = valley
-        .river
-        .iter()
-        .copied()
-        .filter(|p| apart(*p, valley.square) < REACH_M + 300.0)
-        .collect();
-    let lanes = Lanes::of(valley);
-    let mut trees = loose_trees(valley, &river, &lanes);
-    let woods = forest_trees(valley, &river, &lanes, MOST_TREES - trees.len());
+/// The plants of the valley: orchards, hedges, groves and woods.
+fn english(site: &Site) -> Vec<Tree> {
+    let (valley, river, lanes) = (site.valley, &site.river, &site.lanes);
+    let mut trees = loose_trees(valley, river, lanes);
+    let woods = forest_trees(valley, river, lanes, MOST_TREES - trees.len());
     trees.extend(woods);
     trees
 }
 
+/// Everything that grows in a world, by the rule of its homeland.
+fn plant(valley: &Valley) -> Vec<Tree> {
+    (flora::of(valley.homeland).plant)(&Site::of(valley))
+}
+
 /// The band of distances in which a grown level of detail shows. Beyond the last
 /// the pictures take over.
-fn range(lod: usize) -> VisibilityRange {
+fn range(changes: &[(f32, f32); LODS], lod: usize) -> VisibilityRange {
     let change = |i: usize| {
-        let (at, half) = CHANGES_M[i];
+        let (at, half) = changes[i];
         (at - half)..(at + half)
     };
     VisibilityRange {
@@ -409,9 +479,10 @@ pub(super) fn spawn(
 ) {
     let started = std::time::Instant::now();
     let valley = timeline.valley();
-    let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
-    let (pictures, frames) = impostor::bake(&skeletons);
-    let leaves = material::load_scans(&server);
+    let flora = flora::of(valley.homeland);
+    let stock = Stock::grow(flora.variants);
+    let (pictures, frames) = impostor::bake(&stock);
+    let leaves = material::load_scans(&server, flora.leaves);
     scans.await_image(&leaves);
     let material = materials.add(material::material(leaves, images.add(pictures)));
     commands.insert_resource(Planted(material.clone()));
@@ -419,9 +490,9 @@ pub(super) fn spawn(
         .iter()
         .map(|tree| stand::placed(valley, tree))
         .collect();
-    let tiles = stand::pictures(&trees, &skeletons, &frames);
+    let tiles = stand::pictures(&trees, &stock, &frames);
     stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material);
-    commands.insert_resource(Woods::new(&trees, &skeletons, &mut meshes));
+    commands.insert_resource(Woods::new(&trees, &stock, flora.changes_m, &mut meshes));
     info!(
         "{} plants grown in {:.2} s",
         trees.len(),
@@ -435,8 +506,12 @@ pub(super) fn follow(
     planted: Res<Planted>,
     mut materials: ResMut<Assets<Greenery>>,
 ) {
-    let mut wanted = material::season(timeline.date().month);
+    let flora = flora::of(timeline.valley().homeland);
+    let month = usize::from(timeline.date().month.clamp(1, 12));
+    let mut wanted = material::season(flora.leaf_months[month - 1]);
     wanted.snow = f32::from(snow.0) / 8.0;
+    let (at, half) = flora.changes_m[LODS - 1];
+    wanted.pictures_from = at - half;
     if materials
         .get(&planted.0)
         .is_some_and(|m| m.extension.season != wanted)
@@ -460,40 +535,88 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_sim::Homeland;
+
+    fn worlds(seeds: [u64; 2]) -> impl Iterator<Item = (Homeland, Valley)> {
+        Homeland::ALL
+            .into_iter()
+            .flat_map(move |land| seeds.map(|seed| (land, Valley::generate_in(land, seed))))
+    }
 
     #[test]
-    fn the_budget_holds_and_nothing_grows_on_fields_or_homes() {
-        for seed in [1, 7] {
-            let valley = Valley::generate(seed);
+    fn the_budget_holds_and_nothing_grows_on_fields_homes_or_the_river() {
+        for (land, valley) in worlds([1, 7]) {
             let trees = plant(&valley);
-            assert!(
-                (3_000..=MOST_TREES).contains(&trees.len()),
-                "{}",
-                trees.len()
-            );
+            let most = flora::most(land);
+            println!("{land}: {} plants", trees.len());
+            assert!((1_000..=most).contains(&trees.len()), "{land}");
+            // A rule that hits its cap has cut off one side of the country.
+            if matches!(land, Homeland::Desert | Homeland::Snow) {
+                assert!(trees.len() < flora::most(land), "{land}: {}", trees.len());
+            }
+            let site = Site::of(&valley);
+            let stock = flora::of(land).variants;
             for t in &trees {
+                assert!(stock.contains(&t.variant), "{land}: {:?}", t.variant);
                 assert!(valley.homes.iter().all(|h| apart(*h, t.at) > 25.0));
                 assert!(valley.fields.iter().all(|f| {
                     let at = in_field(f, t.at).abs();
                     at.x > f.size[0] / 2.0 || at.y > f.size[1] / 2.0
                 }));
+                assert!(site.river_distance(t.at) > BANK_M, "{land}");
             }
         }
     }
 
     #[test]
     fn nothing_stands_on_a_lane_or_the_square() {
-        let valley = Valley::generate(7);
-        let lanes = Lanes::of(&valley);
-        let trees = plant(&valley);
-        assert!(trees.iter().all(|t| lanes.clear(t.at, 1.0)));
-        assert!(
-            trees
-                .iter()
-                .all(|t| apart(t.at, valley.square) > plan::SQUARE_R)
-        );
+        for (land, valley) in worlds([7, 3]) {
+            let lanes = Lanes::of(&valley);
+            let trees = plant(&valley);
+            assert!(trees.iter().all(|t| lanes.clear(t.at, 1.0)), "{land}");
+            assert!(
+                trees
+                    .iter()
+                    .all(|t| apart(t.at, valley.square) > plan::SQUARE_R),
+                "{land}"
+            );
+        }
+        let trees = plant(&Valley::generate(7));
         assert!(trees.iter().any(|t| t.variant == Variant::Apple));
         assert!(trees.iter().any(|t| t.variant == Variant::HedgeA));
+    }
+
+    #[test]
+    fn each_land_has_its_own_plants() {
+        use Variant as V;
+        for (land, valley) in worlds([7, 3]) {
+            let trees = plant(&valley);
+            let share = |of: &[V]| {
+                let n = trees.iter().filter(|t| of.contains(&t.variant)).count();
+                n as f32 / trees.len() as f32
+            };
+            let palms = [V::PalmA, V::PalmB, V::PalmTall, V::PalmYoung];
+            let conifers = [V::SpruceTall, V::SpruceMid, V::Pine, V::PineTall];
+            match land {
+                Homeland::Desert => {
+                    assert!(share(&palms) > 0.3, "{}", share(&palms));
+                    let green = valley.homeland.profile().terrain.green_half;
+                    let site = Site::of(&valley);
+                    let beyond: Vec<_> = trees
+                        .iter()
+                        .filter(|t| site.river_distance(t.at) > green.unwrap_or(f32::MAX))
+                        .collect();
+                    assert!(beyond.iter().all(|t| t.variant == V::Acacia));
+                    assert!(beyond.len() < 200, "{}", beyond.len());
+                }
+                Homeland::Woods => {
+                    assert!(share(&conifers) > 0.3, "{}", share(&conifers));
+                    assert!(share(&[V::StumpA, V::StumpB]) > 0.01);
+                }
+                Homeland::Snow => assert!(share(&[V::DwarfBirch, V::Willow]) > 0.3),
+                Homeland::Valley => assert!(share(&palms) == 0.0),
+            }
+        }
     }
 
     #[test]
@@ -506,27 +629,33 @@ mod tests {
         assert!(season(6).bare == 0.0 && season(6).autumn == 0.0);
         assert!(season(10).autumn > 0.5 && season(10).bare < 0.3);
         assert!(season(4).blossom > 0.5);
+        // Spring comes later to the snow land.
+        let late = |month: usize| season(flora::of(Homeland::Snow).leaf_months[month - 1]);
+        assert!(late(4).bare >= 1.0 && late(5).bare > 0.8 && late(7).bare == 0.0);
     }
 
     /// Counted, as nothing here can time a frame: what the levels of detail
     /// send to the screen at worst, before shadows.
     #[test]
-    fn no_view_has_more_than_three_million_triangles() {
-        let skeletons: Vec<_> = VARIANTS.into_iter().map(tree::grow).collect();
-        let count: Vec<Vec<usize>> = VARIANTS
-            .into_iter()
-            .map(|v| {
-                let grown = &skeletons[v as usize];
-                let mut of: Vec<_> = (0..LODS)
-                    .map(|l| tree::mesh(grown, l).triangles())
-                    .collect();
-                of.push(2);
-                of
-            })
-            .collect();
-        for seed in [1, 7] {
-            let valley = Valley::generate(seed);
-            let trees = plant(&valley);
+    fn no_view_has_more_than_600_000_triangles() {
+        for (land, valley) in worlds([1, 7]) {
+            let flora = flora::of(land);
+            let stock = Stock::grow(flora.variants);
+            let count: Vec<Vec<usize>> = stock
+                .skeletons
+                .iter()
+                .map(|grown| {
+                    let mut of: Vec<_> = (0..LODS)
+                        .map(|l| tree::mesh(grown, l).triangles())
+                        .collect();
+                    of.push(2);
+                    of
+                })
+                .collect();
+            let trees: Vec<_> = plant(&valley)
+                .iter()
+                .filter_map(|t| stock.index(t.variant).map(|i| (t.at, t.variant, i)))
+                .collect();
             let mut worst = 0;
             // Eyes over the village, over the woods, and looking far.
             let mut places = vec![valley.square];
@@ -536,27 +665,26 @@ mod tests {
                     let ahead = Vec2::from_angle(way as f32 * TAU / 8.0);
                     let sum: usize = trees
                         .iter()
-                        .map(|t| {
-                            let to = Vec2::from(t.at) - Vec2::from(place);
+                        .map(|&(at, variant, kind)| {
+                            let to = Vec2::from(at) - Vec2::from(place);
                             // A wider wedge than the camera sees.
                             if to.length() > 40.0 && to.normalize().dot(ahead) < 0.7 {
                                 return 0;
                             }
                             let d = to.length().hypot(eye_high);
-                            let lod = CHANGES_M.iter().filter(|c| d > c.0).count();
-                            let stump = impostor::layer_of(t.variant).is_none();
-                            if stump && lod > 1 {
+                            let lod = flora.changes_m.iter().filter(|c| d > c.0).count();
+                            if !variant.pictured() && lod > 1 {
                                 0
                             } else {
-                                count[t.variant as usize][lod]
+                                count[kind][lod]
                             }
                         })
                         .sum();
                     worst = worst.max(sum);
                 }
             }
-            println!("seed {seed}: at most {worst} triangles of plants in view");
-            assert!(worst <= 3_000_000, "{worst}");
+            println!("{land}: at most {worst} triangles of plants in view");
+            assert!(worst <= 600_000, "{land}: {worst}");
         }
     }
 }
