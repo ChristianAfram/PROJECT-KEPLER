@@ -9,17 +9,23 @@
 | Event graph and `why` | real | |
 | Commands | real | |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
-| Homelands: valley, desert, woods, snow | real | One per world, chosen at the founding. Same systems, other numbers. Several in one world: `planned`. The numbers are chosen to balance, not measured from real places |
+| Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
 | Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
 | Far mountains that feed the desert river | approximate | Beyond the map: a yearly curve scaled by the regime, logged in the water ledger |
 | Game, fish, herds | real | Finite stocks that eat feed, breed, starve in long winters and can be overused. One number per kind for the whole land: `approximate` |
 | Nuts and honey, dates | real | Ripen by warmth and water, picked in season, the rest rots |
-| Caravans | approximate | Paid from the treasury and logged, but they come from beyond the map, on time, with a full load at a fixed price |
+| Caravans from beyond the map | approximate | Paid from the treasury and logged, but they come on time, with a full load at a fixed price |
+| Four lands in one world, on one clock | real | Each lives its day by itself; once a day they exchange. The state is the same on one thread or four |
+| Caravans between the lands | real | Go where food is dearer by more than the way costs, from what a village has beyond the next haul and its customary reserve. Food, money and wages move through the ledgers, days under way included |
+| The road itself | approximate | A number of days per pair of lands, half as many again in snow or in a dry summer at the oasis; no line on a map, no loss, no robbers. Drivers are paid but stay in the census and at work in their village. Nobody is born, dies or ages into an adult on the way; travellers do eat and hunger |
+| Families that move to another land | real | When a store fails, work stops paying or hunger lasts, and another land is better off. With their money, food, hunger and kin, days later. Those who find no house or no welcome go home the same way |
+| Who somebody is across the lands | real | Land of birth and number, for life; `Realm::find` gives the one entry where they live |
+| Customs that travel | approximate | Newcomers show one custom of their old land; a year in which they did counts as one lesson towards it. No single teacher |
 | Customs that change: sharing, stores, hearth, newcomers, rest, sparing | real | Every people starts alike; what it lives through moves its ways, each change with its causes and an effect on the numbers. `--customs fixed` holds them still |
 | How a custom changes | approximate | The village as a whole changes its ways, by counting the years that spoke for and against. No single person holds, argues or teaches a custom. The weights are chosen, not measured |
 | Fields, sowing, harvest | real | One crop, all fields share one growth value |
 | Economy: price, wages, rations, relief | real | One granary, one good |
-| The world outside the valley | approximate | Buys grain and craft without limit at a fixed price, sells goods, sends settlers |
+| The world beyond the map | approximate | Still an outside world, with one land or four: buys grain and craft without limit at a fixed price, sells goods and caravans of grain, sends settlers, takes in who leaves. Only the four lands and the roads between them are simulated |
 | People: routine, meals, hunger, health | real | Hourly, everyone in the valley |
 | People away | approximate | Only age and die by background risk; those events are tagged. On return hunger is reset and health is at least 750 |
 | Births, marriages, deaths, coming of age | real | Monthly |
@@ -34,6 +40,7 @@
 |---|---|---|
 | Terrain, river, fields, forest | real | From the sim's valley. River width follows its level, field colours the crop. Single trees and hills between grid points are decoration |
 | Homelands (`--land`) | approximate | The world and its terrain are the sim's. Dunes are drawn as rock; hunters, fishers and herders have no look of their own, and those at the shore or on pasture are drawn in the fields. The feed tells winters, food won, scarce stocks and caravans |
+| A world of four lands | planned | The viewer opens one land. Who moved away is named as such |
 | Cold command | approximate | CLI only, no button in the viewer |
 | Snow | approximate | The sim knows only rain and temperature. Below freezing the viewer shows and calls it snow, and whitens the ground |
 | Sun, daylight, rain | real | Follow sim time, regime and hourly rain. Moon, stars and cloud shapes are decoration |

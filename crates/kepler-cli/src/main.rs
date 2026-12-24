@@ -9,6 +9,8 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod realm;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,8 +24,12 @@ use kepler_sim::customs::{Custom, CustomKind, Tradition};
 use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
-use kepler_sim::save::{Archive, DiffRow, SaveError, TRUNK, VERSION};
-use kepler_sim::{Command, EventId, EventKind, Homeland, PersonId, Sim, World, narrate};
+use kepler_sim::save::{
+    Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
+};
+use kepler_sim::{
+    Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, World, narrate,
+};
 
 /// `--branch` value that means every branch.
 const ALL: &str = "all";
@@ -106,9 +112,12 @@ enum Action {
     New {
         #[arg(long)]
         seed: u64,
-        /// The homeland: valley, desert, woods or snow.
-        #[arg(long, default_value_t)]
-        land: Homeland,
+        /// The homeland, valley, desert, woods or snow, or all of them.
+        #[arg(long, default_value = "valley")]
+        land: Lands,
+        /// Whether roads join all lands: open or closed.
+        #[arg(long)]
+        roads: Option<Roads>,
         /// Whether people change their customs: living or fixed.
         #[arg(long, default_value_t)]
         customs: Tradition,
@@ -130,16 +139,25 @@ enum Action {
     Do {
         what: Intervention,
         amount: u32,
+        /// Where, in a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
     /// The world as it is now.
     Status {
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
     /// Every change of a custom, oldest first.
     Customs {
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
@@ -151,15 +169,27 @@ enum Action {
         kind: Option<String>,
         #[arg(long)]
         person: Option<PersonId>,
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
-    /// Why did it happen? Takes an event id, `death`, `migration` or `custom`.
+    /// Why did it happen? Takes an event id, `death`, `migration` or `custom`. In a
+    /// world of all lands an event is named with its land, `woods:e123`.
     Why {
         what: Question,
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
         /// The whole cause graph, not just one chain.
         #[arg(long)]
         full: bool,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// What is under way between the lands.
+    Road {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
@@ -173,7 +203,13 @@ enum Action {
         at_year: Option<i64>,
     },
     /// Compare two branches.
-    Diff { a: String, b: String },
+    Diff {
+        a: String,
+        b: String,
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+    },
     /// Copy the working file to another file.
     Save { to: PathBuf },
     /// Replace the working file with another file.
@@ -184,9 +220,29 @@ enum Action {
         years: i64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        #[arg(long, default_value_t)]
-        land: Homeland,
+        /// The homeland, or all of them.
+        #[arg(long, default_value = "valley")]
+        land: Lands,
     },
+}
+
+/// What a world is founded of.
+#[derive(Clone, Copy)]
+enum Lands {
+    One(Homeland),
+    All,
+}
+
+impl std::str::FromStr for Lands {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s == ALL {
+            return Ok(Self::All);
+        }
+        let one = s.parse().map(Self::One);
+        one.map_err(|e: String| format!("{e}, or all"))
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -200,6 +256,7 @@ enum Intervention {
 #[derive(Clone, Copy)]
 enum Question {
     Event(EventId),
+    Far(Far),
     Death,
     Migration,
     /// All customs in force.
@@ -214,6 +271,7 @@ impl std::str::FromStr for Question {
             "death" => Ok(Self::Death),
             "migration" => Ok(Self::Migration),
             "custom" => Ok(Self::Custom),
+            _ if s.contains(':') => s.parse().map(Self::Far),
             _ => s
                 .parse()
                 .map(Self::Event)
@@ -284,6 +342,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Customs { .. }
         | Action::Events { .. }
         | Action::Why { .. }
+        | Action::Road { .. }
         | Action::Diff { .. }
         | Action::Bench { .. } => None,
     };
@@ -291,9 +350,26 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         Action::New {
             seed,
             land,
+            roads,
             customs,
             force,
-        } => found(file, *seed, *land, *customs, *force)?,
+        } => {
+            if !force && file.exists() {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite it",
+                    file.display()
+                ));
+            }
+            match (land, roads) {
+                (Lands::All, roads) => {
+                    realm::found(file, *seed, *customs, roads.unwrap_or_default())?
+                }
+                (Lands::One(land), None) => found(file, *seed, *land, *customs)?,
+                (Lands::One(_), Some(_)) => {
+                    return Err("one land has no roads; pass --land all".into());
+                }
+            }
+        }
         Action::Run {
             years,
             days,
@@ -303,38 +379,99 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 return Err("say how long to run with --years or --days".into());
             }
             let span = years.unwrap_or(0) * YEAR + days.unwrap_or(0) * DAY;
-            run(file, branch, span)?
+            match read(file)? {
+                Saved::Land(archive) => run(archive, file, branch, span)?,
+                Saved::Realm(archive) => realm::run(archive, file, branch, span)?,
+            }
         }
         Action::Do {
             what,
             amount,
+            land,
             branch,
-        } => intervene(file, branch, *what, *amount)?,
-        Action::Status { branch } => status(&read_sim(file, branch)?),
-        Action::Customs { branch } => changes(read_sim(file, branch)?.world()),
+        } => intervene(file, branch, *what, *amount, *land)?,
+        Action::Status { land, branch } => {
+            let head = Head::read(file, branch)?;
+            match head.pick(*land)? {
+                Asked::Land(world) => status(world),
+                Asked::Realm(realm) => realm::status(realm),
+            }
+        }
+        Action::Customs { land, branch } => {
+            let head = Head::read(file, branch)?;
+            match head.pick(*land)? {
+                Asked::Land(world) => changes(world),
+                Asked::Realm(realm) => realm::customs(realm),
+            }
+        }
         Action::Events {
             last,
             kind,
             person,
+            land,
             branch,
-        } => events(&read_sim(file, branch)?, *last, kind.as_deref(), *person)?,
-        Action::Why { what, full, branch } => why(read_sim(file, branch)?.world(), *what, *full)?,
+        } => {
+            let head = Head::read(file, branch)?;
+            let kind = kind.as_deref();
+            match (head.pick(*land)?, person) {
+                (Asked::Land(world), _) => events(world, *last, kind, *person)?,
+                (Asked::Realm(realm), None) => realm::events(realm, *last, kind),
+                (Asked::Realm(_), Some(_)) => return Err(realm::NAME_A_LAND.into()),
+            }
+        }
+        Action::Why {
+            what,
+            land,
+            full,
+            branch,
+        } => match Head::read(file, branch)? {
+            Head::Realm(realm) => realm::why(&realm, *land, *what, *full)?,
+            Head::Land(sim) => {
+                is_of(sim.world(), *land)?;
+                why(sim.world(), *what, *full)?
+            }
+        },
+        Action::Road { branch } => match Head::read(file, branch)? {
+            Head::Realm(realm) => realm::road(&realm),
+            Head::Land(_) => return Err("a world of one land has no roads".into()),
+        },
         Action::Branch {
             name,
             from,
             at_year,
-        } => branch(file, from, name, at_year.map(|y| y * YEAR))?,
-        Action::Diff { a, b } => diff(file, a, b)?,
+        } => {
+            let at = at_year.map(|y| y * YEAR);
+            check_name(name)?;
+            match read(file)? {
+                Saved::Land(archive) => branch(archive, file, from, name, at)?,
+                Saved::Realm(archive) => branch(archive, file, from, name, at)?,
+            }
+        }
+        Action::Diff { a, b, land } => match read(file)? {
+            Saved::Land(archive) => {
+                let diff = archive.diff(a, b).map_err(|e| explain(e, file))?;
+                is_of(&archive.branches[a].world, *land)?;
+                told_diff(&archive, |world| world, &diff, a, b)
+            }
+            Saved::Realm(archive) => realm::diff(&archive, file, a, b, *land)?,
+        },
         Action::Save { to } => {
-            write(&read(file)?, to)?;
+            let saved = read(file)?;
+            saved.write(to).map_err(|e| explain(e, to))?;
             format!("saved {} to {}\n", file.display(), to.display())
         }
         Action::Load { from } => {
             // Reading validates, so a bad file never replaces a good one.
-            write(&read(from)?, file)?;
+            let saved = read(from)?;
+            saved.write(file).map_err(|e| explain(e, file))?;
             format!("loaded {} into {}\n", from.display(), file.display())
         }
-        Action::Bench { years, seed, land } => return Ok(bench(*years, *seed, *land)),
+        Action::Bench { years, seed, land } => {
+            return Ok(match land {
+                Lands::One(land) => bench(*years, *seed, *land),
+                Lands::All => realm::bench(*years, *seed),
+            });
+        }
     };
     Ok(Report { text, passed: true })
 }
@@ -412,33 +549,59 @@ fn explain(error: SaveError, path: &Path) -> String {
     }
 }
 
-fn read(path: &Path) -> Result<Archive, String> {
-    Archive::read(path).map_err(|e| explain(e, path))
+fn read(path: &Path) -> Result<Saved, String> {
+    Saved::read(path).map_err(|e| explain(e, path))
 }
 
-fn write(archive: &Archive, path: &Path) -> Result<(), String> {
+fn write<W: Timeline>(archive: &Archives<W>, path: &Path) -> Result<(), String> {
     archive.write(path).map_err(|e| explain(e, path))
 }
 
-fn read_sim(path: &Path, branch: &str) -> Result<Sim, String> {
-    read(path)?.sim(branch).map_err(|e| explain(e, path))
+/// Where a branch has got to.
+enum Head {
+    Land(Box<Sim>),
+    Realm(Box<Realm>),
+}
+
+/// What a question is about.
+enum Asked<'a> {
+    Land(&'a World),
+    Realm(&'a Realm),
+}
+
+impl Head {
+    fn read(path: &Path, branch: &str) -> Result<Self, String> {
+        let head = match read(path)? {
+            Saved::Land(archive) => archive.sim(branch).map(|s| Self::Land(Box::new(s))),
+            Saved::Realm(archive) => archive.sim(branch).map(|r| Self::Realm(Box::new(r))),
+        };
+        head.map_err(|e| explain(e, path))
+    }
+
+    /// The land that is asked for, or else the whole.
+    fn pick(&self, land: Option<Homeland>) -> Result<Asked<'_>, String> {
+        match (self, land) {
+            (Self::Realm(realm), None) => Ok(Asked::Realm(realm)),
+            (Self::Realm(realm), Some(land)) => Ok(Asked::Land(realm.land(land))),
+            (Self::Land(sim), _) => {
+                is_of(sim.world(), land)?;
+                Ok(Asked::Land(sim.world()))
+            }
+        }
+    }
+}
+
+/// A world of one land may be asked for by that name only.
+fn is_of(world: &World, land: Option<Homeland>) -> Result<(), String> {
+    if land.is_some_and(|l| l != world.homeland) {
+        return Err(format!("this world is {} alone", world.homeland));
+    }
+    Ok(())
 }
 
 // ---- new, run, do, branch --------------------------------------------------
 
-fn found(
-    file: &Path,
-    seed: u64,
-    land: Homeland,
-    customs: Tradition,
-    force: bool,
-) -> Result<String, String> {
-    if !force && file.exists() {
-        return Err(format!(
-            "{} already exists; pass --force to overwrite it",
-            file.display()
-        ));
-    }
+fn found(file: &Path, seed: u64, land: Homeland, customs: Tradition) -> Result<String, String> {
     let sim = Sim::found_with(land, seed, customs);
     let (people, households, hash) = (
         sim.world().residents.len(),
@@ -456,6 +619,7 @@ fn found(
 }
 
 /// What one year (or the last part of one) of a run did.
+#[derive(Default)]
 struct YearRow {
     year: i64,
     residents: usize,
@@ -464,45 +628,62 @@ struct YearRow {
     starved: usize,
     left: usize,
     arrived: usize,
+    /// People who came over the road, back home included.
+    moved: usize,
+    caravans: usize,
     harvest_grams: i64,
     granary_grams: i64,
     price: i64,
 }
 
-/// Advance by at most a year and summarise the events of that span. Deaths
-/// beyond the valley (`approximate`) are not counted.
+impl YearRow {
+    /// Sums up the events of `world` from number `before` on. Deaths beyond the
+    /// valley (`approximate`) are not counted.
+    fn of(world: &World, before: usize) -> Self {
+        let mut row = Self {
+            year: Date::at(world.tick - 1).year,
+            residents: world.residents.len(),
+            granary_grams: world.food.balance(Food::Granary),
+            price: world.economy.price,
+            ..Self::default()
+        };
+        for event in world.events.iter().skip(before) {
+            match &event.kind {
+                EventKind::Born => row.births += 1,
+                EventKind::Died { reason, .. } if !event.approximate => {
+                    row.deaths += 1;
+                    row.starved += usize::from(hunger_killed(*reason));
+                }
+                EventKind::Left { .. } => row.left += event.people.len(),
+                EventKind::Arrived { .. } | EventKind::Returned { .. } => {
+                    row.arrived += event.people.len();
+                }
+                EventKind::Settled { .. } => row.moved += event.people.len(),
+                EventKind::CaravanSent { .. } => row.caravans += 1,
+                EventKind::HarvestDone { grams, .. } => row.harvest_grams += grams,
+                _ => {}
+            }
+        }
+        row
+    }
+
+    /// Count what happened in another land in the same year.
+    fn add(&mut self, other: &Self) {
+        self.births += other.births;
+        self.deaths += other.deaths;
+        self.starved += other.starved;
+        self.left += other.left;
+        self.arrived += other.arrived;
+        self.moved += other.moved;
+        self.caravans += other.caravans;
+    }
+}
+
+/// Advance by at most a year and summarise the events of that span.
 fn advance_year(sim: &mut Sim, ticks: Tick) -> YearRow {
     let before = sim.world().events.len();
     sim.advance(ticks);
-    let world = sim.world();
-    let mut row = YearRow {
-        year: Date::at(world.tick - 1).year,
-        residents: world.residents.len(),
-        births: 0,
-        deaths: 0,
-        starved: 0,
-        left: 0,
-        arrived: 0,
-        harvest_grams: 0,
-        granary_grams: world.food.balance(Food::Granary),
-        price: world.economy.price,
-    };
-    for event in world.events.iter().skip(before) {
-        match &event.kind {
-            EventKind::Born => row.births += 1,
-            EventKind::Died { reason, .. } if !event.approximate => {
-                row.deaths += 1;
-                row.starved += usize::from(hunger_killed(*reason));
-            }
-            EventKind::Left { .. } => row.left += event.people.len(),
-            EventKind::Arrived { .. } | EventKind::Returned { .. } => {
-                row.arrived += event.people.len();
-            }
-            EventKind::HarvestDone { grams, .. } => row.harvest_grams += grams,
-            _ => {}
-        }
-    }
-    row
+    YearRow::of(sim.world(), before)
 }
 
 fn hunger_killed(reason: DeathReason) -> bool {
@@ -521,13 +702,17 @@ fn sample(n: usize) -> Vec<usize> {
     }
 }
 
-fn run(file: &Path, branch: &str, span: Tick) -> Result<String, String> {
-    let mut archive = read(file)?;
-    let names: Vec<String> = if branch == ALL {
+/// The branches that `--branch` asks for.
+fn asked<W>(archive: &Archives<W>, branch: &str) -> Vec<String> {
+    if branch == ALL {
         archive.branches.keys().cloned().collect()
     } else {
         vec![branch.to_string()]
-    };
+    }
+}
+
+fn run(mut archive: Archive, file: &Path, branch: &str, span: Tick) -> Result<String, String> {
+    let names = asked(&archive, branch);
     let mut out = String::new();
     for name in &names {
         let mut sim = archive.sim(name).map_err(|e| explain(e, file))?;
@@ -584,7 +769,13 @@ fn tonnes(grams: i64) -> f64 {
     grams as f64 / GRAMS_PER_TONNE
 }
 
-fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Result<String, String> {
+fn intervene(
+    file: &Path,
+    branch: &str,
+    what: Intervention,
+    amount: u32,
+    land: Option<Homeland>,
+) -> Result<String, String> {
     let command = match what {
         Intervention::Drought => Command::Drought { years: amount },
         Intervention::Rain => Command::Rain { mm: amount },
@@ -592,8 +783,12 @@ fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Resu
         Intervention::Cold => Command::Cold { years: amount },
     };
     command.check()?;
-    let mut archive = read(file)?;
+    let mut archive = match read(file)? {
+        Saved::Land(archive) => archive,
+        Saved::Realm(archive) => return realm::intervene(archive, file, branch, command, land),
+    };
     let mut sim = archive.sim(branch).map_err(|e| explain(e, file))?;
+    is_of(sim.world(), land)?;
     let event = sim.apply(command);
     let line = narrate::line(sim.world(), event);
     archive.put(branch, sim).map_err(|e| explain(e, file))?;
@@ -601,7 +796,7 @@ fn intervene(file: &Path, branch: &str, what: Intervention, amount: u32) -> Resu
     Ok(format!("{line}\n"))
 }
 
-fn branch(file: &Path, from: &str, name: &str, at: Option<Tick>) -> Result<String, String> {
+fn check_name(name: &str) -> Result<(), String> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if name == ALL || !(1..=MAX_BRANCH_NAME).contains(&name.len()) || !name.chars().all(allowed) {
         return Err(format!(
@@ -610,15 +805,20 @@ fn branch(file: &Path, from: &str, name: &str, at: Option<Tick>) -> Result<Strin
             name.escape_debug()
         ));
     }
-    let mut archive = read(file)?;
+    Ok(())
+}
+
+fn branch<W: Timeline>(
+    mut archive: Archives<W>,
+    file: &Path,
+    from: &str,
+    name: &str,
+    at: Option<Tick>,
+) -> Result<String, String> {
     archive
         .branch(from, name, at)
         .map_err(|e| explain(e, file))?;
-    let at = archive
-        .sim(name)
-        .map_err(|e| explain(e, file))?
-        .world()
-        .tick;
+    let at = archive.branches[name].world.tick();
     write(&archive, file)?;
     Ok(format!(
         "branched '{name}' from '{from}' at {}\n",
@@ -628,8 +828,7 @@ fn branch(file: &Path, from: &str, name: &str, at: Option<Tick>) -> Result<Strin
 
 // ---- status, events, why ---------------------------------------------------
 
-fn status(sim: &Sim) -> String {
-    let w = sim.world();
+fn status(w: &World) -> String {
     let held: Vec<String> = w
         .weather
         .held
@@ -721,7 +920,7 @@ fn status(sim: &Sim) -> String {
         ),
         ("customs", w.customs.tradition.to_string()),
         ("ledger audit", audit),
-        ("state hash", sim.hash().to_string()),
+        ("state hash", w.hash().to_string()),
     ];
     let after_customs = lines.iter().position(|l| l.0 == "ledger audit");
     let after_customs = after_customs.unwrap_or(lines.len());
@@ -835,12 +1034,11 @@ fn kind_name(kind: &EventKind) -> &'static str {
 }
 
 fn events(
-    sim: &Sim,
+    world: &World,
     last: usize,
     kind: Option<&str>,
     person: Option<PersonId>,
 ) -> Result<String, String> {
-    let world = sim.world();
     let wanted = |id: &EventId| {
         kind.is_none_or(|k| {
             world
@@ -886,8 +1084,17 @@ fn subject(world: &World, question: Question) -> Result<EventId, String> {
         }
         Question::Migration => latest(|k| matches!(k, EventKind::Left { .. }))
             .ok_or_else(|| "nobody has left from hunger or lack of work in this branch".into()),
+        Question::Far(far) if far.land == world.homeland => {
+            subject(world, Question::Event(far.event))
+        }
+        Question::Far(_) => Err(format!("this world is {} alone", world.homeland)),
         Question::Custom => Err("ask for one event at a time".into()),
     }
+}
+
+fn custom_line(kind: CustomKind, custom: &Custom) -> String {
+    let (practice, since) = (custom.form.practice(), since(custom));
+    format!("{}: the village {practice} ({since})\n", kind.name())
 }
 
 /// Each custom in force with what led to it.
@@ -895,13 +1102,7 @@ fn why_customs(world: &World, full: bool) -> String {
     let mut out = String::new();
     for kind in CustomKind::ALL {
         let custom = world.customs.get(kind);
-        let _ = writeln!(
-            out,
-            "{}: the village {} ({})",
-            kind.name(),
-            custom.form.practice(),
-            since(custom)
-        );
+        out += &custom_line(kind, custom);
         out += &if full {
             why_tree(world, custom.event)
         } else {
@@ -1006,14 +1207,17 @@ fn yearly(rows: &[DiffRow]) -> Vec<DiffYear> {
     years
 }
 
-fn diff(file: &Path, a: &str, b: &str) -> Result<String, String> {
-    let archive = read(file)?;
-    let diff = archive.diff(a, b).map_err(|e| explain(e, file))?;
+/// The comparison of two branches that are known to exist, for one land.
+fn told_diff<W>(
+    archive: &Archives<W>,
+    land: impl Fn(&W) -> &World,
+    diff: &Diff,
+    a: &str,
+    b: &str,
+) -> String {
     let mut out = String::new();
     for name in [a, b] {
-        let Some(branch) = archive.branches.get(name) else {
-            return Err(explain(SaveError::NoSuchBranch(name.into()), file));
-        };
+        let branch = &archive.branches[name];
         let _ = match &branch.parent {
             Some(parent) => writeln!(
                 out,
@@ -1031,7 +1235,7 @@ fn diff(file: &Path, a: &str, b: &str) -> Result<String, String> {
             out,
             "verdict: nothing to compare yet; run both branches past the split"
         );
-        return Ok(out);
+        return out;
     };
     let _ = writeln!(out, "columns: {a}, {b}, difference ({b} minus {a})");
     let _ = writeln!(
@@ -1052,17 +1256,17 @@ fn diff(file: &Path, a: &str, b: &str) -> Result<String, String> {
             triple(y.a.deaths, y.b.deaths, 5).trim_end()
         );
     }
-    out += &customs_apart(&archive, a, b);
+    let world = |name: &str| land(&archive.branches[name].world);
+    out += &customs_apart((a, world(a)), (b, world(b)));
     let _ = writeln!(out, "{}", verdict(a, b, end, &diff.rows));
-    Ok(out)
+    out
 }
 
 /// The customs that two branches do not share now.
-fn customs_apart(archive: &Archive, a: &str, b: &str) -> String {
-    let customs = |name| &archive.branches[name].world.customs;
+fn customs_apart((a, in_a): (&str, &World), (b, in_b): (&str, &World)) -> String {
     let mut out = String::new();
     for kind in CustomKind::ALL {
-        let (of_a, of_b) = (customs(a).get(kind), customs(b).get(kind));
+        let (of_a, of_b) = (in_a.customs.get(kind), in_b.customs.get(kind));
         if of_a.form != of_b.form {
             for (name, custom) in [(a, of_a), (b, of_b)] {
                 let _ = writeln!(
@@ -1107,6 +1311,12 @@ fn bench(years: i64, seed: u64, land: Homeland) -> Report {
     let started = Instant::now();
     sim.advance_years(years);
     let wall = started.elapsed().as_secs_f64();
+    let hash = sim.hash().to_string();
+    timed(&format!("homeland: {land}"), years, wall, &hash)
+}
+
+/// The verdict on a run of `years` that took `wall` seconds.
+fn timed(what: &str, years: i64, wall: f64, hash: &str) -> Report {
     let limit = BENCH_LIMIT_S_PER_CENTURY * years as f64 / 100.0;
     let passed = wall < limit;
     let build = if cfg!(debug_assertions) {
@@ -1115,17 +1325,16 @@ fn bench(years: i64, seed: u64, land: Homeland) -> Report {
         "release"
     };
     let text = format!(
-        "homeland: {land}\n\
+        "{what}\n\
          years: {years}\n\
          wall time: {wall:.2} s\n\
          sim years per second: {:.1}\n\
          CPU: {}\n\
          build: {build}\n\
-         state hash: {}\n\
+         state hash: {hash}\n\
          {}: limit {limit:.1} s ({BENCH_LIMIT_S_PER_CENTURY} s per 100 years)\n",
         years as f64 / wall.max(f64::EPSILON),
         cpu_model().unwrap_or_else(|| "unknown".into()),
-        sim.hash(),
         if passed { "PASS" } else { "FAIL" }
     );
     Report { text, passed }

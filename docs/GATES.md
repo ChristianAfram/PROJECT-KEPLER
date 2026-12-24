@@ -66,17 +66,20 @@ What L3 asks (written before the road was built). A realm is the four homelands 
 
 ## Command line
 
-    new --seed 7 [--land valley|desert|woods|snow] [--customs living|fixed] [--force]   found a world
+    new --seed 7 [--land valley|desert|woods|snow|all] [--roads open|closed] [--customs living|fixed] [--force]   found a world
     run --years 50 [--days N] [--branch NAME|all]
     do drought 3 | do rain 60 | do gift-grain 20 | do cold 3   [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
     customs [--branch NAME]                                     every change of a custom
-    why <e123 | death | migration | custom> [--full] [--branch NAME]
+    why <e123 | woods:e123 | death | migration | custom> [--full] [--branch NAME]
+    road [--branch NAME]                                        what is under way between the lands
     branch <name> [--from main] [--at-year 10]
     diff <a> <b>
     save <file> | load <file>
-    bench [--years 100] [--seed 1] [--land valley]
+    bench [--years 100] [--seed 1] [--land valley|desert|woods|snow|all]
+
+In a world of all lands `--land woods` picks one: `do` needs it, and `status`, `events`, `customs`, `why` and `diff` take it.
 
 All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
 `why death` and `why migration` explain the latest such event that hunger or lack of work caused, `why custom` all customs in force.

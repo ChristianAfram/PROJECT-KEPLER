@@ -6,8 +6,8 @@ use std::process::{Command, Output, Stdio};
 use kepler_sim::clock::YEAR;
 use kepler_sim::customs::CustomKind;
 use kepler_sim::ledger::Food;
-use kepler_sim::save::{Archive, TRUNK};
-use kepler_sim::{EventId, EventKind};
+use kepler_sim::save::{Archive, RealmArchive, TRUNK};
+use kepler_sim::{EventId, EventKind, Far, Homeland};
 
 /// A directory of its own for one test, removed afterwards.
 struct Dir(PathBuf);
@@ -365,4 +365,87 @@ fn l1_every_homeland_is_founded_and_told_from_the_command_line() {
     );
     let out = cli(&dir, "new --seed 7 --land moon --file moon.kepler");
     assert!(!out.status.success());
+}
+
+#[test]
+fn l3_a_world_of_all_lands_from_the_command_line() {
+    let dir = Dir::new("l3");
+    let founded = ok(&dir, "new --seed 6 --land all");
+    assert!(founded.contains("roads open"), "{founded}");
+    assert!(refused(&dir, "do cold 2").contains("--land"));
+    let told = ok(&dir, "do cold 2 --land snow");
+    assert!(told.starts_with("snow:e"), "{told}");
+    let run = ok(&dir, "run --years 12");
+    assert_eq!(run.lines().filter(|l| l.contains("wall time")).count(), 1);
+    ok(&dir, "branch dry --at-year 10");
+    ok(&dir, "do drought 3 --land desert --branch dry");
+    ok(&dir, "run --years 6 --branch dry");
+    ok(&dir, "run --years 4");
+
+    let status = ok(&dir, "status");
+    for land in Homeland::ALL {
+        assert!(status.contains(&format!("\n{land}:")), "{status}");
+        let one = ok(&dir, &format!("status --land {land}"));
+        assert!(one.starts_with("homeland:"), "{one}");
+        assert!(one.contains("ledger audit:   ok"), "{one}");
+        assert!(ok(&dir, "diff main dry").contains(&format!("homeland: {land}\n")));
+    }
+    assert!(status.contains("ledger audit:   ok"), "{status}");
+    let diff = ok(&dir, "diff main dry --land desert");
+    assert!(diff.contains("verdict: by year 16"), "{diff}");
+
+    let archive = RealmArchive::read(&dir.0.join("world.kepler")).expect("readable");
+    let realm = archive.sim(TRUNK).expect("trunk");
+    let road = ok(&dir, "road");
+    let lines = realm.road().under_way.len().max(1);
+    assert_eq!(road.lines().count(), lines, "{road}");
+
+    // Whatever came over the road is explained by its setting out over there.
+    let sold = ok(&dir, "events --kind caravan-sold --last 1");
+    let sold = sold.split_whitespace().next().expect("a caravan has sold");
+    let full = ok(&dir, &format!("why {sold} --full"));
+    let cause = full.lines().nth(1).expect("a cause").trim();
+    let id = |line: &str| -> Far {
+        let first = line.split_whitespace().next().expect("a word");
+        first.parse().expect("an event of a land")
+    };
+    let (sold, sent) = (id(sold), id(cause));
+    assert_ne!(sold.land, sent.land, "{full}");
+    assert!(realm.causes(sold).contains(&sent));
+    assert!(cause.contains("caravan set out for"), "{full}");
+    let land = sold.land;
+    let event = sold.event;
+    let same = ok(&dir, &format!("why {event} --land {land} --full"));
+    assert_eq!(same, full);
+    refused(&dir, "why death");
+    refused(&dir, "why woods:e99999999");
+    refused(&dir, "events --person p1");
+    ok(&dir, "events --person p1 --land woods");
+    let customs = ok(&dir, "why custom --land woods");
+    assert!(customs.contains("sharing: the village "), "{customs}");
+    assert!(customs.contains("\nwoods:e"), "{customs}");
+
+    ok(&dir, "save copy.kepler");
+    ok(&dir, "run --days 3");
+    let after = hash(&dir, "");
+    ok(&dir, "load copy.kepler");
+    ok(&dir, "run --days 3");
+    assert_eq!(hash(&dir, ""), after);
+}
+
+#[test]
+fn l3_closed_roads_stay_empty_and_one_land_has_none() {
+    let dir = Dir::new("closed");
+    ok(&dir, "new --seed 6 --land all --roads closed");
+    ok(&dir, "run --years 2");
+    assert!(ok(&dir, "road").contains("closed"));
+    assert!(ok(&dir, "events --kind caravan-sent").is_empty());
+    refused(
+        &dir,
+        "new --seed 6 --land woods --roads closed --file one.kepler",
+    );
+    ok(&dir, "new --seed 6 --land woods --file one.kepler");
+    refused(&dir, "road --file one.kepler");
+    refused(&dir, "status --land snow --file one.kepler");
+    ok(&dir, "status --land woods --file one.kepler");
 }
