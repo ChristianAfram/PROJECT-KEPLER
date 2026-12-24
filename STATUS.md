@@ -32,7 +32,7 @@
 | Leaving, arriving, returning, resettling | real | What newcomers bring is logged as `CarriedIn` |
 | Save, load, branches, diff | real | |
 | CLI | real | |
-| Speed on the target CPU (G5) | needs-human | under 6 s per 100 years for one land and SPEEDALL for all four on the build machine. Command in `docs/PERFORMANCE.md` |
+| Speed on the target CPU (G5) | needs-human | under 6 s per 100 years for one land and under 10 s for all four on the build machine. Command in `docs/PERFORMANCE.md` |
 
 ## Viewer (`kepler-view`)
 
@@ -46,7 +46,7 @@
 | Snow in the picture | approximate | In the woods and the fells the snow that lies is the sim's snowpack, one depth for the whole land. The valley has none in the sim and is whitened below freezing in winter. What falls is drawn and called snow below freezing, never in the desert |
 | Sun, daylight, cloud, rain | real | Follow sim time, cloud cover and hourly rain. Cloud shapes, morning mist, puddles, moon and stars are decoration |
 | Village | real | One house per home plot; empty plots are told by the sim. The grain column's fill is the stock. Windows light when someone is up at home after dark, chimneys smoke at the household's meals. House looks, yards, paths and lamps are decoration |
-| People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Who moves to another land keeps build and place in the palette, but takes on the body, dress and colours of the people there. Hungry people are pale and thin, weak ones stoop or sit |
+| People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Who moves to another land keeps their build, but takes on the body, dress and colours of the people there. Hungry people are pale and thin, weak ones stoop or sit |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
 | Event feed with cause chains | real | Repeated events on one day are grouped. Deaths away from the valley have their own row, marked approximate |

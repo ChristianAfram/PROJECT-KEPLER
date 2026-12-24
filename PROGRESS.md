@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0, 1 and the realistic look (ADR 0002) are done and merged into `main` (PR #2 to #5). Now: milestone 2, peoples of many lands (ADR 0003).
-**Next action:** `m2/view` holds `main` and every picture of the four lands (34 to 37, 39). On `kepler/m2`: four lands in one world (38, gate L3). When it is in: run L1 to L4 again, merge it into `m2/view`, let the viewer show a realm, an independent review, one PR for milestone 2 from `kepler/m2`. For a human: H1, H2.
+**Next action:** milestone 2 is complete on `kepler/m2` and in review as a PR. Get its CI green, merge it into `main`. After that only what needs a human is left: H1 and H2, commands in `docs/PERFORMANCE.md`.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -51,12 +51,14 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | H1, H2 | needs-human |
 | `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
 
-## Gates of milestone 2 (run by the orchestrator on 677d3aa)
+## Gates of milestone 2 (run by the orchestrator after the review's findings were fixed)
 | Gate | Result |
 |---|---|
 | L1, L2, L4 | pass: 16 of 16 in `tests/gates.rs`, 4 of 4 in `tests/customs.rs`, 2 of 2 in `tests/valley_unchanged.rs` |
-| L3 | pass: 11 of 11 in `tests/realm.rs`; hunger deaths 1382 with roads, 1928 without (seeds 1 to 10), 4238 and 4881 on seeds 11 to 40 |
-| `bench --land all` | 100 years in 17 s with the machine busy, 8 s idle (limit 60 s) |
+| L3 | pass: 14 of 14 in `tests/realm.rs`; hunger deaths 1421 with roads, 1928 without (seeds 1 to 10), 4311 and 4881 on seeds 11 to 40 |
+| `bench --years 100` | 4.7 s for the valley, 9.4 s for all lands (limit 60 s) |
+| Broken on purpose | 11 changes to the code; 6 passed unnoticed before the review, all are caught now |
+| Viewer | 113 unit tests, land change against a headless realm, watching changes nothing |
 
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
@@ -101,6 +103,6 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | L3 pass, first design failed point 5 and was changed; lands outside the gate's seeds can still fall below 50 |
 | 39 | Orchestrator: cloud shadows without cut-out edges (they were the camouflage), snow on turf, guard against pixels that are no number | - | - | done |
 | 40 | M2 viewer: change the shown land while it runs (`lands/switch`) | sonnet | medium | merged: one mechanism for all modules; a change stalls the frame 0.6 to 1.2 s behind a dark panel |
-| 41 | independent review of M2, the simulation half | opus | medium | running |
+| 41 | independent review of M2, the simulation half | opus | medium | 8 findings, 2 high (saves that would not load, marriages across lands); fixed or stated in `STATUS.md` |
 | 42 | Orchestrator: the realm behind the viewer, causes and people linked across lands, what is on the road | - | - | done |
-| 43 | independent review of M2, the viewer half | opus | medium | running |
+| 43 | independent review of M2, the viewer half | opus | medium | 9 findings, 1 high (moved families called dissolved); all fixed |
