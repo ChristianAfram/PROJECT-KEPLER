@@ -14,6 +14,7 @@ pub mod figures;
 pub mod keys;
 pub mod moving;
 pub mod notebook;
+mod pace;
 pub mod quality;
 pub mod road;
 pub mod scans;
@@ -48,7 +49,7 @@ impl Plugin for ViewPlugins {
             (sky::SkyPlugin, sound::SoundPlugin),
             ui::UiPlugin,
             capture::CapturePlugin,
-            quality::QualityPlugin,
+            (quality::QualityPlugin, pace::PacePlugin),
         ));
     }
 }
