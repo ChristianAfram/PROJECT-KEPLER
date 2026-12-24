@@ -10,6 +10,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::UiScale;
 use bevy::ui_widgets::{ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::road::{Journey, Load, way};
@@ -740,7 +741,10 @@ pub struct Map {
 
 #[derive(Clone, PartialEq)]
 struct Built {
-    height: u32,
+    /// Of the page, before the size of the interface is applied.
+    height: f32,
+    /// The size of the interface.
+    scale: f32,
     visit: u32,
     journeys: Vec<u32>,
 }
@@ -769,7 +773,7 @@ enum Words {
 }
 
 impl Map {
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.open = false;
         self.focus = None;
     }
@@ -850,6 +854,7 @@ fn build(
     mut map: ResMut<Map>,
     timeline: Res<Timeline>,
     windows: Query<&Window>,
+    scale: Option<Res<UiScale>>,
     pictures: Option<Res<Pictures>>,
     mut images: ResMut<Assets<Image>>,
     roots: Query<Entity, With<MapRoot>>,
@@ -857,11 +862,14 @@ fn build(
     let size = windows.iter().next().map_or(Vec2::new(1600.0, 900.0), |w| {
         Vec2::new(w.width(), w.height())
     });
+    // Every length below is multiplied by this once more when it is laid out.
+    let scale = scale.map_or(1.0, |s| s.0).max(0.1);
     let under_way = timeline
         .realm()
         .map_or(&[][..], |r| &r.road().under_way[..]);
     let wanted = map.open.then(|| Built {
-        height: (size.y.min(size.x * PAGE.y / PAGE.x)) as u32,
+        height: size.y.min(size.x * PAGE.y / PAGE.x).floor() / scale,
+        scale,
         visit: timeline.visit(),
         journeys: under_way.iter().map(|j| j.id).collect(),
     });
@@ -894,7 +902,8 @@ fn build(
         &mut commands,
         &timeline,
         under_way,
-        wanted.height as f32 / PAGE.y,
+        wanted.height / PAGE.y,
+        scale,
         pictures,
     );
 }
@@ -926,10 +935,11 @@ fn page(
     timeline: &Timeline,
     under_way: &[Journey],
     k: f32,
+    scale: f32,
     (paper, family, caravan): (Handle<Image>, Handle<Image>, Handle<Image>),
 ) {
     // Small windows keep their letters legible.
-    let font = |size: f32| (size * k).max(size * 0.86);
+    let font = |size: f32| (size * k).max(size * 0.86 / scale);
     let root = commands
         .spawn((
             MapRoot,
@@ -942,7 +952,8 @@ fn page(
                 ..default()
             },
             BackgroundColor(Color::srgb(0.07, 0.055, 0.04)),
-            GlobalZIndex(50),
+            // Below the menus.
+            GlobalZIndex(40),
         ))
         .id();
     let sheet = commands
@@ -1124,7 +1135,7 @@ fn keep(
         return;
     }
     let Some(built) = &map.built else { return };
-    let k = built.height as f32 / PAGE.y;
+    let k = built.height / PAGE.y;
     let (now, tick) = (timeline.now(), timeline.world().tick);
     let under_way = timeline
         .realm()

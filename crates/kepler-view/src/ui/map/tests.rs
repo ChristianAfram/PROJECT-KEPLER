@@ -158,3 +158,62 @@ fn road_map_a_land_can_be_chosen_by_keys_and_the_world_is_left_alone() {
     let world = app.world_mut();
     assert_eq!(world.query::<&MapRoot>().iter(world).count(), 0);
 }
+
+/// The page fits the window and looks the same however large the interface is.
+#[test]
+fn road_map_is_the_same_at_every_size_of_the_interface() {
+    let laid_out = |scale: f32| {
+        let mut app = app();
+        app.insert_resource(UiScale(scale));
+        app.world_mut().spawn(Window {
+            resolution: (1920, 1080).into(),
+            ..default()
+        });
+        app.update();
+        press(&mut app, KeyCode::KeyM);
+        app.update();
+        let world = app.world_mut();
+        let mut sizes: Vec<f32> = Vec::new();
+        for (node, font) in world.query::<(&Node, Option<&TextFont>)>().iter(world) {
+            for side in [node.left, node.top, node.width, node.height] {
+                if let Val::Px(side) = side {
+                    sizes.push(side * scale);
+                }
+            }
+            if let Some(TextFont {
+                font_size: FontSize::Px(size),
+                ..
+            }) = font
+            {
+                sizes.push(size * scale);
+            }
+        }
+        sizes
+    };
+    let usual = laid_out(1.0);
+    let widest = usual.iter().copied().fold(0.0, f32::max);
+    assert!((widest - 1920.0).abs() < 3.0, "{widest}");
+    for scale in [0.8, 1.2, 1.6] {
+        let sizes = laid_out(scale);
+        assert_eq!(sizes.len(), usual.len());
+        for (size, usual) in sizes.into_iter().zip(&usual) {
+            assert!((size - usual).abs() < 3.5, "{scale}: {size}, not {usual}");
+        }
+    }
+}
+
+/// The system says again and again that a held key goes down.
+#[test]
+fn road_map_a_held_escape_is_one_press() {
+    let mut app = app();
+    press(&mut app, KeyCode::KeyM);
+    for _ in 0..5 {
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        input.clear();
+        input.press(KeyCode::Escape);
+        app.update();
+        let input = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!input.just_pressed(KeyCode::Escape));
+    }
+    assert!(!app.world().resource::<Map>().open);
+}
