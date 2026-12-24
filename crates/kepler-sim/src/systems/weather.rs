@@ -203,7 +203,8 @@ pub(super) fn rain_factor(climate: &Climate, regime: Regime) -> f64 {
     row.map_or(1.0, |r| r.rain)
 }
 
-fn warmth(climate: &Climate, regime: Regime) -> f64 {
+/// Degrees by which a regime is warmer than the season.
+pub(super) fn warmth(climate: &Climate, regime: Regime) -> f64 {
     let row = climate.regimes.iter().find(|r| r.regime == regime);
     row.map_or(0.0, |r| r.warmth_c)
 }
@@ -321,12 +322,13 @@ fn temperature(climate: &Climate, tick: Tick, offset_c: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::commands::{self, Command};
+    use crate::customs::Tradition;
     use crate::homeland::Homeland;
     use crate::sim::Sim;
     use crate::valley::Valley;
 
     fn world(seed: u64) -> World {
-        World::found(seed, &Valley::generate(seed))
+        World::found(seed, &Valley::generate(seed), Tradition::Living)
     }
 
     /// Weather alone, so that other systems cannot disturb these tests.

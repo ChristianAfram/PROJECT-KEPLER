@@ -6,15 +6,17 @@
 //! treasury buys what the store lacks to last until the next haul, as far as the
 //! load and a share of the treasury go: `Hinterland`'s grain enters as `Bought`,
 //! the money goes `Treasury -> Hinterland`. `CaravanCame` cites the open low or
-//! empty store or, if that is well, the haul that did not suffice alone. That the
+//! empty store or, if that is well, the haul that did not suffice alone, and a
+//! custom of keeping more than the founders did. That the
 //! traders always have a load to sell at one price is `approximate`.
 
 use crate::clock::{DAY, Date, MONTH};
 use crate::commands::Recent;
+use crate::customs::CustomKind;
 use crate::events::EventKind;
 use crate::homeland::Caravans;
 use crate::ledger::{Food, Money};
-use crate::systems::economy::main_haul;
+use crate::systems::economy::{SPARE_DAYS, main_haul};
 use crate::world::{StoreBand, World};
 
 /// Grams the treasury can and may pay for at one visit.
@@ -46,7 +48,12 @@ pub(super) fn visit(world: &mut World, lacking: i64) {
         StoreBand::Ample => main_haul(world),
         _ => world.economy.store_event,
     };
-    let event = world.emit(EventKind::CaravanCame { grams, pence }, &[cause]);
+    let mut causes = vec![cause];
+    if world.customs.spare_days() > SPARE_DAYS {
+        // The founders would have bought less.
+        causes.extend(world.customs.departure(CustomKind::Stores));
+    }
+    let event = world.emit(EventKind::CaravanCame { grams, pence }, &causes);
     world.livings.hauls.push(Recent {
         tick: world.tick,
         amount: grams,

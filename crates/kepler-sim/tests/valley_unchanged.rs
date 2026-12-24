@@ -1,10 +1,13 @@
 //! Gate L4: the homelands changed nothing about the valley. The digests below
 //! were recorded from commit 1412e2e, before a world had a homeland. They cover
 //! what a world of that time held, so the state may gain fields without them.
+//!
+//! Customs that people change make another history, as they should. These worlds
+//! are therefore founded with customs fixed, which are the ways of that time.
 
 use kepler_sim::ledger::{Account, Book, Food, Money, Water};
 use kepler_sim::valley::Valley;
-use kepler_sim::{Command, Sim, World};
+use kepler_sim::{Command, Homeland, Sim, Tradition, World};
 
 const YEARS: i64 = 50;
 
@@ -91,7 +94,7 @@ fn map_digest(v: &Valley) -> String {
 }
 
 fn lived(seed: u64, commands: &[(i64, Command)]) -> String {
-    let mut sim = Sim::new(seed);
+    let mut sim = Sim::found_with(Homeland::Valley, seed, Tradition::Fixed);
     let mut year = 0;
     for (at, command) in commands {
         sim.advance_years(at - year);

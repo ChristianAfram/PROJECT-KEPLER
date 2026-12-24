@@ -12,6 +12,7 @@
 
 use crate::clock::Tick;
 use crate::commands::Command;
+use crate::customs::{Form, Lesson};
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, StockBand,
 };
@@ -247,6 +248,9 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::WinterEnded { days_late } => {
             format!("the thaw came{}", off_the_usual(*days_late))
         }
+        EventKind::CustomChanged {
+            to, lesson, years, ..
+        } => custom_changed(*to, *lesson, *years),
     }
 }
 
@@ -286,6 +290,21 @@ fn stock_turned(source: FoodSource, band: StockBand, permille: i32) -> String {
             format!("{what} {were} plentiful again, at {share} of a full stock")
         }
     }
+}
+
+/// "After two years in which hunger killed, the village shares its store by head".
+fn custom_changed(to: Form, lesson: Lesson, years: i32) -> String {
+    const WORDS: [&str; 7] = ["two", "three", "four", "five", "six", "seven", "eight"];
+    let years = match usize::try_from(years - 2).ok().and_then(|n| WORDS.get(n)) {
+        Some(word) => format!("{word} years"),
+        None if years < 2 => "a year".to_string(),
+        None => format!("{years} years"),
+    };
+    format!(
+        "after {years} {}, the village {}",
+        lesson.lived(),
+        to.practice()
+    )
 }
 
 /// How far from its usual day a season turned, if at all.
@@ -399,10 +418,11 @@ fn percent(permille: i32) -> String {
 mod tests {
     use super::*;
     use crate::clock::YEAR;
+    use crate::customs::{CustomKind, Tradition};
     use crate::valley::Valley;
 
     fn world() -> World {
-        World::found(1, &Valley::generate(1))
+        World::found(1, &Valley::generate(1), Tradition::Living)
     }
 
     fn event(
@@ -460,6 +480,13 @@ mod tests {
             },
             EventKind::WinterCame { days_late: -9 },
             EventKind::WinterEnded { days_late: 0 },
+            EventKind::CustomChanged {
+                kind: CustomKind::Sharing,
+                from: Form::ByPurse,
+                to: Form::PoorHelped,
+                lesson: Lesson::HungerKilled,
+                years: 2,
+            },
             EventKind::SoilTurned {
                 band: SoilBand::Parched,
                 permille: 120,

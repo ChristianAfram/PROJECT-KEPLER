@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
 use crate::commands::Command;
+use crate::customs::{CustomKind, Form, Lesson};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::Occupation;
@@ -208,6 +209,16 @@ pub enum EventKind {
     WinterEnded {
         days_late: i32,
     },
+
+    /// What people lived through made them do something differently.
+    CustomChanged {
+        kind: CustomKind,
+        from: Form,
+        to: Form,
+        /// What counted most, and in how many years it was lived through.
+        lesson: Lesson,
+        years: i32,
+    },
 }
 
 impl EventKind {
@@ -363,12 +374,23 @@ impl EventLog {
     /// At each step it follows the most important cause, which is listed first,
     /// that leads there. `None` if no cause does.
     pub fn chain_to_outside_force(&self, id: EventId) -> Option<Vec<EventId>> {
+        self.chain_to(id, EventKind::is_outside_force)
+    }
+
+    /// The same for a custom: back to weather or a command or, if there is no
+    /// such chain, to the founding, which chose the land.
+    pub fn chain_to_origin(&self, id: EventId) -> Option<Vec<EventId>> {
+        self.chain_to_outside_force(id)
+            .or_else(|| self.chain_to(id, |k| *k == EventKind::Founding))
+    }
+
+    fn chain_to(&self, id: EventId, is_end: fn(&EventKind) -> bool) -> Option<Vec<EventId>> {
         let start = self.get(id)?;
         let mut seen = vec![false; id.index() + 1];
         // The chain so far, and which of its causes each link tries next.
         let mut chain = vec![(start, 0)];
         while let Some((event, next)) = chain.last_mut() {
-            if event.kind.is_outside_force() && event.causes.is_empty() {
+            if is_end(&event.kind) && event.causes.is_empty() {
                 return Some(chain.iter().map(|(e, _)| e.id).collect());
             }
             let Some(cause) = event.causes.get(*next) else {

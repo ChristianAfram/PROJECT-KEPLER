@@ -9,7 +9,9 @@
 //!   share it finds no feed for starves. So a long winter, a cold or a dry summer
 //!   thins it months later. People leave it alone below a share of the full
 //!   stock, and below an ever smaller one the less the store will last: that is
-//!   how hunger overuses it. What hides is harder to find the fewer there are.
+//!   how hunger overuses it. How much they leave, and
+//!   whether they take mothers and young, is also a custom. What hides is harder
+//!   to find the fewer there are.
 //! - What ripens (nuts, dates) grows from nothing each year by warmth and water,
 //!   is picked in its months, and is lost when they end.
 //! - All of it goes `<source> -> Granary` through an account of its own.
@@ -24,6 +26,7 @@
 
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::commands::Recent;
+use crate::customs::{CustomKind, Form};
 use crate::events::{EventKind, FoodSource, StockBand};
 use crate::homeland::{Breeds, Living, Way};
 use crate::ids::EventId;
@@ -196,7 +199,7 @@ fn take(
     if *minutes == 0 || free <= 0.0 || !(open || need) {
         return;
     }
-    let mut rate = living.g_per_min;
+    let mut rate = living.g_per_min * world.customs.easy_take();
     if breeds.hides {
         rate *= (stock.grams / full).min(1.0);
     }
@@ -213,9 +216,19 @@ fn take(
     }
 }
 
+/// `Breeds::spare` as custom has it. Who has nothing left to eat asks no custom.
+fn left_alone(world: &World, breeds: &Breeds) -> [f64; 3] {
+    let [ample, thin, last] = breeds.spare;
+    [
+        world.customs.spared(ample),
+        world.customs.spared(thin),
+        last,
+    ]
+}
+
 /// Share of a full stock that people leave alone today.
 fn spared(world: &World, breeds: &Breeds) -> f64 {
-    let [ample, thin, last] = breeds.spare;
+    let [ample, thin, last] = left_alone(world, breeds);
     if !in_need(world) {
         return ample;
     }
@@ -282,6 +295,9 @@ fn scarcity_causes(world: &World, n: usize) -> Vec<EventId> {
     }
     if taken > 0.0 {
         causes.push(hunted);
+        if world.customs.form(CustomKind::Sparing) == Form::TakesFreely {
+            causes.extend(world.customs.departure(CustomKind::Sparing));
+        }
     }
     if starved > 0.0 && starved <= taken {
         causes.extend(stock.troubles.iter().rev());
@@ -404,9 +420,9 @@ pub(super) fn herd_haul(world: &World, days: i64) -> Option<i64> {
         .zip(&world.livings.stocks)
         .filter_map(|(living, stock)| match &living.way {
             Way::Breeds(breeds) if living.months != ALL_YEAR => {
-                let left_alone = breeds.spare[0] * full_stock(living, &world.land);
+                let spared = left_alone(world, breeds)[0] * full_stock(living, &world.land);
                 let grown = stock.grams * (breeds.births - breeds.deaths) * years;
-                Some((stock.grams + grown - left_alone).max(0.0) as i64)
+                Some((stock.grams + grown - spared).max(0.0) as i64)
             }
             _ => None,
         });
@@ -423,9 +439,9 @@ fn to_spare(world: &World, days: i64) -> i64 {
         if let Way::Breeds(breeds) = &living.way
             && living.months == ALL_YEAR
         {
-            let left_alone = breeds.spare[1] * full_stock(living, &world.land);
+            let spared = left_alone(world, breeds)[1] * full_stock(living, &world.land);
             let grown = stock.grams * (breeds.births - breeds.deaths) * years;
-            grams += (stock.grams + grown - left_alone).max(0.0);
+            grams += (stock.grams + grown - spared).max(0.0);
         }
     }
     grams as i64

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::{HeldWeather, LoggedCommand, Recent};
+use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
 use crate::homeland::{Homeland, Profile, Way};
@@ -311,6 +312,7 @@ pub struct World {
     pub agriculture: AgricultureState,
     pub livings: LivingsState,
     pub economy: EconomyState,
+    pub customs: Customs,
     /// Indexed by `PersonId`; the dead and the departed stay.
     pub people: Vec<Person>,
     /// Indexed by `HouseholdId`.
@@ -419,7 +421,7 @@ impl World {
             (
                 &self.agriculture,
                 &self.livings,
-                &self.economy,
+                (&self.economy, &self.customs),
                 &self.people,
                 &self.households,
                 &self.holders,
@@ -599,16 +601,33 @@ impl World {
         event
     }
 
-    /// Two people marry and found a household on a free plot, each bringing an
-    /// equal share of what their old household owned. Children of either stay
-    /// with the parent who moves. Returns `None` if no plot is free.
+    /// Who moves out with this person: their own children, then themselves.
+    pub(crate) fn movers(&self, p: PersonId) -> Vec<PersonId> {
+        let parent = |q: &Person| q.mother == Some(p) || q.father == Some(p);
+        let members = self.household(self.person(p).household).members.iter();
+        members
+            .copied()
+            .filter(|m| *m != p)
+            .filter(|m| self.person(*m).occupation == Occupation::Child && parent(self.person(*m)))
+            .chain([p])
+            .collect()
+    }
+
+    /// Two people marry and found a household on a free plot, or move in under
+    /// the `roof` of one of them. Whoever moves brings an equal share of what
+    /// their old household owned. Children of either stay with the parent who
+    /// moves. Returns `None` if they need a plot and none is free.
     pub(crate) fn marry(
         &mut self,
         a: PersonId,
         b: PersonId,
+        roof: Option<HouseholdId>,
         causes: &[EventId],
     ) -> Option<HouseholdId> {
-        let plot = self.free_plot()?;
+        let plot = self.free_plot();
+        if roof.is_none() && plot.is_none() {
+            return None;
+        }
         let event = self.events.push(
             self.tick,
             EventKind::Married,
@@ -617,23 +636,15 @@ impl World {
             None,
             false,
         );
-        let surname = self.person(a).surname.clone();
-        let home = self.found_household(surname, Some(plot), event);
+        let home = roof.unwrap_or_else(|| {
+            let surname = self.person(a).surname.clone();
+            self.found_household(surname, plot, event)
+        });
         for p in [a, b] {
-            let from = self.person(p).household;
-            let parent = |q: &Person| q.mother == Some(p) || q.father == Some(p);
-            let mut movers: Vec<PersonId> = self
-                .household(from)
-                .members
-                .iter()
-                .copied()
-                .filter(|m| *m != p)
-                .filter(|m| {
-                    self.person(*m).occupation == Occupation::Child && parent(self.person(*m))
-                })
-                .collect();
-            movers.push(p);
-            for m in movers {
+            if self.person(p).household == home {
+                continue;
+            }
+            for m in self.movers(p) {
                 self.move_house(m, home);
             }
         }
@@ -1020,7 +1031,7 @@ impl World {
     }
 
     /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
-    pub(crate) fn found(seed: u64, valley: &Valley) -> Self {
+    pub(crate) fn found(seed: u64, valley: &Valley, tradition: Tradition) -> Self {
         let profile = valley.homeland.profile();
         let waters = &profile.waters;
         let founding = EventId(0);
@@ -1112,6 +1123,7 @@ impl World {
                 mouths_gone: Vec::new(),
                 mouths_come: Vec::new(),
             },
+            customs: Customs::founded(tradition, founding),
             people: Vec::new(),
             households: Vec::new(),
             residents: Vec::new(),

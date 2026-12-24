@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use clap::builder::PossibleValuesParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use kepler_sim::clock::{DAY, Date, Tick, YEAR};
+use kepler_sim::customs::{Custom, CustomKind, Tradition};
 use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
@@ -39,7 +40,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 35] = [
+const KINDS: [&str; 36] = [
     "founding",
     "command",
     "weather-turned",
@@ -75,6 +76,7 @@ const KINDS: [&str; 35] = [
     "caravan-came",
     "winter-came",
     "winter-ended",
+    "custom-changed",
 ];
 
 #[derive(Parser)]
@@ -100,6 +102,9 @@ enum Action {
         /// The homeland: valley, desert, woods or snow.
         #[arg(long, default_value_t)]
         land: Homeland,
+        /// Whether people change their customs: living or fixed.
+        #[arg(long, default_value_t)]
+        customs: Tradition,
         /// Overwrite an existing file.
         #[arg(long)]
         force: bool,
@@ -126,6 +131,11 @@ enum Action {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
+    /// Every change of a custom, oldest first.
+    Customs {
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
     /// What has happened, oldest first.
     Events {
         #[arg(long, default_value_t = 20)]
@@ -137,7 +147,7 @@ enum Action {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
-    /// Why did it happen? Takes an event id, `death` or `migration`.
+    /// Why did it happen? Takes an event id, `death`, `migration` or `custom`.
     Why {
         what: Question,
         /// The whole cause graph, not just one chain.
@@ -185,6 +195,8 @@ enum Question {
     Event(EventId),
     Death,
     Migration,
+    /// All customs in force.
+    Custom,
 }
 
 impl std::str::FromStr for Question {
@@ -194,10 +206,11 @@ impl std::str::FromStr for Question {
         match s {
             "death" => Ok(Self::Death),
             "migration" => Ok(Self::Migration),
+            "custom" => Ok(Self::Custom),
             _ => s
                 .parse()
                 .map(Self::Event)
-                .map_err(|_| "expected an event id, `death` or `migration`".into()),
+                .map_err(|_| "expected an event id, `death`, `migration` or `custom`".into()),
         }
     }
 }
@@ -261,13 +274,19 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Load { .. } => Some(Lock::take(file)?),
         Action::Save { to } => Some(Lock::take(to)?),
         Action::Status { .. }
+        | Action::Customs { .. }
         | Action::Events { .. }
         | Action::Why { .. }
         | Action::Diff { .. }
         | Action::Bench { .. } => None,
     };
     let text = match &cli.action {
-        Action::New { seed, land, force } => found(file, *seed, *land, *force)?,
+        Action::New {
+            seed,
+            land,
+            customs,
+            force,
+        } => found(file, *seed, *land, *customs, *force)?,
         Action::Run {
             years,
             days,
@@ -285,6 +304,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             branch,
         } => intervene(file, branch, *what, *amount)?,
         Action::Status { branch } => status(&read_sim(file, branch)?),
+        Action::Customs { branch } => changes(read_sim(file, branch)?.world()),
         Action::Events {
             last,
             kind,
@@ -399,14 +419,20 @@ fn read_sim(path: &Path, branch: &str) -> Result<Sim, String> {
 
 // ---- new, run, do, branch --------------------------------------------------
 
-fn found(file: &Path, seed: u64, land: Homeland, force: bool) -> Result<String, String> {
+fn found(
+    file: &Path,
+    seed: u64,
+    land: Homeland,
+    customs: Tradition,
+    force: bool,
+) -> Result<String, String> {
     if !force && file.exists() {
         return Err(format!(
             "{} already exists; pass --force to overwrite it",
             file.display()
         ));
     }
-    let sim = Sim::found(land, seed);
+    let sim = Sim::found_with(land, seed, customs);
     let (people, households, hash) = (
         sim.world().residents.len(),
         sim.world().households.len(),
@@ -414,7 +440,8 @@ fn found(file: &Path, seed: u64, land: Homeland, force: bool) -> Result<String, 
     );
     write(&Archive::new(sim), file)?;
     Ok(format!(
-        "founded {} in {} with seed {seed}: {people} people in {households} households\n\
+        "founded {} in {} with seed {seed} and {customs} customs: \
+         {people} people in {households} households\n\
          state hash: {hash}\n",
         file.display(),
         land.profile().place
@@ -685,15 +712,49 @@ fn status(sim: &Sim) -> String {
                  {workless} without work"
             ),
         ),
+        ("customs", w.customs.tradition.to_string()),
         ("ledger audit", audit),
         ("state hash", sim.hash().to_string()),
     ];
+    let after_customs = lines.iter().position(|l| l.0 == "ledger audit");
+    let after_customs = after_customs.unwrap_or(lines.len());
+    let held = CustomKind::ALL.map(|kind| {
+        let custom = w.customs.get(kind);
+        (
+            kind.name(),
+            format!("{} ({})", custom.form.practice(), since(custom)),
+        )
+    });
+    lines.splice(after_customs..after_customs, held);
     let after_fields = lines.iter().position(|l| l.0 == "granary").unwrap_or(0);
     lines.splice(after_fields..after_fields, livings(w));
     lines
         .iter()
         .map(|(label, value)| format!("{:<15} {value}\n", format!("{label}:")))
         .collect()
+}
+
+fn since(custom: &Custom) -> String {
+    if custom.since == 0 {
+        "since the founding".into()
+    } else {
+        format!("since Y{}", Date::at(custom.since).year)
+    }
+}
+
+fn changes(w: &World) -> String {
+    let changed = |k: &EventKind| matches!(k, EventKind::CustomChanged { .. });
+    let lines: String = w
+        .events
+        .iter()
+        .filter(|e| changed(&e.kind))
+        .map(|e| narrate::line(w, e.id) + "\n")
+        .collect();
+    match (lines.is_empty(), w.customs.tradition) {
+        (false, _) => lines,
+        (true, Tradition::Living) => "no custom has changed since the founding\n".into(),
+        (true, Tradition::Fixed) => "customs were fixed at the founding\n".into(),
+    }
 }
 
 /// What lives or stands on the land besides the fields, and what it gave.
@@ -754,6 +815,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::CaravanCame { .. } => 32,
         EventKind::WinterCame { .. } => 33,
         EventKind::WinterEnded { .. } => 34,
+        EventKind::CustomChanged { .. } => 35,
     };
     KINDS[index]
 }
@@ -810,10 +872,50 @@ fn subject(world: &World, question: Question) -> Result<EventId, String> {
         }
         Question::Migration => latest(|k| matches!(k, EventKind::Left { .. }))
             .ok_or_else(|| "nobody has left from hunger or lack of work in this branch".into()),
+        Question::Custom => Err("ask for one event at a time".into()),
     }
 }
 
+/// Each custom in force with what led to it.
+fn why_customs(world: &World, full: bool) -> String {
+    let mut out = String::new();
+    for kind in CustomKind::ALL {
+        let custom = world.customs.get(kind);
+        let _ = writeln!(
+            out,
+            "{}: the village {} ({})",
+            kind.name(),
+            custom.form.practice(),
+            since(custom)
+        );
+        out += &if full {
+            why_tree(world, custom.event)
+        } else {
+            chain_lines(
+                world,
+                &world
+                    .events
+                    .chain_to_origin(custom.event)
+                    .unwrap_or_default(),
+            )
+        };
+    }
+    out
+}
+
+fn chain_lines(world: &World, chain: &[EventId]) -> String {
+    let mut out = String::new();
+    for (n, step) in chain.iter().enumerate() {
+        let joint = if n == 0 { "" } else { "because " };
+        let _ = writeln!(out, "{joint}{}", narrate::line(world, *step));
+    }
+    out
+}
+
 fn why(world: &World, question: Question, full: bool) -> Result<String, String> {
+    if matches!(question, Question::Custom) {
+        return Ok(why_customs(world, full));
+    }
     let id = subject(world, question)?;
     if full {
         return Ok(why_tree(world, id));
@@ -824,12 +926,7 @@ fn why(world: &World, question: Question, full: bool) -> Result<String, String> 
             why_tree(world, id)
         ));
     };
-    let mut out = String::new();
-    for (n, step) in chain.into_iter().enumerate() {
-        let joint = if n == 0 { "" } else { "because " };
-        let _ = writeln!(out, "{joint}{}", narrate::line(world, step));
-    }
-    Ok(out)
+    Ok(chain_lines(world, &chain))
 }
 
 fn why_tree(world: &World, id: EventId) -> String {
@@ -941,8 +1038,33 @@ fn diff(file: &Path, a: &str, b: &str) -> Result<String, String> {
             triple(y.a.deaths, y.b.deaths, 5).trim_end()
         );
     }
+    out += &customs_apart(&archive, a, b);
     let _ = writeln!(out, "{}", verdict(a, b, end, &diff.rows));
     Ok(out)
+}
+
+/// The customs that two branches do not share now.
+fn customs_apart(archive: &Archive, a: &str, b: &str) -> String {
+    let customs = |name| &archive.branches[name].world.customs;
+    let mut out = String::new();
+    for kind in CustomKind::ALL {
+        let (of_a, of_b) = (customs(a).get(kind), customs(b).get(kind));
+        if of_a.form != of_b.form {
+            for (name, custom) in [(a, of_a), (b, of_b)] {
+                let _ = writeln!(
+                    out,
+                    "{}: {name} {} ({})",
+                    kind.name(),
+                    custom.form.practice(),
+                    since(custom)
+                );
+            }
+        }
+    }
+    if out.is_empty() {
+        out = "customs: the same in both\n".into();
+    }
+    out
 }
 
 fn triple(a: i64, b: i64, width: usize) -> String {

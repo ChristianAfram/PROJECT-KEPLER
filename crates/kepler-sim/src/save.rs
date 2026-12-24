@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Date, Tick};
+use crate::customs::CustomKind;
 use crate::ledger::{Account, Book};
 use crate::sim::Sim;
 use crate::world::World;
@@ -25,7 +26,7 @@ use crate::world::World;
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
 /// they can then no longer be branched at an earlier tick.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const TRUNK: &str = "main";
 
 const MAGIC: [u8; 8] = *b"KEPLERSV";
@@ -322,6 +323,7 @@ impl Archive {
                         born_within(p.world.tick)
                             && p.world.seed == branch.world.seed
                             && p.world.homeland == branch.world.homeland
+                            && p.world.customs.tradition == branch.world.customs.tradition
                     })
                     && references_resolve(&branch.world)
             })
@@ -331,7 +333,7 @@ impl Archive {
 /// The world at an earlier tick, rebuilt from seed and commands and checked
 /// against everything `origin` recorded up to then.
 fn replay(origin: &World, at: Tick) -> Result<World, SaveError> {
-    let mut sim = Sim::found(origin.homeland, origin.seed);
+    let mut sim = Sim::found_with(origin.homeland, origin.seed, origin.customs.tradition);
     for logged in origin.commands.iter().take_while(|c| c.tick <= at) {
         sim.advance(logged.tick - sim.world().tick);
         sim.apply(logged.command);
@@ -357,6 +359,7 @@ fn replay(origin: &World, at: Tick) -> Result<World, SaveError> {
 fn continues(old: &World, new: &World) -> bool {
     new.seed == old.seed
         && new.homeland == old.homeland
+        && new.customs.tradition == old.customs.tradition
         && new.tick >= old.tick
         && new.commands.starts_with(&old.commands)
         && new.months.starts_with(&old.months)
@@ -372,8 +375,20 @@ fn continues(old: &World, new: &World) -> bool {
 fn references_resolve(world: &World) -> bool {
     let person = |p: &crate::ids::PersonId| p.index() < world.people.len();
     let house = |h: &crate::ids::HouseholdId| h.index() < world.households.len();
+    let event = |e: crate::ids::EventId| e.index() < world.events.len();
+    let customs = &world.customs;
     world.tick >= 0
         && world.livings.stocks.len() == world.homeland.profile().livings.len()
+        && customs.held.iter().all(|c| event(c.event))
+        && customs
+            .held
+            .iter()
+            .zip(CustomKind::ALL)
+            .all(|(c, k)| c.form.kind() == k)
+        && customs
+            .memories
+            .iter()
+            .all(|m| event(m.event) && m.with.is_none_or(event))
         && has_every_account(&world.food)
         && has_every_account(&world.water)
         && has_every_account(&world.money)

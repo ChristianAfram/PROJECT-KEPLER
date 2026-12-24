@@ -3,6 +3,7 @@
 
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
 use crate::commands::{self, Command};
+use crate::customs::Tradition;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
 use crate::systems;
@@ -20,9 +21,15 @@ impl Sim {
         Self::found(Homeland::Valley, seed)
     }
 
+    /// A world whose people change their customs as they learn.
     pub fn found(homeland: Homeland, seed: u64) -> Self {
+        Self::found_with(homeland, seed, Tradition::Living)
+    }
+
+    pub fn found_with(homeland: Homeland, seed: u64, tradition: Tradition) -> Self {
+        let valley = Valley::generate_in(homeland, seed);
         Self {
-            world: World::found(seed, &Valley::generate_in(homeland, seed)),
+            world: World::found(seed, &valley, tradition),
         }
     }
 

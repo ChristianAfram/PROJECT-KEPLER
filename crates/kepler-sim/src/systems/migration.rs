@@ -27,6 +27,8 @@
 //! - A household that is `Away` (at most 15 years, with an adult, longest away
 //!   first) makes up 60 % of arrivals while any are left. Otherwise `newcomers`,
 //!   75 % couples with 0-3 children, the rest single adults.
+//! - By custom strangers are sent for (these chances rise, and the custom is
+//!   among the causes) or turned away; those who left may always come back.
 //! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
 //!   first one the founding stock) and, if the granary has recovered since,
 //!   that; `Work` cites `agriculture.labour_lost` (if empty, `last_sowing`, which
@@ -35,6 +37,7 @@
 //!   household's own `Left` event.
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
+use crate::customs::CustomKind;
 use crate::dice::Dice;
 use crate::events::{ArriveReason, EventKind, LeaveReason};
 use crate::homeland::Drinks;
@@ -262,7 +265,8 @@ fn arrive(world: &mut World, dice: &mut Dice) {
     };
     let work = ARRIVE_FOR_WORK * idle_land(world);
     let pull = plenty + work;
-    if !dice.chance(pull) {
+    let welcome_percent = world.customs.welcome_percent();
+    if !dice.chance(pull * welcome_percent as f64 / 100.0) {
         return;
     }
     let reason = if dice.chance(plenty / pull) {
@@ -270,7 +274,10 @@ fn arrive(world: &mut World, dice: &mut Dice) {
     } else {
         ArriveReason::Work
     };
-    let causes = arrival_causes(world, reason);
+    let mut causes = arrival_causes(world, reason);
+    if welcome_percent > 100 {
+        causes.extend(world.customs.departure(CustomKind::Newcomers));
+    }
     welcome(world, reason, causes, dice);
 }
 
@@ -300,7 +307,8 @@ fn resettle(world: &mut World, dice: &mut Dice) {
     world.food.transfer(Food::CarriedIn, Food::Granary, seed);
 }
 
-/// Someone who left comes back, or strangers settle. `None` if there is no room.
+/// Someone who left comes back, or strangers settle. `None` if there is no room,
+/// or if those who live here turn strangers away.
 fn welcome(
     world: &mut World,
     reason: ArriveReason,
@@ -312,6 +320,8 @@ fn welcome(
         causes.push(left);
         // No free plot: they stay away.
         world.come_back(home, reason, &causes).then_some(home)
+    } else if !world.residents.is_empty() && !world.customs.takes_strangers() {
+        None
     } else {
         let couple = dice.chance(COUPLE_SHARE);
         let children = if couple {
@@ -395,13 +405,14 @@ fn left_event(world: &World, home: HouseholdId) -> Option<EventId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::customs::Tradition;
     use crate::events::Event;
     use crate::people::Occupation;
     use crate::sim::Sim;
     use crate::valley::Valley;
 
     fn village(seed: u64) -> World {
-        World::found(seed, &Valley::generate(seed))
+        World::found(seed, &Valley::generate(seed), Tradition::Living)
     }
 
     /// One month passes and migration runs; checks what must hold after any run.

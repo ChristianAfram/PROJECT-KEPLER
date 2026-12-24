@@ -26,7 +26,8 @@
 //! - Marriage. Unattached residents 18-45, opposite sex, ages within 10 years, not
 //!   siblings or parent and child, not of one household; less likely when the
 //!   store is short or either is hungry. `marry` puts them in a new home; no free
-//!   plot, no wedding. Causes: both `origin`s.
+//!   plot, no wedding. By custom they join his or her family's home instead,
+//!   while it has room. Causes: both `origin`s.
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
 //!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
@@ -388,7 +389,7 @@ fn matches(world: &World, a: &Person, b: &Person) -> bool {
 
 fn marriages(world: &mut World, dice: &mut Dice) {
     for id in world.residents.clone() {
-        if world.free_plot().is_none() {
+        if world.customs.roof() == 0 && world.free_plot().is_none() {
             return;
         }
         let bride = world.person(id);
@@ -416,9 +417,21 @@ fn marriages(world: &mut World, dice: &mut Dice) {
         }
         let groom = groom.id;
         if dice.chance(chance) {
-            world.marry(groom, id, &causes);
+            let roof = shared_roof(world, groom, id);
+            world.marry(groom, id, roof, &causes);
         }
     }
+}
+
+/// The home, his or hers, in which custom has them live with the family. `None`
+/// if they are to found their own or there would be too many.
+fn shared_roof(world: &World, groom: PersonId, bride: PersonId) -> Option<HouseholdId> {
+    let room_for = |host: PersonId, guest: PersonId| {
+        let home = world.person(host).household;
+        let mouths = world.household(home).members.len() + world.movers(guest).len();
+        (mouths <= world.customs.roof()).then_some(home)
+    };
+    room_for(groom, bride).or_else(|| room_for(bride, groom))
 }
 
 // ---- orphans and lone elders -------------------------------------------------
