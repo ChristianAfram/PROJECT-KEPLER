@@ -6,6 +6,7 @@
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Exposure;
+use bevy::core_pipeline::prepass::NormalPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::light::{AtmosphereEnvironmentMapLight, ShadowFilteringMethod};
@@ -15,6 +16,7 @@ use bevy::prelude::*;
 use kepler_sim::valley::SIZE_M;
 
 use crate::bridge::{Phase, Timeline};
+use crate::quality::{Quality, Setting};
 use crate::space;
 use crate::ui::PointerOnUi;
 
@@ -108,11 +110,7 @@ fn spawn(mut commands: Commands) {
                 ..default()
             },
             ScreenSpaceAmbientOcclusion::default(),
-            ContactShadows {
-                length: 0.6,
-                thickness: 0.25,
-                ..default()
-            },
+            contact_shadows(),
             ShadowFilteringMethod::Temporal,
         ),
         AtmosphereSettings::default(),
@@ -125,6 +123,41 @@ fn spawn(mut commands: Commands) {
             ..Bloom::NATURAL
         },
     ));
+}
+
+fn contact_shadows() -> ContactShadows {
+    ContactShadows {
+        length: 0.6,
+        thickness: 0.25,
+        ..default()
+    }
+}
+
+/// Give the camera the passes its level asks for, and take away the rest.
+fn equip(
+    mut commands: Commands,
+    setting: Res<Setting>,
+    camera: Single<Entity, With<MainCamera>>,
+    mut equipped: Local<Option<Quality>>,
+) {
+    if equipped.replace(setting.level()) == Some(setting.level()) {
+        return;
+    }
+    let levers = setting.levers();
+    let mut camera = commands.entity(*camera);
+    match levers.ssao {
+        Some(quality_level) => camera.insert(ScreenSpaceAmbientOcclusion {
+            quality_level,
+            ..default()
+        }),
+        // The normals are drawn for it alone.
+        None => camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>(),
+    };
+    if levers.contact_shadows {
+        camera.insert(contact_shadows());
+    } else {
+        camera.remove::<ContactShadows>();
+    }
 }
 
 fn steer(
@@ -215,7 +248,10 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn).add_systems(
             Update,
-            (steer.in_set(Phase::Input), place.in_set(Phase::Show)),
+            (
+                steer.in_set(Phase::Input),
+                (place, equip).in_set(Phase::Show),
+            ),
         );
     }
 }

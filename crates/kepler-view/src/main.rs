@@ -7,6 +7,7 @@ use clap::{Parser, ValueEnum};
 use kepler_view::bridge::{install, world_at};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::Capture;
+use kepler_view::quality::{Quality, Setting};
 use kepler_view::ui::Selection;
 
 /// Watch the valley live.
@@ -57,6 +58,32 @@ struct Args {
     /// Save a picture just before quitting. Needs --frames.
     #[arg(long, requires = "frames")]
     shot: Option<PathBuf>,
+    /// How much the picture may cost. `auto` unless a picture is asked for,
+    /// which is `ultra` so that pictures stay comparable.
+    #[arg(long, value_enum)]
+    quality: Option<Choice>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Choice {
+    Auto,
+    Low,
+    Medium,
+    High,
+    Ultra,
+}
+
+impl Choice {
+    /// `None` leaves it to the governor.
+    fn fixed(self) -> Option<Quality> {
+        match self {
+            Self::Auto => None,
+            Self::Low => Some(Quality::Low),
+            Self::Medium => Some(Quality::Medium),
+            Self::High => Some(Quality::High),
+            Self::Ultra => Some(Quality::Ultra),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -90,6 +117,11 @@ fn main() -> AppExit {
         Some(id) => id.parse().map_or(Selection::Village, Selection::Event),
     };
 
+    let quality = args.quality.unwrap_or(if args.shot.is_some() {
+        Choice::Ultra
+    } else {
+        Choice::Auto
+    });
     let unattended = args.frames.is_some();
     // Below this the panels cover each other.
     let smallest = WindowResizeConstraints {
@@ -131,6 +163,7 @@ fn main() -> AppExit {
         shot: args.shot,
     })
     .insert_resource(selection)
+    .insert_resource(Setting::new(quality.fixed()))
     .add_plugins(kepler_view::ViewPlugins)
     .run()
 }

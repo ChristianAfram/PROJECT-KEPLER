@@ -9,6 +9,7 @@ use bevy::core_pipeline::schedule::Core3d;
 use bevy::core_pipeline::{Core3dSystems, FullscreenShader};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
     UniformComponentPlugin,
@@ -25,6 +26,8 @@ use bevy::render::view::{ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{RenderApp, RenderStartup};
 
 use super::noise;
+use crate::bridge::Phase;
+use crate::quality::Setting;
 
 /// What the shader is told, in the order of `air.wesl`.
 #[derive(Component, Clone, Copy, Default, ExtractComponent, ShaderType)]
@@ -43,6 +46,21 @@ pub struct Air {
     pub mist: Vec4,
     pub drift: Vec4,
     pub weather: Vec4,
+    pub march: Vec4,
+}
+
+/// How finely the clouds are marched.
+fn march(setting: Res<Setting>, mut airs: Query<&mut Air>) {
+    let levers = setting.levers();
+    let march = Vec4::new(
+        levers.cloud_steps as f32,
+        levers.light_steps as f32,
+        0.0,
+        0.0,
+    );
+    for mut air in &mut airs {
+        air.march = march;
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -246,6 +264,7 @@ fn draw(pass: Pass, view: ViewQuery<Camera>, shared: Shared, mut ctx: RenderCont
             &billows.texture_view,
         )),
     );
+    let diagnostics = ctx.diagnostic_recorder();
     let mut render_pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -261,9 +280,17 @@ fn draw(pass: Pass, view: ViewQuery<Camera>, shared: Shared, mut ctx: RenderCont
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    // Timed for the quality governor, as Bevy's own passes are.
+    let name = match pass {
+        Pass::Air => "air",
+        Pass::Rain => "rain",
+    };
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.pass_span(&mut render_pass, name);
     render_pass.set_pipeline(pipeline);
     render_pass.set_bind_group(0, &group, &[index.index()]);
     render_pass.draw(0..3, 0..1);
+    span.end(&mut render_pass);
 }
 
 fn air_pass(view: ViewQuery<Camera>, shared: Shared, ctx: RenderContext) {
@@ -284,7 +311,8 @@ impl Plugin for AirPlugin {
             UniformComponentPlugin::<Air>::default(),
             ExtractResourcePlugin::<Pictures>::default(),
         ))
-        .add_systems(Startup, make_pictures);
+        .add_systems(Startup, make_pictures)
+        .add_systems(Update, march.in_set(Phase::Show));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
