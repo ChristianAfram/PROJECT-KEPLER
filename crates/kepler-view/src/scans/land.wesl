@@ -8,6 +8,10 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import kepler_view::scans::meadow::{
+    hash, noise, detail, lum, breadth, patches, turned, meadow, growth,
+    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
+};
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 
@@ -47,38 +51,11 @@ const MEANS = array<vec3<f32>, 8>(
     vec3(0.302, 0.275, 0.231), vec3(0.379, 0.379, 0.389));
 // How much of the scan's own colour differences stay.
 const KEEP = array<f32, 8>(0.35, 0.5, 0.8, 0.7, 0.35, 0.8, 0.8, 0.3);
-// The aerial scan that gives the far ground its patches.
-const AERIAL_LAYER: i32 = 10;
-const AERIAL_MEAN: vec3<f32> = vec3(0.171, 0.123, 0.028);
 
 // Beyond these distances from the village the woods are drawn as a canopy.
 const CANOPY_FROM_M: f32 = 1100.0;
 const CANOPY_FULL_M: f32 = 2400.0;
 const CROWN_M: f32 = 13.0;
-
-fn hash(p: vec2<f32>) -> f32 {
-    var q = fract(vec3(p.xyx) * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-
-fn noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-
-// Noise of a size in metres that fades to its mean before it can shimmer.
-fn detail(at: vec2<f32>, metres: f32, footprint: f32) -> f32 {
-    let seen = 1.0 - smoothstep(0.2, 0.6, footprint / metres);
-    if seen <= 0.0 { return 0.5; }
-    let turned = vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8);
-    return mix(0.5, noise(turned / metres + metres), seen);
-}
-
-fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 struct Sum { colour: vec3<f32>, slope: vec2<f32>, ao: f32, rough: f32 }
 
@@ -128,46 +105,6 @@ fn lay(sum: ptr<function, Sum>, kind: i32, px: Pixel, target_colour: vec3<f32>, 
     (*sum).slope += n.xy / max(n.z, 0.3) * RELIEF[kind] * share;
     (*sum).ao += arm.r * share;
     (*sum).rough += arm.g * share;
-}
-
-// Grass of every kind in one place: fresh, yellowing, clover, straw and bare.
-fn meadow(px: Pixel, broad: f32, patchy: f32) -> vec3<f32> {
-    let at = px.at;
-    let f = px.footprint;
-    let mid = detail(at, 23.0, f);
-    let small = detail(at, 6.0, f);
-    let tuft = detail(at, 1.3, f);
-    var c = vec3(0.125, 0.155, 0.050);
-    c = mix(c, vec3(0.210, 0.210, 0.072), smoothstep(0.42, 0.72, patchy + 0.25 * (mid - 0.5)));
-    c = mix(c, vec3(0.082, 0.128, 0.042), smoothstep(0.55, 0.85, broad * 0.5 + mid * 0.6 - 0.05));
-    // Clover in roundish colonies, its flowers paling it a little.
-    let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
-    c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
-    let straw = smoothstep(0.52, 0.8, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
-    c = mix(c, vec3(0.300, 0.245, 0.110), straw * 0.75);
-    let bare = smoothstep(0.70, 0.82, detail(at + 13.0, 3.7, f) * 0.6 + small * 0.4);
-    c *= season.tint;
-    // Earth keeps its colour whatever the month does to the grass.
-    c = mix(c, vec3(0.125, 0.092, 0.055), bare * 0.65);
-    let parched = clamp(season.dry * (0.75 + 0.9 * (broad - 0.35)) + 0.3 * season.dry * (mid - 0.5), 0.0, 1.0);
-    c = mix(c, vec3(0.250, 0.212, 0.105), parched * 0.75);
-    // The grain of blades and tufts, gone before it aliases.
-    return c * (0.80 + 0.40 * tuft) * (0.86 + 0.28 * detail(at, 0.45, f));
-}
-
-// Wild growth that changes a hillside's hue: bracken, heath, rushes, dry ridges.
-fn growth(c: vec3<f32>, at: vec2<f32>, steep: f32, damp: f32, f: f32) -> vec3<f32> {
-    let far_out = smoothstep(450.0, 1300.0, length(at));
-    if far_out <= 0.0 { return c; }
-    let rag = detail(at, 41.0, f) - 0.5;
-    let heath = smoothstep(0.60, 0.80, noise(at / 290.0 + 5.0) + 0.55 * rag
-        + 0.35 * (noise(at / 97.0) - 0.5) + steep * 1.3);
-    let heath_colour = mix(vec3(0.100, 0.072, 0.048), vec3(0.135, 0.100, 0.038), noise(at / 131.0));
-    let ridge = smoothstep(0.60, 0.76, noise(at / 470.0 + 19.0) + 0.3 * rag);
-    let rush = smoothstep(0.66, 0.76, noise(at / 180.0 + 37.0) + 0.35 * rag + damp * 0.3);
-    var out = mix(c, vec3(0.215, 0.180, 0.075) * season.tint, ridge * 0.6 * far_out);
-    out = mix(out, vec3(0.055, 0.075, 0.032), rush * 0.7 * far_out);
-    return mix(out, heath_colour, heath * 0.65 * far_out);
 }
 
 struct Canopy { colour: vec3<f32>, slope: vec2<f32> }
@@ -226,15 +163,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let steep = 1.0 - px.up.y;
 
     // Patches from the size of a garden to that of a farm.
-    let broad = noise(at / 610.0) * 0.6 + noise(at / 173.0) * 0.4;
+    let broad = breadth(at);
     let small = detail(at, 37.0, footprint) * 0.6 + detail(at, 9.0, footprint) * 0.4;
     // Each gone before its own repeat could show.
-    let aerial = mix(textureSample(colours, repeat, at / 97.0, AERIAL_LAYER).rgb / AERIAL_MEAN,
+    let aerial = mix(textureSample(colours, repeat, at / NEAR_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN,
                      vec3(1.0), smoothstep(1.0, 5.0, footprint));
-    let turned = vec2(at.x * 0.6 - at.y * 0.8, at.x * 0.8 + at.y * 0.6);
-    let wide_aerial = textureSample(colours, repeat, turned / 733.0, AERIAL_LAYER).rgb / AERIAL_MEAN;
-    let patchy = clamp(0.5 + 0.55 * (lum(aerial) - 1.0) + 0.9 * (lum(wide_aerial) - 1.0)
-        + 0.5 * (broad - 0.5), 0.0, 1.0);
+    let wide_aerial = textureSample(colours, repeat, turned(at) / WIDE_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN;
+    let patchy = patches(aerial, wide_aerial, broad);
 
     // Lanes, cobbles, fields and yards, their edges frayed.
     let map = vec2(at.x, -at.y) / SPAN_M + 0.5;
@@ -305,8 +240,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wa = max(a - c, 0.0001);
     let wb = max(b - c, 0.0);
 
-    var grass = meadow(px, broad, patchy);
-    grass = growth(grass, at, steep, made_of.b, footprint);
+    var grass = meadow(at, footprint, broad, patchy, season.tint, season.dry);
+    grass = growth(grass, at, steep, made_of.b, footprint, season.tint);
     // Lush and dark by the water, yellow and thin where feet go.
     grass = mix(grass, vec3(0.050, 0.092, 0.026) * mix(vec3(1.0), season.tint, 0.6),
                 smoothstep(0.12, 0.6, damp) * 0.7);

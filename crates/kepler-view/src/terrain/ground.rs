@@ -289,6 +289,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
+            .init_asset::<bevy::shader::Shader>()
             .add_plugins(crate::scans::ScansPlugin)
             .init_resource::<Look>()
             .add_systems(Update, dress);

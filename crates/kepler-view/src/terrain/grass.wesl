@@ -1,22 +1,22 @@
 // Grass and its company (see grass.rs): plants sink away with distance, stand
 // as high as the season lets them, bend in the wind and take the colour of the
-// ground they grow from. One vertex shader for the picture and the prepass, so
-// that both move alike.
+// ground they grow from.
 
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
-@if(PREPASS_PIPELINE)
-import bevy_pbr::prepass::io::{Vertex, VertexOutput};
-
-@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_view_bindings::lights,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+import kepler_view::scans::meadow::{
+    noise, lum, breadth, patches, turned, meadow, growth,
+    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
 };
 
 struct Look {
@@ -29,7 +29,6 @@ struct Look {
     stems: f32,
     wind: f32,
     time: f32,
-    before: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> look: Look;
@@ -45,42 +44,25 @@ const STALK: i32 = 2;
 const WEED: i32 = 3;
 const FERN: i32 = 4;
 
+// How far the leaves of a plant face away from the slope they stand on.
+const LEAN: f32 = 0.55;
 const WIND_TOWARDS = vec2<f32>(0.8, 0.6);
-const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-// The same noise as the ground's, so that their patches agree.
-fn hash(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2(0.1031, 0.1030));
-    let r = q + dot(q, q.yx + 33.33);
-    return fract((r.x + r.y) * r.x);
+// Finer differences in the ground's colour than this, metres, do not show in
+// the plants that stand on it.
+const FINEST_M: f32 = 0.3;
+
+fn aerial(at: vec2<f32>, metres: f32) -> vec3<f32> {
+    return textureSampleLevel(ground, repeat, at / metres, AERIAL_LAYER, 2.0).rgb / AERIAL_MEAN;
 }
 
-fn noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-
-fn scan(at: vec2<f32>, layer: i32, metres: f32) -> vec3<f32> {
-    return textureSampleLevel(ground, repeat, at / metres, layer, 6.0).rgb;
-}
-
-// The colour of the ground at a root, blended as in scans/land.wesl.
+// The colour of the ground at a root, as scans/land.wesl has it.
 fn ground_colour(at: vec2<f32>) -> vec3<f32> {
-    let broad = noise(at / 610.0) * 0.6 + noise(at / 173.0) * 0.4;
-    let small = noise(at / 37.0) * 0.6 + noise(at / 9.0) * 0.4;
-    let withered = clamp(look.dry * 0.85 + 0.45 * (broad - 0.55), 0.0, 1.0);
-    let thin = clamp(1.6 * (small - 0.45) + 0.5 * (broad - 0.5), 0.0, 1.0) * (1.0 - withered);
-    let green = mix(scan(at, 0, 2.6), scan(at, 1, 3.1), thin) * look.tint;
-    var colour = green;
-    let straw = max(withered, look.snow);
-    if straw > 0.0 {
-        colour = mix(green, scan(at, 2, 3.4), straw);
-    }
-    colour *= mix(0.78, 1.18, broad) * mix(0.92, 1.08, small);
-    return colour * (1.0 - 0.3 * look.wet);
+    let broad = breadth(at);
+    let patchy = patches(aerial(at, NEAR_REPEAT_M), aerial(turned(at), WIDE_REPEAT_M), broad);
+    let grass = meadow(at, FINEST_M, broad, patchy, look.tint, look.dry);
+    let colour = growth(grass, at, 0.0, 0.0, FINEST_M, look.tint);
+    return mix(colour, vec3(0.250, 0.212, 0.105), 0.6 * look.snow) * (1.0 - 0.3 * look.wet);
 }
 
 struct Posed { at: vec3<f32>, root: vec3<f32>, share: f32 }
@@ -173,19 +155,14 @@ fn vertex(packed: Vertex) -> VertexOutput {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = 0;
 
-@if(!PREPASS_PIPELINE)
-    out.world_normal = normalize(packed.normal);
-
-@if(PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS)
-    out.world_normal = normalize(packed.normal);
-
-@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
-    out.previous_world_position = vec4(pose(world, packed.color, packed.uv_b, packed.uv, look.before).at, 1.0);
+    // Each plant leans its own way, so that the sun does not light all alike.
+    let turn = tone * 251.0;
+    let near = 1.0 - smoothstep(25.0, 90.0, distance(now.root, view.world_position));
+    out.world_normal = normalize(packed.normal + LEAN * near * vec3(cos(turn), 0.0, sin(turn)));
 
     return out;
 }
 
-@if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -200,10 +177,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var light = array<f32, 16>(
         0.060, 0.110, 0.047, 0.052, 0.065, 0.120, 0.077, 0.092,
         0.063, 0.041, 0.092, 0.145, 0.072, 0.064, 0.102, 1.0);
-    let lum = dot(picture.rgb, LUMA);
-    let detail = mix(1.0, clamp(lum / light[tile.y * 4u + tile.x], 0.4, 1.8), 0.7);
+    let bright = lum(picture.rgb);
+    let detail = mix(1.0, clamp(bright / light[tile.y * 4u + tile.x], 0.3, 2.0), 0.95);
     // The hue of the photograph, at the light of the ground.
-    let own = picture.rgb * dot(under, LUMA) / max(lum, 0.004);
+    let own = picture.rgb * lum(under) / max(bright, 0.004);
     var albedo = mix(under, own, 0.1 * f32(tile.y * 4u + tile.x != 15u)) * detail;
 
     if kind == FLOWER || kind == WEED {
@@ -217,12 +194,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if kind == STALK {
         albedo = mix(under, vec3(0.30, 0.23, 0.11), 0.65);
     }
-    // Darker down among the stems, brighter at the tips.
-    // The ground's scan at the foot, shaded as its relief shades it, and only a
-    // little lighter towards the tip.
     // Summer grass shades its own foot; winter straw is as pale as its ground.
     let lush = clamp(look.vigour, 0.0, 1.0);
-    albedo *= mix(mix(0.9, 0.66, lush), mix(1.2, 0.96, lush), share) * vec3(0.92, 0.99, 0.88);
+    // From far off a clump is one tone, or the meadow would look speckled.
+    let far = smoothstep(25.0, 90.0, distance(in.world_position.xyz, view.world_position));
+    albedo *= mix(mix(0.85, mix(0.34, 0.8, far), lush), mix(1.2, 1.16, lush), smoothstep(0.0, 0.9, share));
     if kind == GRASS {
         albedo = mix(albedo, albedo * vec3(1.02, 1.01, 0.9), share * share);
     }

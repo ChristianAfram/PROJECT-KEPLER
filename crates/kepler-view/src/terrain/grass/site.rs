@@ -6,10 +6,7 @@ use kepler_sim::valley::{Field, Valley};
 
 use crate::settlement::plan::{self, Shape};
 use crate::space;
-use crate::terrain::{
-    ground,
-    river::{NORMAL_MM, WIDTH_M},
-};
+use crate::terrain::{ground, river};
 use crate::worn::{self, Worn};
 
 /// Bare from here inside worn ground (0.5 is its edge); below it the sward
@@ -17,8 +14,10 @@ use crate::worn::{self, Worn};
 const BARE: f32 = 0.36;
 const FIELD_BARE: f32 = 0.45;
 const FRINGE: f32 = 0.15;
-/// Bare shore beside the water, then a belt of reeds, metres.
-const SHORE_M: f32 = 4.0;
+/// Bare shore beside the water, its edge ragged by so much, then a belt of
+/// reeds, metres.
+const SHORE_M: f32 = 3.2;
+const RAGGED_M: f32 = 1.4;
 const REEDS_M: f32 = 7.0;
 /// Weeds stand this far out from a wall, metres.
 pub const WALL_BAND_M: f32 = 0.75;
@@ -103,23 +102,17 @@ pub struct River(Vec<([f32; 2], [f32; 2], f32)>);
 impl River {
     /// The parts of the river within `reach` of `centre`.
     pub fn around(valley: &Valley, level_mm: i32, centre: [f32; 2], reach: f32) -> Self {
-        let swell = (level_mm.max(0) as f32 / NORMAL_MM)
-            .powf(1.3)
-            .clamp(0.45, 3.5);
-        let last = valley.river.len().saturating_sub(1).max(1) as f32;
-        // The sim's points are a few hundred metres apart at most.
-        let near = |pair: &[[f32; 2]]| plan::off_segment(centre, pair[0], pair[1]) < reach + 200.0;
-        let parts = valley
-            .river
+        let line = river::reaches(valley, level_mm);
+        let near = |a: [f32; 2], b: [f32; 2]| plan::off_segment(centre, a, b) < reach + 100.0;
+        let parts = line
             .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| near(pair))
-            .map(|(i, pair)| {
-                let wide = WIDTH_M.0.lerp(WIDTH_M.1, i as f32 / last);
-                let ragged = 1.0 + 0.18 * super::super::noise(pair[0], 160.0, 41);
-                (pair[0], pair[1], 0.5 * wide * swell * ragged)
-            });
+            .filter(|pair| near(pair[0].at, pair[1].at))
+            .map(|pair| (pair[0].at, pair[1].at, pair[0].half));
         Self(parts.collect())
+    }
+
+    pub fn is_near(&self) -> bool {
+        !self.0.is_empty()
     }
 
     /// Metres outside the water; large far from the river.
@@ -172,7 +165,7 @@ impl<'a> Site<'a> {
 
     /// What grows at a point, if anything.
     pub fn growth(&self, p: [f32; 2]) -> Option<Growth> {
-        let shore = self.river.outside(p);
+        let shore = self.river.outside(p) + RAGGED_M * super::super::noise(p, 5.0, 43);
         if shore < SHORE_M
             || plan::distance(p, self.valley.square) < plan::SQUARE_R + 0.5
             || self

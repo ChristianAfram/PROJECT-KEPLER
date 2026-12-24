@@ -38,8 +38,6 @@ const FARTHEST_M: f32 = 400.0;
 const KEEP_M: f32 = 12.0;
 /// Patches built per frame and tier after the first fill.
 const PER_FRAME: usize = 2;
-/// The river level is followed in steps of this, millimetres.
-const LEVEL_STEP_MM: i32 = 200;
 /// How tall the sward stands through the year, January first.
 const VIGOUR: [f32; 12] = [
     0.45, 0.42, 0.5, 0.72, 0.95, 1.15, 1.05, 0.85, 0.8, 0.7, 0.55, 0.45,
@@ -68,7 +66,6 @@ struct Look {
     stems: f32,
     wind: f32,
     time: f32,
-    before: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -90,12 +87,14 @@ impl MaterialExtension for GrassScans {
         "embedded://kepler_view/terrain/grass.wesl".into()
     }
 
-    fn prepass_vertex_shader() -> ShaderRef {
+    fn fragment_shader() -> ShaderRef {
         "embedded://kepler_view/terrain/grass.wesl".into()
     }
 
-    fn fragment_shader() -> ShaderRef {
-        "embedded://kepler_view/terrain/grass.wesl".into()
+    // Left out of the depth of the ground: it would cost every vertex twice, and
+    // each blade would throw a contact shadow, which reads as dark specks.
+    fn enable_prepass() -> bool {
+        false
     }
 
     fn enable_shadows() -> bool {
@@ -115,10 +114,23 @@ struct Stamp {
     level: i32,
 }
 
+struct Standing {
+    /// `None` where nothing grows.
+    entity: Option<Entity>,
+    stamp: Stamp,
+    /// Whether the river is near enough for its level to matter.
+    by_river: bool,
+}
+
+impl Standing {
+    fn outdated(&self, now: Stamp) -> bool {
+        self.stamp.built != now.built || (self.by_river && self.stamp.level != now.level)
+    }
+}
+
 #[derive(Resource, Default)]
 struct Patches {
-    /// The entity is `None` where nothing grows.
-    standing: HashMap<(Tier, i32, i32), (Option<Entity>, Stamp)>,
+    standing: HashMap<(Tier, i32, i32), Standing>,
     stamp: Stamp,
     blocks: Vec<Block>,
     /// The barn and the grain column.
@@ -166,7 +178,7 @@ fn wanted(
     cells.into_iter().map(|c| c.1).collect()
 }
 
-fn look(season: Season, month: u8, rain_um_h: f32, seconds: f64, delta: f32) -> Look {
+fn look(season: Season, month: u8, rain_um_h: f32, seconds: f64) -> Look {
     let m = usize::from(month.clamp(1, 12)) - 1;
     let time = (seconds % WRAP_S) as f32;
     Look {
@@ -179,7 +191,6 @@ fn look(season: Season, month: u8, rain_um_h: f32, seconds: f64, delta: f32) -> 
         stems: STEMS[m],
         wind: WIND.0 + WIND.1 * super::smooth(0.0, 1_500.0, rain_um_h),
         time,
-        before: time - delta,
     }
 }
 
@@ -238,7 +249,6 @@ fn blow(
         timeline.date().month,
         timeline.world().weather.rain_um_h as f32,
         time.elapsed_secs_f64(),
-        time.delta_secs(),
     );
     if let Some(mut material) = materials.get_mut(&meadow.0) {
         material.extension.look = now;
@@ -257,8 +267,7 @@ fn stream(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let valley = timeline.valley();
-    let level = timeline.world().hydrology.river_level_mm;
-    let level = (level + LEVEL_STEP_MM / 2) / LEVEL_STEP_MM * LEVEL_STEP_MM;
+    let level = super::river::level(&timeline);
     if worn.is_changed() || patches.stamp.level != level {
         let built = valley
             .homes
@@ -282,10 +291,10 @@ fn stream(
     patches.filled = true;
     for tier in TIERS {
         let keep = wanted(eye, under, rig.distance(), tier, KEEP_M, ground);
-        patches.standing.retain(|key, (entity, _)| {
+        patches.standing.retain(|key, patch| {
             let stays = key.0 != tier || keep.contains(&(key.1, key.2));
-            if !stays && let Some(entity) = entity {
-                commands.entity(*entity).despawn();
+            if !stays && let Some(entity) = patch.entity {
+                commands.entity(entity).despawn();
             }
             stays
         });
@@ -293,7 +302,7 @@ fn stream(
             .into_iter()
             .filter(|c| {
                 let standing = patches.standing.get(&(tier, c.0, c.1));
-                standing.is_none_or(|s| s.1 != stamp)
+                standing.is_none_or(|s| s.outdated(stamp))
             })
             .take(if first { usize::MAX } else { PER_FRAME })
             .collect();
@@ -320,10 +329,13 @@ fn stream(
                     ))
                     .id()
             });
-            if let Some((Some(old), _)) = patches
-                .standing
-                .insert((tier, cell.0, cell.1), (entity, stamp))
-            {
+            let patch = Standing {
+                entity,
+                stamp,
+                by_river: site.river.is_near(),
+            };
+            let before = patches.standing.insert((tier, cell.0, cell.1), patch);
+            if let Some(old) = before.and_then(|s| s.entity) {
                 commands.entity(old).despawn();
             }
         }
@@ -378,8 +390,8 @@ mod tests {
 
     #[test]
     fn june_is_taller_than_january_and_has_flowers() {
-        let june = look(Season::default(), 6, 0.0, 10.0, 0.016);
-        let january = look(Season::default(), 1, 2_000.0, 10.0, 0.016);
+        let june = look(Season::default(), 6, 0.0, 10.0);
+        let january = look(Season::default(), 1, 2_000.0, 10.0);
         assert!(june.vigour > 2.0 * january.vigour);
         assert!(june.bloom > 0.9 && january.bloom == 0.0);
         assert!(january.wind > june.wind);

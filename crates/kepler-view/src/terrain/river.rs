@@ -1,6 +1,6 @@
-//! The river: a ribbon of running water lying in its bed. Its width, depth, speed
-//! and muddiness follow the river level of the sim; ripples and the course between
-//! the sim's points are decoration. The banks are the ground's, see `ground`.
+//! The river: a ribbon of running water between shores of gravel and earth. Its
+//! width, depth, speed and muddiness follow the river level of the sim; ripples,
+//! the look of the shore and the course between the sim's points are decoration.
 
 use bevy::asset::embedded_asset;
 use bevy::light::NotShadowCaster;
@@ -11,18 +11,21 @@ use bevy::shader::ShaderRef;
 use kepler_sim::valley::Valley;
 use kepler_sim::world::RiverBand;
 
+use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::space;
 
 /// Water width at the normal level, at the source and at the mouth, metres.
-pub(super) const WIDTH_M: (f32, f32) = (32.0, 72.0);
+const WIDTH_M: (f32, f32) = (32.0, 72.0);
 /// The level at which the width is [`WIDTH_M`].
-pub(super) const NORMAL_MM: f32 = 800.0;
+const NORMAL_MM: f32 = 800.0;
 /// Steps of the level that redraw the river, millimetres.
 const STEP_MM: i32 = 50;
 /// Within this of the village the ribbon is finest, metres.
 const NEAR_M: f32 = 6_000.0;
+/// How far the ribbon reaches over the land on either side: room for the shore.
+const SHORE_M: f32 = 9.0;
 
 type Water = ExtendedMaterial<StandardMaterial, Running>;
 
@@ -30,6 +33,11 @@ type Water = ExtendedMaterial<StandardMaterial, Running>;
 struct Running {
     #[uniform(100)]
     stream: Stream,
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    colour: Handle<Image>,
+    #[texture(103, dimension = "2d_array")]
+    normal: Handle<Image>,
 }
 
 /// As in `river.wesl`.
@@ -41,10 +49,12 @@ struct Stream {
     /// Metres per second.
     speed: f32,
     rain: f32,
+    /// Snow lying on the shore, 0..=1.
+    snow: f32,
 }
 
 impl Stream {
-    fn new(level_mm: i32, band: RiverBand, rain_um_h: i32) -> Self {
+    fn new(level_mm: i32, band: RiverBand, rain_um_h: i32, snow: u8) -> Self {
         let high = smooth(NORMAL_MM, 2.0 * NORMAL_MM, level_mm as f32);
         let clear = srgb(0.17, 0.22, 0.18);
         let silt = srgb(0.40, 0.32, 0.22);
@@ -58,6 +68,7 @@ impl Stream {
             murk: 0.9_f32.lerp(6.0, muddy),
             speed: 0.7 + 1.6 * high,
             rain: smooth(0.0, 1_500.0, rain_um_h as f32),
+            snow: f32::from(snow) / 8.0,
         }
     }
 }
@@ -107,34 +118,59 @@ fn swell(level_mm: i32) -> f32 {
         .clamp(0.45, 3.5)
 }
 
+/// A point of the course.
+pub(super) struct Reach {
+    pub at: [f32; 2],
+    /// Half the width of the water here, metres.
+    pub half: f32,
+}
+
+/// The course with its width at this level.
+pub(super) fn reaches(valley: &Valley, level_mm: i32) -> Vec<Reach> {
+    let line = course(valley);
+    let last = line.len().saturating_sub(1).max(1) as f32;
+    let swell = swell(level_mm);
+    let wide = |(i, at): (usize, [f32; 2])| {
+        let ragged = 1.0 + 0.18 * noise(at, 160.0, 41);
+        let half = 0.5 * WIDTH_M.0.lerp(WIDTH_M.1, i as f32 / last) * swell * ragged;
+        Reach { at, half }
+    };
+    line.into_iter().enumerate().map(wide).collect()
+}
+
 /// Depth in mid-stream, metres.
 fn depth(level_mm: i32) -> f32 {
     (level_mm as f32 / 1_000.0 * 1.4).clamp(0.25, 4.0)
 }
 
-/// The surface: a little higher in mid-stream than at the banks, where it fades out.
-fn water_mesh(valley: &Valley, line: &[[f32; 2]], level_mm: i32) -> Mesh {
-    /// Shares of the half width at which there are vertices.
-    const RAILS: [f32; 5] = [-1.0, -0.6, 0.0, 0.6, 1.0];
-    let (swell, depth) = (swell(level_mm), depth(level_mm));
+/// The surface, a little higher in mid-stream than at the edge, and the shores.
+fn water_mesh(valley: &Valley, level_mm: i32) -> Mesh {
+    /// Shares of the half width at which there are vertices; the outermost lie
+    /// beyond the shores.
+    const RAILS: [f32; 7] = [-2.0, -1.0, -0.6, 0.0, 0.6, 1.0, 2.0];
+    let depth = depth(level_mm);
+    let line = reaches(valley, level_mm);
     let mut mesh = Builder::default();
     let (mut uvs, mut sizes) = (Vec::new(), Vec::new());
     let last = line.len().saturating_sub(1);
     let mut run = 0.0;
-    for (i, &p) in line.iter().enumerate() {
-        run += apart(p, line[i.saturating_sub(1)]);
-        let along = Vec2::from(line[(i + 1).min(last)]) - Vec2::from(line[i.saturating_sub(1)]);
-        let across = along.normalize_or(Vec2::X).perp();
-        let t = i as f32 / last.max(1) as f32;
+    for (i, &Reach { at: p, half }) in line.iter().enumerate() {
+        let (before, after) = (line[i.saturating_sub(1)].at, line[(i + 1).min(last)].at);
+        run += apart(p, before);
+        let across = (Vec2::from(after) - Vec2::from(before))
+            .normalize_or(Vec2::X)
+            .perp();
         let far = apart(p, valley.square) / NEAR_M;
         // A little wider and higher far off, where the ground is coarse and a
         // true river would vanish between pixels.
         let widen = far.clamp(1.0, 2.2);
-        let ragged = 1.0 + 0.18 * noise(p, 160.0, 41);
-        let half = 0.5 * WIDTH_M.0.lerp(WIDTH_M.1, t) * swell * ragged * widen;
-        for share in RAILS {
+        let half = half * widen;
+        for rail in RAILS {
+            let beyond = (rail.abs() - 1.0).max(0.0) * SHORE_M * widen;
+            let share = rail.clamp(-1.0, 1.0) + rail.signum() * beyond / half;
             let q = Vec2::from(p) + across * (share * half);
-            let lift = 0.15 + 0.3 * (1.0 - share * share) + 2.0 * (far - 1.0).clamp(0.0, 1.0);
+            let lift =
+                0.15 + 0.3 * (1.0 - share * share).max(0.0) + 2.0 * (far - 1.0).clamp(0.0, 1.0);
             mesh.vertex(
                 space::ground(valley, q.to_array()) + Vec3::Y * lift,
                 Vec3::Y,
@@ -158,35 +194,41 @@ fn water_mesh(valley: &Valley, line: &[[f32; 2]], level_mm: i32) -> Mesh {
 }
 
 /// The level in steps, so that the river is not rebuilt for a hair's breadth.
-fn level(timeline: &Timeline) -> i32 {
+pub(super) fn level(timeline: &Timeline) -> i32 {
     timeline.world().hydrology.river_level_mm / STEP_MM * STEP_MM
 }
 
-fn stream(timeline: &Timeline) -> Stream {
+fn stream(timeline: &Timeline, snow: &Snow) -> Stream {
     let world = timeline.world();
     Stream::new(
         level(timeline),
         world.hydrology.river_band,
         world.weather.rain_um_h as i32,
+        snow.0,
     )
 }
 
 fn spawn(
     timeline: Res<Timeline>,
+    snow: Res<Snow>,
+    server: Res<AssetServer>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
 ) {
     let valley = timeline.valley();
     commands.spawn((
-        Mesh3d(meshes.add(water_mesh(valley, &course(valley), level(&timeline)))),
+        Mesh3d(meshes.add(water_mesh(valley, level(&timeline)))),
         MeshMaterial3d(waters.add(Water {
             base: StandardMaterial {
                 alpha_mode: AlphaMode::Blend,
                 ..default()
             },
             extension: Running {
-                stream: stream(&timeline),
+                stream: stream(&timeline, &snow),
+                // Already loading with their sampler, see `scans`.
+                colour: server.load("textures/ground_colour.ktx2"),
+                normal: server.load("textures/ground_normal.ktx2"),
             },
         })),
         NotShadowCaster,
@@ -195,13 +237,14 @@ fn spawn(
 
 fn follow(
     timeline: Res<Timeline>,
+    snow: Res<Snow>,
     mut shown: Local<Option<i32>>,
     river: Single<(&Mesh3d, &MeshMaterial3d<Water>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
 ) {
     let (mesh, water) = *river;
-    let now = stream(&timeline);
+    let now = stream(&timeline, &snow);
     if waters
         .get(&water.0)
         .is_some_and(|w| w.extension.stream != now)
@@ -214,7 +257,7 @@ fn follow(
         && let Some(mut mesh) = meshes.get_mut(&mesh.0)
     {
         let valley = timeline.valley();
-        *mesh = water_mesh(valley, &course(valley), level);
+        *mesh = water_mesh(valley, level);
     }
 }
 
@@ -238,8 +281,8 @@ mod tests {
 
     #[test]
     fn a_flood_is_brown_fast_and_opaque() {
-        let calm = Stream::new(700, RiverBand::Normal, 0);
-        let flood = Stream::new(1_900, RiverBand::Flood, 2_000);
+        let calm = Stream::new(700, RiverBand::Normal, 0, 0);
+        let flood = Stream::new(1_900, RiverBand::Flood, 2_000, 0);
         assert!(flood.murk > 3.0 * calm.murk && flood.speed > calm.speed);
         assert!(flood.deep.x > flood.deep.z && calm.deep.y > calm.deep.x);
         assert!(flood.rain > 0.9 && calm.rain == 0.0);
