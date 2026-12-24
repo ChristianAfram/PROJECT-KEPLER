@@ -498,3 +498,50 @@ fn l3_closed_roads_stay_empty_and_one_land_has_none() {
     refused(&dir, "status --land snow --file one.kepler");
     ok(&dir, "status --land woods --file one.kepler");
 }
+
+#[test]
+fn f2_pointed_powers_and_works_from_the_command_line() {
+    let dir = Dir::new("pointed");
+    ok(&dir, "new --seed 3");
+    ok(&dir, "run --years 1");
+
+    let told = ok(&dir, "do strike store");
+    assert!(told.contains("The player struck the store"), "{told}");
+    assert!(told.contains("of the common store burned"), "{told}");
+    let told = ok(&dir, "do strike home:0");
+    assert!(told.contains("Lightning struck the house"), "{told}");
+    // Aimed at nothing: told, and nothing more.
+    assert_eq!(ok(&dir, "do strike work:99").lines().count(), 1);
+    assert_eq!(ok(&dir, "do heal p99999").lines().count(), 1);
+    let told = ok(&dir, "do heal p0");
+    assert!(told.contains("The player healed"), "{told}");
+    let told = ok(&dir, "do inspire p0 mill");
+    assert!(told.contains("the idea of a mill"), "{told}");
+    assert!(told.contains("wants the village to have a mill"), "{told}");
+    let works = ok(&dir, "works");
+    assert!(works.contains("wanted: a mill, the idea of"), "{works}");
+    assert!(ok(&dir, "events --kind store-burned").contains("burned"));
+
+    for (args, wanted) in [
+        ("do strike roof", "home:<plot>"),
+        ("do heal nobody", "is not a person"),
+        ("do inspire p0", "a person and a work"),
+        ("do inspire p0 tower", "is not a work"),
+        ("do drought soon", "one whole number"),
+        ("do drought 3 4", "one whole number"),
+        ("works --land snow", "valley alone"),
+    ] {
+        let err = refused(&dir, args);
+        assert!(err.contains(wanted), "{args}: {err}");
+        assert_eq!(err.trim_end().lines().count(), 1, "{err}");
+    }
+
+    let realm = Dir::new("pointed-realm");
+    ok(&realm, "new --seed 3 --land all");
+    let told = ok(&realm, "do strike store --land desert");
+    assert!(told.starts_with("desert:"), "{told}");
+    let works = ok(&realm, "works");
+    for land in ["valley", "desert", "woods", "snow"] {
+        assert!(works.contains(&format!("homeland: {land}")), "{works}");
+    }
+}
