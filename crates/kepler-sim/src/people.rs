@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Tick, YEAR};
+use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,12 @@ pub enum Status {
         since: Tick,
     },
     Dead {
+        at: Tick,
+    },
+    /// Took the road to another land and is entered there, if they arrived.
+    /// Also anybody who is known here only as kin of people from there.
+    Moved {
+        to: Homeland,
         at: Tick,
     },
 }
@@ -130,8 +137,14 @@ impl Person {
         self.status == Status::Resident
     }
 
+    /// Alive and in the care of this land's register, at home or away. Who moved
+    /// to another land is alive there.
     pub fn is_alive(&self) -> bool {
-        !matches!(self.status, Status::Dead { .. })
+        matches!(self.status, Status::Resident | Status::Away { .. })
+    }
+
+    pub fn is_dead(&self) -> bool {
+        matches!(self.status, Status::Dead { .. })
     }
 
     /// Open events that explain why this person is doing badly, worst first.
@@ -156,7 +169,7 @@ pub enum HouseholdStatus {
     Away {
         since: Tick,
     },
-    /// Everybody died or moved into another household.
+    /// Everybody died, moved into another household or to another land.
     Dissolved {
         at: Tick,
     },

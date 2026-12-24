@@ -14,7 +14,7 @@ use crate::events::FoodSource;
 use crate::people::Occupation;
 use crate::world::Regime;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Homeland {
     #[default]
     Valley,

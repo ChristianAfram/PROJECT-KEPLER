@@ -16,6 +16,8 @@
 //!   livelihood since. `weak` people cannot travel and stay behind, so travellers
 //!   always include an adult who is not weak, and children are never left
 //!   without an adult.
+//! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
+//!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
 //!   is Ample. Attraction from plenty: `days_of_food` beyond the next harvest
 //!   (mid month 9) and price at or below base, worth 1 household every 8 months.
@@ -69,6 +71,9 @@ const HOPELESS_SHARE: f64 = 0.5;
 const WEIGHT_DAYS: f64 = 0.4;
 const WEIGHT_HUNGRY: f64 = 0.35;
 const WEIGHT_GRANARY: f64 = 0.25;
+
+/// Chance per month that a hungry family sets out for a better land it knows.
+const FLIGHT: f64 = 0.3;
 
 /// Days of income below the cost of food before anybody leaves for work.
 const IDLE_AFTER_DAYS: i32 = 90;
@@ -126,6 +131,16 @@ fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Di
     if !may_travel(world, home, &travellers) || !dice.chance(hunger_chance(world, home, mouths)) {
         return false;
     }
+    go_hungry(world, home, short, &travellers);
+    true
+}
+
+fn go_hungry(
+    world: &mut World,
+    home: HouseholdId,
+    short: EventId,
+    travellers: &[PersonId],
+) -> EventId {
     let mut causes = vec![short];
     causes.extend(
         world
@@ -135,8 +150,38 @@ fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Di
             .filter_map(|p| world.person(*p).hungry)
             .take(MAX_HUNGRY_CAUSES),
     );
-    world.depart(&travellers, LeaveReason::Hunger, &causes);
-    true
+    world.depart(travellers, LeaveReason::Hunger, &causes)
+}
+
+/// Households that would go to a better land if they knew one: they have been
+/// short for long, and somebody has gone hungry.
+pub(crate) fn driven_out(world: &World) -> Vec<HouseholdId> {
+    let homes = world.resident_households().filter(|h| {
+        h.short.is_some()
+            && h.short_days >= HUNGER_AFTER_DAYS
+            && h.members.iter().any(|p| world.person(*p).hungry.is_some())
+            && may_travel(world, h.id, &able(world, h.id))
+    });
+    homes.map(|h| h.id).collect()
+}
+
+/// Chance per month that one of them goes. Where the store will not last, people
+/// leave anyway (`hunger_chance`). Where it will, but not for the poor, they stay
+/// as long as they know no better place, and a road shows them one.
+pub(crate) fn flight_chance(world: &World) -> f64 {
+    match world.economy.store_band {
+        StoreBand::Ample => FLIGHT,
+        _ => FLIGHT * (1.0 - hopelessness(world, world.daily_need())),
+    }
+}
+
+/// One of them goes, without those too weak for the road. Returns who left, as
+/// a household, and the event of it.
+pub(crate) fn flee(world: &mut World, home: HouseholdId) -> Option<(HouseholdId, EventId)> {
+    let short = world.household(home).short?;
+    let travellers = able(world, home);
+    let left = go_hungry(world, home, short, &travellers);
+    Some((world.person(travellers[0]).household, left))
 }
 
 /// How badly the store fails those still here, 0..=1: 0 once it would carry them
@@ -395,7 +440,11 @@ fn left_event(world: &World, home: HouseholdId) -> Option<EventId> {
         .copied()
         .find(|id| {
             world.events.get(*id).is_some_and(|e| {
-                e.household == Some(home) && matches!(e.kind, EventKind::Left { .. })
+                e.household == Some(home)
+                    && matches!(
+                        e.kind,
+                        EventKind::Left { .. } | EventKind::TurnedAway { .. }
+                    )
             })
         })
 }

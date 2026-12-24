@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{DAY, MONTH, Tick, YEAR};
+use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
 use crate::commands::{HeldWeather, LoggedCommand, Recent};
 use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
@@ -17,6 +17,7 @@ use crate::people::{
     Activity, FEMALE_NAMES, Household, HouseholdStatus, MALE_NAMES, MAX, Occupation, Person, Place,
     SURNAMES, Sex, Status, daily_need,
 };
+use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
 use crate::valley::Valley;
@@ -296,7 +297,7 @@ pub(crate) struct MonthTally {
     deaths: i32,
     starved: i32,
     left: i32,
-    arrived: i32,
+    pub(crate) arrived: i32,
     /// Balance of the rain sources when the month began.
     rain_before: i64,
 }
@@ -329,6 +330,11 @@ pub struct World {
     pub months: Vec<MonthRow>,
     pub(crate) tally: MonthTally,
     pub events: EventLog,
+    /// Whether roads lead to other lands. Then what leavers carry stays with them
+    /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
+    /// realm knows.
+    #[serde(skip)]
+    pub(crate) on_a_road: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -394,6 +400,11 @@ impl World {
             .iter()
             .filter(|p| self.person(**p).occupation == occupation)
             .count()
+    }
+
+    pub fn free_plots(&self) -> usize {
+        let held = self.households.iter().filter(|h| h.plot.is_some()).count();
+        (self.land.home_plots as usize).saturating_sub(held)
     }
 
     /// Homes nobody owns, lowest first.
@@ -464,12 +475,10 @@ impl World {
 
         let alive = self.people.iter().filter(|p| p.is_alive()).count() as i64;
         let total = alive + self.census.hinterland_pool;
+        let expected = self.census.expected_total() + self.crossed();
         check(
-            total == self.census.expected_total(),
-            format!(
-                "{total} people, census expects {}",
-                self.census.expected_total()
-            ),
+            total == expected,
+            format!("{total} people, census expects {expected}"),
         );
         let residents: Vec<_> = self
             .people
@@ -679,8 +688,9 @@ impl World {
             home
         };
         let event = self.emit_household(EventKind::Left { reason }, causes, home);
-        self.food
-            .transfer(Food::Pantry(home), Food::CarriedOut, i64::MAX);
+        if !self.on_a_road {
+            self.go_beyond(home);
+        }
         let members = self.household(home).members.clone();
         self.note_mouths_gone(members.len(), event);
         for p in &members {
@@ -776,6 +786,23 @@ impl World {
         )
     }
 
+    /// Let time pass. See [`crate::Sim::advance`].
+    pub(crate) fn advance(&mut self, ticks: Tick) {
+        let end = self.tick + ticks.max(0);
+        while self.tick < end {
+            // HOUR divides every period, so nothing can be due in between.
+            self.tick = next_due(self.tick, HOUR).min(end);
+            for system in systems::ORDER {
+                if is_due(self.tick, system.period) {
+                    (system.run)(self);
+                }
+            }
+            if is_due(self.tick, MONTH) {
+                self.close_month();
+            }
+        }
+    }
+
     // ---- private plumbing --------------------------------------------------
 
     fn settle(&mut self, home: HouseholdId, kind: EventKind, causes: &[EventId]) -> EventId {
@@ -820,7 +847,7 @@ impl World {
         self.economy.mouths_gone.push(gone);
     }
 
-    fn note_mouths_come(&mut self, heads: usize, event: EventId) {
+    pub(crate) fn note_mouths_come(&mut self, heads: usize, event: EventId) {
         let come = self.recent(heads, event);
         self.economy.mouths_come.push(come);
     }
@@ -833,7 +860,7 @@ impl World {
         }
     }
 
-    fn found_household(
+    pub(crate) fn found_household(
         &mut self,
         surname: String,
         plot: Option<u32>,
@@ -997,7 +1024,7 @@ impl World {
     }
 
     /// Close the month: one summary row.
-    pub(crate) fn close_month(&mut self) {
+    fn close_month(&mut self) {
         let rained = self.water.volume(Water::Sky) + self.water.volume(Water::Summoned);
         let t = self.tally;
         self.months.push(MonthRow {
@@ -1136,6 +1163,7 @@ impl World {
             tally: MonthTally::default(),
             holders: BTreeMap::new(),
             events,
+            on_a_road: false,
         };
 
         let mut dice = world.dice("founding");

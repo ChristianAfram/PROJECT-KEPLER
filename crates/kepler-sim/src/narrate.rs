@@ -251,6 +251,65 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::CustomChanged {
             to, lesson, years, ..
         } => custom_changed(*to, *lesson, *years),
+
+        EventKind::CaravanSent { to, grams, .. } => format!(
+            "a caravan set out for {} with {} of grain",
+            to.profile().place,
+            tonnes(*grams)
+        ),
+        EventKind::CaravanSold { from, grams: 0, .. } => {
+            format!("a caravan from {} found no buyer", from.profile().place)
+        }
+        EventKind::CaravanSold {
+            from, grams, pence, ..
+        } => format!(
+            "a caravan from {} sold the village {} of grain for {pence} pence",
+            from.profile().place,
+            tonnes(*grams)
+        ),
+        EventKind::CaravanHome {
+            from, grams, pence, ..
+        } => {
+            let unsold = match grams {
+                0 => String::new(),
+                _ => format!(" and {} unsold", tonnes(*grams)),
+            };
+            format!(
+                "the caravan came back from {} with {pence} pence{unsold}",
+                from.profile().place
+            )
+        }
+        EventKind::SetOut { to, .. } => {
+            format!("{} set out for {}", group(world, event), to.profile().place)
+        }
+        EventKind::Settled { from, .. } => format!(
+            "{} came from {} and settled in {}",
+            group(world, event),
+            from.profile().place,
+            place(world)
+        ),
+        EventKind::TurnedAway { from, heads, .. } => {
+            if event.people.is_empty() {
+                format!(
+                    "{} from {} found no place in {} and turned back",
+                    plural(i64::from(*heads), "person", "people"),
+                    from.profile().place,
+                    place(world)
+                )
+            } else {
+                format!(
+                    "{} came back from {}, found no place in {} either and went on",
+                    group(world, event),
+                    from.profile().place,
+                    place(world)
+                )
+            }
+        }
+        EventKind::WayShown { from, form, .. } => format!(
+            "newcomers kept to the way of {}, where the village {}",
+            from.profile().place,
+            form.practice()
+        ),
     }
 }
 
@@ -419,6 +478,7 @@ mod tests {
     use super::*;
     use crate::clock::YEAR;
     use crate::customs::{CustomKind, Tradition};
+    use crate::homeland::Homeland;
     use crate::valley::Valley;
 
     fn world() -> World {
@@ -486,6 +546,48 @@ mod tests {
                 to: Form::PoorHelped,
                 lesson: Lesson::HungerKilled,
                 years: 2,
+            },
+            EventKind::CaravanSent {
+                to: Homeland::Woods,
+                grams: 2_000_000,
+                wages: 11_200,
+                called_by: EventId(0),
+            },
+            EventKind::CaravanSold {
+                from: Homeland::Valley,
+                grams: 0,
+                pence: 0,
+                sent: EventId(0),
+            },
+            EventKind::CaravanSold {
+                from: Homeland::Valley,
+                grams: 1_500_000,
+                pence: 210_000,
+                sent: EventId(0),
+            },
+            EventKind::CaravanHome {
+                from: Homeland::Woods,
+                grams: 500_000,
+                pence: 210_000,
+                sold: EventId(0),
+            },
+            EventKind::SetOut {
+                to: Homeland::Snow,
+                called_by: EventId(0),
+            },
+            EventKind::Settled {
+                from: Homeland::Desert,
+                set_out: EventId(0),
+            },
+            EventKind::TurnedAway {
+                from: Homeland::Desert,
+                heads: 4,
+                set_out: EventId(0),
+            },
+            EventKind::WayShown {
+                from: Homeland::Snow,
+                form: Form::PoorHelped,
+                kept: EventId(0),
             },
             EventKind::SoilTurned {
                 band: SoilBand::Parched,

@@ -1,8 +1,9 @@
 //! Versioned saves and timeline branches.
 //!
-//! A file holds one [`Archive`]: every branch of one world, each with its
-//! complete history. Layout: 8-byte magic, `u32` LE version, blake3 of the
-//! payload (32 bytes), postcard payload. A file that is not exactly that is
+//! A file holds one [`Archives`]: every branch of one world, each with its
+//! complete history. The world is one land ([`Archive`]) or all four
+//! ([`RealmArchive`]), and the magic says which. Layout: 8-byte magic, `u32` LE
+//! version, blake3 of the payload (32 bytes), postcard payload. A file that is not exactly that is
 //! refused with a [`SaveError`]; no input makes loading panic.
 //!
 //! Branching at an earlier tick replays seed and commands. The replayed
@@ -15,22 +16,30 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Date, Tick};
 use crate::customs::CustomKind;
+use crate::homeland::Homeland;
 use crate::ledger::{Account, Book};
+use crate::realm::Realm;
+use crate::road::{Journey, longest_way};
 use crate::sim::Sim;
 use crate::world::World;
 
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
 /// they can then no longer be branched at an earlier tick.
-pub const VERSION: u32 = 4;
+///
+/// Version 5 brought realms. A land alone is written as in version 4, with
+/// accounts for the road added at the end of its books, so those files still load.
+pub const VERSION: u32 = 5;
+const BEFORE_ROADS: u32 = 4;
 pub const TRUNK: &str = "main";
 
-const MAGIC: [u8; 8] = *b"KEPLERSV";
-const CHECKSUM_AT: usize = MAGIC.len() + 4;
+const MAGIC_LEN: usize = 8;
+const CHECKSUM_AT: usize = MAGIC_LEN + 4;
 const PAYLOAD_AT: usize = CHECKSUM_AT + 32;
 
 #[derive(Debug)]
@@ -96,18 +105,77 @@ impl From<io::Error> for SaveError {
     }
 }
 
+/// What a save file can hold: a world with its complete history.
+pub trait Timeline: Clone + Serialize + DeserializeOwned {
+    /// The handle with which it is run on.
+    type Sim;
+    const MAGIC: [u8; MAGIC_LEN];
+    /// The oldest version of this program whose files can be read.
+    const OLDEST: u32;
+
+    fn open(self) -> Self::Sim;
+    fn close(sim: Self::Sim) -> Self;
+    fn tick(&self) -> Tick;
+    /// Whether both began as the same world.
+    fn same_founding(&self, other: &Self) -> bool;
+    /// Is `new` a later (or the same) state of the history that `self` records?
+    fn continues_in(&self, new: &Self) -> bool;
+    /// The world at an earlier tick, rebuilt from seed and commands and checked
+    /// against everything recorded up to then.
+    fn replay(&self, at: Tick) -> Result<Self, SaveError>;
+    /// Bring what an older version wrote up to date.
+    fn update(&mut self);
+    /// Whether every id and account the rest of the crate indexes with exists.
+    fn is_sound(&self) -> bool;
+    /// Restore what is not saved, once it is known to be sound.
+    fn wake(&mut self);
+}
+
 /// One timeline. Its history is self-contained, parent included.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Branch {
+pub struct Branch<W = World> {
     pub parent: Option<String>,
     pub branched_at: Tick,
-    pub world: World,
+    pub world: W,
 }
 
 /// Everything in one save file: every branch of one world.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Archive {
-    pub branches: BTreeMap<String, Branch>,
+pub struct Archives<W> {
+    pub branches: BTreeMap<String, Branch<W>>,
+}
+
+/// The branches of a world of one land.
+pub type Archive = Archives<World>;
+/// The branches of a world of all four lands.
+pub type RealmArchive = Archives<Realm>;
+
+/// A save file of either kind.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Saved {
+    Land(Archive),
+    Realm(RealmArchive),
+}
+
+impl Saved {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SaveError> {
+        if bytes.starts_with(&Realm::MAGIC) {
+            RealmArchive::from_bytes(bytes).map(Self::Realm)
+        } else {
+            Archive::from_bytes(bytes).map(Self::Land)
+        }
+    }
+
+    pub fn read(path: &Path) -> Result<Self, SaveError> {
+        Self::from_bytes(&fs::read(path)?)
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), SaveError> {
+        match self {
+            Self::Land(archive) => archive.write(path),
+            Self::Realm(archive) => archive.write(path),
+        }
+    }
 }
 
 /// How two branches differ, month by month from the point where they split.
@@ -125,12 +193,27 @@ pub struct DiffRow {
 }
 
 impl Archive {
+    /// Compare two branches from the last tick at which their common ancestry
+    /// proves them identical, up to the end of the shorter one.
+    pub fn diff(&self, a: &str, b: &str) -> Result<Diff, SaveError> {
+        self.compare(a, b, |world| world)
+    }
+}
+
+impl RealmArchive {
+    /// The same for one land.
+    pub fn diff(&self, a: &str, b: &str, land: Homeland) -> Result<Diff, SaveError> {
+        self.compare(a, b, |realm| realm.land(land))
+    }
+}
+
+impl<W: Timeline> Archives<W> {
     /// A new archive whose trunk is this sim.
-    pub fn new(sim: Sim) -> Self {
+    pub fn new(sim: W::Sim) -> Self {
         let trunk = Branch {
             parent: None,
             branched_at: 0,
-            world: sim.world().clone(),
+            world: W::close(sim),
         };
         Self {
             branches: BTreeMap::from([(TRUNK.to_string(), trunk)]),
@@ -138,22 +221,23 @@ impl Archive {
     }
 
     /// The head of a branch, ready to run on.
-    pub fn sim(&self, branch: &str) -> Result<Sim, SaveError> {
-        Ok(Sim::from_world(self.get(branch)?.world.clone()))
+    pub fn sim(&self, branch: &str) -> Result<W::Sim, SaveError> {
+        Ok(self.get(branch)?.world.clone().open())
     }
 
     /// Store a branch's new head. It must continue the stored one: anything
     /// else would falsify what `diff` says about shared history, and is
     /// refused as `Corrupt`.
-    pub fn put(&mut self, branch: &str, sim: Sim) -> Result<(), SaveError> {
+    pub fn put(&mut self, branch: &str, sim: W::Sim) -> Result<(), SaveError> {
         let stored = self
             .branches
             .get_mut(branch)
             .ok_or_else(|| SaveError::NoSuchBranch(branch.to_string()))?;
-        if !continues(&stored.world, sim.world()) {
+        let world = W::close(sim);
+        if !stored.world.continues_in(&world) {
             return Err(SaveError::Corrupt);
         }
-        stored.world = sim.world().clone();
+        stored.world = world;
         Ok(())
     }
 
@@ -166,7 +250,7 @@ impl Archive {
         if self.branches.contains_key(name) {
             return Err(SaveError::BranchExists(name.to_string()));
         }
-        let head = origin.tick;
+        let head = origin.tick();
         let at = at.unwrap_or(head);
         if !(0..=head).contains(&at) {
             return Err(SaveError::BadBranchPoint { asked: at, head });
@@ -174,7 +258,7 @@ impl Archive {
         let world = if at == head {
             origin.clone()
         } else {
-            replay(origin, at)?
+            origin.replay(at)?
         };
         let branch = Branch {
             parent: Some(parent.to_string()),
@@ -185,21 +269,11 @@ impl Archive {
         Ok(())
     }
 
-    /// Compare two branches from the last tick at which their common ancestry
-    /// proves them identical, up to the end of the shorter one.
-    pub fn diff(&self, a: &str, b: &str) -> Result<Diff, SaveError> {
+    fn compare(&self, a: &str, b: &str, land: impl Fn(&W) -> &World) -> Result<Diff, SaveError> {
         let split_at = self.split(a, b)?;
-        let of_b: BTreeMap<Tick, _> = self
-            .get(b)?
-            .world
-            .months
-            .iter()
-            .map(|m| (m.tick, *m))
-            .collect();
-        let rows = self
-            .get(a)?
-            .world
-            .months
+        let months = |branch| Ok::<_, SaveError>(&land(&self.get(branch)?.world).months);
+        let of_b: BTreeMap<Tick, _> = months(b)?.iter().map(|m| (m.tick, *m)).collect();
+        let rows = months(a)?
             .iter()
             .filter(|m| m.tick > split_at)
             .filter_map(|m| {
@@ -216,7 +290,7 @@ impl Archive {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut head = Vec::with_capacity(PAYLOAD_AT);
-        head.extend_from_slice(&MAGIC);
+        head.extend_from_slice(&W::MAGIC);
         head.extend_from_slice(&VERSION.to_le_bytes());
         head.resize(PAYLOAD_AT, 0);
         let mut bytes = postcard::to_extend(self, head).expect("archives serialise");
@@ -226,10 +300,10 @@ impl Archive {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SaveError> {
-        let rest = bytes.strip_prefix(&MAGIC).ok_or(SaveError::NotASave)?;
+        let rest = bytes.strip_prefix(&W::MAGIC).ok_or(SaveError::NotASave)?;
         let (version, rest) = rest.split_first_chunk::<4>().ok_or(SaveError::Corrupt)?;
         let found = u32::from_le_bytes(*version);
-        if found != VERSION {
+        if !(W::OLDEST..=VERSION).contains(&found) {
             return Err(SaveError::Version { found });
         }
         let (checksum, payload) = rest.split_first_chunk::<32>().ok_or(SaveError::Corrupt)?;
@@ -240,11 +314,16 @@ impl Archive {
             postcard::take_from_bytes(payload).map_err(|_| SaveError::Corrupt)?;
         // The checksum only catches accidents, so the content is checked too.
         // This must come first: rebuilding the index trusts person ids.
+        if found < VERSION {
+            for branch in archive.branches.values_mut() {
+                branch.world.update();
+            }
+        }
         if !trailing.is_empty() || !archive.is_sound() {
             return Err(SaveError::Corrupt);
         }
         for branch in archive.branches.values_mut() {
-            branch.world.events.rebuild_index();
+            branch.world.wake();
         }
         Ok(archive)
     }
@@ -274,7 +353,7 @@ impl Archive {
         Self::from_bytes(&fs::read(path)?)
     }
 
-    fn get(&self, branch: &str) -> Result<&Branch, SaveError> {
+    fn get(&self, branch: &str) -> Result<&Branch<W>, SaveError> {
         self.branches
             .get(branch)
             .ok_or_else(|| SaveError::NoSuchBranch(branch.to_string()))
@@ -286,7 +365,7 @@ impl Archive {
     /// the last one.
     fn lineage<'a>(&'a self, branch: &'a str) -> Result<Vec<(&'a str, Tick)>, SaveError> {
         let mut here = self.get(branch)?;
-        let mut shared = here.world.tick;
+        let mut shared = here.world.tick();
         let mut line = vec![(branch, shared)];
         while let Some(parent) = &here.parent {
             if line.len() == self.branches.len() {
@@ -318,57 +397,186 @@ impl Archive {
                 let born_within = |head: Tick| (0..=head).contains(&branch.branched_at);
                 let parent = branch.parent.as_ref().map(|p| self.branches.get(p));
                 self.lineage(name).is_ok()
-                    && born_within(branch.world.tick)
+                    && born_within(branch.world.tick())
                     && parent.flatten().is_none_or(|p| {
-                        born_within(p.world.tick)
-                            && p.world.seed == branch.world.seed
-                            && p.world.homeland == branch.world.homeland
-                            && p.world.customs.tradition == branch.world.customs.tradition
+                        born_within(p.world.tick()) && p.world.same_founding(&branch.world)
                     })
-                    && references_resolve(&branch.world)
+                    && branch.world.is_sound()
             })
     }
 }
 
-/// The world at an earlier tick, rebuilt from seed and commands and checked
-/// against everything `origin` recorded up to then.
-fn replay(origin: &World, at: Tick) -> Result<World, SaveError> {
-    let mut sim = Sim::found_with(origin.homeland, origin.seed, origin.customs.tradition);
-    for logged in origin.commands.iter().take_while(|c| c.tick <= at) {
-        sim.advance(logged.tick - sim.world().tick);
-        sim.apply(logged.command);
-    }
-    sim.advance(at - sim.world().tick);
+impl Timeline for World {
+    type Sim = Sim;
+    const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERSV";
+    const OLDEST: u32 = BEFORE_ROADS;
 
-    let past = sim.world();
-    let commands = origin.commands.iter().take_while(|c| c.tick <= at);
-    let events = origin.events.iter().take_while(|e| e.tick <= at);
-    let months = origin.months.iter().take_while(|m| m.tick <= at);
-    let faithful = past.tick == at
-        && commands.eq(&past.commands)
-        && events.eq(past.events.iter())
-        && months.eq(&past.months);
-    if faithful {
-        Ok(past.clone())
-    } else {
-        Err(SaveError::Corrupt)
+    fn open(self) -> Sim {
+        Sim::from_world(self)
+    }
+
+    fn close(sim: Sim) -> Self {
+        sim.into_world()
+    }
+
+    fn tick(&self) -> Tick {
+        self.tick
+    }
+
+    fn same_founding(&self, other: &Self) -> bool {
+        self.seed == other.seed
+            && self.homeland == other.homeland
+            && self.customs.tradition == other.customs.tradition
+    }
+
+    fn continues_in(&self, new: &Self) -> bool {
+        self.same_founding(new)
+            && new.tick >= self.tick
+            && new.commands.starts_with(&self.commands)
+            && new.months.starts_with(&self.months)
+            && new.events.len() >= self.events.len()
+            && self
+                .events
+                .iter()
+                .zip(new.events.iter())
+                .all(|(o, n)| o == n)
+    }
+
+    fn replay(&self, at: Tick) -> Result<Self, SaveError> {
+        let mut sim = Sim::found_with(self.homeland, self.seed, self.customs.tradition);
+        for logged in self.commands.iter().take_while(|c| c.tick <= at) {
+            sim.advance(logged.tick - sim.world().tick);
+            sim.apply(logged.command);
+        }
+        sim.advance(at - sim.world().tick);
+        let past = sim.into_world();
+        recorded(self, &past, at)
+            .then_some(past)
+            .ok_or(SaveError::Corrupt)
+    }
+
+    fn update(&mut self) {
+        self.food.add_new_accounts();
+        self.money.add_new_accounts();
+    }
+
+    fn is_sound(&self) -> bool {
+        references_resolve(self)
+    }
+
+    fn wake(&mut self) {
+        self.events.rebuild_index();
     }
 }
 
-/// Is `new` a later (or the same) state of the history that `old` records?
-fn continues(old: &World, new: &World) -> bool {
-    new.seed == old.seed
-        && new.homeland == old.homeland
-        && new.customs.tradition == old.customs.tradition
-        && new.tick >= old.tick
-        && new.commands.starts_with(&old.commands)
-        && new.months.starts_with(&old.months)
-        && new.events.len() >= old.events.len()
-        && old
-            .events
-            .iter()
-            .zip(new.events.iter())
-            .all(|(o, n)| o == n)
+/// Whether `past` is what `origin` recorded of itself up to `at`.
+fn recorded(origin: &World, past: &World, at: Tick) -> bool {
+    let commands = origin.commands.iter().take_while(|c| c.tick <= at);
+    let events = origin.events.iter().take_while(|e| e.tick <= at);
+    let months = origin.months.iter().take_while(|m| m.tick <= at);
+    past.tick == at
+        && commands.eq(&past.commands)
+        && events.eq(past.events.iter())
+        && months.eq(&past.months)
+}
+
+impl Timeline for Realm {
+    type Sim = Self;
+    const MAGIC: [u8; MAGIC_LEN] = *b"KEPLERRM";
+    const OLDEST: u32 = VERSION;
+
+    fn open(self) -> Self {
+        self
+    }
+
+    fn close(sim: Self) -> Self {
+        sim
+    }
+
+    fn tick(&self) -> Tick {
+        Realm::tick(self)
+    }
+
+    fn same_founding(&self, other: &Self) -> bool {
+        let lands = self.lands.iter().zip(&other.lands);
+        self.seed == other.seed
+            && self.road.roads == other.road.roads
+            && lands.into_iter().all(|(a, b)| a.same_founding(b))
+    }
+
+    fn continues_in(&self, new: &Self) -> bool {
+        let lands = self.lands.iter().zip(&new.lands);
+        self.same_founding(new) && lands.into_iter().all(|(old, new)| old.continues_in(new))
+    }
+
+    fn replay(&self, at: Tick) -> Result<Self, SaveError> {
+        let tradition = self.lands[0].customs.tradition;
+        let mut past = Realm::found(self.seed, tradition, self.road.roads);
+        // Commands to different lands at one tick do not touch each other.
+        let given = self.lands.iter().flat_map(|w| {
+            let logged = w.commands.iter().take_while(|c| c.tick <= at);
+            logged.map(|c| (c.tick, w.homeland, c.command))
+        });
+        let mut given: Vec<_> = given.collect();
+        given.sort_by_key(|(tick, ..)| *tick);
+        for (tick, land, command) in given {
+            past.advance(tick - Realm::tick(&past));
+            past.apply(land, command);
+        }
+        past.advance(at - Realm::tick(&past));
+        let mut lands = self.lands.iter().zip(&past.lands);
+        let faithful = lands.all(|(origin, past)| recorded(origin, past, at));
+        faithful.then_some(past).ok_or(SaveError::Corrupt)
+    }
+
+    fn update(&mut self) {}
+
+    fn is_sound(&self) -> bool {
+        self.lands.iter().map(|w| w.homeland).eq(Homeland::ALL)
+            && self.lands.iter().all(|w| {
+                w.is_sound()
+                    && w.tick == self.lands[0].tick
+                    && w.customs.tradition == self.lands[0].customs.tradition
+                    && w.events.iter().all(|e| {
+                        e.kind
+                            .far_cause()
+                            .is_none_or(|far| self.event(far).is_some())
+                    })
+            })
+            && has_every_account(&self.road.food)
+            && has_every_account(&self.road.money)
+            && self.road.under_way.iter().all(|j| self.is_possible(j))
+            && self.registers_resolve()
+    }
+
+    fn wake(&mut self) {
+        self.lands.iter_mut().for_each(Timeline::wake);
+        Realm::wake(self);
+    }
+}
+
+impl Realm {
+    fn is_possible(&self, journey: &Journey) -> bool {
+        let days = longest_way(journey.from, journey.to);
+        journey.from != journey.to
+            && journey.food >= 0
+            && journey.money >= 0
+            && (self.lands[0].tick..=journey.set_out + days * crate::clock::DAY)
+                .contains(&journey.arrives)
+            && self.land(journey.from).events.get(journey.event).is_some()
+            && journey.people().iter().all(|t| {
+                let kin = [Some(t.who), t.mother, t.father, t.partner];
+                kin.into_iter().flatten().all(|k| self.find(k).is_some())
+            })
+            && journey.family().is_none_or(|f| {
+                !f.people.is_empty()
+                    && f.customs
+                        .iter()
+                        .all(|c| self.land(journey.from).events.get(c.event).is_some())
+                    && f.drawn_by
+                        .is_none_or(|e| self.land(journey.to).events.get(e).is_some())
+            })
+    }
 }
 
 /// Every id and account the rest of the crate indexes with exists.
@@ -484,6 +692,54 @@ mod tests {
         archive.branch(TRUNK, "other", None).unwrap();
         archive.to_bytes()
     });
+
+    #[test]
+    fn a_land_saved_before_there_were_roads_still_loads() {
+        // `new --seed 3 --land desert` and `run --days 40` by the last build that
+        // wrote version 4.
+        let old = include_bytes!("../tests/data/desert.v4");
+        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], BEFORE_ROADS.to_le_bytes());
+        let Ok(Saved::Land(archive)) = Saved::from_bytes(old) else {
+            panic!("not read as one land");
+        };
+        let mut then = Sim::found(Homeland::Desert, 3);
+        then.advance(40 * DAY);
+        let mut loaded = archive.sim(TRUNK).unwrap();
+        assert_eq!(loaded, then);
+        assert_eq!(loaded.world().audit(), Vec::<String>::new());
+        loaded.advance(20 * DAY);
+        then.advance(20 * DAY);
+        assert_eq!(loaded.hash(), then.hash());
+        // Written again it is a file of today.
+        let bytes = archive.to_bytes();
+        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
+        assert_eq!(Archive::from_bytes(&bytes).unwrap(), archive);
+    }
+
+    #[test]
+    fn a_realm_and_a_land_are_not_taken_for_each_other() {
+        let realm = Realm::found(1, crate::Tradition::Living, crate::Roads::Open);
+        let bytes = RealmArchive::new(realm).to_bytes();
+        assert!(matches!(
+            Archive::from_bytes(&bytes),
+            Err(SaveError::NotASave)
+        ));
+        assert!(matches!(
+            RealmArchive::from_bytes(&SAVED),
+            Err(SaveError::NotASave)
+        ));
+        assert!(matches!(Saved::from_bytes(&bytes), Ok(Saved::Realm(_))));
+        assert!(matches!(Saved::from_bytes(&SAVED), Ok(Saved::Land(_))));
+        // There were no realms before version 5.
+        let mut old = bytes;
+        old[MAGIC_LEN..CHECKSUM_AT].copy_from_slice(&BEFORE_ROADS.to_le_bytes());
+        assert!(matches!(
+            RealmArchive::from_bytes(&old),
+            Err(SaveError::Version {
+                found: BEFORE_ROADS
+            })
+        ));
+    }
 
     struct TempDir(PathBuf);
 

@@ -96,7 +96,7 @@ const CHECK_DAYS: i64 = 10;
 /// makes of it, percent.
 const FORESIGHT_PERCENT: i64 = 90;
 /// Days beyond the horizon for a normal price and for recovery.
-pub(super) const SPARE_DAYS: i64 = 30;
+pub(crate) const SPARE_DAYS: i64 = 30;
 /// Days of stock at which an empty store counts as restocked.
 const RESTOCKED_DAYS: i64 = 30;
 /// Days beyond the horizon at which a glut starts to lower the price.
@@ -161,8 +161,7 @@ impl System for Economy {
         world.economy.mouths_come.retain(young(MOUTHS_MEMORY_DAYS));
         let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
         pay_wages(world, &homes);
-        // An empty valley is judged by what a first settler would find there.
-        let need = world.daily_need().max(daily_need(ADULT_AGE));
+        let need = mouths(world);
         spoil_and_export(world, need);
         let horizon = horizon_days(world);
         let lacking = lacking(world, need, horizon);
@@ -220,8 +219,23 @@ fn pay_wages(world: &mut World, homes: &[HouseholdId]) {
 }
 
 /// Grain in the store that is not set aside as seed.
-fn edible(world: &World) -> i64 {
+pub(crate) fn edible(world: &World) -> i64 {
     (world.food.balance(Food::Granary) - agriculture::seed_reserve(world)).max(0)
+}
+
+/// Food that a village can sell to another land, grams: all beyond what custom
+/// makes it buy for itself, enough until the next haul and some to spare. It
+/// keeps more only from traders beyond the map, who pay half the price.
+pub(crate) fn surplus(world: &World) -> i64 {
+    let customs = &world.customs;
+    let keeps = horizon_days(world) + customs.spare_days();
+    edible(world) - keeps.min(customs.sell_above_days()) * mouths(world)
+}
+
+/// What everybody eats in a day. An empty valley is judged by what a first
+/// settler would find there.
+fn mouths(world: &World) -> i64 {
+    world.daily_need().max(daily_need(ADULT_AGE))
 }
 
 fn spoil_and_export(world: &mut World, need: i64) {
@@ -296,8 +310,13 @@ fn lacking(world: &World, need: i64, horizon: i64) -> i64 {
     to_haul.max(beyond).unwrap_or(0)
 }
 
+/// The same as it stands now, for a caravan from another land.
+pub(crate) fn wanted(world: &World) -> i64 {
+    lacking(world, mouths(world), horizon_days(world))
+}
+
 /// Days the store has to last: until the next haul is in, by most the harvest.
-pub(super) fn horizon_days(world: &World) -> i64 {
+pub(crate) fn horizon_days(world: &World) -> i64 {
     let today = i64::from(Date::at(world.tick).day_of_year());
     let haul = &world.homeland.profile().haul;
     let in_already = world
@@ -625,7 +644,7 @@ fn last_hauls(world: &World) -> Vec<EventId> {
 }
 
 /// What the village mostly lives on: the largest of its last hauls.
-pub(super) fn main_haul(world: &World) -> EventId {
+pub(crate) fn main_haul(world: &World) -> EventId {
     last_hauls(world)[0]
 }
 

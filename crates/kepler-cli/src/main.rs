@@ -40,7 +40,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 36] = [
+const KINDS: [&str; 43] = [
     "founding",
     "command",
     "weather-turned",
@@ -77,6 +77,13 @@ const KINDS: [&str; 36] = [
     "winter-came",
     "winter-ended",
     "custom-changed",
+    "caravan-sent",
+    "caravan-sold",
+    "caravan-home",
+    "set-out",
+    "settled",
+    "turned-away",
+    "way-shown",
 ];
 
 #[derive(Parser)]
@@ -816,6 +823,13 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::WinterCame { .. } => 33,
         EventKind::WinterEnded { .. } => 34,
         EventKind::CustomChanged { .. } => 35,
+        EventKind::CaravanSent { .. } => 36,
+        EventKind::CaravanSold { .. } => 37,
+        EventKind::CaravanHome { .. } => 38,
+        EventKind::SetOut { .. } => 39,
+        EventKind::Settled { .. } => 40,
+        EventKind::TurnedAway { .. } => 41,
+        EventKind::WayShown { .. } => 42,
     };
     KINDS[index]
 }

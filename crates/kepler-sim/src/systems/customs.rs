@@ -17,6 +17,12 @@
 //! - `CustomChanged` cites the memories that spoke for the change, those of the
 //!   lesson that counted most first, then the latest. What spoke against it is no cause.
 //!
+//! - Learning from others. Families that come over the road from another land keep
+//!   to a way of their own (`WayShown`). A year in which they did counts for the
+//!   step that leads towards that way, like a lesson of weight one, and the change
+//!   cites their arrival. So it takes many families, or lessons that point there
+//!   already.
+//!
 //! No rule asks for the homeland. Peoples differ because different things happen
 //! to them, and no dice are thrown.
 
@@ -166,10 +172,25 @@ fn hear(world: &mut World) {
 
 fn remember(world: &mut World, new: Memory) {
     let year = |m: &Memory| m.tick.div_euclid(YEAR);
-    let known = |m: &Memory| m.lesson == new.lesson && year(m) == year(&new);
-    let memories = &mut world.customs.memories;
-    if !memories.iter().rev().any(known) {
-        memories.push(new);
+    let way = shown(world, &new);
+    let known =
+        |m: &Memory| m.lesson == new.lesson && year(m) == year(&new) && shown(world, m) == way;
+    if !world.customs.memories.iter().rev().any(known) {
+        world.customs.memories.push(new);
+    }
+}
+
+/// A memory and what it counts for a step.
+type Weighed<'a> = (i64, &'a Memory);
+
+/// The way that newcomers showed, if that is what is remembered.
+fn shown(world: &World, memory: &Memory) -> Option<Form> {
+    if memory.lesson != Lesson::Shown {
+        return None;
+    }
+    match world.events.get(memory.event)?.kind {
+        EventKind::WayShown { form, .. } => Some(form),
+        _ => None,
     }
 }
 
@@ -206,6 +227,7 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
             band: StockBand::Scarce,
             ..
         } => learn(Lesson::StockScarce, None),
+        EventKind::WayShown { .. } => learn(Lesson::Shown, event.causes.first().copied()),
         _ => {}
     }
 }
@@ -214,7 +236,7 @@ fn is_arrival(world: &World, id: EventId) -> bool {
     let kind = world.events.get(id).map(|e| &e.kind);
     matches!(
         kind,
-        Some(EventKind::Arrived { .. } | EventKind::Returned { .. })
+        Some(EventKind::Arrived { .. } | EventKind::Returned { .. } | EventKind::Settled { .. })
     )
 }
 
@@ -283,19 +305,21 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .iter()
         .filter(|m| m.tick > held.since)
         .collect();
-    let excess = |because: Reasons, against: Reasons, needs: i64| {
-        weight(&lived, because) - weight(&lived, against) - needs
+    // What each memory counts for a step that leads to any of the forms `towards`.
+    let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
+        let example = shown(world, m).is_some_and(|f| towards.contains(&f));
+        weight_of(m.lesson, because) + i64::from(example)
     };
-    // The land alone changes nothing: something must have happened.
-    let happened = |because: Reasons| {
-        let mut counted = lived.iter().filter(|m| weight_of(m.lesson, because) > 0);
-        counted.any(|m| m.event != FOUNDING)
-    };
-    let mut best: Option<(i64, Form, Reasons)> = None;
-    let mut consider = |form: Form, because: Reasons, against: Reasons, needs: i64| {
-        let excess = excess(because, against, needs);
-        if excess >= 0 && happened(because) && best.is_none_or(|b| excess > b.0) {
-            best = Some((excess, form, because));
+    let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
+    let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
+        let counted = lived.iter().map(|m| (speaks(m, because, towards), *m));
+        let counted: Vec<_> = counted.filter(|(weight, _)| *weight > 0).collect();
+        let speaks_for: i64 = counted.iter().map(|(weight, _)| weight).sum();
+        let excess = speaks_for - weight(&lived, against) - needs;
+        // The land alone changes nothing: something must have happened.
+        let happened = counted.iter().any(|(_, m)| m.event != FOUNDING);
+        if excess >= 0 && happened && best.as_ref().is_none_or(|b| excess > b.0) {
+            best = Some((excess, to, counted));
         }
     };
     match rule(kind) {
@@ -307,21 +331,21 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         } => {
             let at = forms.iter().position(|f| *f == held.form)?;
             if let Some(next) = forms.get(at + 1) {
-                consider(*next, up, down, needs);
+                consider(*next, &forms[at + 1..], up, down, needs);
             }
             if let Some(before) = at.checked_sub(1) {
-                consider(forms[before], down, up, needs);
+                consider(forms[before], &forms[..at], down, up, needs);
             }
         }
         Rule::Choice { forms, needs } => {
             let (_, against) = forms.iter().find(|(f, _)| *f == held.form)?;
             for (form, because) in forms.iter().filter(|(f, _)| *f != held.form) {
-                consider(*form, because, against, needs);
+                consider(*form, &[*form], because, against, needs);
             }
         }
     }
-    let (_, to, because) = best?;
-    Some(turn(&lived, to, because))
+    let (_, to, counted) = best?;
+    Some(turn(to, counted))
 }
 
 fn weight_of(lesson: Lesson, reasons: Reasons) -> i64 {
@@ -333,13 +357,22 @@ fn weight(lived: &[&Memory], reasons: Reasons) -> i64 {
     lived.iter().map(|m| weight_of(m.lesson, reasons)).sum()
 }
 
-fn turn(lived: &[&Memory], to: Form, reasons: Reasons) -> Turn {
-    let years = |lesson| lived.iter().filter(|m| m.lesson == lesson).count();
-    let counted = |lesson| years(lesson) as i64 * weight_of(lesson, reasons);
-    let mut told: Vec<&Memory> = lived.to_vec();
-    told.retain(|m| counted(m.lesson) > 0);
-    told.sort_by_key(|m| (Reverse(counted(m.lesson)), m.lesson as u8, Reverse(m.event)));
-    told.truncate(MAX_LESSONS_CITED);
+/// `counted` holds what spoke for it, oldest first, each with its weight.
+fn turn(to: Form, mut counted: Vec<Weighed>) -> Turn {
+    let of = |lesson| counted.iter().filter(move |(_, m)| m.lesson == lesson);
+    let mut sums = [(0, 0); Lesson::COUNT];
+    for (_, m) in &counted {
+        sums[m.lesson as usize] = (
+            of(m.lesson).map(|(weight, _)| weight).sum(),
+            of(m.lesson).count(),
+        );
+    }
+    counted.sort_by_key(|(_, m)| {
+        let (sum, _): (i64, usize) = sums[m.lesson as usize];
+        (Reverse(sum), m.lesson as u8, Reverse(m.event))
+    });
+    counted.truncate(MAX_LESSONS_CITED);
+    let told: Vec<&Memory> = counted.into_iter().map(|(_, m)| m).collect();
     let lesson = told[0].lesson;
     let mut causes: Vec<EventId> = told.iter().map(|m| m.event).collect();
     causes.extend(told.iter().filter_map(|m| m.with));
@@ -348,7 +381,7 @@ fn turn(lived: &[&Memory], to: Form, reasons: Reasons) -> Turn {
     Turn {
         to,
         lesson,
-        years: years(lesson) as i32,
+        years: sums[lesson as usize].1 as i32,
         causes,
     }
 }
