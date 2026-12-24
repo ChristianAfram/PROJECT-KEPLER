@@ -7,8 +7,8 @@
 //! `kepler_sim::chronicle`; aims and the day the player last looked are kept in
 //! the world's notes.
 //!
-//! While playing, a reached aim and a grave new story give a quiet notice under
-//! the top bar. Nothing older than the opening of the world, or than a skip of a
+//! While playing, a reached aim, a grave or great new story and a finished work
+//! give a quiet notice under the top bar. Nothing older than the opening of the world, or than a skip of a
 //! month, is ever announced.
 
 use std::collections::{BTreeSet, VecDeque};

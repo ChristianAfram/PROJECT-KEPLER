@@ -2,8 +2,10 @@
 //!
 //! Fills `Slot::Left`; hidden when `Selection::None`.
 //! - A left click in the world (pointer off the UI, hardly moved) picks the
-//!   nearest person, else a home, else the village if among its homes, else
-//!   nothing. Escape closes. See `pick`.
+//!   nearest person, else a home or a work, else the village if among its
+//!   homes, else nothing. Escape closes. See `pick`.
+//! - The powers pointed at one thing are buttons on its page; a strike asks
+//!   once and a whisper offers what can be built. See `work`.
 //! - Pages for a person, a household, the village and an event are built as
 //!   data in `pages`. An event page shows its direct causes and direct
 //!   consequences, each clickable, so one can walk the graph both ways; the long
