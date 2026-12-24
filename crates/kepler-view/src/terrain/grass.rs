@@ -22,11 +22,11 @@ use bevy::shader::ShaderRef;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
-use crate::moving::{ArriveSet, Leave, OfLand, forget, on_arrival};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
-use crate::settlement::plan::Square;
+use crate::settlement::plan::{Bridge, Square};
 use crate::space;
 use crate::worn::{self, Worn};
 
@@ -363,13 +363,65 @@ fn stream(
     }
 }
 
+/// The reeds along the river, in the mesh that serves every distance.
+#[derive(Component)]
+struct Reeds;
+
+/// Steps of the river's level that move its reeds, millimetres.
+const REEDS_STEP_MM: i32 = 200;
+
+/// Move the belts of reeds with the water's edge.
+fn reeds(
+    mut commands: Commands,
+    timeline: Res<Timeline>,
+    worn: Res<Worn>,
+    meadow: Res<Meadow>,
+    mut standing: Local<Visited<Option<i32>>>,
+    old: Query<Entity, With<Reeds>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let level = super::river::level(&timeline) / REEDS_STEP_MM * REEDS_STEP_MM;
+    if standing.of(&timeline).replace(level) == Some(level) {
+        return;
+    }
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let valley = timeline.valley();
+    let banks: Vec<_> = super::river::reaches(valley, level)
+        .iter()
+        .map(|reach| (reach.at, reach.half))
+        .collect();
+    let site = Site::around(
+        valley,
+        &worn,
+        level,
+        &[],
+        [valley.square; 2],
+        valley.square,
+        0.0,
+    );
+    let bridge = Vec2::from(Bridge::new(valley).mid);
+    if let Some((mesh, bounds)) = patch::reeds(&site, &banks, bridge) {
+        commands.spawn((
+            Reeds,
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(meadow.0.clone()),
+            Transform::default(),
+            bounds,
+            NotShadowCaster,
+            OfLand::of(&timeline),
+        ));
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "grass.wesl");
     on_arrival(app, setup.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Grass>::default())
         .init_resource::<Patches>()
         .add_systems(Leave, forget::<Patches>)
-        .add_systems(Update, blow.in_set(Phase::Show))
+        .add_systems(Update, (blow, reeds).in_set(Phase::Show))
         // After the houses have been built and the camera placed.
         .add_systems(PostUpdate, stream.before(TransformSystems::Propagate));
 }
@@ -426,6 +478,25 @@ mod tests {
         for level in Quality::ALL {
             let share = level.levers().grass_reach;
             assert!(Tier::Far.end_m(share, 0.0) > 150.0, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn reeds_stand_along_the_water_and_cost_little() {
+        for land in kepler_sim::Homeland::ALL {
+            let valley = kepler_sim::valley::Valley::generate_in(land, 7);
+            let worn = site::trodden(&valley, 40);
+            let banks: Vec<_> = crate::terrain::river::reaches(&valley, 800)
+                .iter()
+                .map(|r| (r.at, r.half))
+                .collect();
+            let square = valley.square;
+            let site = Site::around(&valley, &worn, 800, &[], [square; 2], square, 0.0);
+            let bridge = Vec2::from(Bridge::new(&valley).mid);
+            let (mesh, _) = patch::reeds(&site, &banks, bridge).expect("reeds");
+            let triangles = patch::triangles(&mesh);
+            println!("{land}: {triangles} triangles of reeds");
+            assert!((2_000..25_000).contains(&triangles), "{land}: {triangles}");
         }
     }
 

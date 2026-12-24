@@ -245,6 +245,11 @@ impl<'a> Site<'a> {
         Some(near.fold(*half + 2.0 * RIM_M, f32::min) - half + edge)
     }
 
+    /// Rock, or a lane down to the water.
+    pub fn too_bare_for_reeds(&self, p: [f32; 2]) -> bool {
+        self.worn.at(p)[worn::LANE] > 0.02 || super::super::cover_shares(self.valley, p).1 > 0.6
+    }
+
     /// The same growth as this land has it: thinner or thicker grass, and here
     /// and there a shrub or a fern.
     pub fn cultivated(&self, growth: Growth, p: [f32; 2]) -> Growth {

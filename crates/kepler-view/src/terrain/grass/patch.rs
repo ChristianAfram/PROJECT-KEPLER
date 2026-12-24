@@ -61,6 +61,8 @@ pub enum Kind {
     Fern,
     /// Thorn, bilberry or heather: woody, the same all year.
     Shrub,
+    /// The belt at the water's edge that is seen from far off.
+    Reed,
 }
 
 /// One mesh per cell per tier.
@@ -592,6 +594,65 @@ pub fn build(site: &Site, tier: Tier, cell: (i32, i32), reach_share: f32) -> Opt
     }
     if tier != Tier::Far {
         walls(&mut out, site, (tier, reach_share), origin, cell);
+    }
+    out.mesh()
+}
+
+/// Reeds stand within this of the village along the river, metres, are seen as
+/// far as this (the shader has room for no more) and stand so far apart.
+const REEDS_M: f32 = 1_500.0;
+const REEDS_SEEN_M: f32 = 980.0;
+const REEDS_STEP_M: f32 = 1.6;
+
+/// The belts of reeds on both banks in one mesh, for eyes too far off for the
+/// patches: a river between bare shores would be a ruled line. `banks` are the
+/// middle of the river and half the width of its water, from end to end.
+pub fn reeds(site: &Site, banks: &[([f32; 2], f32)], clear: Vec2) -> Option<(Mesh, Aabb)> {
+    let mut out = Plants {
+        low: Vec3::MAX,
+        high: Vec3::MIN,
+        ..default()
+    };
+    let square = Vec2::from(site.valley.square);
+    let (mut run, mut next) = (0.0, 0.0);
+    for pair in banks.windows(2) {
+        let (a, b) = (Vec2::from(pair[0].0), Vec2::from(pair[1].0));
+        let length = a.distance(b).max(0.01);
+        let side = (b - a).perp() / length;
+        while next < run + length {
+            let share = (next - run) / length;
+            let at = a.lerp(b, share);
+            let half = pair[0].1.lerp(pair[1].1, share);
+            let i = (next / REEDS_STEP_M) as i32;
+            next += REEDS_STEP_M;
+            if at.distance(square) > REEDS_M || at.distance(clear) < 16.0 {
+                continue;
+            }
+            for j in [-2, -1, 1, 2] {
+                let mut dice = Dice { i, j, salt: 400 };
+                let row = if j % 2 == 0 { 3.4 } else { 1.2 };
+                let away = half + row + dice.between(0.0, 2.6);
+                let p = (at + side * j.signum() as f32 * away).to_array();
+                // Tall stands, thin stretches and landing places.
+                let thick = 0.35 + 0.9 * noise(p, 34.0, 207) + 0.5 * noise(p, 9.0, 208);
+                if dice.roll() > thick || site.too_bare_for_reeds(p) {
+                    continue;
+                }
+                let (stand, normal) = site.stand(p);
+                let plant = Plant {
+                    root: stand,
+                    normal,
+                    end: REEDS_SEEN_M * dice.between(0.8, 1.0),
+                    tone: dice.roll(),
+                    kind: Kind::Reed,
+                };
+                let height = dice.between(0.8, 1.5) + 0.7 * thick.min(1.0);
+                let tile = dice.pick([Tile::Reedy, Tile::Reedy, Tile::Tall]);
+                let turn = (b - a).to_angle() + dice.between(-0.5, 0.5);
+                out.card(&plant, tile, height, -turn, dice.lean(0.12));
+            }
+        }
+        run += length;
     }
     out.mesh()
 }

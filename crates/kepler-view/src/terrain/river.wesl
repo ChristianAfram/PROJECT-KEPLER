@@ -146,6 +146,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.N = normalize(mix(stones, surface, water));
     let seen = mix(mix(stream.deep, land, clear), vec3(0.55, 0.58, 0.58), foam);
     pbr.material.base_color = vec4(mix(land, seen, water), 1.0);
+    // The bank and what grows on it stand mirrored along the edge. Its line is
+    // broken by the same bays as the shore's.
+    let low = 1.0 - smoothstep(0.05, 0.45, pbr.V.y);
+    let banked = water * low * (0.35 + 0.65 * smoothstep(-0.3, 0.2, waves(vec2(in.uv.x * 0.045, sign(in.uv.y) * 3.7)).z))
+        * smoothstep(-9.0, -0.5, beyond + 3.0 * waves(flow * vec2(0.11, 0.3)).z);
     let smooth_ = mix(mix(0.06, 0.22, smoothstep(60.0, 1500.0, away)), 0.7, foam);
     pbr.material.perceptual_roughness = mix(mix(0.92, 0.45, wet), smooth_, water);
     pbr.material.reflectance = vec3(0.35);
@@ -153,7 +158,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Seen from above, water hardly mirrors. Fading that out also hides the seam
     // where the top face of the sky's cube map begins (at 0.58 to 0.71).
     let mirrored = reflect(-pbr.V, pbr.N).y;
-    pbr.specular_occlusion *= mix(1.0, 1.0 - smoothstep(0.30, 0.57, mirrored), water);
+    pbr.specular_occlusion *= mix(1.0, 1.0 - smoothstep(0.30, 0.57, mirrored), water) * (1.0 - 0.8 * banked);
 
     let shore = 1.0 - smoothstep(SHORE_ENDS_M.x, SHORE_ENDS_M.y, beyond + 2.2 * fray);
     // Never as far as the rim of the ribbon.

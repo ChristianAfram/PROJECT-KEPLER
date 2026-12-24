@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import kepler_view::scans::meadow::{
-    hash, noise, detail, lum, breadth, patches, turned, meadow, growth, turf,
+    hash, noise, sloped, detail, lum, breadth, patches, turned, meadow, growth, turf,
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
 };
 
@@ -427,6 +427,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let here = noise(p);
         relief = vec2(here - noise(p + vec2(0.3, 0.0)), here - noise(p + vec2(0.0, 0.3))) * 1.3 * remote;
         colour *= 1.0 + 0.45 * remote * (here - 0.5);
+    }
+
+    // Tussocks and dips, for the low sun to rake over.
+    if open > 0.05 {
+        for (var i = 0; i < 2; i++) {
+            let metres = select(9.7, 2.1, i == 0);
+            let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / metres));
+            if seen <= 0.0 { continue; }
+            let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / metres + 7.0);
+            let back = vec2(lump.y * 0.8 + lump.z * 0.6, lump.z * 0.8 - lump.y * 0.6);
+            relief += vec2(-back.x, back.y) * select(0.10, 0.17, i == 0) * seen;
+            colour *= 1.0 + 0.30 * (lump.x - 0.5) * seen;
+        }
     }
 
     if far_woods > 0.0 {
