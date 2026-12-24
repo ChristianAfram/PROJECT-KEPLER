@@ -16,9 +16,9 @@ use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::space;
 
 /// Water width at the normal level, at the source and at the mouth, metres.
-const WIDTH_M: (f32, f32) = (32.0, 72.0);
+pub(super) const WIDTH_M: (f32, f32) = (32.0, 72.0);
 /// The level at which the width is [`WIDTH_M`].
-const NORMAL_MM: f32 = 800.0;
+pub(super) const NORMAL_MM: f32 = 800.0;
 /// Steps of the level that redraw the river, millimetres.
 const STEP_MM: i32 = 50;
 /// Within this of the village the ribbon is finest, metres.

@@ -10,3 +10,7 @@ fabrics are Poly Haven scans, CC0. The clothes and motions are our own.
 
 `foliage/leaves.ktx2` is composed by `scripts/foliage.py` from ambientCG (ambientcg.com) LeafSet001,
 012, 016, 019 and 024 and Poly Haven's bark_brown_02, all CC0.
+
+`grass/tufts.ktx2` is photographed by `scripts/grass.py` from Poly Haven's plant models
+grass_medium_01, grass_medium_02, dandelion_01, nettle_plant, weed_plant_02, celandine_01,
+periwinkle_plant and fern_02, all CC0.

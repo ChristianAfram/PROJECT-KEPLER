@@ -12,10 +12,10 @@ use crate::scans::{Built, Land, Scans, Season, land_weights};
 use crate::space;
 
 /// Within this of the village along either axis the cells are finest, metres.
-const NEAR_M: f32 = 4_500.0;
+pub(super) const NEAR_M: f32 = 4_500.0;
 const MIDDLE_M: f32 = 14_000.0;
 /// Cell sizes for the near, middle and far ground, metres.
-const CELLS_M: [f32; 3] = [30.0, 110.0, 160.0];
+pub(super) const CELLS_M: [f32; 3] = [30.0, 110.0, 160.0];
 /// Cells per side of one mesh, so that what is out of view is not drawn.
 const CHUNK: usize = 64;
 /// How far the walls at the edge of the map reach down, metres.
