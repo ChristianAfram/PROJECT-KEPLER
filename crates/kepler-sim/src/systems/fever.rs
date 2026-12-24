@@ -34,6 +34,8 @@ use crate::world::{World, note_cause};
 const SPREAD_DAYS: usize = 30;
 /// Days that it lasts for one person: at least, and how many counts are possible.
 const COURSE_DAYS: (usize, usize) = (14, 15);
+/// The longest course a fever can take in one person.
+pub(crate) const LONGEST_COURSE: Tick = (COURSE_DAYS.0 + COURSE_DAYS.1 - 1) as Tick * DAY;
 /// Most days that somebody who has come through stays in danger.
 const WEAK_DAYS: Tick = 60;
 
