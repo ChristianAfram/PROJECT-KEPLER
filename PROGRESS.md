@@ -61,6 +61,15 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | V2, longer | 600 frames through all four lands on this machine: no error, no panic, land changes stall 0.5 to 0.9 s |
 | Viewer | 113 unit tests, land change against a headless realm, watching changes nothing |
 
+## Gates of milestone 3 (run by the orchestrator on the final code)
+| Gate | Result |
+|---|---|
+| P1, P2 | pass: 6 of 6 in `tests/keeping.rs` |
+| P3, P6 | pass: 196 tests in `kepler-sim` and `kepler-cli`; hashes of worlds without new commands unchanged |
+| P4 | pass: 40 files, all CC0 or synthesised, 7.2 MB |
+| P5, P7 | pass: 210 unit tests; land change 7 of 7 runs, 4 at once; all pages looked at in 1280 x 720 and 1920 x 1080 |
+| P8 | the `release` workflow, see the PR |
+
 ## Spawn log
 | # | Task | Model | Effort | Outcome |
 |---|---|---|---|---|
