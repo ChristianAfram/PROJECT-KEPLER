@@ -18,9 +18,9 @@ const EV100: [(f32, f32); 6] = [
     (-12.0, 4.9),
     (-5.0, 6.9),
     (0.0, 9.8),
-    (6.0, 11.4),
-    (18.0, 12.7),
-    (40.0, 13.5),
+    (6.0, 11.2),
+    (18.0, 12.5),
+    (40.0, 13.7),
 ];
 /// Exposure steps opened under a full overcast, as the eye would.
 const OVERCAST_EV: f32 = 1.0;
@@ -64,6 +64,18 @@ pub fn moon_direction(minutes: f64) -> Vec3 {
     let mut at = sun_direction(minutes + (DAY / 2) as f64);
     at.y = at.y.max(MOON_LOWEST);
     at.normalize()
+}
+
+/// The same day in its last golden light, for the title.
+pub fn golden(minutes: f64) -> f64 {
+    const HIGH_DEG: f32 = 9.0;
+    let day = DAY as f64;
+    let midnight = (minutes / day).floor() * day;
+    let noon = midnight + day / 2.0;
+    (0..DAY / 4)
+        .map(|k| noon + (2 * k) as f64)
+        .find(|at| elevation_deg(sun_direction(*at)) < HIGH_DEG)
+        .unwrap_or(noon)
 }
 
 pub fn elevation_deg(direction: Vec3) -> f32 {
@@ -118,12 +130,12 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
     let grey = overcast(cloud);
     let day = smooth(-7.0, 9.0, elevation);
     let night = 1.0 - smooth(-9.0, -1.0, elevation);
-    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - smooth(5.0, 20.0, elevation));
+    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - smooth(6.0, 34.0, elevation));
     // Mornings are rosy, evenings amber; east is +x.
     let evening = smooth(0.3, -0.3, sun.x);
     // A grey sky is only as bright as the sun behind it is high.
     let behind = (sun.y / 0.75).clamp(0.08, 1.0);
-    let glow = Vec3::new(1.0, 0.92, 0.94).lerp(Vec3::new(1.0, 0.92, 0.82), evening);
+    let glow = Vec3::new(1.0, 0.89, 0.83).lerp(Vec3::new(1.0, 0.85, 0.68), evening);
     let warm = Vec3::ONE.lerp(glow, golden);
     let fill_colour = Vec3::new(0.34, 0.52, 1.0)
         .lerp(Vec3::new(0.55, 0.7, 1.0), day)
@@ -135,7 +147,7 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
         sun_lux: SUNLIGHT * (1.0 - OVERCAST_LOSS * grey),
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
         saturation: SATURATION
-            .lerp(1.02, golden)
+            .lerp(1.1, golden)
             .lerp(0.9, grey * day)
             .lerp(0.6, night),
         temperature: -0.025 * golden * (1.0 - grey) - 0.02 * grey * day,
@@ -185,6 +197,19 @@ mod tests {
         };
         assert!(light(summer) >= light(winter) + 6);
         assert!(sun_direction(at(summer, 0)).y < 0.0);
+    }
+
+    #[test]
+    fn the_golden_hour_is_an_evening_of_the_same_day() {
+        for day in (0..360).step_by(15) {
+            let evening = golden(at(day, 3));
+            assert!(evening > at(day, 12) && evening < at(day, 21));
+            let sun = sun_direction(evening);
+            assert!(
+                (elevation_deg(sun) - 8.8).abs() < 0.4 && sun.x < 0.0,
+                "{day}"
+            );
+        }
     }
 
     #[test]

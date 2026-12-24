@@ -23,6 +23,21 @@ fn detail(at: vec2<f32>, metres: f32, footprint: f32) -> f32 {
     return mix(0.5, noise(turned / metres + metres), seen);
 }
 
+// The same noise with its slope: value in x, slope in yz.
+fn sloped(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = hash(i);
+    let b = hash(i + vec2(1.0, 0.0));
+    let c = hash(i + vec2(0.0, 1.0));
+    let d = hash(i + vec2(1.0, 1.0));
+    let twist = a - b - c + d;
+    return vec3(a + (b - a) * u.x + (c - a) * u.y + twist * u.x * u.y,
+                du * (vec2(b - a, c - a) + twist * u.yx));
+}
+
 fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 // How the meadow varies from the size of a garden to that of a farm.
@@ -41,17 +56,28 @@ fn patches(near: vec3<f32>, wide: vec3<f32>, broad: f32) -> f32 {
     return clamp(0.5 + 0.55 * (lum(near) - 1.0) + 0.9 * (lum(wide) - 1.0) + 0.5 * (broad - 0.5), 0.0, 1.0);
 }
 
+// How the grass stands from one piece of land to the next, 0..1: grazed short and
+// pale, or rank and dark. Its bounds wander, nobody drew them.
+fn standing(at: vec2<f32>) -> f32 {
+    let bent = at + 80.0 * vec2(noise(at / 95.0 + 3.0), noise(at / 95.0 + 51.0));
+    return noise(bent / 230.0 + 21.0) * 0.62 + noise(bent / 77.0 + 9.0) * 0.38;
+}
+
 // Grass of every kind in one place: fresh, yellowing, clover, straw and bare.
-fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32) -> vec3<f32> {
+fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32, plain: f32) -> vec3<f32> {
     let mid = detail(at, 23.0, f);
     let small = detail(at, 6.0, f);
     let tuft = detail(at, 1.3, f);
-    var c = vec3(0.125, 0.155, 0.050);
-    c = mix(c, vec3(0.210, 0.210, 0.072), smoothstep(0.42, 0.72, patchy + 0.25 * (mid - 0.5)));
+    var c = vec3(0.128, 0.150, 0.061);
+    c = mix(c, vec3(0.200, 0.194, 0.088), smoothstep(0.42, 0.72, patchy + 0.25 * (mid - 0.5)));
     c = mix(c, vec3(0.082, 0.128, 0.042), smoothstep(0.55, 0.85, broad * 0.5 + mid * 0.6 - 0.05));
     // Clover in roundish colonies, its flowers paling it a little.
     let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
     c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
+    var stands = 0.485;
+    if plain < 0.5 { stands = standing(at); }
+    c *= mix(vec3(1.0), vec3(0.56, 0.68, 0.56), 0.85 * smoothstep(0.50, 0.66, stands));
+    c = mix(c, vec3(0.215, 0.200, 0.102), 0.6 * smoothstep(0.47, 0.32, stands));
     let straw = smoothstep(0.52, 0.8, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
     c = mix(c, vec3(0.300, 0.245, 0.110), straw * 0.75);
     let bare = smoothstep(0.70, 0.82, detail(at + 13.0, 3.7, f) * 0.6 + small * 0.4);

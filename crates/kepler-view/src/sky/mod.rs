@@ -12,6 +12,8 @@
 //!   haze. Mist on cool mornings is decoration keyed to the sim's temperature.
 //! - Weather changes ease over a second or two of real time; night is lifted as
 //!   the speed rises so that days do not strobe.
+//! - Behind the title, where nobody asks the hour, it is always the evening of
+//!   the sim's day with the sun low: `clock`.
 //! - How dusty, clear or misty the air of a land is stands in `scans/biome.rs`;
 //!   where it never snows, what falls in frost is drawn as rain.
 
@@ -33,17 +35,20 @@ use bevy::light::{
 };
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
+use kepler_sim::valley::Valley;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
-use crate::moving::{Leave, forget};
+use crate::moving::{Leave, Visited, forget};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
+use crate::screen::Screen;
+use crate::space;
 use air::Air;
 use sun::{Look, elevation_deg, smooth};
 
 /// A little contrast, as a photograph has over the flat AgX curve.
-const CONTRAST: f32 = 1.16;
+const CONTRAST: f32 = 1.24;
 /// Gain of the darkest tones, so that deep shade reaches towards black.
 const SHADE: f32 = 0.82;
 /// How quickly weather on screen catches up with the sim, 1/s.
@@ -51,7 +56,7 @@ const EASE: f32 = 1.8;
 /// Speeds between which the night is gradually lifted.
 const RACING: (f32, f32) = (5.0, 100.0);
 /// Haze per metre: clear air, extra under full cloud, extra in pouring rain.
-const HAZE_CLEAR: f32 = 2.2e-5;
+const HAZE_CLEAR: f32 = 2.6e-5;
 const HAZE_CLOUD: f32 = 1.6e-5;
 const HAZE_RAIN: f32 = 3.0e-4;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
@@ -59,11 +64,13 @@ const HAZE_RAIN: f32 = 3.0e-4;
 const AIR_STRETCH: f32 = 11.0;
 /// Haze never exceeds this over the distance to what is looked at.
 const HAZE_MOST: f32 = 0.28;
-/// Valley mist: its floor below the square and depth, metres, and the most it
-/// takes per metre.
-const MIST_FLOOR: f32 = -7.0;
-const MIST_DEPTH: f32 = 13.0;
-const MIST_MOST: f32 = 0.0038;
+/// Valley mist: how far over the river it is thickest and how quickly it thins
+/// upwards, metres, and the most it takes per metre.
+const MIST_OVER_M: f32 = 0.5;
+const MIST_DEPTH: f32 = 5.5;
+const MIST_MOST: f32 = 0.0055;
+/// Exposure steps taken off in the dark between two shots of the title.
+const DARK_EV: f32 = 9.0;
 /// Metres the clouds travel per sim minute, east and south.
 const WIND: Vec2 = Vec2::new(9.0, 3.0);
 /// The cloud pictures repeat over this many metres, as in `air.wesl`.
@@ -113,6 +120,24 @@ fn ease(time: Res<Time<Real>>, timeline: Res<Timeline>, mut mood: ResMut<Mood>) 
     mood.racing = mood.racing.lerp(racing, t);
     let rate = RAIN_FALL.lerp(SNOW_FALL, mood.snow);
     mood.fallen = (mood.fallen + time.delta_secs().min(0.1) * rate) % FALL_WRAP;
+}
+
+/// The moment whose sky is shown.
+fn clock(timeline: &Timeline, screen: Option<&Screen>) -> f64 {
+    let now = timeline.now();
+    if screen == Some(&Screen::Title) {
+        sun::golden(now)
+    } else {
+        now
+    }
+}
+
+/// Height of the river by the village, where the land's cold air gathers.
+fn lowest(valley: &Valley) -> f32 {
+    let river = valley.river.iter().map(|p| space::ground(valley, *p));
+    river
+        .min_by(|a, b| a.with_y(0.0).length().total_cmp(&b.with_y(0.0).length()))
+        .map_or(0.0, |at| at.y)
 }
 
 fn colour(v: Vec3) -> Color {
@@ -180,13 +205,15 @@ fn horizon(look: &Look, cloud: f32) -> Vec3 {
 
 fn light(
     timeline: Res<Timeline>,
+    screen: Option<Res<Screen>>,
+    rig: Res<Rig>,
     mut mood: ResMut<Mood>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<Moon>)>,
     mut moon: Single<(&mut DirectionalLight, &mut Transform), (With<Moon>, Without<Sun>)>,
     mut ambient: ResMut<GlobalAmbientLight>,
     camera: Single<(&mut Exposure, &mut ColorGrading), With<MainCamera>>,
 ) {
-    let now = timeline.now();
+    let now = clock(&timeline, screen.as_deref());
     let towards_sun = sun::sun_direction(now);
     let towards_moon = sun::moon_direction(now);
     let look = sun::look(towards_sun, mood.cloud, mood.racing);
@@ -207,6 +234,7 @@ fn light(
     ambient.brightness = look.fill;
 
     let (mut exposure, mut grading) = camera.into_inner();
+    grading.global.exposure = -DARK_EV * (1.0 - rig.light());
     grading.midtones.contrast = CONTRAST;
     grading.shadows.gain = SHADE;
     grading.global.post_saturation = look.saturation;
@@ -251,15 +279,17 @@ fn air(
     time: Res<Time<Real>>,
     frame: Res<FrameCount>,
     timeline: Res<Timeline>,
+    screen: Option<Res<Screen>>,
     mood: Res<Mood>,
     rig: Res<Rig>,
+    mut river: Local<Visited<Option<f32>>>,
     camera: Single<(&Camera, &Transform, &Projection, &mut Air), With<MainCamera>>,
 ) {
     let (camera, eye, projection, mut air) = camera.into_inner();
     let Projection::Perspective(lens) = projection else {
         return;
     };
-    let now = timeline.now();
+    let now = clock(&timeline, screen.as_deref());
     let towards_sun = sun::sun_direction(now);
     let by_day = towards_sun.y > -0.08;
     let light = if by_day {
@@ -279,6 +309,8 @@ fn air(
     let hour = (now.rem_euclid(1_440.0) / 60.0) as f32;
     let temperature = timeline.world().weather.temperature_c as f32;
     let mist = MIST_MOST * mistiness(hour, temperature, rain) * land.mist;
+    let valley = timeline.valley();
+    let river = *river.of(&timeline).get_or_insert_with(|| lowest(valley));
     let horizon_colour = horizon(&look, mood.cloud) * Vec3::from(land.horizon);
     let wind = |speed: f32| (now * f64::from(speed)).rem_euclid(MAP_M) as f32;
     let tan_up = (lens.fov * 0.5).tan();
@@ -301,9 +333,9 @@ fn air(
         above: above.extend((1.0 - look.day).powi(3) * (1.0 - grey)),
         below: below.extend(rain),
         // Rain takes the brightness out of the distance.
-        haze: (horizon_colour * (1.0 - 0.22 * rain)).extend(haze),
+        haze: (horizon_colour * (1.0 - 0.34 * rain)).extend(haze),
         glow: glow.extend(turn),
-        mist: Vec4::new(MIST_FLOOR, MIST_DEPTH, mist, land.haze_height),
+        mist: Vec4::new(river + MIST_OVER_M, MIST_DEPTH, mist, land.haze_height),
         drift: Vec4::new(wind(WIND.x), wind(WIND.y), mood.fallen, mood.snow),
         weather: Vec4::new(
             rain,
@@ -391,6 +423,15 @@ mod tests {
         assert!(covered(0.4) < covered(0.95) && covered(0.95) > 0.7);
         assert!((covered(0.4) - 0.4).abs() < 0.08, "{}", covered(0.4));
         assert!(haze_density(0.95, 3_000.0) > 4.0 * haze_density(0.2, 0.0));
+    }
+
+    #[test]
+    fn mist_gathers_below_the_village() {
+        for land in kepler_sim::Homeland::ALL {
+            let floor = lowest(&Valley::generate_in(land, 7));
+            println!("{land}: the river lies at {floor} m");
+            assert!(floor < 0.0 && floor > -60.0, "{land}: {floor}");
+        }
     }
 
     #[test]
