@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
-**Next action:** fix the findings of review 32, merge `real/quality` (33), new pictures in `docs/screens/`, CI green, merge PR #5. Then `kepler/m2` (31, ADR 0003). For a human: H1, H2.
+**Next action:** PR #5: CI green, then merge it into `main`. On `m2/view` (realism + m2 + people per land, customs merged): merge `lands/ground`, `lands/plants`, `lands/homes` (35 to 37) one at a time. On `kepler/m2`: four lands in one world (38, gate L3). Then the viewer for a realm, an independent review, one PR for milestone 2. For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -46,7 +46,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
 | V2 | pass: 600 frames on software Vulkan, exit code 0, in CI on every push |
-| V3 | pass: `docs/screens/`, looked at and corrected (night, grass, haze) |
+| V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
 | `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
@@ -87,4 +87,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 31 | M2 step 1: lands as data, four livelihoods (`kepler/m2`) | opus | high | done: 4 homelands, suite re-run green by the orchestrator, on `kepler/m2` |
 | 32 | independent review of the realism branch | opus | medium | 2 medium, 5 low; 6 fixed, rebuild hitch left |
 | 33 | realism: quality levels that hold 60 fps | sonnet | medium | merged: four levels, automatic from frame times, F2 |
-| 34 | M2 step 2: customs that change by causes | opus | high | running |
+| 34 | M2 step 2: customs that change by causes | opus | high | done: six customs, gate L2; its wording for sharing was corrected after measuring, see GATES |
+| 35 | M2 viewer: ground, grass, water, sky colours of the four lands (`lands/*`) | sonnet | medium | running |
+| 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | running |
+| 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | running |
+| 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | running |
