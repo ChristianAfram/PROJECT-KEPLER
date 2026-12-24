@@ -11,6 +11,7 @@ use crate::bridge::worlds::{Failure, Here, Worlds};
 use crate::keys::Keys;
 use crate::screen::Screen;
 use crate::settings::Settings;
+use crate::ui::look::{Appear, OwnPaint, capitals, eased, shade, towards};
 use crate::ui::{Active, SlotRoot, label, theme};
 
 use super::{Do, Field, Menu, Page, bindings, help, settings, title, worlds};
@@ -132,6 +133,9 @@ pub(super) fn redraw(world: &mut World, mut last: Local<Shown>) {
         notice(world, words);
     }
 
+    if !same_page {
+        come_in(world);
+    }
     if same_page && let Some(at) = scrolled {
         let mut areas = world.query_filtered::<&mut ScrollPosition, With<ScrollArea>>();
         for mut position in areas.iter_mut(world) {
@@ -192,6 +196,135 @@ fn put_focus(world: &mut World, wanted: Option<Marked>, failed: bool) {
             .resource_mut::<InputFocus>()
             .set(entity, FocusCause::Navigated);
     }
+}
+
+/// A choice of the title or the pause menu: words alone, no box about them. The
+/// bar before it and the brighter tone say that it is the one.
+#[derive(Component)]
+pub(super) struct Entry;
+
+const ENTRY: f32 = 20.0;
+/// How far an entry steps out when it is the one, and its room for the bar.
+const ENTRY_STEP: f32 = 10.0;
+/// One after the other they come in, seconds.
+const ENTRY_WAIT_S: f32 = 0.035;
+
+pub(super) fn entry(world: &mut World, parent: Entity, what: Do, words: impl Into<String>) {
+    let bar = (
+        Node {
+            width: px(2),
+            height: px(20),
+            ..default()
+        },
+        BackgroundColor(theme::ACTIVE.with_alpha(0.0)),
+        Pickable::IGNORE,
+    );
+    let words = (label(words, ENTRY, theme::SOFT), Pickable::IGNORE);
+    add(
+        world,
+        parent,
+        (
+            what,
+            Entry,
+            OwnPaint,
+            Button,
+            Hovered::default(),
+            TabIndex(0),
+            Node {
+                align_items: AlignItems::Center,
+                align_self: AlignSelf::FlexStart,
+                column_gap: px(ENTRY_STEP),
+                padding: UiRect::new(px(0), px(24), px(7), px(7)),
+                margin: UiRect::left(px(-ENTRY_STEP - 2.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            children![bar, words],
+        ),
+    );
+}
+
+/// The keys go where the pointer goes, so that only one entry is ever lit.
+pub(super) fn follow_pointer(
+    entries: Query<(Entity, &Hovered), (With<Entry>, Changed<Hovered>)>,
+    mut focus: ResMut<InputFocus>,
+) {
+    for (entity, hovered) in &entries {
+        if hovered.get() && focus.get() != Some(entity) {
+            focus.set(entity, FocusCause::Pressed);
+        }
+    }
+}
+
+pub(super) fn light_entries(
+    focus: Res<InputFocus>,
+    time: Option<Res<Time<Real>>>,
+    settings: Res<Settings>,
+    mut entries: Query<(Entity, &Children, &mut Node), With<Entry>>,
+    mut bars: Query<&mut BackgroundColor>,
+    mut words: Query<&mut TextColor>,
+) {
+    let share = eased(time.as_deref(), Some(&settings));
+    for (entity, children, mut node) in &mut entries {
+        let lit = focus.get() == Some(entity);
+        if let Some(mut bar) = children.first().and_then(|b| bars.get_mut(*b).ok()) {
+            let goal = theme::ACTIVE.with_alpha(if lit { 1.0 } else { 0.0 });
+            let tone = towards(bar.0, goal, share);
+            bar.set_if_neq(BackgroundColor(tone));
+        }
+        for child in children {
+            if let Ok(mut text) = words.get_mut(*child) {
+                let goal = if lit { theme::INK } else { theme::SOFT };
+                let tone = towards(text.0, goal, share);
+                text.set_if_neq(TextColor(tone));
+            }
+        }
+        let goal = if lit { ENTRY_STEP } else { 0.0 };
+        let Val::Px(now) = node.padding.left else {
+            continue;
+        };
+        let next = now + (goal - now) * share;
+        let next = if (next - goal).abs() < 0.3 {
+            goal
+        } else {
+            next
+        };
+        if next != now {
+            node.padding.left = px(next);
+        }
+    }
+}
+
+/// What is new comes in softly; the same page built anew just stands there.
+fn come_in(world: &mut World) {
+    let mut roots = world.query_filtered::<&Children, With<MenuRoot>>();
+    let frames: Vec<Entity> = roots.iter(world).flatten().copied().collect();
+    let mut entries = world.query_filtered::<&ChildOf, With<Entry>>();
+    let column = entries.iter(world).next().map(ChildOf::parent);
+    let lines = column
+        .and_then(|c| world.get::<Children>(c))
+        .map(|c| c.to_vec());
+    let Some(lines) = lines else {
+        for frame in frames {
+            world.entity_mut(frame).insert(Appear::from(0.0, 12.0));
+        }
+        return;
+    };
+    for (at, line) in lines.into_iter().enumerate() {
+        let late = at as f32 * ENTRY_WAIT_S;
+        world
+            .entity_mut(line)
+            .insert(Appear::from(-14.0, 0.0).after(late));
+    }
+}
+
+/// Over a group of lines.
+pub(super) fn heading(world: &mut World, parent: Entity, words: &str) {
+    let line = add(world, parent, capitals(words, theme::SMALL, theme::ACTIVE));
+    world.entity_mut(line).insert(Node {
+        margin: UiRect::top(px(8)),
+        ..default()
+    });
 }
 
 /// The ring about what the keys would press.
@@ -269,8 +402,8 @@ pub(super) fn sized_button(
     let node = Node {
         width,
         flex_shrink: 0.0,
-        padding: UiRect::axes(px(12), px(5)),
-        border_radius: BorderRadius::all(px(5)),
+        padding: UiRect::axes(px(13), px(6)),
+        border_radius: BorderRadius::all(px(7)),
         justify_content: JustifyContent::Center,
         ..default()
     };
@@ -338,7 +471,7 @@ pub(super) fn input(
                 width: px(320),
                 max_width: percent(100),
                 padding: UiRect::axes(px(10), px(6)),
-                border_radius: BorderRadius::all(px(5)),
+                border_radius: BorderRadius::all(px(7)),
                 ..default()
             },
             BackgroundColor(theme::BUTTON),
@@ -417,16 +550,17 @@ pub(super) fn page(world: &mut World, heading: &str) -> (Entity, Entity) {
                 width: px(PAGE_WIDTH),
                 max_width: percent(100),
                 max_height: percent(100),
-                padding: UiRect::all(px(16)),
+                padding: UiRect::axes(px(26), px(22)),
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(10)),
+                border_radius: BorderRadius::all(px(14)),
                 ..default()
             },
             BackgroundColor(theme::PANEL),
             BorderColor::all(theme::EDGE),
+            shade(),
         ),
     );
-    text(world, frame, heading, 24.0, theme::INK);
+    add(world, frame, capitals(heading, 26.0, theme::INK));
     let body = add(world, frame, scroll(10.0));
     let more = text(
         world,
@@ -480,7 +614,7 @@ fn failure_panel(world: &mut World, failure: &Failure) {
                 max_height: percent(94),
                 padding: UiRect::all(px(18)),
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(10)),
+                border_radius: BorderRadius::all(px(14)),
                 ..default()
             },
             BackgroundColor(theme::PANEL.with_alpha(1.0)),
@@ -519,10 +653,11 @@ fn notice(world: &mut World, words: &str) {
             Pickable::IGNORE,
             Node {
                 padding: UiRect::axes(px(18), px(8)),
-                border_radius: BorderRadius::all(px(8)),
+                border_radius: BorderRadius::all(px(12)),
                 ..default()
             },
             BackgroundColor(theme::PANEL),
+            shade(),
         ),
     );
     let line = text(world, frame, words, theme::TITLE, theme::INK);

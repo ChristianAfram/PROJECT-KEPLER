@@ -34,7 +34,7 @@ fn group_of(act: Act) -> usize {
 }
 
 fn heading(world: &mut World, parent: Entity, words: &str) {
-    text(world, parent, words, theme::TITLE, theme::ACTIVE);
+    view::heading(world, parent, words);
 }
 
 fn pair(world: &mut World, parent: Entity, key: &str, does: &str) {

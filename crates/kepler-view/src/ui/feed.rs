@@ -26,7 +26,8 @@ use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Event, EventId, EventKind, Far, World};
 
-use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
+use super::look::{self, Bare, Icon, Tip, icon, on_picture};
+use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::Leave;
 use crate::moving::Travel;
@@ -35,6 +36,8 @@ use crate::moving::Travel;
 const KEEP: usize = 200;
 /// Rows built at first, and added by each "show older".
 const PAGE: usize = 40;
+/// Rows shown while the list is folded.
+const LATEST: usize = 4;
 /// Causes shown under a row before the middle of the chain is left out.
 const MAX_STEPS: usize = 6;
 /// Of those, how many come from the root end when the chain is cut.
@@ -194,6 +197,8 @@ struct Feed {
     /// While held, the newest row on screen.
     anchor: Option<EventId>,
     built: Option<Built>,
+    /// Only the latest news, until the player wants more or opens a row.
+    folded: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -255,8 +260,19 @@ impl Feed {
             .filter(move |row| filter == Filter::All || row.class.topic == filter)
     }
 
+    fn is_folded(&self) -> bool {
+        self.folded && self.open.is_none()
+    }
+
     /// What should be on screen.
     fn view(&self) -> Built {
+        if self.is_folded() {
+            return Built {
+                rows: self.rows.iter().rev().take(LATEST).copied().collect(),
+                open: None,
+                older: false,
+            };
+        }
         let anchor = self.anchor;
         let mut from_anchor = self
             .matching()
@@ -271,6 +287,9 @@ impl Feed {
 
     /// Entries that arrived while the list was held.
     fn newer(&self) -> usize {
+        if self.is_folded() {
+            return 0;
+        }
         self.anchor.map_or(0, |newest| {
             self.matching().take_while(|row| row.first > newest).count()
         })
@@ -402,6 +421,13 @@ fn cut<T>(chain: &[T]) -> (&[T], usize, &[T]) {
 
 // ---- building --------------------------------------------------------------
 
+/// Everything of the feed.
+#[derive(Component)]
+struct Body;
+
+#[derive(Component)]
+struct FilterBar;
+
 #[derive(Component)]
 struct List;
 
@@ -459,6 +485,7 @@ fn scroll_to_top(lists: &mut Query<&mut ScrollPosition, With<List>>) {
 fn spawn_filters(commands: &mut Commands, parent: Entity) {
     let bar = commands
         .spawn((
+            FilterBar,
             Node {
                 column_gap: px(4),
                 flex_shrink: 0.0,
@@ -519,16 +546,59 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Right) else {
         return;
     };
-    let body = commands.spawn((panel(), ChildOf(slot))).id();
-    commands
-        .entity(body)
-        .entry::<Node>()
-        .and_modify(|mut node| {
-            node.width = percent(100);
-            node.min_height = px(0);
-        });
+    let body = commands
+        .spawn((
+            Body,
+            Node {
+                width: percent(100),
+                min_height: px(0),
+                flex_shrink: 1.0,
+                padding: UiRect::all(px(14)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(12)),
+                ..column(theme::GAP)
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            BoxShadow::default(),
+            BackgroundGradient::default(),
+            ChildOf(slot),
+        ))
+        .id();
     commands.spawn((
-        label("What happened", theme::TITLE, theme::INK),
+        Button,
+        Hovered::default(),
+        Tip("All of it, or only the latest", None),
+        Bare,
+        Node {
+            align_items: AlignItems::Center,
+            align_self: AlignSelf::FlexStart,
+            column_gap: px(8),
+            padding: UiRect::axes(px(8), px(4)),
+            margin: UiRect::horizontal(px(-8)),
+            border_radius: BorderRadius::all(px(7)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(theme::BUTTON),
+        children![
+            icon(Icon::List, 18.0, theme::INK),
+            (
+                label("What happened", theme::TITLE, theme::INK),
+                on_picture()
+            ),
+        ],
+        observe(
+            |_: On<Activate>, mut feed: ResMut<Feed>, mut selection: ResMut<Selection>| {
+                feed.folded = !feed.is_folded();
+                if feed.folded {
+                    feed.anchor = None;
+                    if feed.open.take().is_some() {
+                        *selection = Selection::None;
+                    }
+                }
+            },
+        ),
         ChildOf(body),
     ));
     spawn_filters(&mut commands, body);
@@ -546,7 +616,51 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     ));
 }
 
-/// Unfold a row and select its event, or fold it away again.
+type Look = (
+    &'static mut BackgroundColor,
+    &'static mut BorderColor,
+    &'static mut BoxShadow,
+    &'static mut BackgroundGradient,
+);
+
+/// Folded there is no box and there are no filters: the latest news stands on
+/// the picture itself.
+fn fold(
+    feed: Res<Feed>,
+    mut was: Local<Option<bool>>,
+    mut bodies: Query<Look, With<Body>>,
+    mut filters: Query<&mut Node, With<FilterBar>>,
+) {
+    let folded = feed.is_folded();
+    if was.replace(folded) == Some(folded) {
+        return;
+    }
+    let solid = |color: Color| if folded { Color::NONE } else { color };
+    for (mut fill, mut edge, mut shade, mut melt) in &mut bodies {
+        fill.0 = solid(theme::PANEL);
+        *edge = BorderColor::all(solid(theme::EDGE));
+        *shade = if folded {
+            BoxShadow::default()
+        } else {
+            look::shade()
+        };
+        *melt = if folded {
+            let dark = |alpha| Color::srgba(0.015, 0.018, 0.024, alpha);
+            LinearGradient::to_right(vec![
+                ColorStop::new(dark(0.0), percent(0)),
+                ColorStop::new(dark(0.36), percent(30)),
+                ColorStop::new(dark(0.46), percent(100)),
+            ])
+            .into()
+        } else {
+            BackgroundGradient::default()
+        };
+    }
+    for mut node in &mut filters {
+        node.display = if folded { Display::None } else { Display::Flex };
+    }
+}
+
 fn open_row(
     click: On<Activate>,
     rows: Query<&RowButton>,
@@ -619,7 +733,10 @@ fn spawn_row(commands: &mut Commands, parent: Entity, world: &World, row: &Row) 
                     },
                     BackgroundColor(row.class.tone.color()),
                 ),
-                (wrapping(), children![label(words, theme::BODY, theme::INK)]),
+                (
+                    wrapping(),
+                    children![(label(words, theme::BODY, theme::INK), on_picture())]
+                ),
             ]
         )],
         observe(open_row),
@@ -740,7 +857,8 @@ fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built:
         let this = row.tick.div_euclid(DAY);
         if day.replace(this) != Some(this) {
             commands.spawn((
-                label(date_text(row.tick), theme::SMALL, theme::QUIET),
+                label(date_text(row.tick), theme::SMALL, theme::SOFT),
+                on_picture(),
                 Node {
                     margin: UiRect::top(px(4)),
                     flex_shrink: 0.0,
@@ -919,6 +1037,7 @@ impl Plugin for FeedPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Feed {
             limit: PAGE,
+            folded: true,
             ..default()
         })
         .init_resource::<Travel>()
@@ -930,7 +1049,7 @@ impl Plugin for FeedPlugin {
                 read.run_if(resource_changed::<Timeline>),
                 follow.run_if(resource_changed::<Selection>),
                 refresh,
-                (show_newer, mark_filter, light),
+                (show_newer, mark_filter, light, fold),
             )
                 .chain()
                 .in_set(Phase::Show),

@@ -5,7 +5,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 use kepler_sim::Homeland;
 
-use super::{Active, button, theme};
+use super::look::{Tip, tab};
+use super::{Active, theme};
 use crate::bridge::Timeline;
 use crate::keys::{Act, Acts};
 use crate::moving::{OfLand, Travel};
@@ -45,12 +46,13 @@ pub(super) fn spawn(
             ChildOf(line),
         ))
         .id();
-    for land in timeline.lands() {
+    for (key, land) in KEYS.into_iter().zip(timeline.lands()) {
         let Some((_, name)) = NAMES.iter().find(|n| n.0 == land) else {
             continue;
         };
         commands.spawn((
-            button(*name),
+            tab(name),
+            Tip("Go there", Some(key)),
             LandButton(land),
             observe(move |_: On<Activate>, mut travel: ResMut<Travel>| travel.to(land)),
             ChildOf(row),

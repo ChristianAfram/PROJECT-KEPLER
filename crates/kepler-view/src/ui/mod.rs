@@ -3,16 +3,15 @@
 //! Each panel is its own plugin and fills one [`Slot`]. Use the helpers here so
 //! that everything reads as one system.
 
-use bevy::asset::uuid_handle;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Pressed;
 use bevy::ui_widgets::Button;
 use kepler_sim::clock::{Date, Tick};
 use kepler_sim::{EventId, HouseholdId, PersonId};
 
 use crate::bridge::Phase;
 use crate::moving::{Leave, forget};
+pub use look::label;
 
 pub mod actions;
 pub mod chart;
@@ -21,9 +20,12 @@ pub mod feed;
 pub mod hints;
 pub mod inspector;
 mod lands;
+pub mod look;
 pub mod map;
 pub mod menu;
+mod place;
 pub mod time;
+mod tools;
 
 /// What the player is looking into. `None` hides the inspector.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,15 +87,18 @@ pub fn date_text(tick: Tick) -> String {
 pub mod theme {
     use bevy::prelude::*;
 
-    pub const PANEL: Color = Color::srgba(0.055, 0.065, 0.08, 0.95);
-    pub const EDGE: Color = Color::srgba(1.0, 0.95, 0.85, 0.10);
-    pub const BUTTON: Color = Color::srgba(1.0, 0.95, 0.85, 0.07);
-    pub const HOVER: Color = Color::srgba(1.0, 0.95, 0.85, 0.16);
+    pub const PANEL: Color = Color::srgba(0.040, 0.045, 0.052, 0.90);
+    pub const EDGE: Color = Color::srgba(1.0, 0.95, 0.85, 0.09);
+    pub const BUTTON: Color = Color::srgba(1.0, 0.95, 0.85, 0.05);
+    pub const HOVER: Color = Color::srgba(1.0, 0.95, 0.85, 0.15);
     pub const PRESS: Color = Color::srgba(1.0, 0.95, 0.85, 0.28);
-    /// The one accent: the active choice.
-    pub const ACTIVE: Color = Color::srgb(0.93, 0.70, 0.32);
+    /// The one accent, for the active choice, and what lies under it.
+    pub const ACTIVE: Color = Color::srgb(0.95, 0.77, 0.46);
+    pub const CHOSEN: Color = Color::srgba(0.95, 0.77, 0.46, 0.17);
     pub const INK: Color = Color::srgb(0.93, 0.91, 0.87);
     pub const QUIET: Color = Color::srgb(0.62, 0.61, 0.58);
+    /// Second in rank, but on the bare picture.
+    pub const SOFT: Color = Color::srgb(0.82, 0.80, 0.76);
     pub const GOOD: Color = Color::srgb(0.56, 0.78, 0.50);
     pub const BAD: Color = Color::srgb(0.91, 0.45, 0.36);
     pub const RAIN: Color = Color::srgb(0.47, 0.68, 0.90);
@@ -104,70 +109,20 @@ pub mod theme {
     pub const GAP: f32 = 8.0;
 }
 
-/// For headings, and for what is large. Everything else is the default font,
-/// which [`load_type`] replaces as well.
-const STRONG: Handle<Font> = uuid_handle!("6f0c2a51-7a0e-4f0d-9d6e-0b5a4c1f7e21");
-const LIGHT: Handle<Font> = uuid_handle!("6f0c2a51-7a0e-4f0d-9d6e-0b5a4c1f7e22");
-/// From this size on, letters are light.
-const LARGE: f32 = 24.0;
-
-/// Part of the program and not an asset, so that there are words even when
-/// nothing else can be found.
-fn load_type(fonts: Option<ResMut<Assets<Font>>>) {
-    let Some(mut fonts) = fonts else { return };
-    for (id, bytes) in [
-        (
-            AssetId::default(),
-            &include_bytes!("../../assets/fonts/OpenSans-Regular.ttf")[..],
-        ),
-        (
-            STRONG.id(),
-            &include_bytes!("../../assets/fonts/OpenSans-Semibold.ttf")[..],
-        ),
-        (
-            LIGHT.id(),
-            &include_bytes!("../../assets/fonts/OpenSans-Light.ttf")[..],
-        ),
-    ] {
-        if let Err(why) = fonts.insert(id, Font::from_bytes(bytes.to_vec())) {
-            warn!("a font could not be used: {why}");
-        }
-    }
-}
-
-/// A line of text.
-pub fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
-    let font = if size >= LARGE {
-        LIGHT.into()
-    } else if size >= theme::TITLE {
-        STRONG.into()
-    } else {
-        FontSource::default()
-    };
-    (
-        Text::new(text),
-        TextFont {
-            font,
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(color),
-    )
-}
-
 /// The look of a panel; put it on a child of a slot.
 pub fn panel() -> impl Bundle {
     (
         Node {
             flex_direction: FlexDirection::Column,
             row_gap: px(theme::GAP),
-            padding: UiRect::all(px(12)),
+            padding: UiRect::all(px(14)),
             border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(8)),
+            border_radius: BorderRadius::all(px(12)),
             ..default()
         },
         BackgroundColor(theme::PANEL),
         BorderColor::all(theme::EDGE),
+        look::shade(),
     )
 }
 
@@ -182,7 +137,7 @@ pub fn button(text: impl Into<String>) -> impl Bundle {
         Hovered::default(),
         Node {
             padding: UiRect::axes(px(10), px(5)),
-            border_radius: BorderRadius::all(px(5)),
+            border_radius: BorderRadius::all(px(7)),
             justify_content: JustifyContent::Center,
             ..default()
         },
@@ -191,38 +146,37 @@ pub fn button(text: impl Into<String>) -> impl Bundle {
     )
 }
 
-fn paint_buttons(
-    mut buttons: Query<
-        (
-            &Hovered,
-            Has<Pressed>,
-            Has<Active>,
-            &mut BackgroundColor,
-            &Children,
-        ),
-        With<Button>,
-    >,
-    mut texts: Query<&mut TextColor>,
-) {
-    for (hovered, pressed, active, mut fill, children) in &mut buttons {
-        let color = match (active, pressed, hovered.get()) {
-            (true, _, _) => theme::ACTIVE,
-            (_, true, _) => theme::PRESS,
-            (_, _, true) => theme::HOVER,
-            _ => theme::BUTTON,
-        };
-        fill.set_if_neq(BackgroundColor(color));
-        let ink = if active {
-            Color::srgb(0.10, 0.08, 0.05)
-        } else {
-            theme::INK
-        };
-        for child in children {
-            if let Ok(mut text) = texts.get_mut(*child) {
-                text.set_if_neq(TextColor(ink));
-            }
-        }
-    }
+/// Shade that melts into the picture, so that words stand at the edge of the
+/// screen without a box about them.
+fn scrim(top: bool) -> impl Bundle {
+    let dark = |alpha: f32| Color::srgba(0.015, 0.018, 0.024, alpha);
+    let stops = vec![
+        ColorStop::new(dark(if top { 0.74 } else { 0.5 }), percent(0)),
+        ColorStop::new(dark(if top { 0.44 } else { 0.2 }), percent(48)),
+        ColorStop::new(dark(0.0), percent(100)),
+    ];
+    let (from, to) = if top {
+        (px(0), auto())
+    } else {
+        (auto(), px(0))
+    };
+    let along = if top {
+        LinearGradient::to_bottom(stops)
+    } else {
+        LinearGradient::to_top(stops)
+    };
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            top: from,
+            bottom: to,
+            width: percent(100),
+            height: px(if top { 128 } else { 110 }),
+            ..default()
+        },
+        BackgroundGradient::from(along),
+        Pickable::IGNORE,
+    )
 }
 
 fn spawn_slots(mut commands: Commands) {
@@ -245,20 +199,22 @@ fn spawn_slots(mut commands: Commands) {
         },
         Pickable::IGNORE,
         children![
+            scrim(true),
+            scrim(false),
             slot(
                 Slot::Top,
                 Node {
-                    top: px(10),
-                    left: px(10),
-                    right: px(10),
+                    top: px(12),
+                    left: px(20),
+                    right: px(16),
                     ..default()
                 }
             ),
             slot(
                 Slot::Left,
                 Node {
-                    top: px(66),
-                    left: px(10),
+                    top: px(80),
+                    left: px(16),
                     width: px(340),
                     max_height: percent(62),
                     ..default()
@@ -267,8 +223,8 @@ fn spawn_slots(mut commands: Commands) {
             slot(
                 Slot::Right,
                 Node {
-                    top: px(66),
-                    right: px(10),
+                    top: px(80),
+                    right: px(16),
                     width: px(360),
                     max_height: percent(78),
                     ..default()
@@ -277,7 +233,7 @@ fn spawn_slots(mut commands: Commands) {
             (
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: px(10),
+                    bottom: px(16),
                     width: percent(100),
                     justify_content: JustifyContent::Center,
                     ..default()
@@ -288,8 +244,8 @@ fn spawn_slots(mut commands: Commands) {
             slot(
                 Slot::Corner,
                 Node {
-                    bottom: px(10),
-                    left: px(10),
+                    bottom: px(16),
+                    left: px(16),
                     width: px(340),
                     ..default()
                 }
@@ -314,16 +270,11 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selection>()
             .init_resource::<PointerOnUi>()
-            .add_systems(PreStartup, (load_type, spawn_slots))
+            .add_systems(PreStartup, spawn_slots)
             .add_systems(Leave, forget::<Selection>)
-            .add_systems(
-                Update,
-                (
-                    watch_pointer.before(Phase::Input),
-                    paint_buttons.after(Phase::Show),
-                ),
-            )
+            .add_systems(Update, watch_pointer.before(Phase::Input))
             .add_plugins((
+                look::LookPlugin,
                 time::TimePlugin,
                 inspector::InspectorPlugin,
                 feed::FeedPlugin,
@@ -332,6 +283,8 @@ impl Plugin for UiPlugin {
                 map::MapPlugin,
                 menu::MenuPlugin,
                 hints::HintsPlugin,
+                place::PlacePlugin,
+                tools::ToolsPlugin,
             ));
     }
 }

@@ -684,6 +684,12 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(Update, save_key.in_set(Phase::Input))
             .add_systems(
+                Update,
+                (view::follow_pointer, view::light_entries)
+                    .chain()
+                    .in_set(Phase::Show),
+            )
+            .add_systems(
                 PostUpdate,
                 view::more_below.after(bevy::ui::UiSystems::Layout),
             )

@@ -52,7 +52,7 @@ fn switch(world: &mut World, body: Entity, name: &str, on: bool, what: Do) {
 }
 
 fn heading(world: &mut World, body: Entity, words: &str) {
-    text(world, body, words, theme::SMALL, theme::QUIET);
+    view::heading(world, body, words);
 }
 
 pub(super) fn page(world: &mut World) {

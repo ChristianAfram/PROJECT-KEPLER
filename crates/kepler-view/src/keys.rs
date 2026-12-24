@@ -212,6 +212,19 @@ impl Keys {
 pub struct Acts<'w> {
     input: Res<'w, ButtonInput<KeyCode>>,
     keys: Option<Res<'w, Keys>>,
+    clicked: Option<Res<'w, Clicked>>,
+}
+
+/// The action whose button was clicked in this frame: as good as its key.
+#[derive(Resource, Default)]
+pub struct Clicked(pub Option<Act>);
+
+impl Clicked {
+    pub(crate) fn clear(mut clicked: ResMut<Self>) {
+        if clicked.0.is_some() {
+            clicked.0 = None;
+        }
+    }
 }
 
 impl Acts<'_> {
@@ -220,7 +233,8 @@ impl Acts<'_> {
     }
 
     pub fn just(&self, act: Act) -> bool {
-        self.input.just_pressed(self.key(act))
+        self.clicked.as_ref().is_some_and(|c| c.0 == Some(act))
+            || self.input.just_pressed(self.key(act))
             || act.also().is_some_and(|k| self.input.just_pressed(k))
     }
 

@@ -3,13 +3,13 @@
 use bevy::prelude::*;
 
 use crate::bridge::worlds::{Here, Worlds};
+use crate::ui::look::{capitals, thread};
 use crate::ui::theme;
 
 use super::Do;
-use super::view::{self, add, column, scroll, sized_button, text};
+use super::view::{self, add, column, scroll, text};
 
-const COLUMN: f32 = 300.0;
-const ENTRY: f32 = 17.0;
+const COLUMN: f32 = 460.0;
 
 /// A column of choices at the left, over the shade, no box about it.
 fn side(world: &mut World) -> (Entity, Entity) {
@@ -19,7 +19,7 @@ fn side(world: &mut World) -> (Entity, Entity) {
         width: percent(100),
         height: percent(100),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::axes(percent(6), px(14)),
+        padding: UiRect::axes(percent(7), px(14)),
         ..default()
     });
     let area = add(world, root, scroll(4.0));
@@ -39,31 +39,29 @@ fn side(world: &mut World) -> (Entity, Entity) {
         Node {
             margin: UiRect::vertical(Val::Auto),
             flex_shrink: 0.0,
-            ..column(6.0)
+            ..column(2.0)
         },
     );
     (root, inner)
 }
 
 fn entry(world: &mut World, parent: Entity, what: Do, words: impl Into<String>) {
-    let entity = sized_button(world, parent, what, words, ENTRY, px(COLUMN));
-    if let Some(mut node) = world.get_mut::<Node>(entity) {
-        node.justify_content = JustifyContent::FlexStart;
-    }
+    view::entry(world, parent, what, words);
 }
 
 pub(super) fn title(world: &mut World) {
     let (root, inner) = side(world);
-    text(world, inner, "KEPLER", 60.0, theme::INK);
+    add(world, inner, capitals("KEPLER", 68.0, theme::INK));
+    add(world, inner, thread(330.0, false));
     let line = text(
         world,
         inner,
         "Four lands that live without you",
-        theme::BODY,
-        theme::QUIET,
+        theme::TITLE,
+        theme::SOFT,
     );
     world.entity_mut(line).insert(Node {
-        margin: UiRect::bottom(px(18)),
+        margin: UiRect::new(px(0), px(0), px(6), px(30)),
         ..default()
     });
     let latest = world.get_resource::<Worlds>().map(Worlds::list);
@@ -113,17 +111,18 @@ pub(super) fn pause(world: &mut World, saved_min: Option<u64>) {
     let here = world.get_resource::<Here>();
     let kept = here.is_some_and(Here::is_kept);
     let name = here.map(|h| h.name.clone()).unwrap_or_default();
-    text(world, inner, "Paused", 36.0, theme::INK);
+    add(world, inner, capitals("Paused", 36.0, theme::INK));
+    add(world, inner, thread(240.0, false));
     let under = if kept {
         let saved = saved_min.map_or("Not saved since you came".into(), ago);
         format!("{name}. {saved}.")
     } else {
         "This world is not kept".into()
     };
-    let line = text(world, inner, under, theme::BODY, theme::QUIET);
+    let line = text(world, inner, under, theme::BODY, theme::SOFT);
     world.entity_mut(line).insert((Node {
         max_width: px(COLUMN),
-        margin: UiRect::bottom(px(10)),
+        margin: UiRect::new(px(0), px(0), px(4), px(20)),
         ..default()
     },));
     entry(world, inner, Do::GoOn, "Go on");

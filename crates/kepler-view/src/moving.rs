@@ -21,8 +21,14 @@ use kepler_sim::Homeland;
 
 use crate::bridge::worlds::{Worlds, step_in};
 use crate::bridge::{Phase, Timeline};
+use crate::capture::Capture;
 use crate::scans::Scans;
+use crate::settings::Settings;
+use crate::ui::look::{Vanish, capitals, thread};
 use crate::ui::{Selection, label, theme};
+
+/// Seconds the panel of a move takes to fade.
+const VANISH_S: f32 = 0.9;
 
 /// Builds what belongs to the shown land.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -150,19 +156,13 @@ pub fn on_arrival<M>(
     app.add_systems(Arrive, systems)
 }
 
-fn name(land: Homeland) -> String {
-    let mut name = land.to_string();
-    name[..1].make_ascii_uppercase();
-    name
-}
-
 fn cover(world: &mut World, under: Under, frames: u8) {
     let old = world.resource_mut::<Moving>().veil.take();
     if let Some(old) = old {
         world.despawn(old.panel);
     }
     let title = match under {
-        Under::Land(land) => name(land),
+        Under::Land(land) => land.to_string(),
         Under::World => "KEPLER".into(),
     };
     let panel = world
@@ -172,15 +172,16 @@ fn cover(world: &mut World, under: Under, frames: u8) {
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(theme::GAP),
+                row_gap: px(14),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(theme::PANEL.with_alpha(1.0)),
+            BackgroundColor(Color::srgb(0.022, 0.025, 0.030)),
             GlobalZIndex(100),
             children![
-                label(title, 28.0, theme::INK),
+                capitals(&title, 40.0, theme::INK),
+                thread(260.0, true),
                 (Progress, label("", theme::BODY, theme::QUIET)),
             ],
         ))
@@ -312,6 +313,8 @@ fn uncover(
     travel: Res<Travel>,
     scans: Option<Res<Scans>>,
     server: Option<Res<AssetServer>>,
+    settings: Option<Res<Settings>>,
+    capture: Option<Res<Capture>>,
     mut moving: ResMut<Moving>,
 ) {
     if let Some(since) = moving.since.take() {
@@ -335,7 +338,14 @@ fn uncover(
         veil.frames -= 1;
         return;
     }
-    commands.entity(veil.panel).despawn();
+    let mut panel = commands.entity(veil.panel);
+    // The pictures of an unattended run are of the world alone.
+    let softly = settings.is_some_and(|s| !s.calm) && capture.is_some_and(|c| c.frames.is_none());
+    if softly {
+        panel.insert((Vanish::within(VANISH_S), Pickable::IGNORE));
+    } else {
+        panel.despawn();
+    }
     moving.veil = None;
 }
 

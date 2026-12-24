@@ -57,7 +57,9 @@ impl Hint {
                 key(Act::Speed3)
             ),
             Self::Why => "Click an event on the right to see why it happened.".into(),
-            Self::Change => "Change something, at the bottom left, and watch what follows.".into(),
+            Self::Change => {
+                "Open Powers, at the bottom left, change something and watch what follows.".into()
+            }
             Self::Visit => format!("Visit another land: press {}.", key(Act::Land2)),
         }
     }
@@ -182,10 +184,11 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
                 align_items: AlignItems::Center,
                 column_gap: px(10),
                 padding: UiRect::axes(px(12), px(6)),
-                border_radius: BorderRadius::all(px(8)),
+                border_radius: BorderRadius::all(px(12)),
                 ..default()
             },
             BackgroundColor(theme::PANEL),
+            super::look::shade(),
             children![
                 (HintText, label("", theme::BODY, theme::INK)),
                 (
@@ -321,7 +324,7 @@ mod tests {
         app.world_mut().resource_mut::<Timeline>().set_speed(5);
         starts(&mut app, "Click an event");
         *app.world_mut().resource_mut::<Selection>() = Selection::Event(EventId(0));
-        starts(&mut app, "Change something");
+        starts(&mut app, "Open Powers");
         app.world_mut()
             .resource_mut::<Timeline>()
             .command(Command::GiftGrain { tons: 5 });

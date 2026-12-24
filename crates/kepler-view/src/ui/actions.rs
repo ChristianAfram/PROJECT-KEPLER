@@ -1,6 +1,6 @@
 //! Interventions and the "what if" comparison.
 //!
-//! Fills `Slot::Corner`. Folded it is one button, "Change something". Unfolded it
+//! Fills `Slot::Corner`. Folded it is one button, "Powers". Unfolded it
 //! has a button for every power, a line about the chosen one and a stepper for its
 //! amount. "Do it" sends the command to the live world and selects its event.
 //! "What if?" hands the same command to [`WhatIf`], which runs two copies of the
@@ -18,6 +18,7 @@ use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
+use super::look::{Bare, Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline, WhatIf, WhatIfResult};
 
@@ -31,7 +32,7 @@ const RESULT_WIDTH: f32 = 520.0;
 /// Height of the result's lower edge above the corner slot's, clearing the time bar.
 const RESULT_BOTTOM: f32 = 130.0;
 /// Where the corner slot starts, from the left of the screen.
-const SLOT_LEFT: f32 = 10.0;
+const SLOT_LEFT: f32 = 16.0;
 const CHART: UVec2 = UVec2::new(240, 80);
 const LABEL_COLUMN: f32 = 194.0;
 const NUMBER_COLUMN: f32 = 100.0;
@@ -64,11 +65,11 @@ const KINDS: [Kind; 9] = [
     Kind::Settlers,
     Kind::Fever,
 ];
-/// How they lie on the panel: the sky, what is given, who comes.
-const ROWS: [&[Kind]; 3] = [
-    &[Kind::Drought, Kind::Cold, Kind::Fair, Kind::Rain],
-    &[Kind::Grain, Kind::Silver, Kind::Stores],
-    &[Kind::Settlers, Kind::Fever],
+/// How they lie on the panel: the sky, what comes, what is given.
+const ROWS: [[Kind; 3]; 3] = [
+    [Kind::Fair, Kind::Rain, Kind::Drought],
+    [Kind::Cold, Kind::Fever, Kind::Settlers],
+    [Kind::Grain, Kind::Silver, Kind::Stores],
 ];
 
 /// Smallest, largest, step and starting amount.
@@ -91,6 +92,20 @@ impl Kind {
             Self::Silver => "Gift of silver",
             Self::Settlers => "Settlers",
             Self::Fever => "Fever",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Drought => Icon::Drought,
+            Self::Rain => Icon::Rain,
+            Self::Grain => Icon::Grain,
+            Self::Cold => Icon::Snow,
+            Self::Fair => Icon::Sun,
+            Self::Stores => Icon::Stores,
+            Self::Silver => Icon::Coin,
+            Self::Settlers => Icon::Settlers,
+            Self::Fever => Icon::Fever,
         }
     }
 
@@ -464,28 +479,60 @@ fn fold(open: bool) -> impl FnMut(On<Activate>, ResMut<Choices>) {
 }
 
 fn spawn_folded(commands: &mut Commands, slot: Entity) {
-    let body = commands.spawn((Folded, panel(), ChildOf(slot))).id();
-    let line = commands.spawn((row(10.0), ChildOf(body))).id();
+    let pill = commands.spawn((Folded, panel(), ChildOf(slot))).id();
+    commands
+        .entity(pill)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.align_self = AlignSelf::FlexStart;
+            node.padding = UiRect::all(px(6));
+            node.border_radius = BorderRadius::all(px(14));
+        });
     commands.spawn((
-        small_button("Change something", 150.0),
+        Button,
+        Hovered::default(),
+        Bare,
+        Tip("Nine ways to touch this land", None),
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(9),
+            padding: UiRect::axes(px(10), px(4)),
+            border_radius: BorderRadius::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        children![
+            icon(Icon::Powers, 20.0, theme::INK),
+            words("Powers", theme::BODY, theme::INK),
+        ],
         observe(fold(true)),
-        ChildOf(line),
-    ));
-    commands.spawn((
-        words("nine powers over this land", theme::SMALL, theme::QUIET),
-        ChildOf(line),
+        ChildOf(pill),
     ));
 }
 
 fn spawn_kinds(commands: &mut Commands, body: Entity) {
     for kinds in ROWS {
-        let line = commands.spawn((row(4.0), ChildOf(body))).id();
-        for &kind in kinds {
-            // As wide as its words need: the names differ too much for columns.
-            let width = 20.0 + 6.6 * kind.name().len() as f32;
+        let line = commands.spawn((row(6.0), ChildOf(body))).id();
+        for kind in kinds {
             commands.spawn((
-                small_button(kind.name(), width),
+                Button,
+                Hovered::default(),
                 KindButton(kind),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(3),
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    padding: UiRect::axes(px(2), px(7)),
+                    border_radius: BorderRadius::all(px(8)),
+                    ..default()
+                },
+                BackgroundColor(theme::BUTTON),
+                children![
+                    icon(kind.icon(), 22.0, theme::INK),
+                    words(kind.name(), theme::SMALL, theme::INK),
+                ],
                 observe(move |_: On<Activate>, mut choices: ResMut<Choices>| {
                     choices.chosen = kind;
                 }),
@@ -565,12 +612,12 @@ fn spawn_unfolded(commands: &mut Commands, slot: Entity) {
                 justify_content: JustifyContent::SpaceBetween,
                 ..row(8.0)
             },
-            children![label("Change something", theme::TITLE, theme::INK)],
+            children![label("Powers", theme::TITLE, theme::INK)],
             ChildOf(body),
         ))
         .id();
     commands.spawn((
-        small_button("Close", 50.0),
+        icon_button(Icon::Close, 16.0),
         observe(fold(false)),
         ChildOf(head),
     ));
@@ -980,7 +1027,7 @@ mod tests {
 
     #[test]
     fn every_power_has_a_button_that_sends_its_command_and_selects_it() {
-        let laid: Vec<_> = ROWS.concat();
+        let laid = ROWS.concat();
         for (at, kind) in KINDS.into_iter().enumerate() {
             assert_eq!(kind as usize, at, "the amounts are found by this number");
             assert_eq!(laid.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
