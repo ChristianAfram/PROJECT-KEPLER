@@ -143,7 +143,7 @@ fn rocky(site: &Site, p: [f32; 2]) -> f32 {
 // ---- the desert --------------------------------------------------------------
 
 /// Plants of the desert at most.
-const MOST_OASIS: usize = 9_000;
+const MOST_OASIS: usize = 22_000;
 /// The palms follow the river this far from the village, metres.
 const OASIS_REACH_M: f32 = 4_500.0;
 /// Groves are thickest this close to the water and gone by the second, metres.
@@ -207,7 +207,7 @@ fn planted_palms(site: &Site) -> Vec<Tree> {
 /// Groves of palms by the water, thickest near it.
 fn groves(site: &Site<'_>) -> impl Iterator<Item = Tree> {
     let square = site.valley.square;
-    jittered(square, OASIS_REACH_M, 55.0)
+    jittered(square, OASIS_REACH_M, 46.0)
         .filter(move |&(cell, p)| {
             let wet = 1.0 - smooth(GROVE_WATER_M.0, GROVE_WATER_M.1, site.river_distance(p));
             let patch = smooth(-0.25, 0.3, noise(p, 210.0, 129));
@@ -215,7 +215,7 @@ fn groves(site: &Site<'_>) -> impl Iterator<Item = Tree> {
             hash(cell.0, cell.1, 130) < wet * patch * near
         })
         .flat_map(|(cell, centre)| {
-            let count = 4 + (hash(cell.0, cell.1, 131) * 9.0) as i32;
+            let count = 5 + (hash(cell.0, cell.1, 131) * 12.0) as i32;
             clump(cell, centre, count, 24.0)
         })
         .filter(move |&(_, p)| site.garden(p, 3.0) && rocky(site, p) < 0.5)

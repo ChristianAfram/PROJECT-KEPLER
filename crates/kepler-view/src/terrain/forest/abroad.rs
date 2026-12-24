@@ -300,8 +300,8 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         V::Fallen => fallen(rng),
         V::DwarfBirch => low(
             rng,
-            [0.9, 1.1],
-            120,
+            [1.25, 1.5],
+            170,
             Species::DwarfBirch,
             BROADLEAF,
             snow::DWARF_BIRCH,
@@ -309,8 +309,8 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         ),
         V::Willow => low(
             rng,
-            [1.7, 1.25],
-            140,
+            [2.4, 1.6],
+            200,
             Species::Willow,
             BROADLEAF,
             snow::WILLOW,
@@ -318,8 +318,8 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         ),
         V::Juniper => low(
             rng,
-            [1.2, 1.1],
-            120,
+            [1.2, 0.85],
+            200,
             Species::Juniper,
             EVERGREEN,
             snow::JUNIPER,
