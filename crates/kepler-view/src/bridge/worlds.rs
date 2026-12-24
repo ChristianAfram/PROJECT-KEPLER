@@ -20,7 +20,7 @@ use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::WindowCloseRequested;
-use kepler_sim::clock::{Tick, YEAR};
+use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
 use kepler_sim::{Homeland, Realm, Roads, Tradition};
 
@@ -256,8 +256,8 @@ impl Worlds {
                 realm.advance_on(THREADS, YEAR);
                 tell(done, year + 1, wish.past);
             }
-            // The first morning, not midnight.
-            realm.advance_on(THREADS, 7 * kepler_sim::clock::HOUR);
+            // The player comes on a morning in May, when all is green.
+            realm.advance_on(THREADS, 4 * MONTH + 7 * HOUR);
             Ok(Opened {
                 timeline: Timeline::holding(Held::Realm(Box::new(realm)), wish.first as usize),
                 here: Here {

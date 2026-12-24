@@ -29,7 +29,7 @@ fn land_words(land: Homeland) -> (&'static str, &'static str) {
 
 fn past_words(years: i64) -> String {
     match years {
-        0 => "just founded".into(),
+        0 => "in its first spring".into(),
         years => format!("{years} years old"),
     }
 }

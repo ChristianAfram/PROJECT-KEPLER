@@ -83,7 +83,8 @@ What L3 asks (written before the road was built). A realm is the four homelands 
 
     new --seed 7 [--land valley|desert|woods|snow|all] [--roads open|closed] [--customs living|fixed] [--force]   found a world
     run --years 50 [--days N] [--branch NAME|all]
-    do drought 3 | do rain 60 | do gift-grain 20 | do cold 3   [--branch NAME]
+    do drought 3 | do rain 60 | do gift-grain 20 | do cold 3 | do fair 3   [--branch NAME]
+    do open-stores 6 | do gift-money 50 | do settlers 4 | do fever 2    [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
     customs [--branch NAME]                                     every change of a custom

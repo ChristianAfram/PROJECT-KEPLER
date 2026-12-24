@@ -7,7 +7,8 @@
 | Clock, calendar, scheduler | real | Year is 12 x 30 days |
 | Ledgers for food, water, money, people | real | Double entry, enforced by types |
 | Event graph and `why` | real | |
-| Commands | real | |
+| Commands: drought, cold, fair weather, rain, grain, money, open stores, settlers | real | Logged with their consequences. What is given is entered in the ledgers as a gift |
+| Fever | approximate | A seeded draw each day decides who falls ill, by the season's severity; nobody infects anybody. Age, hunger and health decide who dies. Severity 1, 2 and 3 kill about 1.7, 5 and 13 % of a village |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
 | Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
 | Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
@@ -40,7 +41,7 @@
 |---|---|---|
 | Homelands (`--land`) | approximate | The world and its terrain are the sim's. Each has its own ground, plants, houses and air; dunes are painted light and shade on the sim's plain, and drifts likewise. Each has a people of its own build, skin, clothes and dyes, which are our choice and not measured from any real people. Hunters dress as woodcutters, fishers and herders as farmers; fishers stand on the river bank, herders in the fields. The feed tells winters, food won, scarce stocks and caravans |
 | A world of four lands | real | What the viewer opens, unless `--alone`. One land is on screen at a time (top bar or F1 to F4), all four and the road live on. Causes, consequences and people who moved are linked across the lands, the village page lists what is on the road. Caravans and families under way are not drawn, only told. A change of land stalls the picture behind a dark panel for about a second on the build machine; `needs-human` on the player's |
-| Cold command | approximate | CLI only, no button in the viewer |
+| Interface sounds and music | approximate | Synthesised by `scripts/sounds.py`. Music is three short pieces, not composed by anybody |
 | Terrain, river, fields, forest | real | From the sim's valley. River width, speed and mud follow its level, the fields its crop and harvest, woodland its cover. Single trees, hedges, orchards, stumps, the river's shore and hills between grid points are decoration |
 | Grass, flowers, leaves, wind | approximate | Colour, height, bloom, leaf fall and bare crowns follow the sim's month and soil dryness by a table, not a simulated plant. Wind is decoration: the sim has none |
 | Snow in the picture | approximate | In the woods and the fells the snow that lies is the sim's snowpack, one depth for the whole land. The valley has none in the sim and is whitened below freezing in winter. What falls is drawn and called snow below freezing, never in the desert |
@@ -50,8 +51,13 @@
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
 | Event feed with cause chains | real | Repeated events on one day are grouped. Deaths away from the valley have their own row, marked approximate |
-| Drought, rain, gift | real | Sent as logged commands |
+| Powers: nine buttons | real | Sent as logged commands |
 | What if: compare with a copy | real | Runs a real branch in the background, the valley is untouched |
-| Windows build | real | Compiles in CI. Nobody has run it there |
+| Windows build | real | Built in CI. The release workflow also starts it there for 60 frames. Nobody has played it |
 | 60 fps at 1080p within budget (H1) | needs-human | `docs/PERFORMANCE.md` |
 | Feels alive for ten minutes (H2) | needs-human | `docs/PERFORMANCE.md` |
+| Title, worlds, settings, keys, help, hints | real | Any number of worlds, saved every few minutes, on closing and by hand, each with the save before it. The world behind the title is never kept |
+| Going back to a day | real | The world is founded again and its commands repeated up to that day. The years since then stay on disk as a world of their own |
+| Sound of weather, water, animals and work | approximate | Which sound and how loud follows the sim's rain, wind by height, season, hour, land, river, meals and who is at work. Single strokes, calls and thunder and their moments are chance. Recordings are CC0, some of American birds |
+| How it sounds (H3) | needs-human | Nobody has listened to it: made and checked by numbers only |
+| How it plays (H4) | needs-human | Menus were clicked and typed through on a virtual screen, not by a person |

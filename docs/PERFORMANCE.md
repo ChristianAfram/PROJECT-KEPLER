@@ -15,7 +15,7 @@ Software rendering says nothing about a real GPU. Both checks below need the pla
     ./target/release/kepler-view --width 1920 --height 1080 --years 5 --hour 10 --speed 25 --frames 3600
     ./target/release/kepler-view --width 1920 --height 1080 --years 5 --hour 10 --speed 25 --frames 3600 --from valley
 
-These run with `--quality auto` (also `low`, `medium`, `high`, `ultra`; F5 in the window, F2 with `--alone`); the
+These run with `--quality auto` (also `low`, `medium`, `high`, `ultra`; F5 in the window); the
 log says which level they ended on. Add `--quality ultra` to measure the full picture, and
 `--land desert`, `--land woods` or `--land snow` to start in another land: all four have to pass.
 The last log lines give the average and the slowest frames, and which passes cost the GPU most. Pass: at least 60 fps on average and
@@ -33,7 +33,7 @@ And the sim on the target CPU (G5), pass under 60 s:
 
 ## H2: it feels alive for ten minutes (needs-human)
 
-    ./target/release/kepler-view --years 5 --hour 6 --speed 5
+    ./target/release/kepler-view --years 5 --hour 6 --speed 5      # or found a world in the game itself
 
 Touch nothing for ten minutes: about two days pass. Then ask yourself:
 1. Could you tell what time of day it was without reading the clock?
