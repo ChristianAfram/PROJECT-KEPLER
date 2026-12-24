@@ -65,8 +65,11 @@ jobs:
           fi
           cd "$stage"
           export KEPLER_HOME="$stage/home"
-          game=$(ls unpacked/*/kepler unpacked/*/kepler.exe 2>/dev/null | head -1)
-          cli=$(ls unpacked/*/kepler-cli unpacked/*/kepler-cli.exe 2>/dev/null | head -1)
+          # Not `ls`: it fails when one of the two names is missing, and one always is.
+          game=$(find unpacked -mindepth 2 -maxdepth 2 -type f \( -name kepler -o -name kepler.exe \))
+          cli=$(find unpacked -mindepth 2 -maxdepth 2 -type f \( -name kepler-cli -o -name kepler-cli.exe \))
+          test -x "$game"
+          test -x "$cli"
           test -s unpacked/*/LICENCES.txt
           "$cli" --file small.kepler new --seed 7 --land all
           "$cli" --file small.kepler run --days 40
@@ -95,14 +98,25 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: The tag names the version that was built
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: x86_64-*
       - run: |
           files=$(find dist -name '*.tar.gz' -o -name '*.zip')
+          test "$(wc -w <<< "$files")" = 2
           sha256sum $files | sed 's|dist/.*/||' > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" $files SHA256SUMS.txt \
             --title "KEPLER ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE.md --verify-tag
