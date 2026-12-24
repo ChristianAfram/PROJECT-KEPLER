@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Date, MONTH, Season, Tick, YEAR};
-use crate::commands::Command;
+use crate::commands::{Command, LoggedCommand};
 use crate::customs::CustomKind;
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, Far, FoodSource, LeaveReason, StockBand,
@@ -34,6 +34,8 @@ const HUNGER_OVER: Tick = 6 * MONTH;
 const HUNGER_DEATHS: usize = 1;
 const HUNGER_LEFT: usize = 5;
 const HUNGER_SHARE: usize = 10;
+/// What came in ends a hunger within this long, or something else did.
+const RELIEF_FELT: Tick = 2 * MONTH;
 /// A drought or cold this long is a hard one.
 const LONG_SPELL: Tick = 6 * MONTH;
 /// Deaths by hunger that make a winter a killing one.
@@ -53,6 +55,8 @@ const LARGE_GAP: Tick = 5 * YEAR;
 /// Years counted before one can be called the fullest of cradles or graves.
 const YEARS_KNOWN: i64 = 4;
 const YEAR_GAP: Tick = 4 * YEAR;
+/// Fewer in a year are not many, whatever came before.
+const MANY: i32 = 3;
 const SCARCE_GAP: Tick = 8 * YEAR;
 /// How often the chronicle stops to count.
 const AGE_OF: Tick = 10 * YEAR;
@@ -138,12 +142,16 @@ pub struct Chronicler {
 impl Chronicler {
     /// Read what is new.
     pub fn read(&mut self, lands: &[World]) {
+        // Lands joined by roads share one history: another in one is another in all.
+        let goes_on = |w: &World| {
+            let known = self.lands.get(&w.homeland);
+            known.is_none_or(|reading| reading.goes_on_in(w))
+        };
+        if !lands.iter().all(goes_on) {
+            self.lands.clear();
+        }
         for world in lands {
-            let reading = self.lands.entry(world.homeland).or_default();
-            if !reading.follows(world) {
-                *reading = Reading::default();
-            }
-            reading.read(world);
+            self.lands.entry(world.homeland).or_default().read(world);
         }
     }
 
@@ -168,8 +176,11 @@ impl Chronicler {
 struct Hunger {
     first: EventId,
     since: Tick,
-    /// When the last of the hungry stopped being so, and what did it.
+    /// When the last of the hungry stopped being so, and what did it; or, if
+    /// hunger had worn somebody down too far by then, their death.
     over: Option<(Tick, EventId)>,
+    /// Whether it was over with such a death.
+    too_late: bool,
     deaths: Vec<(Tick, EventId)>,
     left: Vec<(Tick, EventId, usize)>,
     peak: usize,
@@ -181,8 +192,9 @@ struct Hunger {
 struct Sickness {
     first: EventId,
     since: Tick,
-    /// The order that sent the latest of it, and when that was.
-    sent: (EventId, Tick),
+    /// The orders that sent it, and when the latest of them was given.
+    sent: Vec<EventId>,
+    latest: Tick,
     fell: usize,
     deaths: Vec<EventId>,
     /// When the last of the ill got over it or died, and that event.
@@ -258,10 +270,15 @@ impl Told {
 #[derive(Clone, Debug, Default)]
 struct Reading {
     seed: u64,
+    /// How far time, the log and the month rows have been read.
+    tick: Tick,
     events: usize,
     months: usize,
-    /// The last event read, to see that the log is still the same one.
+    /// The last event and row read and all the commands, to see that this is still
+    /// the same history and has not gone back.
     last: Option<Event>,
+    row: Option<MonthRow>,
+    commands: Vec<LoggedCommand>,
     done: Vec<Entry>,
     titles: BTreeSet<String>,
     hungry: BTreeSet<PersonId>,
@@ -308,16 +325,25 @@ struct Reading {
 }
 
 impl Reading {
-    fn follows(&self, world: &World) -> bool {
-        let same = |event: &Event| world.events.get(event.id) == Some(event);
-        self.events == 0 || (self.seed == world.seed && self.last.as_ref().is_some_and(same))
+    /// Whether `world` is what was read, at the same moment or later.
+    fn goes_on_in(&self, world: &World) -> bool {
+        let row = self.months.checked_sub(1).and_then(|n| world.months.get(n));
+        let last = self.events.checked_sub(1).map(|n| EventId(n as u32));
+        self.seed == world.seed
+            && self.tick <= world.tick
+            && world.commands.starts_with(&self.commands)
+            && self.row.as_ref() == row
+            && self.last.as_ref() == last.and_then(|id| world.events.get(id))
     }
 
     fn read(&mut self, world: &World) {
         self.seed = world.seed;
         while let Some(event) = world.events.get(EventId(self.events as u32)) {
+            // A month is closed once all the systems have run, and a command given
+            // at that very moment comes after it, with all it brings.
+            let ordered = matches!(event.kind, EventKind::Command(_));
             while let Some(row) = world.months.get(self.months) {
-                if row.tick >= event.tick {
+                if row.tick > event.tick || (row.tick == event.tick && !ordered) {
                     break;
                 }
                 self.month(world, row);
@@ -332,8 +358,19 @@ impl Reading {
             self.months += 1;
         }
         self.pass(world, world.tick);
+        self.tick = world.tick;
         let last = self.events.checked_sub(1).map(|n| EventId(n as u32));
         self.last = last.and_then(|id| world.events.get(id).cloned());
+        self.row = world.months.last().copied();
+        let known = self.commands.len();
+        self.commands.extend_from_slice(&world.commands[known..]);
+    }
+
+    /// The latest event of a kind among those read.
+    fn latest<'w>(&self, world: &'w World, is: impl Fn(&Event) -> bool) -> Option<&'w Event> {
+        let read = (0..self.events).rev();
+        read.filter_map(|n| world.events.get(EventId(n as u32)))
+            .find(|e| is(e))
     }
 
     fn claim(&mut self, wanted: String) -> String {
@@ -361,7 +398,7 @@ impl Reading {
         {
             self.done.push(hunger_entry(world, &hunger, until, false));
         }
-        let past = |s: &Sickness| s.over.is_some() && now > s.sent.1 + FEVER_SPREAD;
+        let past = |s: &Sickness| s.over.is_some() && now > s.latest + FEVER_SPREAD;
         if self.sickness.as_ref().is_some_and(past)
             && let Some(sickness) = self.sickness.take()
             && let Some((until, _)) = sickness.over
@@ -412,12 +449,14 @@ impl Reading {
                     first: id,
                     since: tick,
                     over: None,
+                    too_late: false,
                     deaths: Vec::new(),
                     left: Vec::new(),
                     peak: 0,
                     title: None,
                 });
                 hunger.over = None;
+                hunger.too_late = false;
                 hunger.peak = hunger.peak.max(hungry);
                 self.weigh_hunger();
             }
@@ -435,6 +474,10 @@ impl Reading {
                 if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                     if let Some(hunger) = &mut self.hunger {
                         hunger.deaths.push((tick, id));
+                        if self.hungry.is_empty() {
+                            hunger.over = Some((tick, id));
+                            hunger.too_late = true;
+                        }
                         self.weigh_hunger();
                     }
                     self.winter_death(id);
@@ -492,9 +535,9 @@ impl Reading {
             EventKind::CustomChanged { kind, from, .. } => {
                 let title = format!("{}, year {}", custom_name(*kind), year(tick));
                 let text = format!(
-                    "{}. This replaces the old way, by which the village {}.",
+                    "{}. Until then it {}.",
                     describe(world, event),
-                    from.practice()
+                    from.practised()
                 );
                 self.tell(
                     world,
@@ -566,7 +609,8 @@ impl Reading {
             self.sickness = Some(Sickness {
                 first: event.id,
                 since: event.tick,
-                sent: (order.id, order.tick),
+                sent: Vec::new(),
+                latest: order.tick,
                 fell: 0,
                 deaths: Vec::new(),
                 over: None,
@@ -575,7 +619,10 @@ impl Reading {
         }
         if let Some(sickness) = &mut self.sickness {
             sickness.fell += 1;
-            sickness.sent = (order.id, order.tick);
+            if !sickness.sent.contains(&order.id) {
+                sickness.sent.push(order.id);
+            }
+            sickness.latest = sickness.latest.max(order.tick);
             sickness.over = None;
         }
     }
@@ -712,8 +759,7 @@ impl Reading {
     }
 
     fn family(&mut self, world: &World, event: &Event, origin: Far) {
-        // One person alone is not yet a family.
-        if event.people.len() < 2 {
+        if !is_family(event) {
             return;
         }
         let first = self.from.insert(origin.land);
@@ -788,7 +834,7 @@ impl Reading {
         let name = world.person(who).name();
         let title = format!("{name} reaches {age}");
         let text = format!(
-            "{name} died at {age}, older than anyone of {} before.",
+            "{name} died at {age}, older than anybody who had died in {} before.",
             place(world)
         );
         let mut told = Told::of(world, EntryKind::Oldest, event, title, text);
@@ -829,17 +875,19 @@ impl Reading {
             }
         }
         // The latest to have left or died.
-        let lost = |k: &EventKind| {
-            matches!(
-                k,
-                EventKind::Died { .. } | EventKind::Left { .. } | EventKind::SetOut { .. }
-            )
+        let lost = |e: &Event| {
+            let gone = matches!(e.kind, EventKind::Left { .. } | EventKind::SetOut { .. });
+            gone || died_here(e)
         };
         if let Some(mark) = fallen
-            && let Some(loss) = latest(world, row.tick, lost)
+            && let Some(loss) = self.latest(world, lost)
         {
             let title = format!("Fewer than {mark} in {}", place(world));
-            let text = format!("Only {people} people were left in the village.");
+            let text = match people {
+                0 => "Nobody was left in the village.".to_string(),
+                1 => "Only 1 person was left in the village.".to_string(),
+                _ => format!("Only {people} people were left in the village."),
+            };
             let mut told = Told::of(world, EntryKind::Shrunk, loss, title, text);
             told.span.1 = row.tick;
             self.tell(world, told);
@@ -909,7 +957,7 @@ impl Reading {
         let (counted, ended) = (std::mem::take(&mut self.year), year(row.tick - 1));
         for (i, count) in counted.into_iter().enumerate() {
             let due = self.year_told[i].is_none_or(|t| row.tick >= t + YEAR_GAP);
-            let record = count > self.most[i] && ended > YEARS_KNOWN;
+            let record = count > self.most[i] && count >= MANY && ended > YEARS_KNOWN;
             self.most[i] = self.most[i].max(count);
             if !(record && due) {
                 continue;
@@ -932,19 +980,20 @@ impl Reading {
                     format!("{count} people left {there} in one year"),
                 ),
             };
-            let is = |k: &EventKind| match kind {
-                EntryKind::Births => *k == EventKind::Born,
-                EntryKind::Deaths => matches!(k, EventKind::Died { .. }),
-                _ => matches!(k, EventKind::Left { .. }),
+            // What the rows count, so there is one within the year.
+            let is = |e: &Event| match kind {
+                EntryKind::Births => e.kind == EventKind::Born,
+                EntryKind::Deaths => died_here(e),
+                _ => matches!(e.kind, EventKind::Left { .. }),
             };
-            let Some(last) = latest(world, row.tick, is) else {
+            let Some(last) = self.latest(world, is) else {
                 continue;
             };
             self.year_told[i] = Some(row.tick);
             let title = format!("The many {what} of year {ended}");
             let text = format!("{text}, more than in any year before.");
             let mut told = Told::of(world, kind, last, title, text);
-            told.span = (last.tick.max(row.tick - YEAR), row.tick);
+            told.span.1 = row.tick;
             self.tell(world, told);
         }
         if row.tick % AGE_OF == 0 {
@@ -954,17 +1003,38 @@ impl Reading {
 
     fn decade(&mut self, world: &World, row: &MonthRow, ended: i64) {
         let (births, deaths) = std::mem::take(&mut self.age);
-        let Some(last) = latest(world, row.tick, |k| *k == EventKind::Born) else {
+        // The latest birth of these years or, in a dying land, whatever they still saw.
+        let since = row.tick - AGE_OF;
+        let born = self.latest(world, |e| e.kind == EventKind::Born);
+        let lately = |e: &&Event| e.tick > since;
+        let last = born
+            .filter(lately)
+            .or_else(|| self.latest(world, died_here).filter(lately))
+            .or_else(|| self.latest(world, |_| true).filter(lately));
+        let Some(last) = last else {
             return;
         };
         let title = format!("{ended} years in {}", place(world));
-        let text = format!(
-            "{} people lived in {} households. In ten years {births} children had been born \
-             and {deaths} people had died.",
-            row.residents, row.households
-        );
+        let count = |n: i32, one, many| plural(n.max(0) as usize, one, many);
+        let lived = match row.residents {
+            0 => "Nobody lived in the village.".to_string(),
+            n => format!(
+                "{} lived in {}.",
+                count(n, "person", "people"),
+                count(row.households, "household", "households")
+            ),
+        };
+        let born = match births {
+            0 => "no child".to_string(),
+            n => count(n, "child", "children"),
+        };
+        let died = match deaths {
+            0 => "nobody".to_string(),
+            n => count(n, "person", "people"),
+        };
+        let text = format!("{lived} In ten years {born} had been born and {died} had died.");
         let mut told = Told::of(world, EntryKind::Decade, last, title, text);
-        told.span = (last.tick.max(row.tick - AGE_OF), row.tick);
+        told.span.1 = row.tick;
         told.causes.clear();
         self.tell(world, told);
     }
@@ -1028,6 +1098,25 @@ impl Reading {
             entries.push(order_entry(world, order, now, true));
         }
     }
+}
+
+/// One person alone is not yet a family.
+fn is_family(event: &Event) -> bool {
+    event.people.len() >= 2
+}
+
+/// Whether a family has come over the road into a land that none of them lived in
+/// before. Those who come home are told as that.
+fn family_moved(world: &World, event: &Event) -> bool {
+    let known = |p: &PersonId| world.events.history(*p).first() < Some(&event.id);
+    matches!(event.kind, EventKind::Settled { .. })
+        && is_family(event)
+        && !event.people.iter().any(known)
+}
+
+/// Somebody died in the village, not away from it.
+fn died_here(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Died { .. }) && !event.approximate
 }
 
 fn here(world: &World, event: EventId) -> Far {
@@ -1110,19 +1199,90 @@ fn beginning(event: &Event) -> Option<(u8, &'static str)> {
     })
 }
 
-fn relief(event: &Event) -> Option<(u8, &'static str)> {
+fn relief(event: &Event) -> Option<&'static str> {
     Some(match &event.kind {
-        EventKind::Command(Command::GiftGrain { .. }) => (0, "with the player's gift of grain"),
-        EventKind::Command(Command::OpenStores { .. }) => (0, "when the player opened the stores"),
-        EventKind::Command(Command::GiftMoney { .. }) => (0, "with the player's gift of silver"),
+        EventKind::Command(Command::GiftGrain { .. }) => "with the player's gift of grain",
+        EventKind::Command(Command::OpenStores { .. }) => "thanks to the stores the player opened",
+        EventKind::Command(Command::GiftMoney { .. }) => "with the player's gift of silver",
         EventKind::CaravanSold { grams: 1.., .. } | EventKind::CaravanCame { .. } => {
-            (1, "when a caravan brought grain")
+            "when a caravan brought grain"
         }
-        EventKind::HarvestDone { .. } => (2, "with the harvest"),
-        EventKind::FoodWon { .. } => (3, "when food came in from the wild and the herds"),
-        EventKind::WorkReturned => (4, "when work paid for food again"),
+        EventKind::HarvestDone { .. } => "with the harvest",
+        EventKind::FoodWon { .. } => "when food came in from the wild and the herds",
+        EventKind::WorkReturned => "when work paid for food again",
         _ => return None,
     })
+}
+
+/// What ended a hunger that began at `since`, if the log can tell: the latest
+/// relief among the causes of `end`. Only what itself made things better is
+/// followed back. Behind the trouble that was ended lies what brought it about.
+fn ended_by(world: &World, end: &Event, since: Tick) -> Option<(EventId, &'static str)> {
+    let better = |k: &EventKind| {
+        matches!(
+            k,
+            EventKind::HungerEnded
+                | EventKind::HouseholdFed
+                | EventKind::GranaryRecovered { .. }
+                | EventKind::PriceFell { .. }
+                | EventKind::WorkReturned
+        )
+    };
+    let mut seen = BTreeSet::from([end.id]);
+    let mut todo = vec![end];
+    let mut found: Option<(EventId, &'static str)> = None;
+    while let Some(event) = todo.pop() {
+        // A crop has no event of its own until all of it is in. While it comes in,
+        // what it betters cites the sowing.
+        let crop = |c: &EventId| {
+            let cause = world.events.get(*c);
+            cause.is_some_and(|c| matches!(c.kind, EventKind::FieldsSown { .. }))
+        };
+        let ripe = better(&event.kind) && event.causes.iter().any(crop);
+        let words = relief(event).or(ripe.then_some("as the new harvest came in"));
+        if let Some(words) = words
+            && found.is_none_or(|(latest, _)| event.id > latest)
+            && helped(world, event, end)
+        {
+            found = Some((event.id, words));
+        }
+        if !better(&event.kind) {
+            continue;
+        }
+        let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+        for cause in causes.filter(|c| c.tick >= since) {
+            if seen.insert(cause.id) {
+                todo.push(cause);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `relief`, a cause of `end`, can be said to have brought it. Stores
+/// are cited by whom they feed at the time. Anything else must have come lately,
+/// and food must not have been too little: then it is cited by trouble as well.
+fn helped(world: &World, relief: &Event, end: &Event) -> bool {
+    if matches!(relief.kind, EventKind::Command(Command::OpenStores { .. })) {
+        return true;
+    }
+    let trouble = |e: &Event| {
+        matches!(
+            e.kind,
+            EventKind::GranaryLow { .. }
+                | EventKind::GranaryEmpty
+                | EventKind::PriceRose { .. }
+                | EventKind::HouseholdShort { .. }
+                | EventKind::WorkScarce
+                | EventKind::WentHungry
+                | EventKind::Weakened
+        ) && e.causes.contains(&relief.id)
+    };
+    let after = relief.id.index() + 1..end.id.index();
+    end.tick - relief.tick <= RELIEF_FELT
+        && !after
+            .filter_map(|n| world.events.get(EventId(n as u32)))
+            .any(trouble)
 }
 
 fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Entry {
@@ -1173,19 +1333,16 @@ fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Ent
 
     if going {
         text += " It is not over yet.";
-    } else if let Some((_, last)) = hunger.over {
-        let how = behind(world, last, since, relief);
-        match (world.events.get(last).map(|e| &e.kind), how) {
-            (Some(EventKind::Died { .. } | EventKind::Left { .. }), _) => {
-                text += " It ended only when the last of the hungry had died or gone.";
-            }
-            (_, Some((event, words))) => {
-                causes.push(here(world, event));
-                text += &format!(" It ended {words}.");
-            }
-            _ => {}
+    } else if let Some(last) = hunger.over.and_then(|(_, id)| world.events.get(id)) {
+        if hunger.too_late {
+            text += " For the last to die, food came too late.";
+        } else if matches!(last.kind, EventKind::Died { .. } | EventKind::Left { .. }) {
+            text += " It ended only when the last of the hungry had died or gone.";
+        } else if let Some((event, words)) = ended_by(world, last, since) {
+            causes.push(here(world, event));
+            text += &format!(" It ended {words}.");
         }
-        events.push(last);
+        events.push(last.id);
     }
     // The first to go hungry is what a click should show; no event twice.
     let mut seen = BTreeSet::new();
@@ -1249,7 +1406,7 @@ fn fever_entry(world: &World, sickness: &Sickness, until: Tick, going: bool) -> 
         title: sickness.title.clone(),
         text,
         events,
-        causes: vec![here(world, sickness.sent.0)],
+        causes: sickness.sent.iter().map(|o| here(world, *o)).collect(),
         people,
         weighty: !sickness.deaths.is_empty(),
     }
@@ -1509,14 +1666,6 @@ fn founders_gone(world: &World, lands: &[World], realm: Option<&Realm>) -> Optio
     Some(told.entry(there))
 }
 
-/// The latest event of a kind up to `tick`.
-fn latest(world: &World, tick: Tick, is: impl Fn(&EventKind) -> bool) -> Option<&Event> {
-    (0..first_after(world, tick))
-        .rev()
-        .filter_map(|n| world.events.get(EventId(n as u32)))
-        .find(|e| is(&e.kind))
-}
-
 /// The number of the first event later than `tick`. Events come in time order.
 fn first_after(world: &World, tick: Tick) -> usize {
     let (mut low, mut high) = (0, world.events.len());
@@ -1687,7 +1836,7 @@ impl Aim {
             Self::Crowded => "300 people live in one land.",
             Self::OldVillage => "A village is 100 years old.",
             Self::FourStrong => "All four lands hold more than 150 people at once.",
-            Self::Wanderers => "10 families move from one land to another.",
+            Self::Wanderers => "10 families settle in a land new to them.",
             Self::NewWays => "Every custom of one land changes at least once.",
             Self::LeftAlone => "50 years pass without a command of yours.",
         }
@@ -1758,15 +1907,14 @@ impl Aim {
             Self::Wanderers => {
                 let mut moved: Vec<Tick> = lands
                     .iter()
-                    .flat_map(|w| since_tick(w, since))
-                    .filter(|e| matches!(e.kind, EventKind::Settled { .. }))
+                    .flat_map(|w| since_tick(w, since).filter(|e| family_moved(w, e)))
                     .map(|e| e.tick)
                     .collect();
                 moved.sort_unstable();
                 let count = moved.len().min(FAMILIES);
                 Progress {
                     part: share(count as i64, FAMILIES as i64),
-                    words: format!("{count} of {FAMILIES} families have moved."),
+                    words: format!("{count} of {FAMILIES} families have settled in a new land."),
                     reached: moved.get(FAMILIES - 1).copied(),
                 }
             }

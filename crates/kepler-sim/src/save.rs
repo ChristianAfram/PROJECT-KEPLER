@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{Date, Tick};
-use crate::commands::{LoggedCommand, MAX_FEVER, Powers};
+use crate::clock::{Date, MONTH, Tick};
+use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
 use crate::events::EventLog;
 use crate::homeland::Homeland;
@@ -30,6 +30,7 @@ use crate::people::{Household, Person};
 use crate::realm::{Realm, Registers};
 use crate::road::{Journey, Load, Road, longest_way};
 use crate::sim::Sim;
+use crate::systems::fever::LONGEST_COURSE;
 use crate::world::{
     AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
     WeatherState, World,
@@ -699,6 +700,7 @@ fn references_resolve(world: &World) -> bool {
             .iter()
             .all(|m| event(m.event) && m.with.is_none_or(event))
         && powers_are_possible(&world.powers, world)
+        && memories_are_possible(world)
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -724,16 +726,40 @@ fn references_resolve(world: &World) -> bool {
 fn powers_are_possible(powers: &Powers, world: &World) -> bool {
     let event = |e: EventId| e.index() < world.events.len();
     let severe = |s: u32| (1..=MAX_FEVER).contains(&s);
-    powers.open_stores.iter().all(|o| event(o.event))
-        && powers.silver.iter().all(|s| event(s.event))
+    // Each order opens the stores from the end of the one before it at the latest.
+    let longest_open = powers.open_stores.len() as Tick * Tick::from(MAX_OPEN_MONTHS) * MONTH;
+    let to_come = |until: Tick, most: Tick| until >= 0 && until - world.tick <= most;
+    powers
+        .open_stores
+        .iter()
+        .all(|o| event(o.event) && to_come(o.until, longest_open))
         && powers
             .fevers
             .iter()
-            .all(|f| event(f.event) && severe(f.severity))
+            .all(|f| event(f.event) && severe(f.severity) && (0..=world.tick).contains(&f.since))
         && powers.ill.iter().all(|i| {
             let person = world.people.get(i.person.index());
-            event(i.event) && severe(i.severity) && person.is_some_and(Person::is_resident)
+            event(i.event)
+                && severe(i.severity)
+                && to_come(i.until, LONGEST_COURSE)
+                && person.is_some_and(Person::is_resident)
         })
+}
+
+/// What is remembered because it may still be felt happened, and not later than now.
+fn memories_are_possible(world: &World) -> bool {
+    let economy = &world.economy;
+    let lists = [
+        &world.powers.silver,
+        &world.weather.rain_commands,
+        &world.livings.hauls,
+        &economy.gifts,
+        &economy.mouths_gone,
+        &economy.mouths_come,
+    ];
+    lists.into_iter().flatten().all(|r: &Recent| {
+        r.event.index() < world.events.len() && (0..=world.tick).contains(&r.tick)
+    })
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -752,7 +778,7 @@ mod tests {
 
     use super::*;
     use crate::clock::{DAY, HOUR, MONTH, YEAR};
-    use crate::commands::Command;
+    use crate::commands::{Command, Fever, OpenStores};
     use crate::events::EventKind;
 
     const GIFT: Command = Command::GiftGrain { tons: 5 };
@@ -1151,6 +1177,78 @@ mod tests {
             forge(&mut archive);
             let read = Archive::from_bytes(&archive.to_bytes());
             assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
+        }
+    }
+
+    /// A world with everything at work whose time a save keeps.
+    fn busy() -> Sim {
+        let commands = [
+            (DAY, Command::OpenStores { months: 24 }),
+            (DAY, Command::OpenStores { months: 24 }),
+            (40 * DAY, Command::Fever { severity: 3 }),
+            (40 * DAY, Command::GiftMoney { pounds: 9 }),
+            (40 * DAY, GIFT),
+            (40 * DAY, RAIN),
+        ];
+        run(7, &commands, 50 * DAY)
+    }
+
+    #[test]
+    fn times_that_cannot_be_are_refused() {
+        let remembered = |tick| Recent {
+            tick,
+            amount: 1,
+            event: EventId(0),
+        };
+        type Forgery = Box<dyn Fn(&mut World)>;
+        let mut forgeries: Vec<Forgery> = Vec::new();
+        for tick in [Tick::MIN, -1, busy().world().tick + 1, Tick::MAX] {
+            let since = Fever {
+                since: tick,
+                severity: 1,
+                event: EventId(0),
+            };
+            forgeries.push(Box::new(move |w| w.powers.fevers.push(since)));
+            let old = remembered(tick);
+            forgeries.push(Box::new(move |w| w.powers.silver.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.gifts.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.mouths_gone.push(old)));
+            forgeries.push(Box::new(move |w| w.economy.mouths_come.push(old)));
+            forgeries.push(Box::new(move |w| w.livings.hauls.push(old)));
+            forgeries.push(Box::new(move |w| w.weather.rain_commands.push(old)));
+        }
+        for until in [Tick::MIN, -1, 100 * YEAR, Tick::MAX] {
+            let stores = OpenStores {
+                until,
+                given: 0,
+                event: EventId(0),
+            };
+            forgeries.push(Box::new(move |w| w.powers.open_stores.push(stores)));
+            forgeries.push(Box::new(move |w| w.powers.ill[0].until = until));
+        }
+        for (i, forge) in forgeries.iter().enumerate() {
+            let mut archive = Archive::new(busy());
+            forge(&mut archive.branches.get_mut(TRUNK).unwrap().world);
+            let read = Archive::from_bytes(&archive.to_bytes());
+            assert!(matches!(read, Err(SaveError::Corrupt)), "forgery {i}");
+        }
+    }
+
+    #[test]
+    fn whatever_the_player_did_can_be_saved_at_any_time() {
+        let mut sim = busy();
+        for day in 0..900 {
+            let archive = Archive::new(sim.clone());
+            let read = Archive::from_bytes(&archive.to_bytes());
+            assert!(read.is_ok_and(|r| r == archive), "day {day}");
+            if day % 60 == 0 {
+                sim.apply(Command::OpenStores { months: 24 });
+                sim.apply(Command::Fever { severity: 2 });
+                sim.apply(Command::GiftMoney { pounds: 1 });
+                let archive = Archive::new(sim.clone());
+                assert!(Archive::from_bytes(&archive.to_bytes()).is_ok(), "{day}");
+            }
+            sim.advance(DAY + HOUR);
         }
     }
 

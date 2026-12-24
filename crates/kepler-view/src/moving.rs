@@ -386,6 +386,12 @@ fn uncover(
         veil.frames -= 1;
         return;
     }
+    let took = veil.since.elapsed().as_secs_f64();
+    if unprepared {
+        warn!("shown after {took:.1} s, although not all of the picture is ready");
+    } else {
+        info!("the picture was ready after {took:.1} s");
+    }
     let mut panel = commands.entity(veil.panel);
     // The pictures of an unattended run are of the world alone.
     let softly = settings.is_some_and(|s| !s.calm) && capture.is_some_and(|c| c.frames.is_none());
