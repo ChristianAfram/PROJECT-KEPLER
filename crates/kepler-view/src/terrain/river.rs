@@ -14,6 +14,7 @@ use kepler_sim::world::RiverBand;
 use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
+use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
 use crate::scans::biome::{Biome, Shore};
 use crate::space;
 
@@ -242,13 +243,14 @@ fn spawn(
             },
         })),
         NotShadowCaster,
+        OfLand::of(&timeline),
     ));
 }
 
 fn follow(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
-    mut shown: Local<Option<i32>>,
+    mut shown: Local<Visited<Option<i32>>>,
     river: Single<(&Mesh3d, &MeshMaterial3d<Water>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
@@ -263,7 +265,7 @@ fn follow(
         water.extension.stream = now;
     }
     let level = level(&timeline);
-    if shown.replace(level) != Some(level)
+    if shown.of(&timeline).replace(level) != Some(level)
         && let Some(mut mesh) = meshes.get_mut(&mesh.0)
     {
         let valley = timeline.valley();
@@ -273,8 +275,8 @@ fn follow(
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "river.wesl");
+    on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Water>::default())
-        .add_systems(Startup, spawn)
         .add_systems(Update, follow.run_if(hour_passed).in_set(Phase::Show));
 }
 

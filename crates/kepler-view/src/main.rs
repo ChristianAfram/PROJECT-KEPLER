@@ -4,10 +4,10 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
-use kepler_sim::Homeland;
-use kepler_view::bridge::{install, world_in};
+use kepler_sim::{Homeland, Sim};
+use kepler_view::bridge::{install, install_lands, world_in};
 use kepler_view::camera::{Rig, View};
-use kepler_view::capture::Capture;
+use kepler_view::capture::{Capture, Tour};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::ui::Selection;
 
@@ -20,6 +20,12 @@ struct Args {
     /// The homeland: valley, desert, woods or snow.
     #[arg(long, default_value_t)]
     land: Homeland,
+    /// All four lands in one run, showing `--land` first.
+    #[arg(long)]
+    all_lands: bool,
+    /// Visit these lands during the run, like desert,snow, and end in the last.
+    #[arg(long, value_delimiter = ',', requires_all = ["all_lands", "frames"])]
+    visit: Vec<Homeland>,
     /// Years to run headless before opening the window.
     #[arg(long, default_value_t = 0)]
     years: i64,
@@ -154,7 +160,25 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    install(&mut app, sim, args.speed);
+    if args.all_lands {
+        // One clock: the others are run to the moment of the shown one.
+        let tick = sim.world().tick;
+        let mut shown = Some(sim);
+        let sims = Homeland::ALL.map(|land| {
+            shown.take_if(|_| land == args.land).unwrap_or_else(|| {
+                let mut sim = Sim::found(land, args.seed);
+                sim.advance(tick);
+                sim
+            })
+        });
+        if !install_lands(&mut app, sims.into(), args.land, args.speed) {
+            eprintln!("the four lands do not fit one timeline");
+            return AppExit::error();
+        }
+    } else {
+        install(&mut app, sim, args.speed);
+    }
+    app.insert_resource(Tour(args.visit));
     app.add_plugins(
         DefaultPlugins
             .set(window)

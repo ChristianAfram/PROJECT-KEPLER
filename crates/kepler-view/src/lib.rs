@@ -10,6 +10,7 @@ pub mod camera;
 pub mod capture;
 pub mod crowd;
 pub mod figures;
+pub mod moving;
 pub mod quality;
 pub mod scans;
 pub mod settlement;
@@ -26,6 +27,7 @@ impl Plugin for ViewPlugins {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             bridge::BridgePlugin,
+            moving::MovingPlugin,
             camera::CameraPlugin,
             scans::ScansPlugin,
             terrain::TerrainPlugin,

@@ -36,6 +36,7 @@ use bevy::render::view::ColorGrading;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::moving::{Leave, forget};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
 use air::Air;
@@ -366,6 +367,7 @@ impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(air::AirPlugin)
             .init_resource::<Mood>()
+            .add_systems(Leave, forget::<Mood>)
             .add_systems(Startup, spawn_lights)
             .add_systems(PostStartup, dress_camera)
             .add_systems(

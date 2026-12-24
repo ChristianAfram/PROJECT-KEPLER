@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use kepler_sim::valley::SIZE_M;
 
 use crate::bridge::{Phase, Timeline};
+use crate::moving::Leave;
 use crate::quality::{Quality, Setting};
 use crate::space;
 use crate::ui::PointerOnUi;
@@ -67,6 +68,8 @@ impl View {
 pub struct Rig {
     pub goal: View,
     shown: View,
+    /// The outlook it started with.
+    home: View,
 }
 
 impl Rig {
@@ -74,6 +77,7 @@ impl Rig {
         Self {
             goal: view,
             shown: view,
+            home: view,
         }
     }
 
@@ -81,6 +85,11 @@ impl Rig {
     pub fn visit(&mut self, focus: Vec3, distance: f32) {
         self.goal.focus = focus;
         self.goal.distance = self.goal.distance.min(distance);
+    }
+
+    /// Be at the starting outlook at once, as on arriving in another land.
+    pub fn arrive(&mut self) {
+        (self.goal, self.shown) = (self.home, self.home);
     }
 
     /// Eye to focus, for things that scale with distance.
@@ -246,7 +255,13 @@ pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn).add_systems(
+        app.add_systems(Leave, |rig: Option<ResMut<Rig>>| {
+            if let Some(mut rig) = rig {
+                rig.arrive();
+            }
+        })
+        .add_systems(Startup, spawn)
+        .add_systems(
             Update,
             (
                 steer.in_set(Phase::Input),

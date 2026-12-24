@@ -17,8 +17,9 @@ use kepler_sim::ledger::Food;
 use kepler_sim::world::{BASE_PRICE, MonthRow, Regime, StoreBand};
 use kepler_sim::{Event, EventKind, World};
 
-use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
+use super::{Active, Selection, Slot, button, date_text, label, lands, panel, theme};
 use crate::bridge::{Phase, SPEEDS, Timeline};
+use crate::moving::{Leave, Travel, forget};
 use crate::sky::{snowiness, sun_direction};
 
 /// Cloud cover above which the sky reads as cloudy.
@@ -337,7 +338,7 @@ fn spawn_vital(commands: &mut Commands, parent: Entity, vital: Vital) {
     ));
 }
 
-fn spawn_top(commands: &mut Commands, slot: Entity) {
+fn spawn_top(commands: &mut Commands, slot: Entity, timeline: &Timeline) {
     // The slot lays out in a row; a growing column lets the panel fill it.
     let stretch = commands
         .spawn((
@@ -359,31 +360,69 @@ fn spawn_top(commands: &mut Commands, slot: Entity) {
             ChildOf(bar),
         ))
         .id();
+    if timeline.lands().count() > 1 {
+        spawn_when_stacked(commands, bar, line);
+        lands::spawn(commands, line, timeline);
+    } else {
+        commands.spawn((
+            row(22.0),
+            children![
+                (
+                    row(14.0),
+                    children![
+                        text(Field::Date, theme::TITLE),
+                        text(Field::Hour, theme::TITLE),
+                        text(Field::Season, theme::BODY),
+                    ]
+                ),
+                (
+                    row(8.0),
+                    children![
+                        text(Field::Sky, theme::BODY),
+                        text(Field::Temperature, theme::BODY),
+                    ]
+                ),
+            ],
+            ChildOf(line),
+        ));
+    }
+    let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
+    for vital in VITALS {
+        spawn_vital(commands, vitals, vital);
+    }
+}
+
+/// With several lands their buttons need room: the date and the weather go on
+/// two lines then, in a bar of the same height.
+fn spawn_when_stacked(commands: &mut Commands, bar: Entity, line: Entity) {
+    commands
+        .entity(bar)
+        .entry::<Node>()
+        .and_modify(|mut node| node.padding = UiRect::axes(px(12), px(8)));
     commands.spawn((
-        row(22.0),
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
         children![
             (
                 row(14.0),
                 children![
                     text(Field::Date, theme::TITLE),
                     text(Field::Hour, theme::TITLE),
-                    text(Field::Season, theme::BODY),
                 ]
             ),
             (
-                row(8.0),
+                row(10.0),
                 children![
-                    text(Field::Sky, theme::BODY),
-                    text(Field::Temperature, theme::BODY),
+                    text(Field::Season, theme::SMALL),
+                    text(Field::Sky, theme::SMALL),
+                    text(Field::Temperature, theme::SMALL),
                 ]
             ),
         ],
         ChildOf(line),
     ));
-    let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
-    for vital in VITALS {
-        spawn_vital(commands, vitals, vital);
-    }
 }
 
 fn spawn_speed(commands: &mut Commands, parent: Entity, speed: u32) {
@@ -484,10 +523,10 @@ fn spawn_bottom(commands: &mut Commands, slot: Entity) {
     }
 }
 
-fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
+fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, &Slot)>) {
     for (entity, slot) in &slots {
         match slot {
-            Slot::Top => spawn_top(&mut commands, entity),
+            Slot::Top => spawn_top(&mut commands, entity, &timeline),
             Slot::Bottom => spawn_bottom(&mut commands, entity),
             _ => {}
         }
@@ -561,6 +600,15 @@ pub struct TimePlugin;
 impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Report>()
+            .init_resource::<Travel>()
+            .add_systems(Leave, forget::<Report>)
+            .add_systems(
+                Update,
+                (
+                    lands::keys.in_set(Phase::Input),
+                    lands::mark.in_set(Phase::Show),
+                ),
+            )
             .add_systems(Startup, spawn)
             .add_systems(Update, keys.in_set(Phase::Input))
             .add_systems(

@@ -14,6 +14,7 @@ use kepler_sim::valley::{Field, Valley};
 use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
+use crate::moving::{ArriveSet, OfLand, on_arrival};
 use crate::scans::Scans;
 use crate::settlement::plan;
 use crate::worn;
@@ -491,8 +492,11 @@ pub(super) fn spawn(
         .map(|tree| stand::placed(valley, tree))
         .collect();
     let tiles = stand::pictures(&trees, &stock, &frames);
-    stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material);
-    commands.insert_resource(Woods::new(&trees, &stock, flora.changes_m, &mut meshes));
+    let of = OfLand::of(&timeline);
+    stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material, of);
+    let mut woods = Woods::new(&trees, &stock, flora.changes_m, &mut meshes);
+    woods.of = of;
+    commands.insert_resource(woods);
     info!(
         "{} plants grown in {:.2} s",
         trees.len(),
@@ -522,8 +526,8 @@ pub(super) fn follow(
 }
 
 pub(super) fn plugin(app: &mut App) {
+    on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(material::plugin)
-        .add_systems(Startup, spawn)
         .add_systems(Update, follow.in_set(Phase::Show))
         // After the camera has been placed.
         .add_systems(

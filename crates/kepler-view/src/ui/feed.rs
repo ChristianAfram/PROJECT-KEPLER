@@ -28,6 +28,7 @@ use kepler_sim::{Event, EventId, EventKind, World};
 
 use super::{Active, Selection, Slot, button, date_text, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
+use crate::moving::Leave;
 
 /// Rows remembered.
 const KEEP: usize = 200;
@@ -720,6 +721,16 @@ fn spawn_list(commands: &mut Commands, list: Entity, world: &World, built: &Buil
 
 // ---- running ---------------------------------------------------------------
 
+/// Another land has another log. The filter is the player's and stays.
+fn leave(mut feed: ResMut<Feed>, mut lists: Query<&mut ScrollPosition, With<List>>) {
+    let filter = feed.filter;
+    feed.choose(filter);
+    feed.rows.clear();
+    feed.seen = 0;
+    feed.built = None;
+    scroll_to_top(&mut lists);
+}
+
 fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
     let events = &timeline.world().events;
     if events.len() < feed.seen {
@@ -862,6 +873,7 @@ impl Plugin for FeedPlugin {
             ..default()
         })
         .add_systems(Startup, spawn)
+        .add_systems(Leave, leave)
         .add_systems(
             Update,
             (

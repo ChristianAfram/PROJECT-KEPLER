@@ -11,11 +11,13 @@ use kepler_sim::clock::{Date, Tick};
 use kepler_sim::{EventId, HouseholdId, PersonId};
 
 use crate::bridge::Phase;
+use crate::moving::{Leave, forget};
 
 pub mod actions;
 pub mod chart;
 pub mod feed;
 pub mod inspector;
+mod lands;
 pub mod time;
 
 /// What the player is looking into. `None` hides the inspector.
@@ -264,6 +266,7 @@ impl Plugin for UiPlugin {
         app.init_resource::<Selection>()
             .init_resource::<PointerOnUi>()
             .add_systems(PreStartup, spawn_slots)
+            .add_systems(Leave, forget::<Selection>)
             .add_systems(
                 Update,
                 (
