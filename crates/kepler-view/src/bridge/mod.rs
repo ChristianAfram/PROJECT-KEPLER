@@ -18,14 +18,16 @@
 //! }
 //! ```
 //!
-//! Nor does putting another world in its place; only [`install`] makes one, and
-//! that needs the whole `App`, which no system has:
+//! Nor does putting another world in its place. A system can only ask
+//! [`worlds::Worlds`] to found one or to open a file; none can be handed in:
 //!
 //! ```compile_fail
 //! fn swap(mut timeline: bevy::prelude::ResMut<kepler_view::bridge::Timeline>) {
 //!     *timeline = kepler_view::bridge::Timeline::new(kepler_sim::Sim::new(1)); // private
 //! }
 //! ```
+
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -36,6 +38,9 @@ use kepler_sim::valley::Valley;
 use kepler_sim::{Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, World};
 
 use crate::moving::Leave;
+use crate::screen::time_passes;
+
+pub mod worlds;
 
 /// Multiples of the base rate: 1x is one sim minute per real second, which is
 /// one sim hour per real minute.
@@ -101,6 +106,8 @@ pub struct Timeline {
     resume: u32,
     /// Sim minutes owed but not yet run, 0..1.
     carry: f64,
+    /// The file it was read from, if that holds other branches as well.
+    kept: Option<Arc<save::Saved>>,
 }
 
 impl Timeline {
@@ -129,6 +136,7 @@ impl Timeline {
             speed: 1,
             resume: 1,
             carry: 0.0,
+            kept: None,
         }
     }
 
@@ -391,9 +399,13 @@ pub struct BridgePlugin;
 impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WhatIf>()
+            .add_plugins(worlds::plugin)
             .add_systems(Leave, |mut what_if: ResMut<WhatIf>| what_if.clear())
             .configure_sets(Update, (Phase::Input, Phase::Time, Phase::Show).chain())
-            .add_systems(Update, (flow, collect).in_set(Phase::Time));
+            .add_systems(
+                Update,
+                (flow.run_if(time_passes), collect).in_set(Phase::Time),
+            );
     }
 }
 

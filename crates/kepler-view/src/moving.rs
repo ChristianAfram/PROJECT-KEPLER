@@ -8,7 +8,8 @@
 //!
 //! The interface asks for a land with [`Travel`], so that the panel is up before
 //! the building stalls the frame. [`Timeline::show`] may also be called
-//! directly; everything follows it.
+//! directly; everything follows it. Another world comes the same way, once
+//! [`Worlds`] has it ready.
 
 use std::time::Instant;
 
@@ -18,6 +19,7 @@ use bevy::ecs::system::ScheduleSystem;
 use bevy::prelude::*;
 use kepler_sim::Homeland;
 
+use crate::bridge::worlds::{Worlds, step_in};
 use crate::bridge::{Phase, Timeline};
 use crate::scans::Scans;
 use crate::ui::{Selection, label, theme};
@@ -90,11 +92,23 @@ impl Travel {
     }
 }
 
+/// What the panel covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Under {
+    Land(Homeland),
+    /// Another world is on its way.
+    World,
+}
+
 struct Veil {
     panel: Entity,
-    land: Homeland,
+    under: Under,
     frames: u8,
 }
+
+/// The second line on the panel, about how far another world has come.
+#[derive(Component)]
+struct Progress;
 
 /// Where the move stands.
 #[derive(Resource, Default)]
@@ -104,12 +118,19 @@ pub struct Moving {
     veil: Option<Veil>,
     /// When the building of a move began, to report how long it stalled.
     since: Option<Instant>,
+    /// The panel is up for a world that is not here yet.
+    waiting: bool,
 }
 
 impl Moving {
     /// The picture is of a land, not of the panel or of the land being left.
     pub fn settled(&self, travel: &Travel) -> bool {
         self.veil.is_none() && travel.to.is_none()
+    }
+
+    /// Another world is on its way or being dressed.
+    pub fn between_worlds(&self) -> bool {
+        matches!(&self.veil, Some(veil) if veil.under == Under::World)
     }
 }
 
@@ -135,40 +156,108 @@ fn name(land: Homeland) -> String {
     name
 }
 
-fn cover(world: &mut World, land: Homeland, frames: u8) {
+fn cover(world: &mut World, under: Under, frames: u8) {
     let old = world.resource_mut::<Moving>().veil.take();
     if let Some(old) = old {
         world.despawn(old.panel);
     }
+    let title = match under {
+        Under::Land(land) => name(land),
+        Under::World => "KEPLER".into(),
+    };
     let panel = world
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
                 height: percent(100),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(theme::GAP),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
             },
             BackgroundColor(theme::PANEL.with_alpha(1.0)),
             GlobalZIndex(100),
-            children![label(name(land), 28.0, theme::INK)],
+            children![
+                label(title, 28.0, theme::INK),
+                (Progress, label("", theme::BODY, theme::QUIET)),
+            ],
         ))
         .id();
     world.resource_mut::<Moving>().veil = Some(Veil {
         panel,
-        land,
+        under,
         frames,
     });
 }
 
+/// Cover the picture while another world is on its way, and put it on screen
+/// once it is here.
+fn change_worlds(world: &mut World) {
+    let Some(worlds) = world.get_resource::<Worlds>() else {
+        return;
+    };
+    let (coming, ready) = (worlds.is_opening(), worlds.is_ready());
+    let up = world.resource::<Moving>().veil.as_ref();
+    match up.map(|veil| (veil.under, veil.frames)) {
+        _ if !coming => {
+            // It could not be opened: back to where the player was.
+            let built = world.resource::<Moving>().built == world.resource::<Timeline>().visit();
+            let mut moving = world.resource_mut::<Moving>();
+            if built && moving.waiting {
+                moving.waiting = false;
+                if let Some(veil) = &mut moving.veil {
+                    veil.frames = 0;
+                }
+            }
+        }
+        Some((Under::World, frames)) if world.resource::<Moving>().waiting => {
+            if frames > 0 {
+                if let Some(veil) = &mut world.resource_mut::<Moving>().veil {
+                    veil.frames -= 1;
+                }
+            } else if ready {
+                world.resource_mut::<Moving>().waiting = false;
+                world.resource_mut::<Moving>().since = Some(Instant::now());
+                *world.resource_mut::<Travel>() = Travel::default();
+                step_in(world);
+            }
+        }
+        _ => {
+            world.resource_mut::<Moving>().waiting = true;
+            cover(world, Under::World, BEFORE);
+        }
+    }
+}
+
+fn tell_progress(worlds: Option<Res<Worlds>>, mut texts: Query<&mut Text, With<Progress>>) {
+    let Some((words, done)) = worlds.as_ref().and_then(|w| w.opening()) else {
+        return;
+    };
+    let words = match (done * 100.0).round() {
+        0.0 => words.to_string(),
+        percent => format!("{words}, {percent} %"),
+    };
+    for mut text in &mut texts {
+        text.set_if_neq(Text(words.clone()));
+    }
+}
+
 fn go(world: &mut World) {
+    change_worlds(world);
+    if world.resource::<Moving>().waiting {
+        return;
+    }
     if let Some(to) = world.resource::<Travel>().to {
         let timeline = world.resource::<Timeline>();
         let elsewhere = to != timeline.shown() && timeline.world_of(to).is_some();
         let up = world.resource::<Moving>().veil.as_ref();
-        match up.filter(|veil| veil.land == to).map(|veil| veil.frames) {
-            None if elsewhere => cover(world, to, BEFORE),
+        match up
+            .filter(|veil| veil.under == Under::Land(to))
+            .map(|veil| veil.frames)
+        {
+            None if elsewhere => cover(world, Under::Land(to), BEFORE),
             Some(frames) if frames > 0 && elsewhere => {
                 if let Some(veil) = &mut world.resource_mut::<Moving>().veil {
                     veil.frames -= 1;
@@ -209,7 +298,11 @@ fn go(world: &mut World) {
     if then != Selection::None {
         world.insert_resource(then);
     }
-    cover(world, land, AFTER);
+    let under = match &world.resource::<Moving>().veil {
+        Some(veil) if veil.under == Under::World => Under::World,
+        _ => Under::Land(land),
+    };
+    cover(world, under, AFTER);
 }
 
 /// Take the panel away once the land behind it is dressed.
@@ -228,7 +321,7 @@ fn uncover(
             since.elapsed().as_secs_f64() * 1000.0
         );
     }
-    if travel.to.is_some() {
+    if travel.to.is_some() || moving.waiting {
         return;
     }
     let loading = scans
@@ -256,7 +349,13 @@ impl Plugin for MovingPlugin {
             .add_systems(PreStartup, |world: &mut World| {
                 let _ = world.try_run_schedule(Arrive);
             })
-            .add_systems(Update, go.after(Phase::Input).before(Phase::Time))
+            .add_systems(
+                Update,
+                (go, tell_progress)
+                    .chain()
+                    .after(Phase::Input)
+                    .before(Phase::Time),
+            )
             .add_systems(Last, uncover);
     }
 }

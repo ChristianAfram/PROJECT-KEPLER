@@ -557,11 +557,7 @@ impl Plugin for InspectorPlugin {
         )
         .add_systems(
             Update,
-            (
-                pick::escape.run_if(resource_exists::<ButtonInput<KeyCode>>),
-                pick::click.run_if(resource_exists::<ButtonInput<MouseButton>>),
-            )
-                .in_set(Phase::Input),
+            (pick::click.run_if(resource_exists::<ButtonInput<MouseButton>>),).in_set(Phase::Input),
         )
         .add_systems(
             Update,

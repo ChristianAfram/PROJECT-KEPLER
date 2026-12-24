@@ -1,0 +1,704 @@
+//! Worlds on disk: founding, opening, keeping, copying, and going back to an
+//! earlier day.
+//!
+//! A system can ask for any of these through [`Worlds`], but never hands in a
+//! world: what is put on screen was founded here from a seed, read from a file
+//! that proved sound, or replayed from the history of the one on screen.
+//!
+//! Every world is one file `NAME.kepler`, the same as the command line's. Beside
+//! it lie `NAME.card`, what the menu shows without reading the world, and
+//! `NAME.kepler.bak`, the save before the last.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bevy::app::AppExit;
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::window::WindowCloseRequested;
+use kepler_sim::clock::{Tick, YEAR};
+use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
+use kepler_sim::{Homeland, Realm, Roads, Tradition};
+
+use super::{Held, THREADS, Timeline};
+use crate::notebook::{self, Lines};
+use crate::screen::Screen;
+use crate::settings::Settings;
+
+const ENDING: &str = "kepler";
+const NOTE: &str = "note.";
+/// Years of history a new world may have before the player sees it.
+pub const PASTS: [i64; 4] = [0, 5, 20, 50];
+const NAME_LENGTH: usize = 40;
+
+/// What a menu tells of a world without reading it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub name: String,
+    pub seed: u64,
+    pub shown: Homeland,
+    pub tick: Tick,
+    pub people: usize,
+    /// Real time of the save, seconds since 1970.
+    pub saved: u64,
+    /// What others keep with this world, see [`Here::notes`].
+    notes: Lines,
+}
+
+impl Card {
+    fn lines(&self) -> Lines {
+        let mut lines: Lines = self
+            .notes
+            .iter()
+            .map(|(key, value)| (format!("{NOTE}{key}"), value.clone()))
+            .collect();
+        for (key, value) in [
+            ("name", self.name.clone()),
+            ("seed", self.seed.to_string()),
+            ("shown", self.shown.to_string()),
+            ("tick", self.tick.to_string()),
+            ("people", self.people.to_string()),
+            ("saved", self.saved.to_string()),
+        ] {
+            lines.insert(key.into(), value);
+        }
+        lines
+    }
+
+    fn from_lines(lines: &Lines) -> Option<Self> {
+        Some(Self {
+            name: lines.get("name")?.clone(),
+            seed: lines.get("seed")?.parse().ok()?,
+            shown: lines.get("shown")?.parse().ok()?,
+            tick: lines.get("tick")?.parse().ok()?,
+            people: lines.get("people")?.parse().ok()?,
+            saved: lines.get("saved")?.parse().ok()?,
+            notes: lines
+                .iter()
+                .filter_map(|(k, v)| Some((k.strip_prefix(NOTE)?.to_string(), v.clone())))
+                .collect(),
+        })
+    }
+}
+
+/// A world on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub path: PathBuf,
+    /// From the card, or else the file's name.
+    pub name: String,
+    /// `None` for a world of the command line, or whose card is lost.
+    pub card: Option<Card>,
+    pub has_backup: bool,
+}
+
+/// The world being played. Without a path nobody keeps it, like the one behind
+/// the title.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Here {
+    path: Option<PathBuf>,
+    pub name: String,
+    /// Small things kept with the world, like the player's aims. Emptied and
+    /// filled whenever a world is opened. Not part of the simulation.
+    pub notes: Lines,
+}
+
+impl Here {
+    pub fn is_kept(&self) -> bool {
+        self.path.is_some()
+    }
+}
+
+/// A new world as the player wants it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Founding {
+    pub name: String,
+    pub seed: u64,
+    pub first: Homeland,
+    /// Years lived before the player arrives.
+    pub past: i64,
+}
+
+struct Opened {
+    timeline: Timeline,
+    here: Here,
+}
+
+struct Opening {
+    task: Task<Result<Opened, Failure>>,
+    words: String,
+    /// Permille done.
+    done: Arc<AtomicU32>,
+}
+
+/// Why something did not work, for the player to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub words: String,
+    /// The file that could not be used, if there is an older one beside it.
+    pub backup_of: Option<PathBuf>,
+}
+
+impl Failure {
+    fn new(words: impl ToString) -> Self {
+        Self {
+            words: words.to_string(),
+            backup_of: None,
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct Worlds {
+    folder: PathBuf,
+    opening: Option<Opening>,
+    ready: Option<Box<Opened>>,
+    saving: Option<Task<Result<(), Failure>>>,
+    /// Save once more as soon as the running save is through.
+    again: bool,
+    /// Leave the program once everything is on disk.
+    leaving: bool,
+    /// Real seconds played since the last save began.
+    unsaved_s: f32,
+    /// Shown by the menus until they take it.
+    pub failure: Option<Failure>,
+    /// Counts saves that are through, for a notice.
+    pub saves: u32,
+}
+
+impl Default for Worlds {
+    fn default() -> Self {
+        Self::at(notebook::home().join("worlds"))
+    }
+}
+
+impl Worlds {
+    pub fn at(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            opening: None,
+            ready: None,
+            saving: None,
+            again: false,
+            leaving: false,
+            unsaved_s: 0.0,
+            failure: None,
+            saves: 0,
+        }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The worlds on disk, latest first.
+    pub fn list(&self) -> Vec<Entry> {
+        let Ok(files) = fs::read_dir(&self.folder) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<_> = files
+            .filter_map(|file| Some(file.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|e| e == ENDING))
+            // What a broken-off save leaves behind starts with a dot.
+            .filter(|path| !file_name(path).starts_with('.'))
+            .map(|path| {
+                let lines = notebook::read(&card_of(&path)).unwrap_or_default();
+                let card = Card::from_lines(&lines);
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                Entry {
+                    name: card.as_ref().map_or(stem.into(), |c| c.name.clone()),
+                    has_backup: backup_of(&path).exists(),
+                    card,
+                    path,
+                }
+            })
+            .collect();
+        entries.sort_by_key(|e| {
+            let saved = e.card.as_ref().map_or(0, |c| c.saved);
+            (std::cmp::Reverse(saved), e.path.clone())
+        });
+        entries
+    }
+
+    /// Words and a share from 0 to 1 while a world is on its way.
+    pub fn opening(&self) -> Option<(&str, f32)> {
+        let done = |o: &Opening| o.done.load(Ordering::Relaxed) as f32 / 1000.0;
+        self.opening.as_ref().map(|o| (o.words.as_str(), done(o)))
+    }
+
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some() || self.ready.is_some()
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Found a world, let its past pass, and play it.
+    pub fn found(&mut self, wish: Founding) {
+        let path = self.free_path(&wish.name);
+        let words = match wish.past {
+            0 => "Founding four villages".to_string(),
+            years => format!("Living through the first {years} years"),
+        };
+        self.start(words, move |done| {
+            let mut realm = Realm::found(wish.seed, Tradition::Living, Roads::Open);
+            for year in 0..wish.past {
+                realm.advance_on(THREADS, YEAR);
+                tell(done, year + 1, wish.past);
+            }
+            // The first morning, not midnight.
+            realm.advance_on(THREADS, 7 * kepler_sim::clock::HOUR);
+            Ok(Opened {
+                timeline: Timeline::holding(Held::Realm(Box::new(realm)), wish.first as usize),
+                here: Here {
+                    path: Some(path),
+                    name: tidy(&wish.name),
+                    notes: Lines::new(),
+                },
+            })
+        });
+    }
+
+    /// Open a world from a file.
+    pub fn open(&mut self, path: &Path) {
+        let path = path.to_path_buf();
+        let words = format!("Opening {}", file_name(&path).trim_end_matches(".kepler"));
+        self.start(words, move |_| read(&path, &path));
+    }
+
+    /// Open the save before the last of a world whose file is damaged. The
+    /// damaged file is put aside, not lost.
+    pub fn open_backup(&mut self, path: &Path) {
+        let path = path.to_path_buf();
+        self.start("Opening the save before".into(), move |_| {
+            let opened = read(&backup_of(&path), &path)?;
+            // Only now that the backup has proved sound.
+            if path.exists() {
+                fs::rename(&path, with_ending(&path, ".damaged")).map_err(Failure::new)?;
+            }
+            fs::copy(backup_of(&path), &path).map_err(Failure::new)?;
+            Ok(opened)
+        });
+    }
+
+    /// Go back to how the played world was at `tick`. The years since then stay
+    /// on disk as a world of their own.
+    pub fn go_back(&mut self, timeline: &Timeline, here: &Here, tick: Tick) {
+        let year = timeline.date().year;
+        let (now, was) = (Snapshot::of(timeline, here), here.clone());
+        let other = format!("{} until year {year}", here.name);
+        let other_path = self.free_path(&other);
+        self.start("Going back".into(), move |done| {
+            if was.is_kept() {
+                let mut kept = now.clone();
+                kept.name = tidy(&other);
+                kept.write(&other_path)?;
+            }
+            tell(done, 1, 3);
+            let shown = now.shown;
+            let held = now.held.back_to(tick).map_err(Failure::new)?;
+            tell(done, 1, 1);
+            Ok(Opened {
+                timeline: Timeline::holding(held, shown),
+                here: was,
+            })
+        });
+    }
+
+    fn start(
+        &mut self,
+        words: String,
+        work: impl FnOnce(&AtomicU32) -> Result<Opened, Failure> + Send + 'static,
+    ) {
+        if self.is_opening() {
+            return;
+        }
+        let done = Arc::new(AtomicU32::new(0));
+        let told = done.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move { work(&told) });
+        self.failure = None;
+        self.opening = Some(Opening { task, words, done });
+    }
+
+    /// Keep the played world. While a save runs, another follows it.
+    pub fn save(&mut self, timeline: &Timeline, here: &Here) {
+        let Some(path) = here.path.clone() else {
+            return;
+        };
+        if self.saving.is_some() {
+            self.again = true;
+            return;
+        }
+        self.unsaved_s = 0.0;
+        self.write(Snapshot::of(timeline, here), path);
+    }
+
+    /// Keep a copy under another name; the played world stays the one it is.
+    pub fn save_copy(&mut self, timeline: &Timeline, here: &Here, name: &str) {
+        if self.saving.is_some() {
+            return;
+        }
+        let mut copy = Snapshot::of(timeline, here);
+        copy.name = tidy(name);
+        let path = self.free_path(name);
+        self.write(copy, path);
+    }
+
+    fn write(&mut self, snapshot: Snapshot, path: PathBuf) {
+        let task = AsyncComputeTaskPool::get().spawn(async move { snapshot.write(&path) });
+        self.saving = Some(task);
+    }
+
+    /// Put a world aside: out of the list, into the folder `removed`.
+    pub fn remove(&mut self, entry: &Entry) -> std::io::Result<()> {
+        let aside = self.folder.join("removed");
+        fs::create_dir_all(&aside)?;
+        let stem = entry.path.file_stem().unwrap_or_default().to_os_string();
+        let stem = free_name(&aside, &stem.to_string_lossy());
+        for (from, ending) in [
+            (backup_of(&entry.path), "kepler.bak"),
+            (card_of(&entry.path), "card"),
+            (entry.path.clone(), ENDING),
+        ] {
+            if from.exists() {
+                fs::rename(from, aside.join(format!("{stem}.{ending}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Save, then leave the program.
+    pub fn leave(&mut self, timeline: &Timeline, here: &Here) {
+        self.save(timeline, here);
+        self.leaving = true;
+    }
+
+    fn free_path(&self, name: &str) -> PathBuf {
+        let name = free_name(&self.folder, &file_stem(name));
+        self.folder.join(format!("{name}.{ENDING}"))
+    }
+
+    /// Whether a world waits to be put on screen.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready.is_some()
+    }
+}
+
+/// Put the waiting world in place of the one on screen. Called by
+/// [`crate::moving`] once the picture is covered.
+pub(crate) fn step_in(world: &mut World) {
+    let Some(opened) = world.resource_mut::<Worlds>().ready.take() else {
+        return;
+    };
+    let Opened { mut timeline, here } = *opened;
+    let old = world.resource::<Timeline>();
+    // Everything that remembers a visit must see that this is another.
+    timeline.visit = old.visit + 1;
+    world.insert_resource(timeline);
+    world.insert_resource(here);
+    world.insert_resource(Screen::Playing);
+    let mut worlds = world.resource_mut::<Worlds>();
+    worlds.unsaved_s = f32::INFINITY; // keep it as soon as it stands
+}
+
+/// All that a save needs, taken in an instant and written elsewhere.
+#[derive(Clone)]
+struct Snapshot {
+    held: Held,
+    shown: usize,
+    kept: Option<Arc<Saved>>,
+    name: String,
+    notes: Lines,
+}
+
+impl Snapshot {
+    fn of(timeline: &Timeline, here: &Here) -> Self {
+        Self {
+            held: timeline.held.clone(),
+            shown: timeline.shown,
+            kept: timeline.kept.clone(),
+            name: here.name.clone(),
+            notes: here.notes.clone(),
+        }
+    }
+
+    fn card(&self) -> Card {
+        let worlds = self.held.worlds();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Card {
+            name: self.name.clone(),
+            seed: match &self.held {
+                Held::Land(sim) => sim.world().seed,
+                Held::Realm(realm) => realm.seed,
+            },
+            shown: worlds[self.shown].homeland,
+            tick: worlds[0].tick,
+            people: worlds.iter().map(|w| w.residents.len()).sum(),
+            saved: now.map_or(0, |d| d.as_secs()),
+            notes: self.notes.clone(),
+        }
+    }
+
+    /// The file it came from may hold other branches; they stay in it.
+    fn saved(self) -> Result<Saved, SaveError> {
+        let kept = self.kept.map(|kept| (*kept).clone());
+        Ok(match (self.held, kept) {
+            (Held::Land(sim), Some(Saved::Land(mut archive))) => {
+                archive.put(TRUNK, *sim)?;
+                Saved::Land(archive)
+            }
+            (Held::Realm(realm), Some(Saved::Realm(mut archive))) => {
+                archive.put(TRUNK, *realm)?;
+                Saved::Realm(archive)
+            }
+            (Held::Land(sim), _) => Saved::Land(Archives::new(*sim)),
+            (Held::Realm(realm), _) => Saved::Realm(Archives::new(*realm)),
+        })
+    }
+
+    fn write(self, path: &Path) -> Result<(), Failure> {
+        let card = self.card();
+        let saved = self.saved().map_err(Failure::new)?;
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(Failure::new)?;
+        }
+        // A damaged file must not take the place of a good backup. The file
+        // itself stays where it is until `write` puts the new one there, so at
+        // every moment a whole world lies at `path`.
+        if path.exists() && Saved::read(path).is_ok() {
+            let half = with_ending(path, ".bak.tmp");
+            fs::copy(path, &half)
+                .and_then(|_| fs::rename(&half, backup_of(path)))
+                .map_err(Failure::new)?;
+        }
+        saved.write(path).map_err(Failure::new)?;
+        notebook::write(&card_of(path), &card.lines()).map_err(Failure::new)
+    }
+}
+
+impl Held {
+    fn of(saved: Saved) -> Result<(Self, Option<Saved>), SaveError> {
+        let kept = match &saved {
+            Saved::Land(a) if a.branches.len() > 1 => Some(saved.clone()),
+            Saved::Realm(a) if a.branches.len() > 1 => Some(saved.clone()),
+            _ => None,
+        };
+        let held = match saved {
+            Saved::Land(archive) => Self::Land(Box::new(archive.sim(TRUNK)?)),
+            Saved::Realm(archive) => Self::Realm(Box::new(archive.sim(TRUNK)?)),
+        };
+        Ok((held, kept))
+    }
+
+    /// The same world at an earlier tick, lived again from its founding.
+    fn back_to(self, tick: Tick) -> Result<Self, SaveError> {
+        const THEN: &str = "then";
+        Ok(match self {
+            Self::Land(sim) => {
+                let mut archive = Archives::<kepler_sim::World>::new(*sim);
+                archive.branch(TRUNK, THEN, Some(tick))?;
+                Self::Land(Box::new(archive.sim(THEN)?))
+            }
+            Self::Realm(realm) => {
+                let mut archive = Archives::<Realm>::new(*realm);
+                archive.branch(TRUNK, THEN, Some(tick))?;
+                Self::Realm(Box::new(archive.sim(THEN)?))
+            }
+        })
+    }
+}
+
+/// Read a world from `file` that belongs at `path`.
+fn read(file: &Path, path: &Path) -> Result<Opened, Failure> {
+    let opened = Saved::read(file).and_then(Held::of);
+    let (held, kept) = opened.map_err(|why| Failure {
+        words: why.to_string(),
+        backup_of: (file == path && backup_of(path).exists()).then(|| path.to_path_buf()),
+    })?;
+    let lines = notebook::read(&card_of(path)).unwrap_or_default();
+    let card = Card::from_lines(&lines);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let shown = card
+        .as_ref()
+        .and_then(|c| held.worlds().iter().position(|w| w.homeland == c.shown))
+        .unwrap_or(0);
+    let mut timeline = Timeline::holding(held, shown);
+    timeline.kept = kept.map(Arc::new);
+    Ok(Opened {
+        timeline,
+        here: Here {
+            path: Some(path.to_path_buf()),
+            name: card.as_ref().map_or(stem.into(), |c| c.name.clone()),
+            notes: card.map(|c| c.notes).unwrap_or_default(),
+        },
+    })
+}
+
+fn tell(done: &AtomicU32, part: i64, whole: i64) {
+    done.store((part * 1000 / whole.max(1)) as u32, Ordering::Relaxed);
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into()
+}
+
+fn with_ending(path: &Path, ending: &str) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(ending);
+    name.into()
+}
+
+pub(crate) fn backup_of(path: &Path) -> PathBuf {
+    with_ending(path, ".bak")
+}
+
+pub(crate) fn card_of(path: &Path) -> PathBuf {
+    path.with_extension("card")
+}
+
+/// A name as shown: one line, not too long, never empty.
+fn tidy(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(NAME_LENGTH).collect();
+    if name.is_empty() {
+        "Unnamed world".into()
+    } else {
+        name
+    }
+}
+
+/// A name every file system takes: letters, digits, spaces and hyphens.
+fn file_stem(name: &str) -> String {
+    let safe = |c: char| if c.is_alphanumeric() { c } else { ' ' };
+    let plain: String = name.chars().map(safe).collect();
+    // The word keeps clear of names Windows reserves, such as CON.
+    let stem = tidy(&plain).replace(' ', "-").to_lowercase();
+    format!("world-{stem}")
+}
+
+/// `stem`, or with the first number that is not taken in `folder`.
+fn free_name(folder: &Path, stem: &str) -> String {
+    let taken = |name: &str| {
+        [ENDING, "kepler.bak"]
+            .iter()
+            .any(|ending| folder.join(format!("{name}.{ending}")).exists())
+    };
+    if !taken(stem) {
+        return stem.into();
+    }
+    let mut numbered = (2..).map(|n| format!("{stem}-{n}"));
+    numbered
+        .find(|name| !taken(name))
+        .expect("numbers do not run out")
+}
+
+// ---- running ---------------------------------------------------------------
+
+fn collect(
+    mut worlds: ResMut<Worlds>,
+    timeline: Res<Timeline>,
+    here: Res<Here>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let w = worlds.bypass_change_detection();
+    if let Some(done) = w
+        .opening
+        .as_mut()
+        .and_then(|o| block_on(poll_once(&mut o.task)))
+    {
+        w.opening = None;
+        match done {
+            Ok(opened) => w.ready = Some(Box::new(opened)),
+            Err(failure) => {
+                warn!("no world was opened: {}", failure.words);
+                w.failure = Some(failure);
+            }
+        }
+        worlds.set_changed();
+        return;
+    }
+    if let Some(done) = w.saving.as_mut().and_then(|t| block_on(poll_once(t))) {
+        w.saving = None;
+        match done {
+            Ok(()) => w.saves += 1,
+            Err(failure) => {
+                warn!("the world was not saved: {}", failure.words);
+                w.failure = Some(failure);
+                // Leaving now would lose the world; the player may still choose
+                // to close the window again.
+                w.leaving = false;
+                w.again = false;
+            }
+        }
+        if std::mem::take(&mut w.again) {
+            w.save(&timeline, &here);
+        }
+        worlds.set_changed();
+    }
+    if worlds.leaving && worlds.saving.is_none() {
+        exit.write(AppExit::Success);
+    }
+}
+
+fn autosave(
+    time: Res<Time<Real>>,
+    screen: Option<Res<Screen>>,
+    settings: Option<Res<Settings>>,
+    timeline: Res<Timeline>,
+    here: Res<Here>,
+    mut worlds: ResMut<Worlds>,
+) {
+    let playing = screen.is_none_or(|s| *s == Screen::Playing);
+    if !here.is_kept() || !playing || worlds.is_opening() {
+        return;
+    }
+    let every = settings.map_or(5, |s| s.autosave_min);
+    let w = worlds.bypass_change_detection();
+    w.unsaved_s += time.delta_secs();
+    if w.unsaved_s >= f32::from(every) * 60.0 {
+        w.save(&timeline, &here);
+    }
+}
+
+/// The window's close button saves first. Pressed again, it closes at once.
+fn close(
+    mut asked: MessageReader<WindowCloseRequested>,
+    timeline: Res<Timeline>,
+    here: Res<Here>,
+    mut worlds: ResMut<Worlds>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    for _ in asked.read() {
+        let refused = worlds.failure.is_some();
+        if worlds.leaving || refused || !here.is_kept() {
+            exit.write(AppExit::Success);
+        } else {
+            worlds.leave(&timeline, &here);
+        }
+    }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.init_resource::<Worlds>()
+        .init_resource::<Here>()
+        .add_message::<WindowCloseRequested>()
+        .add_systems(PreUpdate, (collect, autosave).chain())
+        .add_systems(Last, close);
+}
+
+/// Play the world in `path` from the start of the program.
+pub fn install_file(app: &mut App, path: &Path, speed: u32) -> Result<(), String> {
+    let mut opened = read(path, path).map_err(|failure| failure.words)?;
+    opened.timeline.set_speed(speed);
+    app.insert_resource(opened.timeline)
+        .insert_resource(opened.here);
+    Ok(())
+}

@@ -19,7 +19,8 @@ use kepler_sim::{Event, EventKind, World};
 
 use super::{Active, Selection, Slot, button, date_text, label, lands, panel, theme};
 use crate::bridge::{Phase, SPEEDS, Timeline};
-use crate::moving::{Leave, Travel, forget};
+use crate::keys::{Act, Acts};
+use crate::moving::{Leave, Travel, forget, on_arrival};
 use crate::sky::{snowiness, sun_direction};
 
 /// Cloud cover above which the sky reads as cloudy.
@@ -33,12 +34,7 @@ const EXODUS_MIN: i64 = 3;
 /// How long the outcome of a skip stays up, real seconds.
 const REPORT_SECONDS: f64 = 9.0;
 
-const SPEED_KEYS: [[KeyCode; 2]; 4] = [
-    [KeyCode::Digit1, KeyCode::Numpad1],
-    [KeyCode::Digit2, KeyCode::Numpad2],
-    [KeyCode::Digit3, KeyCode::Numpad3],
-    [KeyCode::Digit4, KeyCode::Numpad4],
-];
+const SPEED_KEYS: [Act; 4] = [Act::Speed1, Act::Speed2, Act::Speed3, Act::Speed4];
 const SKIPS: [(&str, &str, Tick); 3] = [
     ("+1 day", "1 day on", DAY),
     ("+1 month", "1 month on", MONTH),
@@ -340,7 +336,7 @@ fn spawn_vital(commands: &mut Commands, parent: Entity, vital: Vital) {
     ));
 }
 
-fn spawn_top(commands: &mut Commands, slot: Entity, timeline: &Timeline) {
+fn spawn_top(commands: &mut Commands, slot: Entity) {
     // The slot lays out in a row; a growing column lets the panel fill it.
     let stretch = commands
         .spawn((
@@ -362,41 +358,16 @@ fn spawn_top(commands: &mut Commands, slot: Entity, timeline: &Timeline) {
             ChildOf(bar),
         ))
         .id();
-    if timeline.lands().count() > 1 {
-        spawn_when_stacked(commands, bar, line);
-        lands::spawn(commands, line, timeline);
-    } else {
-        commands.spawn((
-            row(22.0),
-            children![
-                (
-                    row(14.0),
-                    children![
-                        text(Field::Date, theme::TITLE),
-                        text(Field::Hour, theme::TITLE),
-                        text(Field::Season, theme::BODY),
-                    ]
-                ),
-                (
-                    row(8.0),
-                    children![
-                        text(Field::Sky, theme::BODY),
-                        text(Field::Temperature, theme::BODY),
-                    ]
-                ),
-            ],
-            ChildOf(line),
-        ));
-    }
+    spawn_when(commands, bar, line);
+    commands.spawn((lands::LandRow, Node::default(), ChildOf(line)));
     let vitals = commands.spawn((row(26.0), ChildOf(line))).id();
     for vital in VITALS {
         spawn_vital(commands, vitals, vital);
     }
 }
 
-/// With several lands their buttons need room: the date and the weather go on
-/// two lines then, in a bar of the same height.
-fn spawn_when_stacked(commands: &mut Commands, bar: Entity, line: Entity) {
+/// The date and the weather go on two lines: the buttons of the lands need room.
+fn spawn_when(commands: &mut Commands, bar: Entity, line: Entity) {
     commands
         .entity(bar)
         .entry::<Node>()
@@ -525,10 +496,10 @@ fn spawn_bottom(commands: &mut Commands, slot: Entity) {
     }
 }
 
-fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, &Slot)>) {
+fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     for (entity, slot) in &slots {
         match slot {
-            Slot::Top => spawn_top(&mut commands, entity, &timeline),
+            Slot::Top => spawn_top(&mut commands, entity),
             Slot::Bottom => spawn_bottom(&mut commands, entity),
             _ => {}
         }
@@ -537,12 +508,12 @@ fn spawn(mut commands: Commands, timeline: Res<Timeline>, slots: Query<(Entity, 
 
 // ---- running ---------------------------------------------------------------
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut timeline: ResMut<Timeline>) {
-    if keys.just_pressed(KeyCode::Space) {
+fn keys(acts: Acts, mut timeline: ResMut<Timeline>) {
+    if acts.just(Act::Pause) {
         timeline.toggle_pause();
     }
-    for (codes, speed) in SPEED_KEYS.iter().zip(&SPEEDS[1..]) {
-        if keys.any_just_pressed(*codes) {
+    for (act, speed) in SPEED_KEYS.iter().zip(&SPEEDS[1..]) {
+        if acts.just(*act) {
             timeline.set_speed(*speed);
         }
     }
@@ -603,7 +574,8 @@ impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Report>()
             .init_resource::<Travel>()
-            .add_systems(Leave, forget::<Report>)
+            .add_systems(Leave, forget::<Report>);
+        on_arrival(app, lands::spawn)
             .add_systems(
                 Update,
                 (
@@ -611,7 +583,7 @@ impl Plugin for TimePlugin {
                     lands::mark.in_set(Phase::Show),
                 ),
             )
-            .add_systems(Startup, spawn)
+            .add_systems(Startup, (spawn, lands::spawn).chain())
             .add_systems(Update, keys.in_set(Phase::Input))
             .add_systems(
                 Update,

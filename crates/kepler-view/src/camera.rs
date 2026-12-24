@@ -1,7 +1,7 @@
 //! Camera rig: orbits a point on the ground, from a doorstep to the whole valley.
 //!
-//! Drag with the right button (or Q/E, R/F) to turn, WASD, arrows or a middle
-//! drag to move, wheel to zoom, Home for the village, End for the valley.
+//! Drag with the right button to turn, with the middle one to move, wheel to
+//! zoom; the keys are in [`crate::keys`].
 
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use kepler_sim::valley::SIZE_M;
 
 use crate::bridge::{Phase, Timeline};
+use crate::keys::{Act, Acts};
 use crate::moving::Leave;
 use crate::quality::{Quality, Setting};
 use crate::space;
@@ -170,7 +171,7 @@ fn equip(
 }
 
 fn steer(
-    keys: Res<ButtonInput<KeyCode>>,
+    acts: Acts,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
@@ -179,19 +180,19 @@ fn steer(
     mut rig: ResMut<Rig>,
 ) {
     let dt = time.delta_secs().min(0.1);
-    let held = |a, b| f32::from(keys.pressed(a)) - f32::from(keys.pressed(b));
     let mut goal = rig.goal;
 
     let mut turn = Vec2::new(
-        held(KeyCode::KeyQ, KeyCode::KeyE),
-        held(KeyCode::KeyR, KeyCode::KeyF),
+        acts.axis(Act::TurnLeft, Act::TurnRight),
+        acts.axis(Act::Rise, Act::Sink),
     ) * 1.4
         * dt;
     let mut slide = Vec2::new(
-        held(KeyCode::KeyD, KeyCode::KeyA) + held(KeyCode::ArrowRight, KeyCode::ArrowLeft),
-        held(KeyCode::KeyW, KeyCode::KeyS) + held(KeyCode::ArrowUp, KeyCode::ArrowDown),
+        acts.axis(Act::Right, Act::Left),
+        acts.axis(Act::Forward, Act::Back),
     ) * 0.9
         * dt;
+    goal.distance *= (1.6 * dt * acts.axis(Act::Away, Act::Closer)).exp();
     if !on_ui.0 {
         if buttons.pressed(MouseButton::Right) {
             turn += Vec2::new(-motion.delta.x, motion.delta.y) * 0.005;
@@ -213,10 +214,10 @@ fn steer(
     let edge = SIZE_M * 0.5;
     goal.focus = goal.focus.clamp(Vec3::splat(-edge), Vec3::splat(edge));
 
-    if keys.just_pressed(KeyCode::Home) {
+    if acts.just(Act::Village) {
         goal = View::VILLAGE;
     }
-    if keys.just_pressed(KeyCode::End) {
+    if acts.just(Act::Wide) {
         goal = View::VALLEY;
     }
     if goal != rig.goal {

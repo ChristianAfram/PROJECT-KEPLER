@@ -15,9 +15,13 @@ use crate::moving::{Leave, forget};
 
 pub mod actions;
 pub mod chart;
+pub mod chronicle;
 pub mod feed;
+pub mod hints;
 pub mod inspector;
 mod lands;
+pub mod map;
+pub mod menu;
 pub mod time;
 
 /// What the player is looking into. `None` hides the inspector.
@@ -50,6 +54,10 @@ pub enum Slot {
     /// Bottom left: interventions and "what if".
     Corner,
 }
+
+/// The parent of all slots, hidden with the panels.
+#[derive(Component)]
+pub struct SlotRoot;
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -189,6 +197,7 @@ fn spawn_slots(mut commands: Commands) {
         )
     };
     commands.spawn((
+        SlotRoot,
         Node {
             width: percent(100),
             height: percent(100),
@@ -279,6 +288,10 @@ impl Plugin for UiPlugin {
                 inspector::InspectorPlugin,
                 feed::FeedPlugin,
                 actions::ActionsPlugin,
+                chronicle::ChroniclePlugin,
+                map::MapPlugin,
+                menu::MenuPlugin,
+                hints::HintsPlugin,
             ));
     }
 }

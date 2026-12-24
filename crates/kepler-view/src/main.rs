@@ -5,15 +5,26 @@ use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
 use kepler_sim::Homeland;
+use kepler_view::bridge::worlds::install_file;
 use kepler_view::bridge::{Moment, install, install_realm, realm_in, world_in};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::quality::{Quality, Setting};
+use kepler_view::screen::Screen;
+use kepler_view::settings;
 use kepler_view::ui::Selection;
 
-/// Watch four lands live.
+/// Four lands that live without you. Without arguments the title comes up; with
+/// any, the world they describe is on screen at once and nobody keeps it.
 #[derive(Parser)]
+#[command(version)]
 struct Args {
+    /// Play the world in this file, of the viewer or of the command line.
+    #[arg(long, conflicts_with_all = ["seed", "alone", "years"])]
+    world: Option<PathBuf>,
+    /// Bring up the title whatever else is asked for.
+    #[arg(long)]
+    title: bool,
     /// Which world.
     #[arg(long, default_value_t = 7)]
     seed: u64,
@@ -136,12 +147,11 @@ fn main() -> AppExit {
         Some(id) => id.parse().map_or(Selection::Village, Selection::Event),
     };
 
-    let quality = args.quality.unwrap_or(if args.shot.is_some() {
-        Choice::Ultra
-    } else {
-        Choice::Auto
-    });
+    let quality = args
+        .quality
+        .or(args.shot.is_some().then_some(Choice::Ultra));
     let unattended = args.frames.is_some();
+    let title = args.title || std::env::args_os().len() == 1;
     // Below this the panels cover each other.
     let smallest = WindowResizeConstraints {
         min_width: args.width.min(1280) as f32,
@@ -160,6 +170,8 @@ fn main() -> AppExit {
             },
             ..default()
         }),
+        // The world is saved first, see `bridge::worlds`.
+        close_when_requested: false,
         ..default()
     };
     let render = RenderPlugin {
@@ -169,13 +181,25 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    if args.alone {
+    if let Some(path) = &args.world {
+        if let Err(why) = install_file(&mut app, path, args.speed) {
+            eprintln!("{}: {why}", path.display());
+            return AppExit::error();
+        }
+    } else if args.alone {
         let sim = world_in(args.land, args.seed, moment);
         install(&mut app, sim, args.speed);
     } else {
         let realm = realm_in(args.land, args.seed, moment);
         install_realm(&mut app, realm, args.land, args.speed);
     }
+    settings::install(&mut app, unattended);
+    if title {
+        app.insert_resource(Screen::Title);
+    }
+    let kept = app.world().get_resource::<settings::Settings>();
+    let kept = kept.and_then(|settings| settings.quality);
+    app.insert_resource(Setting::new(quality.map_or(kept, Choice::fixed)));
     app.insert_resource(Tour(args.visit));
     app.add_plugins(
         DefaultPlugins
@@ -189,7 +213,6 @@ fn main() -> AppExit {
         shot: args.shot,
     })
     .insert_resource(selection)
-    .insert_resource(Setting::new(quality.fixed()))
     .add_plugins(kepler_view::ViewPlugins)
     .run()
 }
