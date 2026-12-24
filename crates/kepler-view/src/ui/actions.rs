@@ -603,8 +603,8 @@ fn spawn_unfolded(commands: &mut Commands, slot: Entity) {
         .and_modify(|mut node| {
             node.display = Display::None;
             node.width = px(ROWS_WIDTH);
-            node.padding = UiRect::all(px(8));
-            node.row_gap = px(5);
+            node.padding = UiRect::all(px(12));
+            node.row_gap = px(7);
         });
     let head = commands
         .spawn((

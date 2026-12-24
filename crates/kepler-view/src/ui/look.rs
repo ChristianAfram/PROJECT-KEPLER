@@ -744,7 +744,8 @@ mod tests {
     fn app(calm: bool) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, LookPlugin))
-            .insert_resource(Settings { calm, ..default() });
+            .init_resource::<Settings>();
+        app.world_mut().resource_mut::<Settings>().calm = calm;
         app
     }
 

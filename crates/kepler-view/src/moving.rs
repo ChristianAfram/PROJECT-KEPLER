@@ -162,7 +162,7 @@ fn cover(world: &mut World, under: Under, frames: u8) {
         world.despawn(old.panel);
     }
     let title = match under {
-        Under::Land(land) => land.to_string(),
+        Under::Land(land) => land.profile().place.to_string(),
         Under::World => "KEPLER".into(),
     };
     let panel = world

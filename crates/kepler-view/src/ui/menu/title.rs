@@ -57,7 +57,7 @@ pub(super) fn title(world: &mut World) {
         world,
         inner,
         "Four lands that live without you",
-        theme::TITLE,
+        15.0,
         theme::SOFT,
     );
     world.entity_mut(line).insert(Node {

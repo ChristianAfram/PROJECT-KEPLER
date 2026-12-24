@@ -425,6 +425,10 @@ fn cut<T>(chain: &[T]) -> (&[T], usize, &[T]) {
 #[derive(Component)]
 struct Body;
 
+/// Folds and unfolds.
+#[derive(Component)]
+struct Head;
+
 #[derive(Component)]
 struct FilterBar;
 
@@ -561,11 +565,11 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
             BackgroundColor(Color::NONE),
             BorderColor::all(Color::NONE),
             BoxShadow::default(),
-            BackgroundGradient::default(),
             ChildOf(slot),
         ))
         .id();
     commands.spawn((
+        Head,
         Button,
         Hovered::default(),
         Tip("All of it, or only the latest", None),
@@ -589,10 +593,14 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
             ),
         ],
         observe(
-            |_: On<Activate>, mut feed: ResMut<Feed>, mut selection: ResMut<Selection>| {
+            |_: On<Activate>,
+             mut feed: ResMut<Feed>,
+             mut selection: ResMut<Selection>,
+             mut lists: Query<&mut ScrollPosition, With<List>>| {
                 feed.folded = !feed.is_folded();
                 if feed.folded {
                     feed.anchor = None;
+                    scroll_to_top(&mut lists);
                     if feed.open.take().is_some() {
                         *selection = Selection::None;
                     }
@@ -620,11 +628,9 @@ type Look = (
     &'static mut BackgroundColor,
     &'static mut BorderColor,
     &'static mut BoxShadow,
-    &'static mut BackgroundGradient,
 );
 
-/// Folded there is no box and there are no filters: the latest news stands on
-/// the picture itself.
+/// Folded there are no filters, and the picture shows through.
 fn fold(
     feed: Res<Feed>,
     mut was: Local<Option<bool>>,
@@ -635,26 +641,13 @@ fn fold(
     if was.replace(folded) == Some(folded) {
         return;
     }
-    let solid = |color: Color| if folded { Color::NONE } else { color };
-    for (mut fill, mut edge, mut shade, mut melt) in &mut bodies {
-        fill.0 = solid(theme::PANEL);
-        *edge = BorderColor::all(solid(theme::EDGE));
-        *shade = if folded {
-            BoxShadow::default()
+    for (mut fill, mut edge, mut shade) in &mut bodies {
+        (fill.0, *shade) = if folded {
+            (theme::PANEL.with_alpha(0.46), BoxShadow::default())
         } else {
-            look::shade()
+            (theme::PANEL, look::shade())
         };
-        *melt = if folded {
-            let dark = |alpha| Color::srgba(0.015, 0.018, 0.024, alpha);
-            LinearGradient::to_right(vec![
-                ColorStop::new(dark(0.0), percent(0)),
-                ColorStop::new(dark(0.36), percent(30)),
-                ColorStop::new(dark(0.46), percent(100)),
-            ])
-            .into()
-        } else {
-            BackgroundGradient::default()
-        };
+        *edge = BorderColor::all(theme::EDGE);
     }
     for mut node in &mut filters {
         node.display = if folded { Display::None } else { Display::Flex };
@@ -1179,6 +1172,12 @@ mod tests {
         app
     }
 
+    fn unfolded() -> App {
+        let mut app = app();
+        click::<Head>(&mut app, |_| true);
+        app
+    }
+
     fn click<C: Component>(app: &mut App, wanted: impl Fn(&C) -> bool) {
         let world = app.world_mut();
         let entity = world
@@ -1197,8 +1196,28 @@ mod tests {
     }
 
     #[test]
-    fn clicks_open_close_filter_and_page() {
+    fn folded_it_shows_the_latest_until_more_is_asked_for() {
         let mut app = app();
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+        let newest = app.world().resource::<Feed>().rows.back().unwrap().first;
+        click::<RowButton>(&mut app, |b| b.0 == newest);
+        assert!(count::<RowButton>(&mut app) > LATEST, "with its causes");
+        click::<RowButton>(&mut app, |b| b.0 == newest);
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+        // It keeps up by itself.
+        app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+        app.update();
+        let view = app.world().resource::<Feed>().view();
+        assert!(view.rows[0].first > newest);
+        click::<Head>(&mut app, |_| true);
+        assert_eq!(count::<RowButton>(&mut app), PAGE);
+        click::<Head>(&mut app, |_| true);
+        assert_eq!(count::<RowButton>(&mut app), LATEST);
+    }
+
+    #[test]
+    fn clicks_open_close_filter_and_page() {
+        let mut app = unfolded();
         assert_eq!(count::<RowButton>(&mut app), PAGE);
 
         let row = app.world().resource::<Feed>().view().rows[3].first;
@@ -1230,7 +1249,7 @@ mod tests {
 
     #[test]
     fn a_held_list_stays_put_and_offers_the_newer_entries() {
-        let mut app = app();
+        let mut app = unfolded();
         let top = app.world().resource::<Feed>().view().rows[0].first;
         let world = app.world_mut();
         world
@@ -1251,7 +1270,7 @@ mod tests {
     #[test]
     fn an_open_chain_survives_ten_years() {
         for filter in [Filter::All, Filter::Food] {
-            let mut app = app();
+            let mut app = unfolded();
             click::<FilterButton>(&mut app, |b| b.0 == filter);
             let row = app.world().resource::<Feed>().view().rows[0].first;
             click::<RowButton>(&mut app, |b| b.0 == row);

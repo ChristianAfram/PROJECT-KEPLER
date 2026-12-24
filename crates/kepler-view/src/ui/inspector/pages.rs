@@ -10,7 +10,7 @@ use kepler_sim::clock::{Date, MONTH, Tick, YEAR};
 use kepler_sim::customs::CustomKind;
 use kepler_sim::events::EventLog;
 use kepler_sim::ledger::{Food, Money};
-use kepler_sim::narrate::describe;
+use kepler_sim::narrate::{describe, grouped};
 use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Status};
 use kepler_sim::realm::Found;
 use kepler_sim::road::{Journey, Load};
@@ -557,17 +557,17 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
                     format!("{:.1} days of food", pantry as f64 / need as f64),
                 ));
             }
-            blocks.push(fact("Purse", format!("{purse} pence")));
+            blocks.push(fact("Purse", format!("{} pence", grouped(purse))));
             blocks.push(Block::Fact {
                 name: "Income a day",
-                value: format!("{} pence", household.income),
+                value: format!("{} pence", grouped(household.income)),
                 tone: if household.income < cost {
                     Tone::Bad
                 } else {
                     Tone::Ink
                 },
             });
-            blocks.push(fact("Food costs a day", format!("{cost} pence")));
+            blocks.push(fact("Food costs a day", format!("{} pence", grouped(cost))));
 
             blocks.push(Block::Heading("Troubles".into()));
             let before = blocks.len();
@@ -588,7 +588,7 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
             }
         }
         HouseholdStatus::Away { .. } => {
-            blocks.push(fact("Purse", format!("{purse} pence")));
+            blocks.push(fact("Purse", format!("{} pence", grouped(purse))));
             blocks.push(Block::Note("Life beyond the map is not simulated.".into()));
         }
         HouseholdStatus::Dissolved { at } => {
@@ -673,7 +673,9 @@ fn on_the_road(realm: &Realm, here: Homeland, blocks: &mut Vec<Block>) {
     for journey in journeys.iter().take(MAX_JOURNEYS) {
         let who = match &journey.load {
             Load::Caravan { .. } => format!("A caravan with {} of grain", tonnes(journey.food)),
-            Load::CaravanHome => format!("A caravan going home with {} pence", journey.money),
+            Load::CaravanHome => {
+                format!("A caravan going home with {} pence", grouped(journey.money))
+            }
             Load::Family(f) => format!(
                 "The {} household, {}",
                 f.surname,

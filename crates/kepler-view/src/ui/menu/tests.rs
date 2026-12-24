@@ -641,10 +641,24 @@ fn the_focus_is_seen_and_every_button_is_reached_by_keys() {
     let mut game = Game::on(Screen::Title);
     for what in [Do::NewWorld, Do::Worlds, Do::Settings, Do::Help, Do::Quit] {
         game.walk_to(what);
-        let entity = game.find(what).unwrap();
-        let ring = game.app.world().get::<Outline>(entity).unwrap();
-        assert_ne!(ring.color, Color::NONE);
+        // An entry has a bar before it, which only the chosen one shows.
+        let mut bar = |what| {
+            let entity = game.find(what).unwrap();
+            let world = game.app.world();
+            let bar = world.get::<Children>(entity).unwrap()[0];
+            world.get::<BackgroundColor>(bar).unwrap().0.alpha()
+        };
+        assert!(bar(what) > 0.0);
+        let other = if what == Do::Quit { Do::Help } else { Do::Quit };
+        assert!(bar(other) < bar(what));
     }
+    game.walk_to(Do::Settings);
+    game.key(KeyCode::Enter);
+    let entity = game.app.world().resource::<InputFocus>().get().unwrap();
+    let ring = game.app.world().get::<Outline>(entity).unwrap();
+    assert_ne!(ring.color, Color::NONE);
+    game.key(KeyCode::Escape);
+    game.walk_to(Do::Quit);
     game.key(KeyCode::ArrowUp);
     assert_eq!(game.focused(), Some(Do::Help));
     game.key(KeyCode::ArrowDown);

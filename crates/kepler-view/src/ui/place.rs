@@ -2,11 +2,11 @@
 
 use bevy::prelude::*;
 
-use super::look::{Solid, capitals, on_picture};
+use super::look::{Solid, Vanish, capitals, on_picture};
 use super::{label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
-use crate::moving::{OfLand, on_arrival};
+use crate::moving::{Moving, OfLand, Travel, on_arrival};
 use crate::screen::Screen;
 
 /// Seconds until it shows, while it comes, while it stays and while it goes.
@@ -86,12 +86,18 @@ fn spawn(
 fn pass(
     mut commands: Commands,
     time: Res<Time<Real>>,
+    moving: Res<Moving>,
+    travel: Res<Travel>,
     screen: Option<Res<Screen>>,
+    veils: Query<(), With<Vanish>>,
     mut names: Query<(Entity, &mut PlaceName, &mut Solid)>,
 ) {
     let away = screen.is_some_and(|s| *s != Screen::Playing);
     for (entity, mut name, mut shown) in &mut names {
-        name.age += time.delta_secs().min(0.1);
+        // First the panel of the move goes, which bears the same name.
+        if veils.is_empty() && moving.settled(&travel) {
+            name.age += time.delta_secs().min(0.1);
+        }
         match solid(name.age).filter(|_| !away) {
             Some(now) => shown.0 = now,
             None => commands.entity(entity).despawn(),

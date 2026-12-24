@@ -251,8 +251,9 @@ fn sentence(world: &World, event: &Event) -> String {
             permille,
         } => stock_turned(*source, *band, *permille),
         EventKind::CaravanCame { grams, pence } => format!(
-            "a caravan sold the village {} of grain for {pence} pence",
-            tonnes(*grams)
+            "a caravan sold the village {} of grain for {} pence",
+            tonnes(*grams),
+            grouped(*pence)
         ),
         EventKind::WinterCame { days_late } => {
             format!("the lasting frost set in{}", off_the_usual(*days_late))
@@ -275,9 +276,10 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::CaravanSold {
             from, grams, pence, ..
         } => format!(
-            "a caravan from {} sold the village {} of grain for {pence} pence",
+            "a caravan from {} sold the village {} of grain for {} pence",
             from.profile().place,
-            tonnes(*grams)
+            tonnes(*grams),
+            grouped(*pence)
         ),
         EventKind::CaravanHome {
             from, grams, pence, ..
@@ -287,8 +289,9 @@ fn sentence(world: &World, event: &Event) -> String {
                 _ => format!(" and {} unsold", tonnes(*grams)),
             };
             format!(
-                "the caravan came back from {} with {pence} pence{unsold}",
-                from.profile().place
+                "the caravan came back from {} with {} pence{unsold}",
+                from.profile().place,
+                grouped(*pence)
             )
         }
         EventKind::SetOut { to, .. } => {
@@ -510,6 +513,20 @@ fn days_of(n: i64) -> String {
     plural(n, "day", "days")
 }
 
+/// A large number in groups of three, as it is read: 186,979.
+pub fn grouped(number: impl Into<i64>) -> String {
+    let number: i64 = number.into();
+    let digits = number.unsigned_abs().to_string();
+    let mut out = if number < 0 { "-" } else { "" }.to_string();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// Grams to tonnes, one decimal.
 fn tonnes(grams: i64) -> String {
     format!("{:.1} t", grams as f64 / 1_000_000.0)
@@ -532,6 +549,20 @@ mod tests {
     use crate::customs::{CustomKind, Tradition};
     use crate::homeland::Homeland;
     use crate::valley::Valley;
+
+    #[test]
+    fn large_numbers_are_grouped() {
+        let cases = [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (186_979, "186,979"),
+        ];
+        for (number, words) in cases {
+            assert_eq!(grouped(number), words);
+        }
+        assert_eq!(grouped(-1_234_567), "-1,234,567");
+    }
 
     fn world() -> World {
         World::found(1, &Valley::generate(1), Tradition::Living)

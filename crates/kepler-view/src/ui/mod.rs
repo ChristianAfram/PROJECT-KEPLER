@@ -88,13 +88,13 @@ pub mod theme {
     use bevy::prelude::*;
 
     pub const PANEL: Color = Color::srgba(0.040, 0.045, 0.052, 0.90);
-    pub const EDGE: Color = Color::srgba(1.0, 0.95, 0.85, 0.09);
-    pub const BUTTON: Color = Color::srgba(1.0, 0.95, 0.85, 0.05);
-    pub const HOVER: Color = Color::srgba(1.0, 0.95, 0.85, 0.15);
-    pub const PRESS: Color = Color::srgba(1.0, 0.95, 0.85, 0.28);
+    pub const EDGE: Color = Color::srgba(1.0, 0.95, 0.85, 0.055);
+    pub const BUTTON: Color = Color::srgba(1.0, 0.95, 0.85, 0.028);
+    pub const HOVER: Color = Color::srgba(1.0, 0.95, 0.85, 0.085);
+    pub const PRESS: Color = Color::srgba(1.0, 0.95, 0.85, 0.17);
     /// The one accent, for the active choice, and what lies under it.
     pub const ACTIVE: Color = Color::srgb(0.95, 0.77, 0.46);
-    pub const CHOSEN: Color = Color::srgba(0.95, 0.77, 0.46, 0.17);
+    pub const CHOSEN: Color = Color::srgba(0.95, 0.77, 0.46, 0.11);
     pub const INK: Color = Color::srgb(0.93, 0.91, 0.87);
     pub const QUIET: Color = Color::srgb(0.62, 0.61, 0.58);
     /// Second in rank, but on the bare picture.
@@ -151,8 +151,8 @@ pub fn button(text: impl Into<String>) -> impl Bundle {
 fn scrim(top: bool) -> impl Bundle {
     let dark = |alpha: f32| Color::srgba(0.015, 0.018, 0.024, alpha);
     let stops = vec![
-        ColorStop::new(dark(if top { 0.74 } else { 0.5 }), percent(0)),
-        ColorStop::new(dark(if top { 0.44 } else { 0.2 }), percent(48)),
+        ColorStop::new(dark(if top { 0.82 } else { 0.5 }), percent(0)),
+        ColorStop::new(dark(if top { 0.55 } else { 0.2 }), percent(48)),
         ColorStop::new(dark(0.0), percent(100)),
     ];
     let (from, to) = if top {
@@ -171,7 +171,7 @@ fn scrim(top: bool) -> impl Bundle {
             top: from,
             bottom: to,
             width: percent(100),
-            height: px(if top { 128 } else { 110 }),
+            height: px(if top { 136 } else { 110 }),
             ..default()
         },
         BackgroundGradient::from(along),

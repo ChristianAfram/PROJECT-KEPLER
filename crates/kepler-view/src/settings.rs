@@ -194,13 +194,37 @@ fn keep(
     }
 }
 
+/// The window the interface is drawn for at 100 %, and the smallest space all
+/// of it fits in at that size, logical pixels.
+const DRAWN_FOR: Vec2 = Vec2::new(1536.0, 864.0);
+const NEEDS: Vec2 = Vec2::new(1240.0, 690.0);
+
+/// The interface grows with the window, as the picture does, and never beyond
+/// the room there is: at any wish the panels stand clear of each other.
+pub fn fitted(window: Vec2, wish: u8) -> f32 {
+    let grown = (window / DRAWN_FOR).min_element().clamp(1.0, 2.5);
+    let room = (window / NEEDS).min_element().max(0.6);
+    (grown * f32::from(wish) / 100.0).min(room)
+}
+
+fn fit(
+    settings: Res<Settings>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut scale: ResMut<UiScale>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let wanted = fitted(window.size(), settings.scale);
+    if scale.0 != wanted {
+        scale.0 = wanted;
+    }
+}
+
 /// Only what changed is touched, so that a command line choice stands until the
 /// player makes another.
 fn apply(
     settings: Res<Settings>,
     mut last: Local<Option<Settings>>,
     file: Res<SettingsFile>,
-    mut scale: ResMut<UiScale>,
     mut quality: Option<ResMut<Setting>>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
 ) {
@@ -209,7 +233,6 @@ fn apply(
     if first && file.0.is_none() {
         return;
     }
-    scale.0 = f32::from(settings.scale) / 100.0;
     if (settings.quality != before.quality)
         && let Some(quality) = &mut quality
     {
@@ -245,7 +268,10 @@ impl Plugin for SettingsPlugin {
             .init_resource::<Keys>()
             .init_resource::<SettingsFile>()
             .init_resource::<UiScale>()
-            .add_systems(Last, (apply.run_if(resource_changed::<Settings>), keep));
+            .add_systems(
+                Last,
+                (apply.run_if(resource_changed::<Settings>), keep, fit),
+            );
     }
 }
 
@@ -272,6 +298,26 @@ mod tests {
         assert_eq!(back.volume(Voice::All), 100);
         assert_eq!(back_keys, Keys::default());
         assert_eq!(Settings::from_lines(&Lines::new()).0, Settings::default());
+    }
+
+    #[test]
+    fn the_interface_fits_every_window() {
+        for (w, h) in [
+            (1024, 600),
+            (1280, 720),
+            (1920, 1080),
+            (2560, 1080),
+            (3840, 2160),
+        ] {
+            let window = Vec2::new(w as f32, h as f32);
+            for wish in (SCALES.0..=SCALES.1).step_by(10) {
+                let scale = fitted(window, wish);
+                assert!((window / scale).cmpge(NEEDS - 0.01).all() || scale == 0.6);
+            }
+        }
+        assert_eq!(fitted(DRAWN_FOR, 100), 1.0);
+        assert_eq!(fitted(Vec2::new(1920.0, 1080.0), 100), 1.25);
+        assert!(fitted(Vec2::new(1920.0, 1080.0), 80) < 1.01);
     }
 
     #[test]
