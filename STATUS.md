@@ -61,3 +61,7 @@
 | Sound of weather, water, animals and work | approximate | Which sound and how loud follows the sim's rain, wind by height, season, hour, land, river, meals and who is at work. Single strokes, calls and thunder and their moments are chance. Recordings are CC0, some of American birds |
 | How it sounds (H3) | needs-human | Nobody has listened to it: made and checked by numbers only |
 | How it plays (H4) | needs-human | Menus were clicked and typed through on a virtual screen, not by a person |
+| Tracks, travellers, signposts | approximate | Who is under way, how many and how full their carts are is the sim's. The course of the tracks, the pace, the 3 to 6 drivers and where along the way a figure walks are drawn. Travellers wear the clothes of the land on screen and carry no lights |
+| Map | approximate | Every journey and its share of the way is the sim's, which knows ways as days only: where the lands lie and how the ways bend is drawn |
+| Chronicle | real | Read from the log and the month rows, every number and named person cited. "It began after" gives the most telling cause within eight links, not the only one. A command "played a part in" all that descends from it. Ten-year counts leave out deaths away |
+| Aims | real | Measured from the state. No reward but the notice |

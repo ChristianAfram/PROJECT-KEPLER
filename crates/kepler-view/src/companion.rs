@@ -139,7 +139,8 @@ fn take(
         Some((0, was_bare)) => {
             shutter.waiting = None;
             let path = free_path(&timeline);
-            let words = format!("Picture kept: {}", path.display());
+            let file = path.file_name().unwrap_or_default();
+            let words = format!("Picture kept: pictures/{}", file.to_string_lossy());
             if let Err(why) = std::fs::create_dir_all(pictures()) {
                 warn!("no picture was kept: {why}");
             } else {
