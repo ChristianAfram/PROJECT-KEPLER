@@ -547,13 +547,13 @@ mod tests {
     fn the_budget_holds_and_nothing_grows_on_fields_homes_or_the_river() {
         for (land, valley) in worlds([1, 7]) {
             let trees = plant(&valley);
-            let most = if land == Homeland::Woods {
-                24_000
-            } else {
-                MOST_TREES
-            };
+            let most = flora::most(land);
             println!("{land}: {} plants", trees.len());
             assert!((1_000..=most).contains(&trees.len()), "{land}");
+            // A rule that hits its cap has cut off one side of the country.
+            if matches!(land, Homeland::Desert | Homeland::Snow) {
+                assert!(trees.len() < flora::most(land), "{land}: {}", trees.len());
+            }
             let site = Site::of(&valley);
             let stock = flora::of(land).variants;
             for t in &trees {

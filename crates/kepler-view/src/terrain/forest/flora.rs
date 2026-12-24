@@ -78,7 +78,7 @@ static WOODS: Flora = Flora {
         V::StumpB,
     ],
     // So many trees stand near that the pictures take over sooner.
-    changes_m: [(55.0, 4.0), (190.0, 9.0), (540.0, 25.0)],
+    changes_m: [(55.0, 4.0), (185.0, 9.0), (510.0, 25.0)],
     leaf_months: AS_THE_CALENDAR,
     plant: forest,
 };
@@ -93,7 +93,8 @@ static SNOW: Flora = Flora {
         V::Heath,
         V::Dead,
     ],
-    changes_m: CHANGES_M,
+    // Low scrub is too small to need its shape far off.
+    changes_m: [(45.0, 4.0), (170.0, 9.0), (600.0, 25.0)],
     leaf_months: LATE_SPRING,
     plant: fell,
 };
@@ -104,6 +105,17 @@ pub(super) fn of(homeland: Homeland) -> &'static Flora {
         Homeland::Desert => &DESERT,
         Homeland::Woods => &WOODS,
         Homeland::Snow => &SNOW,
+    }
+}
+
+/// The most plants a land's rule may place.
+#[cfg(test)]
+pub(super) fn most(homeland: Homeland) -> usize {
+    match homeland {
+        Homeland::Valley => super::MOST_TREES,
+        Homeland::Desert => MOST_OASIS,
+        Homeland::Woods => MOST_FOREST,
+        Homeland::Snow => MOST_FELL,
     }
 }
 
@@ -348,7 +360,7 @@ fn near_trees(site: &Site) -> Vec<Tree> {
             let gap = cleared(site, p);
             let wooded = woodland(site.valley, p);
             let patch = 1.0 + 0.6 * noise(p, 140.0, 145);
-            let chance = (0.2 + 0.45 * smooth(0.0, 110.0, gap) * patch).max(0.75 * wooded);
+            let chance = (0.5 + 0.2 * smooth(0.0, 110.0, gap) * patch).max(0.75 * wooded);
             let (n, m) = (hash(cell.0, cell.1, 146), hash(cell.0, cell.1, 147));
             let felled = if felling(site, p) {
                 0.3
@@ -442,7 +454,9 @@ fn forest(site: &Site) -> Vec<Tree> {
 // ---- snow --------------------------------------------------------------------
 
 /// Plants of the snow land at most.
-const MOST_FELL: usize = 9_000;
+const MOST_FELL: usize = 18_000;
+/// Thickets are placed this far from the village, metres.
+const THICKET_REACH_M: f32 = 2_200.0;
 /// How far round a point the ground is compared to find hollows, metres.
 const HOLLOW_M: f32 = 140.0;
 
@@ -462,7 +476,7 @@ fn shelter(site: &Site, p: [f32; 2]) -> f32 {
     hollow
         .max(0.8 * bank)
         .max(woodland(site.valley, p))
-        .max(0.15)
+        .max(0.3)
 }
 
 fn scrub_of(site: &Site, cell: (i32, i32), p: [f32; 2]) -> Tree {
@@ -475,21 +489,23 @@ fn scrub_of(site: &Site, cell: (i32, i32), p: [f32; 2]) -> Tree {
     if n > 0.93 {
         tree(p, cell, V::BentBirch, 0.9)
     } else {
-        tree(p, cell, pick(kinds, hash(cell.0, cell.1, 161)), 0.9)
+        tree(p, cell, pick(kinds, hash(cell.0, cell.1, 161)), 1.15)
     }
 }
 
 /// Thickets of dwarf birch and willow where the wind lets them.
 fn thickets(site: &Site<'_>) -> impl Iterator<Item = Tree> {
     let square = site.valley.square;
-    jittered(square, 2_800.0, 44.0)
+    jittered(square, THICKET_REACH_M, 52.0)
         .filter(move |&(cell, p)| {
             let patch = smooth(-0.3, 0.4, noise(p, 180.0, 162));
-            rocky(site, p) < 0.5 && hash(cell.0, cell.1, 163) < 0.8 * shelter(site, p) * patch
+            let near = 1.0 - 0.6 * smooth(800.0, THICKET_REACH_M, apart(p, square));
+            let chance = shelter(site, p) * (0.1 + 0.8 * patch) * near;
+            rocky(site, p) < 0.5 && hash(cell.0, cell.1, 163) < chance
         })
         .flat_map(|(cell, centre)| {
-            let count = 3 + (hash(cell.0, cell.1, 164) * 11.0) as i32;
-            clump(cell, centre, count, 15.0)
+            let count = 5 + (hash(cell.0, cell.1, 164) * 16.0) as i32;
+            clump(cell, centre, count, 14.0)
         })
         .filter(move |&(_, p)| site.garden(p, 2.0))
         .map(move |(cell, p)| scrub_of(site, cell, p))
