@@ -56,7 +56,7 @@ const EASE: f32 = 1.8;
 /// Speeds between which the night is gradually lifted.
 const RACING: (f32, f32) = (5.0, 100.0);
 /// Haze per metre: clear air, extra under full cloud, extra in pouring rain.
-const HAZE_CLEAR: f32 = 3.0e-5;
+const HAZE_CLEAR: f32 = 2.6e-5;
 const HAZE_CLOUD: f32 = 1.6e-5;
 const HAZE_RAIN: f32 = 3.0e-4;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
@@ -66,9 +66,9 @@ const AIR_STRETCH: f32 = 11.0;
 const HAZE_MOST: f32 = 0.28;
 /// Valley mist: how far over the river it is thickest and how quickly it thins
 /// upwards, metres, and the most it takes per metre.
-const MIST_OVER_M: f32 = 1.5;
-const MIST_DEPTH: f32 = 9.0;
-const MIST_MOST: f32 = 0.0042;
+const MIST_OVER_M: f32 = 0.5;
+const MIST_DEPTH: f32 = 5.5;
+const MIST_MOST: f32 = 0.0055;
 /// Exposure steps taken off in the dark between two shots of the title.
 const DARK_EV: f32 = 9.0;
 /// Metres the clouds travel per sim minute, east and south.
