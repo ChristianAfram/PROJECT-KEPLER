@@ -52,8 +52,6 @@ const STEMS: [f32; 12] = [
 ];
 /// Wind in still weather and what heavy rain adds.
 const WIND: (f32, f32) = (0.45, 0.55);
-/// Time wraps here so that floats stay fine, seconds.
-const WRAP_S: f64 = 3_600.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 struct Look {
@@ -65,7 +63,6 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
-    time: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -178,9 +175,8 @@ fn wanted(
     cells.into_iter().map(|c| c.1).collect()
 }
 
-fn look(season: Season, month: u8, rain_um_h: f32, seconds: f64) -> Look {
+fn look(season: Season, month: u8, rain_um_h: f32) -> Look {
     let m = usize::from(month.clamp(1, 12)) - 1;
-    let time = (seconds % WRAP_S) as f32;
     Look {
         tint: season.tint,
         dry: season.dry,
@@ -190,7 +186,6 @@ fn look(season: Season, month: u8, rain_um_h: f32, seconds: f64) -> Look {
         bloom: BLOOM[m],
         stems: STEMS[m],
         wind: WIND.0 + WIND.1 * super::smooth(0.0, 1_500.0, rain_um_h),
-        time,
     }
 }
 
@@ -234,7 +229,6 @@ fn setup(
 }
 
 fn blow(
-    time: Res<Time<Real>>,
     timeline: Res<Timeline>,
     scans: Res<Scans>,
     lands: Res<Assets<Land>>,
@@ -248,9 +242,13 @@ fn blow(
         land.extension.season,
         timeline.date().month,
         timeline.world().weather.rain_um_h as f32,
-        time.elapsed_secs_f64(),
     );
-    if let Some(mut material) = materials.get_mut(&meadow.0) {
+    // Every touch of the material makes the renderer look at all patches again.
+    if materials
+        .get(&meadow.0)
+        .is_some_and(|m| m.extension.look != now)
+        && let Some(mut material) = materials.get_mut(&meadow.0)
+    {
         material.extension.look = now;
     }
 }
@@ -390,8 +388,8 @@ mod tests {
 
     #[test]
     fn june_is_taller_than_january_and_has_flowers() {
-        let june = look(Season::default(), 6, 0.0, 10.0);
-        let january = look(Season::default(), 1, 2_000.0, 10.0);
+        let june = look(Season::default(), 6, 0.0);
+        let january = look(Season::default(), 1, 2_000.0);
         assert!(june.vigour > 2.0 * january.vigour);
         assert!(june.bloom > 0.9 && january.bloom == 0.0);
         assert!(january.wind > june.wind);

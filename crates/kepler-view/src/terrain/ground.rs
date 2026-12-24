@@ -197,16 +197,28 @@ fn snow_wanted(date: Date, temperature_c: f64) -> u8 {
     (2.0 - temperature_c * 1.5).clamp(0.0, 8.0) as u8
 }
 
-pub(super) fn follow(timeline: Res<Timeline>, mut shown: ResMut<Look>, mut lying: ResMut<Snow>) {
+/// Snow builds and melts over a few days, so what lies depends on how many days
+/// ago the last look was. The first look takes it as found.
+fn lying(last: Option<(i64, u8)>, day: i64, wanted: u8) -> u8 {
+    let Some((then, snow)) = last else {
+        return wanted;
+    };
+    let days = (day - then).clamp(0, 8) as u8;
+    wanted.clamp(snow.saturating_sub(2 * days), snow + 3 * days)
+}
+
+pub(super) fn follow(
+    timeline: Res<Timeline>,
+    mut shown: ResMut<Look>,
+    mut snow_lies: ResMut<Snow>,
+    mut last: Local<Option<(i64, u8)>>,
+) {
     let world = timeline.world();
     let date = timeline.date();
     let wanted = snow_wanted(date, world.weather.temperature_c);
-    // Snow builds and melts over a few days; a first look takes it as found.
-    let snow = if shown.month == 0 {
-        wanted
-    } else {
-        wanted.clamp(shown.snow.saturating_sub(2), shown.snow + 3)
-    };
+    let day = world.tick.div_euclid(kepler_sim::clock::DAY);
+    let snow = lying(*last, day, wanted);
+    *last = Some((day, snow));
     let soil = world.hydrology.soil_permille as f32;
     let look = Look {
         month: date.month,
@@ -214,7 +226,7 @@ pub(super) fn follow(timeline: Res<Timeline>, mut shown: ResMut<Look>, mut lying
         snow,
     };
     shown.set_if_neq(look);
-    lying.set_if_neq(Snow(snow));
+    snow_lies.set_if_neq(Snow(snow));
 }
 
 /// Hand the look to the scanned materials.
@@ -282,6 +294,17 @@ mod tests {
         assert!(snow_wanted(january, -3.0) > snow_wanted(january, 0.0));
         let july = Date::at(6 * kepler_sim::clock::MONTH);
         assert_eq!(snow_wanted(july, -3.0), 0);
+    }
+
+    #[test]
+    fn snow_melts_over_days_but_not_after_a_skip() {
+        assert_eq!(lying(None, 10, 8), 8);
+        assert_eq!(lying(Some((10, 8)), 10, 0), 8);
+        assert_eq!(lying(Some((10, 8)), 11, 0), 6);
+        assert_eq!(lying(Some((10, 0)), 11, 8), 3);
+        // A month on, or back in another branch of time.
+        assert_eq!(lying(Some((10, 8)), 40, 0), 0);
+        assert_eq!(lying(Some((10, 0)), 40, 8), 8);
     }
 
     #[test]

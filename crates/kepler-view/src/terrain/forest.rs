@@ -1,5 +1,5 @@
 //! Trees, bushes and hedges: a few grown individuals, each shared by thousands
-//! of entities at four levels of detail. Woods are thick at the village edge and
+//! of plants at four levels of detail, see `stand`. Woods are thick at the village edge and
 //! where woodcutters work and thin with distance, with a ragged edge of bushes
 //! and young trees; hedgerows run along fields, orchards and old oaks stand
 //! between the houses. Where a plant stands is decoration.
@@ -7,7 +7,6 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::camera::visibility::VisibilityRange;
-use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
 
@@ -16,13 +15,15 @@ use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
 use crate::scans::Scans;
 use crate::settlement::plan;
-use crate::{space, worn};
+use crate::worn;
 
 mod impostor;
 mod material;
+mod stand;
 mod tree;
 
 use material::Greenery;
+use stand::Woods;
 use tree::{LODS, VARIANTS, Variant};
 
 const MOST_TREES: usize = 12_000;
@@ -383,44 +384,18 @@ fn plant(valley: &Valley) -> Vec<Tree> {
     trees
 }
 
-/// The band of distances in which a level of detail shows; level [`LODS`] is the
-/// picture, seen to the horizon.
-fn range(lod: usize, stump: bool) -> VisibilityRange {
+/// The band of distances in which a grown level of detail shows. Beyond the last
+/// the pictures take over.
+fn range(lod: usize) -> VisibilityRange {
     let change = |i: usize| {
         let (at, half) = CHANGES_M[i];
         (at - half)..(at + half)
     };
-    let start = if lod == 0 { 0.0..0.0 } else { change(lod - 1) };
-    let end = if lod == LODS || (stump && lod == 1) {
-        let far = if stump { 320.0 } else { 500_000.0 };
-        far..far
-    } else {
-        change(lod)
-    };
     VisibilityRange {
-        start_margin: start,
-        end_margin: end,
+        start_margin: if lod == 0 { 0.0..0.0 } else { change(lod - 1) },
+        end_margin: change(lod),
         use_aabb: false,
     }
-}
-
-/// The meshes of one variant: the levels of detail it has.
-fn meshes_of(
-    skeleton: &tree::Skeleton,
-    variant: Variant,
-    frame: impostor::Frame,
-    meshes: &mut Assets<Mesh>,
-) -> Vec<Handle<Mesh>> {
-    let levels = if impostor::layer_of(variant).is_some() {
-        LODS
-    } else {
-        2
-    };
-    let mut out: Vec<_> = (0..levels)
-        .map(|lod| meshes.add(tree::mesh(skeleton, lod).build()))
-        .collect();
-    out.extend(impostor::quad(skeleton, variant, frame).map(|m| meshes.add(m)));
-    out
 }
 
 pub(super) fn spawn(
@@ -440,33 +415,13 @@ pub(super) fn spawn(
     scans.await_image(&leaves);
     let material = materials.add(material::material(leaves, images.add(pictures)));
     commands.insert_resource(Planted(material.clone()));
-    let shapes: Vec<_> = VARIANTS
-        .into_iter()
-        .map(|v| meshes_of(&skeletons[v as usize], v, frames[v as usize], &mut meshes))
+    let trees: Vec<_> = plant(valley)
+        .iter()
+        .map(|tree| stand::placed(valley, tree))
         .collect();
-    let trees = plant(valley);
-    for tree in &trees {
-        let lods = &shapes[tree.variant as usize];
-        let at = space::ground(valley, tree.at) - Vec3::Y * 0.05;
-        // No two quite alike.
-        let cell = (tree.at[0] as i32, tree.at[1] as i32);
-        let wide = 0.92 + 0.24 * hash(cell.0, cell.1, 98);
-        let transform = Transform::from_translation(at)
-            .with_rotation(Quat::from_rotation_y(tree.turn))
-            .with_scale(Vec3::new(wide, 1.0, wide) * tree.size);
-        let stump = impostor::layer_of(tree.variant).is_none();
-        for (lod, mesh) in lods.iter().enumerate() {
-            let mut planted = commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                transform,
-                range(lod, stump),
-            ));
-            if lod == LODS {
-                planted.insert(NotShadowCaster);
-            }
-        }
-    }
+    let tiles = stand::pictures(&trees, &skeletons, &frames);
+    stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material);
+    commands.insert_resource(Woods::new(&trees, &skeletons, &mut meshes));
     info!(
         "{} plants grown in {:.2} s",
         trees.len(),
@@ -494,7 +449,12 @@ pub(super) fn follow(
 pub(super) fn plugin(app: &mut App) {
     app.add_plugins(material::plugin)
         .add_systems(Startup, spawn)
-        .add_systems(Update, follow.in_set(Phase::Show));
+        .add_systems(Update, follow.in_set(Phase::Show))
+        // After the camera has been placed.
+        .add_systems(
+            PostUpdate,
+            stand::stream.before(TransformSystems::Propagate),
+        );
 }
 
 #[cfg(test)]

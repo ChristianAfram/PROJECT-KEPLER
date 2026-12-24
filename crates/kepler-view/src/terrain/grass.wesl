@@ -4,7 +4,7 @@
 
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
 import bevy_pbr::render::{
@@ -28,7 +28,6 @@ struct Look {
     bloom: f32,
     stems: f32,
     wind: f32,
-    time: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> look: Look;
@@ -136,7 +135,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let index = packed.instance_index;
     let world_from_local = mesh_functions::get_world_from_local(index);
     let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4(packed.position, 1.0)).xyz;
-    let now = pose(world, packed.color, packed.uv_b, packed.uv, look.time);
+    let now = pose(world, packed.color, packed.uv_b, packed.uv, globals.time);
     out.world_position = vec4(now.at, 1.0);
     out.position = position_world_to_clip(now.at);
     out.uv = packed.uv;

@@ -55,6 +55,9 @@ const PICTURE: f32 = 3.0;
 const PICTURE_EVERGREEN: f32 = 4.0;
 const FRUIT: f32 = 5.0;
 
+// Where the last grown level begins to give way, as CHANGES_M in forest.rs.
+const PICTURES_FROM_M: f32 = 875.0;
+
 const LUMA: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 // Summer leaves of oak, beech, ash, thorn, fir and pine, linear.
 const SUMMER = array<vec3<f32>, 6>(
@@ -99,13 +102,14 @@ fn sway(world: vec3<f32>, origin: vec3<f32>, local: vec3<f32>, flutter: f32, tim
 // Where a vertex is and what it looks like, for the plant at `origin`.
 fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
          colour: vec4<f32>, time: f32) -> Plant {
-    let origin = model[3].xyz;
+    // A picture shares its mesh with many others and stands where its corners are.
+    let pictured = uv_b.y >= PICTURE && uv_b.y < FRUIT;
+    let origin = select(model[3].xyz, (model * vec4(local, 1.0)).xyz, pictured);
     let cell = floor(origin.xz * 3.0);
     let h = vec3(hash(cell, 1.0), hash(cell, 2.0), hash(cell, 3.0));
     var layer = uv_b.x;
     let kind = floor(uv_b.y);
     let random = fract(uv_b.y) / 0.9;
-    let pictured = kind == PICTURE || kind == PICTURE_EVERGREEN;
 
     var out: Plant;
     if kind == WOOD {
@@ -143,10 +147,10 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     }
 
     if pictured {
-        let radius = abs(local.x);
-        let middle = local.y - radius * (1.0 - 2.0 * uv.y);
-        let centre = (model * vec4(0.0, middle, 0.0, 1.0)).xyz;
-        let size = radius * length(model[0].xyz);
+        let centre = origin;
+        // Folded away while the grown plant stands there.
+        let near = distance(view.world_position, centre) < PICTURES_FROM_M;
+        let size = select(colour.r, 0.0, near);
         let towards = normalize(view.world_position - centre);
         let right = normalize(cross(vec3(0.0, 1.0, 0.0), towards));
         let up = cross(towards, right);

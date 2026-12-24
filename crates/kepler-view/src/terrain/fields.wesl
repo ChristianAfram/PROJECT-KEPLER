@@ -15,7 +15,7 @@ struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var repeat: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var normals: texture_2d_array<f32>;
 
-// As in fields.rs.
+// As in fields.rs; a field's strips are stretched to fill it evenly.
 const STRIP_M: f32 = 8.0;
 const MARGIN_M: f32 = 2.0;
 const BARE: i32 = 0;
@@ -75,7 +75,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let footprint = min(length(dx), length(dy)) * 1.5;
     // Ploughing is never ruler straight.
     let u = local.x + 0.5 * (noise(vec2(local.y / 23.0, tone * 31.0)) - 0.5);
-    let across = u / STRIP_M;
+    let across = u * max(round(size.x / STRIP_M), 1.0) / size.x;
     let strip_tone = hash(vec2(floor(across), tone * 97.0));
 
     let broad = noise(at / 71.0 + 3.0);
