@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 2 are merged into `main`. Now milestone 3, a game to play, version 1.0 (ADR 0004), on `kepler/m3` (worktree `/home/user/wt/m3`).
-**Next action:** wait for blocker B2 (GitHub billing). Then run the jobs of PR #7 again; when `ci` and `release` are green, mark it ready, merge, tag `v1.0.0`, look at the published downloads. If Windows fails to start again, read `started.log` in the job's output.
+**Next action:** PR #7: when `ci` and `release` are green, mark it ready, merge, tag `v1.0.0`, look at the published downloads. If Windows fails to start again, read `started.log` in the job's output.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
