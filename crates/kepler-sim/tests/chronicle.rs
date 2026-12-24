@@ -48,6 +48,8 @@ fn run(seed: u64) -> Run {
             };
             if let Some(command) = command {
                 realm.apply(land, command);
+                // The viewer reads at once, at the very end of the month before.
+                chronicler.read(realm.lands());
             }
         }
         realm.advance(MONTH);
@@ -377,6 +379,25 @@ fn an_order_is_thanked_for_the_end_of_a_hunger_only_if_it_brought_it() {
 }
 
 #[test]
+fn a_story_of_several_fevers_cites_all_who_sent_them() {
+    let mut sim = Sim::new(1);
+    sim.advance(400 * DAY);
+    let mut orders = Vec::new();
+    for severity in [1, 3, 2] {
+        orders.push(sim.apply(Command::Fever { severity }));
+        sim.advance(12 * DAY + 5);
+    }
+    sim.advance(200 * DAY);
+    let world = sim.world();
+    let entries = of_world(world);
+    let mut fevers = entries.iter().filter(|e| e.kind == EntryKind::Fever);
+    let fever = fevers.next().expect("a fever");
+    assert!(fevers.next().is_none(), "one story");
+    let cited: Vec<EventId> = fever.causes.iter().map(|c| c.event).collect();
+    assert_eq!(cited, orders);
+}
+
+#[test]
 fn every_number_of_a_fever_is_the_logs() {
     let (mut seen, mut deadly) = (0, 0);
     for (run, entries) in chronicles() {
@@ -527,6 +548,72 @@ fn counts_of_years_harvests_and_villages_are_true() {
 }
 
 #[test]
+fn the_oldest_to_die_is_older_than_the_dead_before() {
+    let mut seen = 0;
+    for (run, entries) in chronicles() {
+        for entry in entries.iter().filter(|e| e.kind == EntryKind::Oldest) {
+            seen += 1;
+            let world = run.realm.land(entry.land);
+            let ages = |e: &Event| match e.kind {
+                EventKind::Died { age, .. } => Some(age),
+                _ => None,
+            };
+            let death = world.events.get(entry.events[0]).expect("cited");
+            let age = ages(death).expect("a death");
+            let before = world.events.iter().take_while(|e| e.id < death.id);
+            assert!(before.filter_map(ages).all(|a| a < age), "{}", entry.text);
+            // Somebody older may well be alive, so no more than this is said.
+            let said = format!("died at {age}, older than anybody who had died in ");
+            assert!(entry.text.contains(&said), "{}", entry.text);
+        }
+    }
+    assert!(seen > 20, "only {seen}");
+}
+
+#[test]
+fn a_dying_land_is_told_truly_too() {
+    let mut kinds = BTreeSet::new();
+    let mut deserted = false;
+    for (land, seed) in [
+        (Homeland::Snow, 1),
+        (Homeland::Snow, 3),
+        (Homeland::Woods, 4),
+    ] {
+        let mut sim = Sim::found(land, seed);
+        for half_year in 0..120 {
+            if half_year < 80 {
+                sim.apply(Command::Fever { severity: 3 });
+                sim.apply(Command::Cold { years: 1 });
+            }
+            sim.advance(YEAR / 2);
+            deserted |= sim.world().residents.is_empty();
+        }
+        let world = sim.world();
+        for entry in of_world(world) {
+            let what = format!("{land} {seed}: {}: {}", entry.title, entry.text);
+            kinds.insert(entry.kind);
+            for id in &entry.events {
+                let at = world.events.get(*id).expect("cited").tick;
+                assert!((entry.tick..=entry.until).contains(&at), "{what}");
+            }
+            if entry.kind == EntryKind::Decade {
+                assert!(entry.until - entry.tick < 10 * YEAR, "{what}");
+            }
+            let words: Vec<&str> = entry.text.split([' ', ',', ';', '.', ':']).collect();
+            for pair in words.windows(2) {
+                let many = ["people", "households", "children"].contains(&pair[1]);
+                let one = ["person", "household", "child"].contains(&pair[1]);
+                assert!(!(many && ["0", "1"].contains(&pair[0])), "{what}");
+                let number = pair[0].parse::<u32>();
+                assert!(!(one && number.is_ok_and(|n| n != 1)), "{what}");
+            }
+        }
+    }
+    assert!(deserted, "no land lost everybody");
+    assert!(kinds.contains(&EntryKind::Decade) && kinds.contains(&EntryKind::Shrunk));
+}
+
+#[test]
 fn between_one_and_eight_entries_a_land_and_year_and_no_title_twice() {
     for (run, entries) in chronicles() {
         let rate = entries.len() as f64 / (4 * YEARS) as f64;
@@ -558,6 +645,112 @@ fn the_same_world_gives_the_same_chronicle_and_the_past_stays_told() {
             assert!(entries.contains(old), "seed {}: {old:?}", run.seed);
         }
     }
+}
+
+#[test]
+fn an_order_given_as_a_month_ends_is_read_alike_bit_by_bit_and_at_once() {
+    let read_on =
+        |seed: u64, months: usize, order: &dyn Fn(usize) -> Option<(Homeland, Command)>| {
+            let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+            let mut chronicler = Chronicler::default();
+            for month in 1..=months {
+                realm.advance(MONTH);
+                chronicler.read(realm.lands());
+                if let Some((land, command)) = order(month) {
+                    realm.apply(land, command);
+                    chronicler.read(realm.lands());
+                }
+                let stepwise = chronicler.entries(realm.lands(), Some(&realm));
+                assert_eq!(stepwise, of_realm(&realm), "seed {seed} month {month}");
+            }
+        };
+    // Those of the valley grow to 250 in this month, before the settlers come.
+    let settlers = Command::Settlers { households: 3 };
+    read_on(1, 30, &|month| {
+        (month == 29).then_some((Homeland::Valley, settlers))
+    });
+    for seed in 1..=3 {
+        read_on(seed, 120, &|month| {
+            let command = match month % 8 {
+                0..4 => settlers,
+                _ => Command::Fever { severity: 1 },
+            };
+            Some((Homeland::ALL[month % 4], command))
+        });
+    }
+}
+
+#[test]
+fn a_reader_that_goes_back_forgets_the_future() {
+    let slice = std::slice::from_ref::<World>;
+    for land in Homeland::ALL {
+        let mut sim = Sim::found(land, 1);
+        sim.advance(20 * DAY);
+        sim.apply(Command::Rain { mm: 5 });
+        for day in 21..1130 {
+            let before = sim.clone();
+            sim.advance(DAY);
+            let mut chronicler = Chronicler::default();
+            chronicler.read(slice(sim.world()));
+            chronicler.read(slice(before.world()));
+            let told = chronicler.entries(slice(before.world()), None);
+            assert_eq!(
+                told,
+                of_world(before.world()),
+                "{land}, back from day {day}"
+            );
+        }
+    }
+
+    // Back over the end of a month in which nothing was logged, and on otherwise.
+    let mut sim = Sim::new(1);
+    sim.advance(659 * DAY);
+    let mut past = sim.clone();
+    sim.advance(DAY);
+    assert_eq!(sim.world().events.len(), past.world().events.len());
+    let mut chronicler = Chronicler::default();
+    for world in [sim.world(), past.world()] {
+        chronicler.read(slice(world));
+    }
+    past.apply(Command::Fever { severity: 3 });
+    past.apply(Command::Settlers { households: 10 });
+    past.advance(2 * YEAR);
+    chronicler.read(slice(past.world()));
+    let told = chronicler.entries(slice(past.world()), None);
+    assert_eq!(told, of_world(past.world()));
+
+    // The same time with another order in it, though it may have left the same traces.
+    for seed in 1..=10 {
+        let [less, more] = [1, 2].map(|mm| {
+            let mut sim = Sim::new(seed);
+            sim.apply(Command::Rain { mm });
+            sim.advance(1200 * DAY);
+            sim
+        });
+        let mut chronicler = Chronicler::default();
+        chronicler.read(slice(less.world()));
+        chronicler.read(slice(more.world()));
+        let told = chronicler.entries(slice(more.world()), None);
+        assert_eq!(told, of_world(more.world()), "seed {seed}");
+    }
+}
+
+/// Read again at every step, as the viewer does, it costs next to nothing.
+#[test]
+fn reading_on_is_cheap() {
+    let mut realm = Realm::found(7, Tradition::Living, Roads::Open);
+    realm.advance_on(4, 50 * YEAR);
+    let mut chronicler = Chronicler::default();
+    chronicler.read(realm.lands());
+    let mut spent = std::time::Duration::ZERO;
+    for _ in 0..240 {
+        realm.advance(DAY / 24);
+        let start = Instant::now();
+        chronicler.read(realm.lands());
+        spent += start.elapsed();
+    }
+    println!("240 steps read in {spent:?}");
+    assert!(spent.as_millis() < 50, "{spent:?}");
 }
 
 #[test]
