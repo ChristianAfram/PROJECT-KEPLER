@@ -216,7 +216,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     pbr.material.base_color = vec4(albedo, 1.0);
-    pbr.N = normalize(in.world_normal);
+    // Normals that point apart can cancel out between two corners.
+    pbr.N = normalize(in.world_normal + vec3(0.0, 0.001, 0.0));
     pbr.world_normal = pbr.N;
 
     var out: FragmentOutput;

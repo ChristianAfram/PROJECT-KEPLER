@@ -92,3 +92,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 36 | M2 viewer: plants of the four lands (`lands/*`) | sonnet | medium | merged: palms, spruce and birch, dwarf scrub; shrubs of the snow land look like cushions up close |
 | 37 | M2 viewer: houses of the four lands (`lands/*`) | sonnet | medium | merged: mud brick, logs, turf; gables of the snow land too alike |
 | 38 | M2 step 3: four lands in one world, roads, caravans, families (`kepler/m2`) | opus | high | running |
+| 39 | Orchestrator: cloud shadows without cut-out edges (they were the camouflage), snow on turf, guard against pixels that are no number | - | - | done |

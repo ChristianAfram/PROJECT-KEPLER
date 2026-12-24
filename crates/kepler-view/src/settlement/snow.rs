@@ -17,7 +17,7 @@ use super::works::{self, CRIB_HALF};
 use super::yard::{self, Item};
 use crate::scans::Scan;
 
-const TURF: Surf = Surf::new(Scan::Turf, 1.6, [0.52, 0.74, 0.36]);
+const TURF: Surf = Surf::new(Scan::Turf, 1.6, [0.46, 0.58, 0.33]);
 /// The dark peat of a cut sod.
 const SOD: Surf = Surf::new(Scan::Chips, 1.0, [0.8, 0.9, 1.0]);
 const STONE: Surf = Surf::new(Scan::DryStone, 1.5, [2.3, 3.5, 5.6]);

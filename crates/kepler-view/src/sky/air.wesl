@@ -206,9 +206,26 @@ fn layer(from_y: f32, to_y: f32, length_: f32, floor_: f32, depth: f32, thick: f
     return thick * length_ * mean;
 }
 
+// Whether every channel is a number; `x != x` may be optimised away.
+fn sound(c: vec4<f32>) -> bool {
+    return all((bitcast<vec4<u32>>(c) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u));
+}
+
 @fragment
 fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var colour = textureSampleLevel(screen, clamped, in.uv, 0.0);
+    // One pixel that is no number would be smeared into a black cross by
+    // anti-aliasing: take what stands beside it.
+    if !sound(colour) {
+        let here = vec2<i32>(in.position.xy);
+        let most = vec2<i32>(textureDimensions(screen)) - 1;
+        colour = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        for (var i = 0; i < 4; i++) {
+            let step = vec2<i32>(select(-1, 1, i < 2), select(-1, 1, (i & 1) == 0));
+            let beside = textureLoad(screen, clamp(here + step, vec2<i32>(0), most), 0);
+            if sound(beside) { colour = beside; break; }
+        }
+    }
     let depth = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let through_pixel = air.forward.xyz + air.right.xyz * ndc.x + air.up.xyz * ndc.y;

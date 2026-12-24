@@ -50,7 +50,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let size = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
     pbr.N = normalize(T * size * n.x + B * size * n.y + N * n.z);
 
-    let snow = smoothstep(0.35, 0.75, N.y) * smoothstep(0.1, 0.7, season.snow * 1.3 - 0.4 * (1.0 - arm.r));
+    // Turf is rough enough to hold snow where a wall sheds it.
+    let hold = select(0.35, 0.12, layer == TURF);
+    let snow = smoothstep(hold, hold + 0.4, N.y) * smoothstep(0.1, 0.7, season.snow * 1.3 - 0.4 * (1.0 - arm.r));
     let wet = season.wet * (1.0 - snow);
     // Broad unevenness that hides the repeat of a scan.
     let p = in.world_position.xyz;
@@ -58,10 +60,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var colour = scan * in.color.rgb * uneven * (1.0 - 0.3 * wet);
     if layer == TURF {
         // Grass on a roof or a wall greens and withers with the month.
-        let straw = vec3(1.7, 1.15, 0.8);
-        colour = colour * mix(season.tint, straw, season.dry);
+        let bright = dot(colour, vec3(0.2126, 0.7152, 0.0722));
+        // The scan's yellow leaves would stand out as stains on a roof.
+        colour = mix(colour, bright * vec3(0.92, 1.05, 0.42), 0.6);
+        let withered = bright * vec3(1.25, 1.0, 0.62);
+        colour = mix(colour * season.tint, withered, max(season.dry, 0.85 * min(season.snow * 1.5, 1.0)));
     }
-    pbr.material.base_color = vec4(mix(colour, vec3(0.82, 0.86, 0.92), snow), in.color.a);
+    pbr.material.base_color = vec4(mix(colour, vec3(0.87, 0.865, 0.86), snow), in.color.a);
     pbr.material.perceptual_roughness = mix(max(arm.g, 0.3), 0.3, wet * 0.6);
     pbr.material.metallic = 0.0;
     pbr.diffuse_occlusion *= arm.r;
