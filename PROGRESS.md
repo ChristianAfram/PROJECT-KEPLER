@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 and 1 are done and merged into `main` by the human (PR #2, #3). Now: the realistic look (ADR 0002) on `kepler/realism`. PR #4 (the core) is merged, PR #5 has the rest.
-**Next action:** fix the findings of review 32, merge `real/quality` (33), new pictures in `docs/screens/`, CI green, merge PR #5. Then `kepler/m2` (31, ADR 0003). For a human: H1, H2.
+**Next action:** PR #5: CI green, then merge it. On `kepler/m2`: customs (34); on `m2/view` (realism + m2): the look of the four lands (35 to 37), then clothes per people by the orchestrator, then one PR for milestone 2 and step 3 (ADR 0003). For a human: H1, H2.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -46,7 +46,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 |---|---|
 | V1 | pass: zero clippy warnings on Linux; the Windows job builds the workspace in CI |
 | V2 | pass: 600 frames on software Vulkan, exit code 0, in CI on every push |
-| V3 | pass: `docs/screens/`, looked at and corrected (night, grass, haze) |
+| V3 | pass: `docs/screens/`, retaken with the realistic look, looked at and corrected (black specks in smoke) |
 | V4 | pass: two compile-fail tests; `tests/watching.rs` runs every plugin and compares the hash with a headless run |
 | H1, H2 | needs-human |
 | `cargo deny` | pass since MIT-0 is allowed (ADR 0001) |
