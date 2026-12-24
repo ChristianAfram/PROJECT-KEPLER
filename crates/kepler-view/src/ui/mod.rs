@@ -3,6 +3,7 @@
 //! Each panel is its own plugin and fills one [`Slot`]. Use the helpers here so
 //! that everything reads as one system.
 
+use bevy::asset::uuid_handle;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Pressed;
@@ -103,11 +104,50 @@ pub mod theme {
     pub const GAP: f32 = 8.0;
 }
 
+/// For headings, and for what is large. Everything else is the default font,
+/// which [`load_type`] replaces as well.
+const STRONG: Handle<Font> = uuid_handle!("6f0c2a51-7a0e-4f0d-9d6e-0b5a4c1f7e21");
+const LIGHT: Handle<Font> = uuid_handle!("6f0c2a51-7a0e-4f0d-9d6e-0b5a4c1f7e22");
+/// From this size on, letters are light.
+const LARGE: f32 = 24.0;
+
+/// Part of the program and not an asset, so that there are words even when
+/// nothing else can be found.
+fn load_type(fonts: Option<ResMut<Assets<Font>>>) {
+    let Some(mut fonts) = fonts else { return };
+    for (id, bytes) in [
+        (
+            AssetId::default(),
+            &include_bytes!("../../assets/fonts/OpenSans-Regular.ttf")[..],
+        ),
+        (
+            STRONG.id(),
+            &include_bytes!("../../assets/fonts/OpenSans-Semibold.ttf")[..],
+        ),
+        (
+            LIGHT.id(),
+            &include_bytes!("../../assets/fonts/OpenSans-Light.ttf")[..],
+        ),
+    ] {
+        if let Err(why) = fonts.insert(id, Font::from_bytes(bytes.to_vec())) {
+            warn!("a font could not be used: {why}");
+        }
+    }
+}
+
 /// A line of text.
 pub fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    let font = if size >= LARGE {
+        LIGHT.into()
+    } else if size >= theme::TITLE {
+        STRONG.into()
+    } else {
+        FontSource::default()
+    };
     (
         Text::new(text),
         TextFont {
+            font,
             font_size: FontSize::Px(size),
             ..default()
         },
@@ -274,7 +314,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selection>()
             .init_resource::<PointerOnUi>()
-            .add_systems(PreStartup, spawn_slots)
+            .add_systems(PreStartup, (load_type, spawn_slots))
             .add_systems(Leave, forget::<Selection>)
             .add_systems(
                 Update,

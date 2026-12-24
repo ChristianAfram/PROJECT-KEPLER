@@ -14,3 +14,5 @@ fabrics are Poly Haven scans, CC0. The clothes and motions are our own. Each hom
 `grass/tufts.ktx2` is photographed by `scripts/grass.py` from Poly Haven's plant models
 grass_medium_01, grass_medium_02, dandelion_01, nettle_plant, weed_plant_02, celandine_01,
 periwinkle_plant and fern_02, all CC0.
+
+`fonts/` is Open Sans by Steve Matteson, Ascender Corp., licence Apache-2.0 (the text lies beside it).
