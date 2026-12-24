@@ -16,12 +16,13 @@ const RIVER_REACH_M: f32 = 8_000.0;
 /// Half the length of the footbridge: water, shores and a little more.
 pub const BRIDGE_HALF_M: f32 = 55.0;
 
+/// How many cottages differ in build, roof and size.
+pub const VARIANTS: usize = 18;
+
 /// The look of one house. `size` is `None` for an empty one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Shape {
     pub variant: usize,
-    pub wall: usize,
-    pub roof: usize,
     pub size: Option<u8>,
 }
 
@@ -29,13 +30,8 @@ impl Shape {
     pub fn of(plot: usize, size: Option<u8>) -> Self {
         // Scramble, so that neighbours differ.
         let mix = (plot as u32).wrapping_mul(2_654_435_761) >> 8;
-        let mix = mix as usize;
-        // Empty houses are all grey, so they need no colours.
-        let colour = |n: usize| if size.is_some() { n % 3 } else { 0 };
         Self {
-            variant: mix % 4,
-            wall: colour(mix / 4),
-            roof: colour(mix / 13),
+            variant: mix as usize % VARIANTS,
             size,
         }
     }
@@ -46,12 +42,22 @@ impl Shape {
 
     /// Width, depth, wall height and roof rise of the main body.
     pub fn measures(self) -> [f32; 4] {
-        [
-            [8.5, 6.0, 3.4, 3.0],
-            [10.0, 6.0, 3.2, 2.8],
-            [7.5, 6.4, 4.8, 3.0],
-            [9.0, 6.2, 3.3, 3.8],
-        ][self.variant]
+        let size = self.variant / 3 % 6;
+        let w = [7.6, 9.0, 8.2, 9.6, 7.0, 8.8][size] + 0.25 * (self.variant % 3) as f32;
+        let d = [5.2, 5.6, 5.0, 5.8, 4.8, 6.0][size];
+        let wall = [2.3, 2.5, 2.2, 2.55, 2.35, 2.45][(self.variant * 5 + 1) % 6];
+        let pitch = f32::to_radians(self.cover().pitch_degrees());
+        [w, d, wall, d * 0.5 * pitch.tan()]
+    }
+
+    pub fn cover(self) -> Cover {
+        use Cover::{Shingle, Thatch, Tile};
+        [Thatch, Shingle, Tile, Thatch, Thatch, Shingle][self.variant / 3 % 6]
+    }
+
+    /// Whether the chimney stands outside the gable, with a broad breast.
+    pub fn outer_chimney(self) -> bool {
+        self.variant % 5 == 2
     }
 
     pub fn half(self) -> Vec2 {
@@ -61,8 +67,27 @@ impl Shape {
 
     /// Top of the chimney, in the house's own frame.
     pub fn chimney(self) -> Vec3 {
-        let [w, d, wall, rise] = self.measures();
-        Vec3::new(w * 0.5 - 1.3, wall + rise + 0.9, -d * 0.22)
+        let [w, _, wall, rise] = self.measures();
+        let inset = if self.outer_chimney() { -0.2 } else { 0.5 };
+        Vec3::new(inset - w * 0.5, wall + rise + 1.2, 0.0)
+    }
+}
+
+/// What a roof is covered with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    Thatch,
+    Shingle,
+    Tile,
+}
+
+impl Cover {
+    pub fn pitch_degrees(self) -> f32 {
+        match self {
+            Self::Thatch => 50.0,
+            Self::Shingle => 47.0,
+            Self::Tile => 44.0,
+        }
     }
 }
 
