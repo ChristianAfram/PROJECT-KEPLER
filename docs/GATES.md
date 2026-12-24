@@ -35,7 +35,7 @@ World files default to `world.kepler`. A year is 360 days.
 | Gate | Passes when | Command |
 |---|---|---|
 | L1 Every land lives | G1 to G4b and G6 to G8 pass in all four homelands with the numbers above, read as in the table below. G5 holds for each. | `cargo test -p kepler-sim --test gates`, `kepler-cli bench --land snow` |
-| L2 Customs differ | After 100 years no two lands share the same set of customs, and `why` walks from every custom to weather, land or a command. | step 2 |
+| L2 Customs differ | Seeds 1..=10, 100 years, read as in the list below. | `cargo test -p kepler-sim --test customs`, `cargo test -p kepler-sim --lib customs` |
 | L3 The road loses nothing | Food, money and people on the road are in the ledgers until they arrive. | step 3 |
 | L4 The valley is as it was | Events, people, households, ledgers, months and maps of valley worlds equal digests recorded before homelands existed: seeds 1..=5, and seed 7 with commands, over 50 years. | `cargo test -p kepler-sim --test valley_unchanged` |
 
@@ -47,6 +47,12 @@ What L1 means in each land (written before the lands were balanced):
 | Main threat (G2, G6, G7 "drought") | `drought` | `drought`: the river fails | `cold`: cold wet summers | `cold`: early and long winters |
 
 G2 also sums every other source of food (hunted, gathered, fished, slaughtered, dates, caravans) from events against the ledger.
+
+What L2 asks (written before the customs were built). Every homeland is founded with the same customs, those of today's numbers.
+- For each seed no two of the four homelands have the same set of customs in force after 100 years.
+- The cause walk from every custom in force ends in weather, a command or the founding in that land. Every change cites something that happened since the custom before it was set, at most 15 years earlier.
+- No custom is changed within 5 years of being set, and they hold 10 years or more on average. In each homeland at least two seeds end differently.
+- Every form that is reached moves the number it is about by at least 5 % the way it should, against the same world with customs fixed: food in store, households short, people to a house, arrivals, hours worked in its season, or the wild stock.
 
 ## Command line
 
