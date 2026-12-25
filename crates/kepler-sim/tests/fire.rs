@@ -1,5 +1,5 @@
-//! Gate F1: a struck house burns, its people live, and a fire takes food only
-//! through `Food::Burnt`.
+//! Gate F1: a struck house burns, its people live, a fire takes food only
+//! through `Food::Burnt`, and storms set fires without the player, rarely.
 //! Gate F2 for the three powers is in `powers.rs`; what a stroke does to works
 //! is tested with the fire system.
 
@@ -8,7 +8,7 @@ use kepler_sim::commands::Mark;
 use kepler_sim::ids::HouseholdId;
 use kepler_sim::ledger::Food;
 use kepler_sim::world::Regime;
-use kepler_sim::{Command, EventId, EventKind, Sim, World};
+use kepler_sim::{Command, EventId, EventKind, Homeland, Sim, Tradition, World};
 
 /// Every account of food but `Burnt` and the pantries and store it takes from.
 const OTHER_FOOD: [Food; 15] = [
@@ -148,11 +148,25 @@ fn a_burnt_house_is_lived_through_and_given_to_nobody_else() {
         let rebuilt = |e: &kepler_sim::Event| {
             e.kind == EventKind::HouseRebuilt && e.causes.contains(&fire.event)
         };
-        assert_ne!(
-            w.works.is_burnt(fire.plot),
-            w.events.iter().any(rebuilt),
-            "seed {seed}"
-        );
+        assert!(!w.works.is_burnt(fire.plot), "seed {seed}");
+        assert!(w.events.iter().any(rebuilt), "seed {seed}");
+    }
+}
+
+/// The player can strike there too, and people build houses whatever their ways.
+#[test]
+fn a_burnt_house_stands_again_where_the_ways_are_fixed() {
+    for land in Homeland::ALL {
+        let mut sim = Sim::found_with(land, 2, Tradition::Fixed);
+        sim.advance_days(150);
+        set_alight(&mut sim);
+        sim.advance_years(1);
+        let w = sim.world();
+        assert!(w.works.burnt.is_empty(), "{land}");
+        assert!(w.works.built.is_empty() && w.works.idea.is_none(), "{land}");
+        let mut events = w.events.iter();
+        assert!(events.any(|e| e.kind == EventKind::HouseRebuilt), "{land}");
+        sound(w);
     }
 }
 
@@ -179,4 +193,55 @@ fn a_struck_store_loses_part_of_itself_through_the_burnt_account() {
         assert_eq!(w.people, before.people);
         sound(w);
     }
+}
+
+#[test]
+fn storms_set_houses_alight_without_the_player_and_rarely() {
+    const YEARS: i64 = 50;
+    let lived: Vec<(usize, usize)> = std::thread::scope(|s| {
+        let runs: Vec<_> = (1..=6)
+            .map(|seed| {
+                s.spawn(move || {
+                    let mut sim = Sim::new(seed);
+                    sim.advance_years(YEARS);
+                    let w = sim.world();
+                    sound(w);
+                    let mut houses = 0;
+                    for e in w.events.iter() {
+                        let cause = |n: usize| w.events.get(e.causes[n]).unwrap();
+                        match e.kind {
+                            EventKind::LightningStruck { .. } => assert!(
+                                matches!(cause(0).kind, EventKind::HeavyRain { .. }),
+                                "seed {seed}"
+                            ),
+                            EventKind::HouseBurned => houses += 1,
+                            _ => {}
+                        }
+                    }
+                    let strokes = w
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e.kind, EventKind::LightningStruck { .. }));
+                    (strokes.count(), houses)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let houses: usize = lived.iter().map(|r| r.1).sum();
+    let years = lived.len() as i64 * YEARS;
+    println!("(strokes, houses burned) in {YEARS} years: {lived:?}");
+    let apart = years / houses.max(1) as i64;
+    assert!(
+        (8..=40).contains(&apart),
+        "one house in {apart} years, {houses} in {years}"
+    );
+}
+
+#[test]
+fn where_the_ways_are_fixed_no_storm_sets_fire() {
+    let mut sim = Sim::found_with(kepler_sim::Homeland::Valley, 1, Tradition::Fixed);
+    sim.advance_years(50);
+    let struck = |e: &kepler_sim::Event| matches!(e.kind, EventKind::LightningStruck { .. });
+    assert!(!sim.world().events.iter().any(struck));
 }

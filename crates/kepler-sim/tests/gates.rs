@@ -1000,6 +1000,8 @@ fn is_trouble(kind: &EventKind) -> bool {
             | EventKind::WentHungry
             | EventKind::Weakened
             | EventKind::FellIll
+            | EventKind::WorkWorn { .. }
+            | EventKind::WorkRuined { .. }
             | EventKind::StockTurned {
                 band: StockBand::Scarce,
                 ..
@@ -1019,6 +1021,9 @@ fn is_relief(kind: &EventKind) -> bool {
             | EventKind::Recovered
             | EventKind::Command(Command::GiftGrain { .. } | Command::GiftMoney { .. })
             | EventKind::CaravanCame { .. }
+            | EventKind::WorkFinished { .. }
+            | EventKind::WorkMended { .. }
+            | EventKind::HouseRebuilt
             | EventKind::StockTurned {
                 band: StockBand::Plenty,
                 ..
@@ -1040,6 +1045,9 @@ fn ends(relief: &Event, trouble: &Event) -> bool {
         (EventKind::HungerEnded, EventKind::WentHungry)
         | (EventKind::Regained, EventKind::Weakened)
         | (EventKind::Recovered, EventKind::FellIll) => same_person,
+        (EventKind::WorkMended { work: a, nth: n }, EventKind::WorkWorn { work: b, nth: m }) => {
+            (a, n) == (b, m)
+        }
         (EventKind::StockTurned { source: a, .. }, EventKind::StockTurned { source: b, .. }) => {
             a == b
         }
