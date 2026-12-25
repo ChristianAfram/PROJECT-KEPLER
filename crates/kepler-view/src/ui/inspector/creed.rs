@@ -2,14 +2,14 @@
 //! gods, how the village holds with them, and whether what is credited to them
 //! is so. Data only, like the rest of the pages.
 
-use kepler_sim::clock::{Date, MONTH};
+use kepler_sim::clock::{Date, MONTH, Tick};
 use kepler_sim::gods::{Faith, Feeling, God, Shrine, Verdict};
 use kepler_sim::people::Person;
 use kepler_sim::works::{SOUND, Stage, WHOLE};
 use kepler_sim::{Event, EventId, EventKind, Realm, World};
 
 use super::super::{date_text, faith};
-use super::pages::{Block, Page, Tone, event_link, far_link};
+use super::pages::{Block, Index, Page, Tone, event_link, far_link};
 
 /// Below this a feeling is not worth a word.
 const FELT: i32 = 100;
@@ -81,19 +81,7 @@ pub fn of_person(world: &World, realm: Option<&Realm>, person: &Person, blocks: 
 /// Trust and fear at the end of each month, from what the village was told had
 /// turned, and the year it begins in. Nothing is drawn before the first
 /// telling: how things stood then is not known.
-fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>, i64) {
-    let told: Vec<(i64, i32, i32)> = (0..world.events.len() as u32)
-        .filter_map(|n| world.events.get(EventId(n)))
-        .filter_map(|e| match e.kind {
-            EventKind::VillageFaithTurned {
-                god: of,
-                trust,
-                fear,
-                ..
-            } if of == god => Some((e.tick, trust, fear)),
-            _ => None,
-        })
-        .collect();
+fn course(world: &World, told: &[(Tick, i32, i32)], now: (i32, i32)) -> (Vec<f32>, Vec<f32>, i64) {
     let months = world.tick.div_euclid(MONTH) as i32;
     let mut trust = Vec::new();
     let mut fear = Vec::new();
@@ -116,7 +104,7 @@ fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>, i64)
 }
 
 /// How the village stands with both gods, and how that moved.
-pub fn of_village(world: &World, blocks: &mut Vec<Block>) {
+pub fn of_village(world: &World, index: &Index, blocks: &mut Vec<Block>) {
     let Some(gods) = &world.gods else {
         return;
     };
@@ -132,7 +120,7 @@ pub fn of_village(world: &World, blocks: &mut Vec<Block>) {
             gods.believers(god)
         );
         blocks.push(Block::Text(words, Tone::Ink));
-        let (trust, fear, since) = course(world, god, now);
+        let (trust, fear, since) = course(world, index.turned(god), now);
         if trust.len() > 2 {
             let caption =
                 format!("Trust in {of} (green) and fear (red) since year {since}, up to 100%");
@@ -175,20 +163,6 @@ pub fn verdict(event: &Event, who: &str) -> Option<[Block; 2]> {
     ])
 }
 
-/// What happened to shrine `at`, newest first.
-fn story(world: &World, at: u32) -> impl Iterator<Item = EventId> {
-    let about = move |kind: &EventKind| match *kind {
-        EventKind::ShrineBegun { shrine, .. }
-        | EventKind::ShrineFinished { shrine, .. }
-        | EventKind::ShrineWorn { shrine, .. }
-        | EventKind::ShrineRuined { shrine, .. } => shrine == at,
-        EventKind::FeastHeld { shrine, .. } => shrine == Some(at),
-        _ => false,
-    };
-    let newest = (0..world.events.len() as u32).rev().map(EventId);
-    newest.filter(move |id| world.events.get(*id).is_some_and(|e| about(&e.kind)))
-}
-
 /// What a shrine is for, in words a new player needs once.
 fn purpose(shrine: &Shrine) -> &'static str {
     match (shrine.god, shrine.built_of) {
@@ -209,7 +183,7 @@ fn purpose(shrine: &Shrine) -> &'static str {
 
 const SHOWN_EVENTS: usize = 12;
 
-pub fn shrine_page(world: &World, at: u32) -> Option<Page> {
+pub fn shrine_page(world: &World, index: &Index, at: u32) -> Option<Page> {
     let shrine = world.gods.as_ref()?.shrines.get(at as usize)?;
     let of = faith::name(shrine.god);
     let title = format!("Shrine of {} to {of}", shrine.built_of.name());
@@ -253,7 +227,7 @@ pub fn shrine_page(world: &World, at: u32) -> Option<Page> {
         blocks.extend(causes.filter_map(|id| Some(event_link(world, world.events.get(*id)?))));
     }
     blocks.push(Block::Heading("History".into()));
-    let events = story(world, at).take(SHOWN_EVENTS);
+    let events = index.shrine(at).iter().rev().take(SHOWN_EVENTS).copied();
     blocks.extend(events.filter_map(|id| Some(event_link(world, world.events.get(id)?))));
     Some(Page {
         title,
@@ -268,6 +242,12 @@ mod tests {
     use kepler_sim::{Far, Homeland, Sim, Tradition, WithGods};
 
     use super::*;
+
+    fn read(world: &World) -> Index {
+        let mut index = Index::default();
+        index.update(&world.events);
+        index
+    }
 
     #[test]
     fn the_chart_draws_nothing_before_the_first_thing_known() {
@@ -285,7 +265,7 @@ mod tests {
         };
         let first = (0..world.events.len() as u32).find_map(turned);
         let first = first.expect("nothing turned in ten years");
-        let (trust, fear, since) = course(world, God::You, now);
+        let (trust, fear, since) = course(world, read(world).turned(God::You), now);
         let months = (world.tick - first.tick) / MONTH;
         assert!(
             (trust.len() as i64 - months - 1).abs() <= 1,
@@ -300,7 +280,7 @@ mod tests {
     fn a_shrine_has_a_page_that_says_whose_it_is_and_how_it_stands() {
         let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
         let mut world = sim.world().clone();
-        assert!(shrine_page(&world, 0).is_none());
+        assert!(shrine_page(&world, &read(&world), 0).is_none());
         let gods = world.gods.as_mut().expect("gods");
         gods.shrines.push(Shrine {
             god: God::Rival,
@@ -315,7 +295,7 @@ mod tests {
             begun_by: EventId(0),
             event: EventId(0),
         });
-        let page = shrine_page(&world, 0).expect("a page");
+        let page = shrine_page(&world, &read(&world), 0).expect("a page");
         assert_eq!(page.title, "Shrine of fear to the rival god");
         assert_eq!(page.subtitle, "Being built");
         let built = |b: &Block| matches!(b, Block::Bar { permille: 250, .. });
@@ -354,11 +334,11 @@ mod tests {
         assert!(blocks.iter().any(|b| matches!(b, Block::Link { .. })));
 
         let mut village = Vec::new();
-        of_village(&world, &mut village);
+        of_village(&world, &read(&world), &mut village);
         assert!(village.len() >= 3);
         let without = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::Off);
         let mut none = Vec::new();
-        of_village(without.world(), &mut none);
+        of_village(without.world(), &read(without.world()), &mut none);
         of_person(without.world(), None, without.world().person(id), &mut none);
         assert!(none.is_empty());
     }

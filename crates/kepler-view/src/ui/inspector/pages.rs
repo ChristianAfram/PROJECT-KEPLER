@@ -141,6 +141,10 @@ pub struct Index {
     /// By land: how much of its log is read for what events here led to there.
     seen_afar: [usize; 4],
     afar: HashMap<EventId, Vec<Far>>,
+    /// By god: when the village was told how its trust and fear had turned.
+    turned: [Vec<(Tick, i32, i32)>; 2],
+    /// What happened to each shrine, by its place in the list of shrines.
+    shrines: HashMap<u32, Vec<EventId>>,
 }
 
 impl Index {
@@ -164,6 +168,20 @@ impl Index {
             | EventKind::Command(Command::Strike { at: Mark::Work(at) }) = event.kind
             {
                 self.struck.entry(at).or_default().push(event.id);
+            }
+            match event.kind {
+                EventKind::VillageFaithTurned {
+                    god, trust, fear, ..
+                } => self.turned[god as usize].push((event.tick, trust, fear)),
+                EventKind::ShrineBegun { shrine, .. }
+                | EventKind::ShrineFinished { shrine, .. }
+                | EventKind::ShrineWorn { shrine, .. }
+                | EventKind::ShrineRuined { shrine, .. }
+                | EventKind::FeastHeld {
+                    shrine: Some(shrine),
+                    ..
+                } => self.shrines.entry(shrine).or_default().push(event.id),
+                _ => {}
             }
         }
         self.seen = events.len();
@@ -201,6 +219,15 @@ impl Index {
         let mut all: Vec<EventId> = own.into_iter().chain(struck).flatten().copied().collect();
         all.sort_unstable();
         all
+    }
+
+    pub(super) fn turned(&self, god: God) -> &[(Tick, i32, i32)] {
+        &self.turned[god as usize]
+    }
+
+    /// Oldest first.
+    pub(super) fn shrine(&self, at: u32) -> &[EventId] {
+        self.shrines.get(&at).map_or(&[], Vec::as_slice)
     }
 
     fn household(&self, id: HouseholdId) -> &[EventId] {
@@ -289,7 +316,7 @@ fn plain_page(
 ) -> Option<Page> {
     match selection {
         Selection::None => None,
-        Selection::Village => Some(village(world, realm)),
+        Selection::Village => Some(village(world, realm, index)),
         Selection::Person(id) => {
             let person = world.people.get(id.index())?;
             Some(person_page(world, realm, person, limit))
@@ -303,7 +330,7 @@ fn plain_page(
             Some(event_page(world, realm, index, event))
         }
         Selection::Work(at) => work::page(world, index, at, limit),
-        Selection::Shrine(at) => creed::shrine_page(world, at),
+        Selection::Shrine(at) => creed::shrine_page(world, index, at),
     }
 }
 
@@ -875,7 +902,7 @@ fn on_the_road(realm: &Realm, here: Homeland, blocks: &mut Vec<Block>) {
     }
 }
 
-fn village(world: &World, realm: Option<&Realm>) -> Page {
+fn village(world: &World, realm: Option<&Realm>, index: &Index) -> Page {
     let economy = &world.economy;
     let water = &world.hydrology;
     let households = world.resident_households().count();
@@ -939,7 +966,7 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
     blocks.push(Block::Deeds(vec![Deed::Strike(Mark::Store)]));
 
     // What they believe is what the player plays for: above the long lists.
-    creed::of_village(world, &mut blocks);
+    creed::of_village(world, index, &mut blocks);
     work::in_the_village(world, &mut blocks);
 
     if let Some(realm) = realm {
