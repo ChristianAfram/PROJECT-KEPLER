@@ -43,7 +43,8 @@ impl Counts {
             } else {
                 // Rounded away from zero so the average can reach its target.
                 let gap = earned - home.income;
-                home.income + (gap + gap.signum() * (e::INCOME_DAYS - 1)) / e::INCOME_DAYS
+                let step = gap.unsigned_abs().div_ceil(e::INCOME_DAYS as u64) as i64;
+                home.income + if gap < 0 { -step } else { step }
             };
         }
         self.market.treasury -= wages;
@@ -115,6 +116,11 @@ struct Table {
     hands: [i64; 6],
 }
 
+/// `amount / of`, for an amount that is never below nothing, which is quicker.
+fn part(amount: i64, of: u64) -> i64 {
+    (amount as u64 / of) as i64
+}
+
 // ---- hunger ----------------------------------------------------------------
 
 /// The `part`th third of a daily amount.
@@ -131,12 +137,13 @@ impl Home {
     /// Shop, eat and be judged for a day.
     fn live(&mut self, table: &mut Table) {
         let need = self.need;
-        // A day's food in thousandths of a penny.
+        // A day's food in thousandths of a penny, and in pence.
         let worth = need * table.price;
+        let cost = part(worth, 1000);
         // Most homes on most days fill up what they ate yesterday, and that is all.
         let full = self.settled && !self.short && self.pantry == (e::PANTRY_DAYS - 1) * need;
         if full && table.ration >= 1000 && table.store_g >= need {
-            let paid = (worth + 999) / 1000;
+            let paid = cost + i64::from(cost * 1000 < worth);
             if self.purse >= paid {
                 self.purse -= paid;
                 table.paid += paid;
@@ -144,7 +151,7 @@ impl Home {
                 table.eaten += need;
                 self.short_days = 0;
                 self.spend(worth, table);
-                self.judge_work(worth / 1000);
+                self.judge_work(cost);
                 return;
             }
         }
@@ -173,7 +180,7 @@ impl Home {
 
         self.spend(worth, table);
         self.judge_food(table);
-        self.judge_work(worth / 1000);
+        self.judge_work(cost);
 
         let ate = self.pantry.min(need);
         self.pantry -= ate;
@@ -189,9 +196,9 @@ impl Home {
 
     /// Goods from beyond the map, for what is not kept for bad times.
     fn spend(&mut self, worth: i64, table: &mut Table) {
-        let excess = self.purse - e::SAVINGS_DAYS * worth / 1000;
+        let excess = self.purse - part(e::SAVINGS_DAYS * worth, 1000);
         if excess > 0 {
-            let goods = excess * e::GOODS_PERCENT / 100;
+            let goods = part(excess * e::GOODS_PERCENT, 100);
             self.purse -= goods;
             table.spent += goods;
         }

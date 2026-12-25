@@ -58,8 +58,17 @@ const TRADES: [Occupation; 6] = [
     Occupation::Crafter,
 ];
 
+/// The place of a trade in [`TRADES`].
 fn trade_slot(trade: Occupation) -> Option<usize> {
-    TRADES.iter().position(|t| *t == trade)
+    match trade {
+        Occupation::Farmer => Some(0),
+        Occupation::Hunter => Some(1),
+        Occupation::Fisher => Some(2),
+        Occupation::Herder => Some(3),
+        Occupation::Woodcutter => Some(4),
+        Occupation::Crafter => Some(5),
+        Occupation::Child | Occupation::Elder => None,
+    }
 }
 
 /// From here on numbers are those of people nobody has seen, below it `PersonId`s.
