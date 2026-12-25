@@ -1,18 +1,19 @@
 //! Shrines on their sites, and the people at them.
 //!
-//! Which shrines there are and how they stand comes from the sim, and so do who
-//! is at one, that something was offered and that a feast was held. How a shrine
-//! looks is decoration. The sim names no shrine for an offering, so it lies at
-//! the god's shrine of trust if that stands; who of the idle gathers for a feast
-//! the day after it is logged is decoration too.
+//! Which shrines there are and how they stand comes from the sim, and so does
+//! that people prayed, offered or held a feast, and how many. How a shrine looks
+//! is decoration. The sim sends nobody to a shrine and names none for an
+//! offering: whoever trusts the god enough to pray stands there on the morning of
+//! a prayer, the idle gather on the day of a feast, and offerings lie at the
+//! shrine of fear if that stands, as those who fear bring them.
 
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use kepler_sim::clock::DAY;
-use kepler_sim::gods::{Feeling, God, Shrine};
+use kepler_sim::clock::{DAY, HOUR};
+use kepler_sim::gods::{BELIEVES, Feeling, God, Shrine};
 use kepler_sim::people::{Activity, Place};
 use kepler_sim::valley::Valley;
 use kepler_sim::works::{SOUND, Stage, Works};
@@ -32,6 +33,10 @@ use crate::space;
 const FAR_M: (f32, f32) = (260.0, 295.0);
 /// An offering is seen for so long.
 const OFFERINGS_DAYS: i64 = 10;
+/// The hours of the day of a prayer at which people stand at the shrine.
+const PRAYER_HOURS: std::ops::Range<i64> = 7..12;
+/// No more are shown at one prayer, however many the sim counts.
+const MOST_PRAYING: usize = 36;
 /// Trodden ground about a shrine, on which nothing grows.
 pub const YARD_M: f32 = 6.6;
 /// Room in which no tree stands.
@@ -77,6 +82,8 @@ pub struct Sanctuaries {
     /// To whom something was offered lately, oldest first.
     pub offered: Vec<God>,
     pub feast: Option<Feast>,
+    /// Who was prayed to in the last day, and by how many.
+    pub prayers: Vec<(God, i32)>,
 }
 
 impl Sanctuaries {
@@ -103,6 +110,11 @@ impl Sanctuaries {
         for event in recent {
             match event.kind {
                 EventKind::OfferingMade { god, .. } => all.offered.push(god),
+                EventKind::Prayed { god, heads, .. } | EventKind::Thanked { god, heads, .. }
+                    if event.tick > world.tick - DAY =>
+                {
+                    all.prayers.push((god, heads));
+                }
                 EventKind::FeastHeld { heads, shrine, .. }
                     if all.feast.is_none() && event.tick > world.tick - DAY =>
                 {
@@ -126,7 +138,7 @@ impl Sanctuaries {
             .shrines
             .iter()
             .filter(of_god)
-            .min_by_key(|s| s.built_of);
+            .max_by_key(|s| s.built_of);
         if mine != Some(here) {
             return 0;
         }
@@ -225,6 +237,7 @@ pub fn gathering(
         all.insert(id, station(valley, &frame, heart(stand.built_of), *nth));
         *nth += 1;
     }
+    pray(world, valley, sanctuaries, &mut taken, &mut all);
     let Some(feast) = sanctuaries.feast else {
         return all;
     };
@@ -259,6 +272,53 @@ pub fn gathering(
         wanted -= 1;
     }
     all
+}
+
+/// Put those who prayed this morning at their god's shrine of trust, or else of
+/// fear: the idle first.
+fn pray(
+    world: &World,
+    valley: &Valley,
+    sanctuaries: &Sanctuaries,
+    taken: &mut [usize],
+    all: &mut BTreeMap<PersonId, Station>,
+) {
+    let Some(gods) = &world.gods else { return };
+    if !PRAYER_HOURS.contains(&(world.tick.div_euclid(HOUR) % 24)) {
+        return;
+    }
+    for &(god, heads) in &sanctuaries.prayers {
+        let stands = |s: &Stand| matches!(s.shape, Shape::Standing | Shape::Worn);
+        let shrines = sanctuaries.shrines.iter().enumerate();
+        let mine = shrines.filter(|(_, s)| s.god == god && stands(s));
+        let Some((at, stand)) = mine.min_by_key(|(_, s)| s.built_of) else {
+            continue;
+        };
+        let frame = frame(valley, stand.god, stand.built_of);
+        let faithful = |id: &&PersonId| {
+            let trust = gods.faith(**id, god).map_or(0, |f| f.trust);
+            trust >= BELIEVES && !all.contains_key(*id)
+        };
+        let mut going: Vec<PersonId> = world.residents.iter().filter(faithful).copied().collect();
+        going.sort_by_key(|id| {
+            let person = world.person(*id);
+            let idle = matches!(
+                person.activity,
+                Activity::Socialising | Activity::Playing | Activity::Resting
+            );
+            (!idle, person.weak.is_some(), *id)
+        });
+        for id in going
+            .into_iter()
+            .take((heads.max(0) as usize).min(MOST_PRAYING))
+        {
+            all.insert(
+                id,
+                station(valley, &frame, heart(stand.built_of), taken[at]),
+            );
+            taken[at] += 1;
+        }
+    }
 }
 
 /// On the entity of a shrine: its place in `Gods::shrines`.
@@ -581,11 +641,11 @@ mod tests {
                 stand(God::Rival, Feeling::Trust, Shape::Ruined),
             ],
             offered: vec![God::You, God::Rival, God::You],
-            feast: None,
+            ..default()
         };
-        assert_eq!([0, 1, 2].map(|n| all.offerings_at(n)), [0, 2, 0]);
-        all.shrines[1].shape = Shape::Ruined;
-        assert_eq!(all.offerings_at(0), 2);
+        assert_eq!([0, 1, 2].map(|n| all.offerings_at(n)), [2, 0, 0]);
+        all.shrines[0].shape = Shape::Ruined;
+        assert_eq!(all.offerings_at(1), 2);
     }
 
     #[test]
@@ -613,6 +673,27 @@ mod tests {
             assert!(seen.iter().all(|o| o.distance(spot) > 0.5), "{spot}");
             seen.push(spot);
         }
+    }
+
+    /// Nothing is set by hand: the gods are believed in, prayed to and built for
+    /// by the sim's own rules.
+    #[test]
+    fn in_a_played_world_people_stand_at_a_shrine_on_a_day_of_prayer() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let valley = Valley::generate_in(Homeland::Valley, 7);
+        let mut seen = 0;
+        for _ in 0..8 * 360 {
+            sim.advance(DAY);
+            let all = Sanctuaries::of(sim.world());
+            if all.prayers.is_empty() || all.shrines.is_empty() || all.feast.is_some() {
+                continue;
+            }
+            // The morning after the midnight at which it was told.
+            let mut morning = sim.world().clone();
+            morning.tick += 9 * HOUR;
+            seen = seen.max(gathering(&morning, &valley, &all).len());
+        }
+        assert!(seen >= 5, "{seen} at prayer in eight years");
     }
 
     #[test]
