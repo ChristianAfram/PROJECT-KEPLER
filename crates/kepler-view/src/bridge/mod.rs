@@ -284,6 +284,50 @@ fn changed_unit(timeline: &Timeline, unit: Tick, mut last: Local<Option<(u32, Ti
     std::mem::replace(&mut *last, now) != now
 }
 
+/// The powers that come in an amount, and so can be tried on a copy. Those that
+/// are pointed at something are not among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    Drought,
+    Rain,
+    Grain,
+    Cold,
+    Fair,
+    Stores,
+    Silver,
+    Settlers,
+    Fever,
+}
+
+impl Power {
+    pub fn command(self, amount: u32) -> Command {
+        match self {
+            Self::Drought => Command::Drought { years: amount },
+            Self::Rain => Command::Rain { mm: amount },
+            Self::Grain => Command::GiftGrain { tons: amount },
+            Self::Cold => Command::Cold { years: amount },
+            Self::Fair => Command::Fair { years: amount },
+            Self::Stores => Command::OpenStores { months: amount },
+            Self::Silver => Command::GiftMoney { pounds: amount },
+            Self::Settlers => Command::Settlers { households: amount },
+            Self::Fever => Command::Fever { severity: amount },
+        }
+    }
+}
+
+/// So much of one power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trial {
+    pub power: Power,
+    pub amount: u32,
+}
+
+impl Trial {
+    pub fn command(self) -> Command {
+        self.power.command(self.amount)
+    }
+}
+
 /// "What if": the live world is copied twice, one copy gets the command, both
 /// run ahead headless. The live world is never touched.
 #[derive(Resource, Default)]
@@ -293,14 +337,14 @@ pub struct WhatIf {
 }
 
 struct Running {
-    command: Command,
+    trial: Trial,
     years: i64,
     from: Tick,
     task: Task<Option<Diff>>,
 }
 
 pub struct WhatIfResult {
-    pub command: Command,
+    pub trial: Trial,
     /// When the copies were taken.
     pub from: Tick,
     pub years: i64,
@@ -313,12 +357,13 @@ impl WhatIf {
         self.running.is_some()
     }
 
-    pub fn start(&mut self, timeline: &Timeline, command: Command, years: i64) {
+    pub fn start(&mut self, timeline: &Timeline, trial: Trial, years: i64) {
+        let command = trial.command();
         let (held, land) = (timeline.held.clone(), timeline.shown());
         let task =
             AsyncComputeTaskPool::get().spawn(async move { explore(held, land, command, years) });
         self.running = Some(Running {
-            command,
+            trial,
             years,
             from: timeline.world().tick,
             task,
@@ -379,11 +424,11 @@ fn collect(mut what_if: ResMut<WhatIf>) {
     let Some(running) = &mut what_if.bypass_change_detection().running else {
         return;
     };
-    let (command, years, from) = (running.command, running.years, running.from);
+    let (trial, years, from) = (running.trial, running.years, running.from);
     if let Some(done) = block_on(poll_once(&mut running.task)) {
         what_if.running = None;
         what_if.result = done.map(|diff| WhatIfResult {
-            command,
+            trial,
             from,
             years,
             diff,

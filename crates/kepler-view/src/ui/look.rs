@@ -60,9 +60,12 @@ pub enum Icon {
     Fever,
     Back,
     List,
+    Strike,
+    Heal,
+    Idea,
 }
 
-const ICONS: usize = Icon::List as usize + 1;
+const ICONS: usize = Icon::Idea as usize + 1;
 /// An icon in the file is a square this wide.
 const ICON_PX: usize = 64;
 const ICON_IDS: u128 = 0x3d1f_60a2_94b7_4c0e_8a51_7c2e_9f00_0000;
