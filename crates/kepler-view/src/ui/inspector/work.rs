@@ -1,15 +1,17 @@
 //! What the pages say about what a village builds, and the powers that are
 //! pointed at something. Data only, like the rest of the pages.
 //!
-//! What a work is worth is asked of `Works::gains`, never written here. What a
-//! work or an idea waits for is told only as far as the state shows it: the
-//! rules of who builds when are the sim's own.
+//! What a work is worth is asked of `Works::gains`, never written here. What an
+//! idea waits for is asked of the sim as well: the rules of who builds when are
+//! its own.
 
 use kepler_sim::customs::Tradition;
 use kepler_sim::ledger::Money;
 use kepler_sim::narrate::grouped;
 use kepler_sim::people::{Occupation, Person, Place, Status};
-use kepler_sim::works::{Gains, SOUND, Stage, WHOLE, Work, WorkKind, Works};
+use kepler_sim::systems::fire::REBUILD_MINUTES;
+use kepler_sim::systems::works::waits_for;
+use kepler_sim::works::{Gains, SOUND, Stage, WHOLE, Wait, Work, WorkKind, Works};
 use kepler_sim::{Command, Event, EventKind, HouseholdId, Mark, PersonId, World};
 
 use super::super::{Selection, date_text};
@@ -70,7 +72,7 @@ pub fn about(kind: WorkKind) -> &'static str {
             "It leads river water to the fields, so a dry summer takes less of the crop."
         }
         WorkKind::Mill => {
-            "It grinds the grain by water, or by oxen where the river gives none, and saves hands."
+            "It grinds by water, or by oxen where the river gives none. More of each harvest is eaten, and flour sells."
         }
         WorkKind::Smithy => "Iron for ploughs, axes and hooks, so an hour of work gets more done.",
         WorkKind::Clearing => {
@@ -79,7 +81,9 @@ pub fn about(kind: WorkKind) -> &'static str {
         WorkKind::Healer => {
             "The sick are nursed and children born there, so fewer die of illness or birth."
         }
-        WorkKind::Barn => "Hay, shelter, smoke and salt, so fewer animals are lost in winter.",
+        WorkKind::Barn => {
+            "Hay, shelter, smoke and salt, so more animals live through the winter and less meat spoils."
+        }
         WorkKind::Hall => {
             "The village meets, learns and trades there, so its craft and timber sell better."
         }
@@ -91,11 +95,11 @@ fn good_for(kind: WorkKind) -> &'static str {
     match kind {
         WorkKind::Storehouse => "Less of the store spoils",
         WorkKind::Channel => "Water for the fields in dry years",
-        WorkKind::Mill => "Grinds the grain and saves hands",
+        WorkKind::Mill => "More food from each harvest",
         WorkKind::Smithy => "Iron tools, more done in an hour",
         WorkKind::Clearing => "More fields and grazing",
         WorkKind::Healer => "Fewer die of illness and birth",
-        WorkKind::Barn => "Fewer animals lost in winter",
+        WorkKind::Barn => "More hay, fewer animals lost",
         WorkKind::Hall => "Craft and timber sell better",
     }
 }
@@ -151,7 +155,7 @@ fn gains(work: &Work) -> Gains {
     .gains()
 }
 
-fn worth(work: &Work, blocks: &mut Vec<Block>) {
+fn worth(world: &World, work: &Work, blocks: &mut Vec<Block>) {
     let gains = gains(work);
     // With whether more of it is better.
     let all = [
@@ -163,6 +167,7 @@ fn worth(work: &Work, blocks: &mut Vec<Block>) {
         ("Craft and timber pay", gains.craft, true),
         ("Risk of dying", gains.risk, false),
         ("Animals lost", gains.herd_loss, false),
+        ("Hay made", gains.hay, true),
     ];
     let changed: Vec<_> = all.into_iter().filter(|g| g.1 != 1000).collect();
     if changed.is_empty() {
@@ -182,6 +187,13 @@ fn worth(work: &Work, blocks: &mut Vec<Block>) {
             Tone::Bad
         },
     }));
+    if gains.caravans > 1 && world.homeland.profile().caravans.is_some() {
+        blocks.push(Block::Fact {
+            name: "Caravans at a time",
+            value: gains.caravans.to_string(),
+            tone: Tone::Good,
+        });
+    }
 }
 
 /// Those at a building site in the hour last recorded.
@@ -257,7 +269,7 @@ pub fn page(world: &World, index: &Index, at: u32, limit: usize) -> Option<Page>
         deeds.insert(0, Deed::Strike(Mark::Work(at)));
     }
     blocks.push(Block::Deeds(deeds));
-    worth(work, &mut blocks);
+    worth(world, work, &mut blocks);
 
     blocks.push(Block::Heading("Whose idea".into()));
     match work.champion {
@@ -342,16 +354,7 @@ pub fn in_the_village(world: &World, blocks: &mut Vec<Block>) {
             ),
             to: Selection::Person(idea.person),
         });
-        match world.works.under_way() {
-            Some(first) => blocks.push(Block::Note(format!(
-                "It waits: {} is being built.",
-                name(first)
-            ))),
-            None => blocks.push(Block::Note(
-                "It waits for the village to have the money and the hands, in the right season."
-                    .into(),
-            )),
-        }
+        blocks.push(Block::Note(waiting(waits_for(world))));
         blocks.push(Block::Fact {
             name: "Village chest",
             value: format!("{} pence", grouped(world.money.balance(Money::Treasury))),
@@ -375,6 +378,37 @@ pub fn in_the_village(world: &World, blocks: &mut Vec<Block>) {
                 to: Selection::Household(home.id),
             });
         }
+    }
+}
+
+/// What stands in the way of the idea there is, as the sim itself judges it.
+fn waiting(wait: Option<Wait>) -> String {
+    match wait {
+        None => "Nothing stands in its way. They decide as the month ends.".into(),
+        Some(Wait::Homes) => "It waits: burnt houses are built up first.".into(),
+        Some(Wait::Work { kind, nth }) => format!(
+            "It waits: the {}{} is being built.",
+            which(nth),
+            kind.title()
+        ),
+        Some(Wait::Hunger) => "It waits: too many are short of food.".into(),
+        Some(Wait::Hands { people }) => format!(
+            "It waits: the village has {} too few to keep it up.",
+            count(people, "person", "people")
+        ),
+        Some(Wait::Money { pence }) => {
+            format!("It waits for {} pence more in the chest.", grouped(pence))
+        }
+    }
+}
+
+/// How far a burnt house stands again.
+fn rebuilt(left: i64) -> Block {
+    let whole = REBUILD_MINUTES;
+    Block::Bar {
+        name: "Rebuilt",
+        permille: ((whole - left) * 1000 / whole).clamp(0, 1000) as i32,
+        tone: Tone::Good,
     }
 }
 
@@ -436,6 +470,7 @@ pub fn of_household(world: &World, id: HouseholdId, blocks: &mut Vec<Block>) {
         ),
         Tone::Bad,
     ));
+    blocks.push(rebuilt(burnt.left));
     blocks.extend(link_to(world, burnt.event));
 }
 
@@ -501,10 +536,11 @@ mod tests {
     use kepler_sim::EventId;
     use kepler_sim::clock::{DAY, Tick};
     use kepler_sim::works::{Burnt, Idea};
+    use kepler_sim::world::StoreBand;
 
     use super::super::pages::{PAGE, page};
 
-    /// No system builds yet, so the works are made by hand in a copy of a
+    /// The works are made by hand, to know what the pages have to say, in a copy of a
     /// lived-in world.
     fn world() -> World {
         world_at(7, 3, [5, 1], 9, false).world().clone()
@@ -606,6 +642,27 @@ mod tests {
     }
 
     #[test]
+    fn an_idea_waits_for_what_the_sim_waits_for() {
+        let mut world = world();
+        world.works.idea = Some(Idea {
+            kind: WorkKind::Mill,
+            person: world.residents[2],
+            since: DAY as Tick,
+            event: EventId(5),
+        });
+        let says_waiting = |w: &World, words: &str| {
+            let village = shown(w, Selection::Village);
+            assert!(says(&village, words), "{words}: {:?}", waits_for(w));
+        };
+        let poor = waiting(Some(Wait::Money { pence: 1200 }));
+        assert_eq!(poor, "It waits for 1,200 pence more in the chest.");
+        world.residents.truncate(50);
+        says_waiting(&world, "the village has 10 people too few to keep it up");
+        world.economy.store_band = StoreBand::Empty;
+        says_waiting(&world, "too many are short of food");
+    }
+
+    #[test]
     fn village_person_and_household_tell_of_works_ideas_and_burnt_houses() {
         let mut world = world();
         let (maker, thinker) = (world.residents[0], world.residents[2]);
@@ -630,7 +687,7 @@ mod tests {
         let name = world.person(thinker).name();
         assert!(says(&village, "The great barn (standing)"));
         assert!(says(&village, &format!("{name} wants a mill")));
-        assert!(says(&village, "the village hall is being built"));
+        assert!(says(&village, "burnt houses are built up first"));
         assert!(says(&village, "2 hours of work to rebuild"));
         assert!(links(&village).contains(&Selection::Work(1)));
         assert_eq!(deeds(&village), [Deed::Strike(Mark::Store)]);
@@ -645,7 +702,20 @@ mod tests {
         let house = shown(&world, Selection::Household(home));
         assert!(says(&house, "Their house is burnt"));
         assert!(deeds(&house).is_empty(), "what is burnt cannot be struck");
+        let bar = |b: &Block| {
+            matches!(
+                b,
+                Block::Bar {
+                    name: "Rebuilt",
+                    permille: 998,
+                    ..
+                }
+            )
+        };
+        assert!(house.blocks.iter().any(bar));
         world.works.burnt.clear();
+        let village = shown(&world, Selection::Village);
+        assert!(says(&village, "the village hall is being built"));
         let house = shown(&world, Selection::Household(home));
         assert_eq!(deeds(&house), [Deed::Strike(Mark::Home(plot))]);
     }

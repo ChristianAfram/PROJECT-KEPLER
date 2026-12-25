@@ -419,6 +419,12 @@ impl World {
         f64::from(self.land.arable_ha) * self.works.gains().land as f64 / 1000.0
     }
 
+    /// Whether what version 1.1 brought happens in this world: works, storms that
+    /// set fires, and married children who stay when no house is free.
+    pub(crate) fn builds(&self) -> bool {
+        self.customs.tradition == Tradition::Living && self.tick > self.works.since
+    }
+
     /// Homes nobody owns, lowest first. Nobody moves into a burnt house.
     pub fn free_plot(&self) -> Option<u32> {
         let empty = |n: &u32| self.households.iter().all(|h| h.plot != Some(*n));

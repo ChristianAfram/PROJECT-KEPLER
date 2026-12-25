@@ -52,7 +52,7 @@ fn place(world: &World) -> &'static str {
 fn sentence(world: &World, event: &Event) -> String {
     match &event.kind {
         EventKind::Founding => format!("a village was founded in {}", place(world)),
-        EventKind::Command(command) => command_sentence(world, *command),
+        EventKind::Command(command) => command_sentence(world, event, *command),
 
         EventKind::WeatherTurned { regime } => match regime {
             Regime::Drought if event.causes.len() > 1 => {
@@ -352,7 +352,7 @@ fn sentence(world: &World, event: &Event) -> String {
             format!("{} fell to ruin", the_work(*work, *nth))
         }
         EventKind::LightningStruck { mark } => {
-            format!("lightning struck {}", marked(world, *mark))
+            format!("lightning struck {}", marked(world, event, *mark))
         }
         EventKind::HouseBurned => format!("the house of {} burned down", family(world, event)),
         EventKind::HouseRebuilt => format!("the house of {} stood again", family(world, event)),
@@ -394,20 +394,18 @@ fn family(world: &World, event: &Event) -> String {
 }
 
 /// What a finger points at, to follow "struck".
-fn marked(world: &World, mark: Mark) -> String {
+fn marked(world: &World, event: &Event, mark: Mark) -> String {
     match mark {
         Mark::Store => "the store on the square".into(),
         Mark::Work(index) => match world.works.built.get(index as usize) {
             Some(work) => the_work(work.kind, work.nth),
             None => "the open ground".into(),
         },
-        Mark::Home(plot) => {
-            let last = world.last_holder(plot);
-            match last.and_then(|h| world.households.get(h.index())) {
-                Some(home) => format!("the house of the {} household", home.surname),
-                None => "the open ground".into(),
-            }
-        }
+        // Who held it then, not who does now.
+        Mark::Home(_) => match event.household {
+            Some(_) => format!("the house of {}", family(world, event)),
+            None => "the open ground".into(),
+        },
     }
 }
 
@@ -437,6 +435,12 @@ fn food_won(source: FoodSource, grams: i64, permille: i32) -> String {
         FoodSource::Fish => {
             let left = left(permille, "the water");
             format!("the fishers landed {food} of fish, leaving {left}")
+        }
+        // With clearings and hay a herd outgrows what the bare land can feed.
+        FoodSource::Herd if permille > 1000 => {
+            format!(
+                "the herders slaughtered animals for {food} of food, keeping more than a full herd"
+            )
         }
         FoodSource::Herd => format!(
             "the herders slaughtered animals for {food} of food, keeping {share} of a full herd"
@@ -492,7 +496,7 @@ fn off_the_usual(days_late: i32) -> String {
     }
 }
 
-fn command_sentence(world: &World, command: Command) -> String {
+fn command_sentence(world: &World, event: &Event, command: Command) -> String {
     match command {
         Command::Drought { years } => {
             format!(
@@ -533,7 +537,10 @@ fn command_sentence(world: &World, command: Command) -> String {
             };
             format!("the player sent a {how} fever")
         }
-        Command::Strike { at } => format!("the player struck {} with lightning", marked(world, at)),
+        Command::Strike { at } => {
+            let what = marked(world, event, at);
+            format!("the player struck {what} with lightning")
+        }
         Command::Heal { person } => format!("the player healed {}", named(world, person)),
         Command::Inspire { person, work } => format!(
             "the player gave {} the idea of {}",

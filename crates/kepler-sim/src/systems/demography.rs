@@ -42,7 +42,6 @@
 use std::cmp::Reverse;
 
 use crate::clock::{MONTH, Tick};
-use crate::customs::Tradition;
 use crate::dice::Dice;
 use crate::events::{DeathReason, EventKind};
 use crate::homeland::Living;
@@ -453,7 +452,7 @@ fn marriages(world: &mut World, dice: &mut Dice) {
 /// village that has grown is taken they live with the family, custom or not.
 fn roof(world: &World) -> usize {
     let custom = world.customs.roof();
-    if world.customs.tradition == Tradition::Living && world.free_plots() == 0 {
+    if world.builds() && world.free_plots() == 0 {
         custom.max(CROWDED_ROOF)
     } else {
         custom

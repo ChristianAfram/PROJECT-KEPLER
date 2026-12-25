@@ -829,6 +829,9 @@ mod tests {
             .expect("a grown person");
         let home = world.person(grown).household;
         let plot = world.household(home).plot.expect("a house");
+        let open = |w: &kepler_sim::WorkKind| !world.works.built.iter().any(|b| b.kind == *w);
+        let mut kinds = kepler_sim::WorkKind::ALL.into_iter();
+        let work = kinds.find(open).expect("something is not built yet");
         let count = |app: &App| app.world().resource::<Timeline>().world().commands.len();
         let before = count(&app);
 
@@ -843,9 +846,8 @@ mod tests {
         assert_eq!(count(&app), before + 1, "nothing is sent before the choice");
         click::<SendButton>(
             &mut app,
-            |b| matches!(b.0, Command::Inspire { work, .. } if work == kepler_sim::WorkKind::Mill),
+            |b| matches!(b.0, Command::Inspire { work: w, .. } if w == work),
         );
-        let work = kepler_sim::WorkKind::Mill;
         let person = grown;
         assert_eq!(last_command(&app), Command::Inspire { person, work });
 

@@ -9,9 +9,9 @@
 //!   a little money. While the store is empty or many homes are short of food
 //!   nobody sees to it, nor ever to more works than the people left can keep up,
 //!   the oldest first; what is neglected wears fast. `WorkWorn` below `SOUND` and
-//!   `WorkRuined` at nothing cite the open shortage, those who are gone, or the
-//!   lightning that struck it. `WorkMended` once it is well above that again cites
-//!   what ended the neglect, then the wear.
+//!   `WorkRuined` at nothing cite the lightning since it was last told of, the open
+//!   shortage and those who are gone. `WorkMended` once it is well above that again
+//!   cites what ended the neglect, if anything had to, then the wear.
 //! - Giving up. A building site that hunger keeps empty for long falls to ruin
 //!   too, and makes room for another idea.
 //! - Ideas. Once a month, after the years of settling in, the village looks back
@@ -28,9 +28,16 @@
 //!   more, nothing else being built, and a treasury that holds several times the
 //!   price (`waits_for`), the village takes the idea up. The price for stone and
 //!   iron goes `Treasury -> Hinterland`. `WorkBegun` is about whose idea it was and
-//!   cites the idea and, if that had to wait, what filled the store since. A ruin
-//!   of the kind is built up again, for less. An idea that waited too long is
-//!   forgotten.
+//!   cites the idea and, if that had to wait, what ended the waiting. A ruin of the
+//!   kind is built up again, for less. An idea that waited too long is forgotten,
+//!   which is not logged.
+//! - What a work gives is cited by what comes of it (`makers`): the harvest names
+//!   the mill, the smithy and, after a bad season, the channel; the sowing the
+//!   clearings; a full store the storehouse and the barn; the herders' season the
+//!   barn; a second caravan the hall. `approximate`: what does not happen has no
+//!   event, so nothing names the healer, nor what better pay for craft bought.
+//! - A world begun in version 1.0 builds from the day it was first read by a later
+//!   one, see `works::Works::since`.
 //!
 //! No rule asks for the homeland: its numbers are in `homeland::Building`. What a
 //! work is worth is in `works::Gains`.
@@ -39,7 +46,7 @@ use std::cmp::Reverse;
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Mark;
-use crate::customs::{Lesson, Tradition};
+use crate::customs::Lesson;
 use crate::events::{DeathReason, Event, EventKind};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, PersonId};
@@ -84,8 +91,6 @@ const MENDED: i32 = 750;
 /// Most events of one sort cited together.
 const MAX_LIVED_CITED: usize = 5;
 const MAX_GONE_CITED: usize = 3;
-/// Days in which a fire after lightning can bring a work down.
-const FIRE_DAYS: Tick = 30;
 
 const CHILD_UNDER_AGE: i32 = 5;
 /// Days off the usual date from which a winter was a hard one.
@@ -102,7 +107,7 @@ impl System for Works {
     fn run(world: &mut World) {
         let mut labour = std::mem::take(&mut world.works.labour);
         rebuild_homes(world, &mut labour);
-        if world.customs.tradition == Tradition::Fixed {
+        if !world.builds() {
             return;
         }
         for index in 0..world.works.built.len() {
@@ -222,7 +227,26 @@ fn build(world: &mut World, labour: i64) {
 
 // ---- wear and upkeep -------------------------------------------------------
 
-fn is_worn(world: &World, work: &Work) -> bool {
+/// The finishing of every work of these kinds that stands, for the systems it gives
+/// something to, to name among the causes of what came of it.
+pub(super) fn makers(world: &World, kinds: &[WorkKind]) -> Vec<EventId> {
+    let standing = world.works.standing();
+    let mut makers: Vec<EventId> = standing
+        .filter(|w| kinds.contains(&w.kind))
+        .filter_map(|work| {
+            let mut log = world.events.iter().rev();
+            let finished = log.find(|e| {
+                matches!(e.kind, EventKind::WorkFinished { work: kind, nth, .. }
+                    if (kind, nth) == (work.kind, work.nth))
+            });
+            finished.map(|e| e.id)
+        })
+        .collect();
+    makers.sort();
+    makers
+}
+
+pub(super) fn is_worn(world: &World, work: &Work) -> bool {
     let event = world.events.get(work.event);
     event.is_some_and(|e| matches!(e.kind, EventKind::WorkWorn { .. }))
 }
@@ -246,6 +270,7 @@ fn keep_up(world: &mut World, index: usize, labour: &mut i64) {
             condition -= i32::from(day % WEAR_DAYS == 0);
             let points = (WHOLE - condition).min(MENDED_A_DAY);
             let points = i64::from(points).min(*labour / MEND_MINUTES);
+            let points = points.min(world.money.balance(Money::Treasury) / MEND_PENCE);
             let paid = world.money.transfer(
                 Money::Treasury,
                 Money::Hinterland,
@@ -312,23 +337,24 @@ fn beyond_hands(world: &World, index: usize) -> bool {
     older.count() >= world.residents.len() / PEOPLE_PER_WORK
 }
 
-/// Why this work is in a worse state than it was, never empty.
+/// Why this work is in a worse state than when it was last told of, never empty:
+/// the lightning since then, and what keeps people from it now.
 fn harmed_by(world: &World, index: usize) -> Vec<EventId> {
-    let lately = world.events.iter().rev();
-    let lately = lately.take_while(|e| world.tick - e.tick < FIRE_DAYS * DAY);
-    let struck = |e: &&Event| matches!(e.kind, EventKind::LightningStruck { mark: Mark::Work(n) } if n as usize == index);
-    let mut causes: Vec<EventId> = lately.filter(struck).map(|e| e.id).take(1).collect();
-    if !causes.is_empty() {
-        return causes;
+    let work = &world.works.built[index];
+    let mut causes = Vec::new();
+    // At a building site a stroke takes labour, not the walls.
+    if work.stands() {
+        let since = world.events.iter().rev();
+        let mut since = since.take_while(|e| e.id > work.event);
+        let struck = |e: &Event| matches!(e.kind, EventKind::LightningStruck { mark: Mark::Work(n) } if n as usize == index);
+        causes.extend(since.find(|e| struck(e)).map(|e| e.id));
     }
     if pressed(world) {
         causes.push(world.economy.store_event);
     }
     if beyond_hands(world, index) || causes.is_empty() {
         let gone = world.events.iter().rev();
-        let gone = gone.filter(|e| {
-            matches!(e.kind, EventKind::Died { .. } | EventKind::Left { .. }) && !e.approximate
-        });
+        let gone = gone.filter(|e| took_hands(e));
         causes.extend(gone.take(MAX_GONE_CITED).map(|e| e.id));
     }
     if causes.is_empty() {
@@ -337,17 +363,30 @@ fn harmed_by(world: &World, index: usize) -> Vec<EventId> {
     causes
 }
 
+fn took_hands(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Died { .. } | EventKind::Left { .. }) && !event.approximate
+}
+
 /// What gave the village time for its works again since `worn`: a store that was
-/// filled, people who came.
+/// filled, or people who came if it was people that were missing. Nothing if it was
+/// only ever a matter of days.
 fn cared_for_since(world: &World, worn: EventId) -> Vec<EventId> {
     let mut causes: Vec<EventId> = recovery_since(world, worn).into_iter().collect();
-    if causes.is_empty() {
-        let mut come = world.economy.mouths_come.clone();
-        come.retain(|c| c.event > worn);
-        come.sort_by_key(|c| (Reverse(c.amount), Reverse(c.event)));
-        causes.extend(come.iter().take(MAX_GONE_CITED).map(|c| c.event));
+    let harm = world.events.get(worn).map_or(&[][..], |e| &e.causes);
+    let mut harm = harm.iter().filter_map(|c| world.events.get(*c));
+    if causes.is_empty() && harm.any(took_hands) {
+        causes.extend(came_since(world, worn));
     }
     causes
+}
+
+/// Who was born or came since then, the largest numbers first.
+fn came_since(world: &World, since: EventId) -> Vec<EventId> {
+    let mut come = world.economy.mouths_come.clone();
+    come.retain(|c| c.event > since);
+    come.sort_by_key(|c| (Reverse(c.amount), Reverse(c.event)));
+    come.truncate(MAX_GONE_CITED);
+    come.iter().map(|c| c.event).collect()
 }
 
 fn recovery_since(world: &World, since: EventId) -> Option<EventId> {
@@ -637,14 +676,49 @@ pub fn waits_for(world: &World) -> Option<Wait> {
     if pressed(world) {
         return Some(Wait::Hunger);
     }
-    let wanted = FEWEST.max(PEOPLE_PER_WORK * (world.works.standing().count() + 1));
-    let people = wanted.saturating_sub(world.residents.len());
-    if people > 0 {
+    let spare = spare_hands(world);
+    if spare < 0 {
+        let people = spare.unsigned_abs() as usize;
         return Some(Wait::Hands { people });
     }
     let held = world.money.balance(Money::Treasury);
     let pence = PURSES * price(world, idea.kind, nth).pence - held;
     (pence > 0).then_some(Wait::Money { pence })
+}
+
+/// What an idea had to wait for, now that nothing is in its way.
+fn made_way(world: &World, idea: EventId, since: Tick) -> Vec<EventId> {
+    // They ask themselves once a month, so the last hindrance went within this one.
+    let lately = world.events.iter().rev();
+    let mut lately = lately.take_while(|e| e.id > idea && world.tick - e.tick <= MONTH);
+    let cleared = lately.find(|e| {
+        matches!(
+            e.kind,
+            EventKind::WorkFinished { .. }
+                | EventKind::HouseRebuilt
+                | EventKind::GranaryRecovered { .. }
+        )
+    });
+    if let Some(cleared) = cleared {
+        return vec![cleared.id];
+    }
+    if world.tick - since < WAITED {
+        return Vec::new();
+    }
+    let come = world.economy.mouths_come.iter();
+    let come = come.filter(|c| c.event > idea && world.tick - c.tick <= MONTH);
+    if spare_hands(world) < come.map(|c| c.amount).sum() {
+        return came_since(world, idea);
+    }
+    // Then it was the money, which food brings, or homes that went short.
+    let haul = Some(main_haul(world)).filter(|h| *h > idea);
+    recovery_since(world, idea).or(haul).into_iter().collect()
+}
+
+/// How many people there are beyond those it takes to keep up one work more.
+fn spare_hands(world: &World) -> i64 {
+    let wanted = FEWEST.max(PEOPLE_PER_WORK * (world.works.standing().count() + 1));
+    world.residents.len() as i64 - wanted as i64
 }
 
 fn begin(world: &mut World) {
@@ -661,11 +735,7 @@ fn begin(world: &mut World) {
     }
     let cost = price(world, idea.kind, nth);
     let mut causes = vec![idea.event];
-    if world.tick - idea.since >= WAITED {
-        // It had to wait, for a full store or for the money that food brings.
-        let haul = Some(main_haul(world)).filter(|h| *h > idea.event);
-        causes.extend(recovery_since(world, idea.event).or(haul));
-    }
+    causes.extend(made_way(world, idea.event, idea.since));
     let pence = world
         .money
         .transfer(Money::Treasury, Money::Hinterland, cost.pence);
@@ -705,6 +775,7 @@ mod tests {
     use super::*;
     use crate::clock::HOUR;
     use crate::commands::Command;
+    use crate::customs::Tradition;
     use crate::homeland::Homeland;
     use crate::ledger::Food;
     use crate::people::{Activity, Place};
@@ -766,6 +837,99 @@ mod tests {
             world.works.labour = labour;
             Works::run(world);
         }
+    }
+
+    // ---- W3: what is cited -------------------------------------------------
+
+    /// What happened to works since then, with its causes.
+    fn told(world: &World, since: usize) -> Vec<(EventKind, Vec<EventId>)> {
+        let news = news(world, since).into_iter();
+        let of_works = news.filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::WorkWorn { .. }
+                    | EventKind::WorkMended { .. }
+                    | EventKind::WorkRuined { .. }
+                    | EventKind::WorkBegun { .. }
+            )
+        });
+        of_works.map(|e| (e.kind, e.causes)).collect()
+    }
+
+    #[test]
+    fn what_lightning_wore_is_mended_without_thanks_to_the_newborn() {
+        let mut world = found(Homeland::Valley, 3, Tradition::Living, 1);
+        let hall = give(&mut world, WorkKind::Hall);
+        world.economy.store_band = StoreBand::Ample;
+        let since = world.events.len();
+        let mark = Mark::Work(hall as u32);
+        let stroke = world.emit(EventKind::LightningStruck { mark }, &[EventId(0)]);
+        world.works.built[hall].condition = SOUND;
+        days(&mut world, 5, 0);
+        let born = world.emit(EventKind::Born, &[EventId(0)]);
+        world.note_mouths_come(1, born);
+        days(&mut world, 300, 10_000);
+        let told = told(&world, since);
+        let [(worn, harm), (mended, care)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert!(matches!(worn, EventKind::WorkWorn { .. }));
+        assert_eq!(harm, &[stroke]);
+        assert!(matches!(mended, EventKind::WorkMended { .. }));
+        assert_eq!(care.len(), 1, "only the wear itself: {care:?}");
+    }
+
+    #[test]
+    fn ruin_names_the_hunger_and_not_only_the_lightning() {
+        let mut world = found(Homeland::Valley, 3, Tradition::Living, 1);
+        let hall = give(&mut world, WorkKind::Hall);
+        world.economy.store_band = StoreBand::Empty;
+        let since = world.events.len();
+        let mark = Mark::Work(hall as u32);
+        let stroke = world.emit(EventKind::LightningStruck { mark }, &[EventId(0)]);
+        world.works.built[hall].condition = SOUND;
+        days(&mut world, WorkKind::Hall.lasts() + 1, 0);
+        let told = told(&world, since);
+        assert_eq!(told[0].1, [stroke, world.economy.store_event]);
+        // A building site only loses labour to a stroke: its walls fall to neglect.
+        world.works.built[hall].stage = Stage::Building;
+        world.works.built[hall].condition = 1;
+        let since = world.events.len();
+        world.emit(EventKind::LightningStruck { mark }, &[EventId(0)]);
+        days(&mut world, 1, 0);
+        let told = self::told(&world, since);
+        let (ruined, harm) = &told[0];
+        assert!(matches!(ruined, EventKind::WorkRuined { .. }));
+        assert_eq!(harm[0], world.economy.store_event);
+    }
+
+    #[test]
+    fn what_waited_for_a_work_names_its_finishing() {
+        let mut world = found(Homeland::Valley, 3, Tradition::Living, 1);
+        world.economy.store_band = StoreBand::Ample;
+        let barn = give(&mut world, WorkKind::Barn);
+        world.works.built[barn].stage = Stage::Building;
+        world.works.built[barn].wanted = 1_000_000;
+        world.works.built[barn].done = 0;
+        let idea = whisper(&mut world, WorkKind::Hall);
+        let give = 100 * world.money.balance(Money::Treasury);
+        world
+            .money
+            .transfer(Money::Hinterland, Money::Treasury, give);
+        let since = world.events.len();
+        days(&mut world, 40, 0);
+        assert_eq!(told(&world, since), [], "the barn is in the way");
+        days(&mut world, 1, 2_000_000);
+        days(&mut world, 30, 0);
+        let finished = news(&world, since);
+        let finished = finished.iter().find(|e| {
+            let kind = WorkKind::Barn;
+            matches!(e.kind, EventKind::WorkFinished { work, .. } if work == kind)
+        });
+        let told = told(&world, since);
+        assert!(matches!(told[0].0, EventKind::WorkBegun { .. }));
+        assert_eq!(told[0].1, [idea, finished.expect("finished").id]);
+        assert_eq!(makers(&world, &[WorkKind::Barn, WorkKind::Hall]).len(), 1);
     }
 
     // ---- W4: what each kind is worth ---------------------------------------

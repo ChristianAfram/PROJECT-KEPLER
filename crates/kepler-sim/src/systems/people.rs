@@ -376,8 +376,11 @@ fn note_changes(world: &mut World, id: PersonId) {
     match person.weak {
         None if health <= WEAK_AT => {
             let ill = world.powers.illness(id).map(|i| i.event);
-            let mut causes: Vec<EventId> = ill.into_iter().collect();
-            if ill.is_none() || person.hungry.is_some() {
+            let home = world.household(person.household);
+            let mut burnt = world.works.burnt.iter();
+            let burnt = burnt.find(|b| Some(b.plot) == home.plot).map(|b| b.event);
+            let mut causes: Vec<EventId> = ill.into_iter().chain(burnt).collect();
+            if causes.is_empty() || person.hungry.is_some() {
                 let cause = person.hungry.unwrap_or(person.origin);
                 causes.push(cause);
                 causes.extend(economy::meagre_since(world, cause));

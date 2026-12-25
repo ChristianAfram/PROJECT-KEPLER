@@ -381,7 +381,12 @@ fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
 
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
-    let event = world.emit(EventKind::Command(command), &[]);
+    let at = match command {
+        Command::Strike { at } => fire::holder(world, at),
+        _ => None,
+    };
+    let kind = EventKind::Command(command);
+    let event = world.events.push(world.tick, kind, &[], &[], at, false);
     let tick = world.tick;
     match command {
         _ if command.amount() == 0 => {}

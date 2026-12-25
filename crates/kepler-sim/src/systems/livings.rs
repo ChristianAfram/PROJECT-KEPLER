@@ -38,7 +38,9 @@ use crate::people::Occupation;
 use crate::systems::agriculture::{
     count_day, growing_trouble, main_regimes, warmth_factor, water_factor, with_works,
 };
+use crate::systems::works::makers;
 use crate::systems::{System, weather};
+use crate::works::WorkKind;
 use crate::world::{Land, LivingsState, StoreBand, World, note_cause};
 
 /// Trades whose minutes are kept apart, in the order of `LivingsState::minutes`.
@@ -285,8 +287,10 @@ fn bring_in(world: &mut World, n: usize, living: &Living, grams: i64) {
 
 /// Note scarcity and recovery, and close the season.
 fn judge(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f64) {
-    let share = world.livings.stocks[n].grams / full;
-    let permille = (share * 1000.0).round() as i32;
+    let grams = world.livings.stocks[n].grams;
+    let permille = (grams / full * 1000.0).round() as i32;
+    // Room that a clearing makes for more does not make what there is scarce.
+    let share = grams / full_stock(living, &world.land);
     let source = living.source;
     match world.livings.stocks[n].scarce {
         None if share < breeds.scarce.0 => {
@@ -368,6 +372,11 @@ fn close_season(world: &mut World, n: usize, source: FoodSource, permille: i32) 
     causes.extend(stock.troubles.iter().rev());
     if causes.is_empty() {
         causes = main_regimes(world, &stock.weather);
+    }
+    if let Way::Breeds(breeds) = &world.homeland.profile().livings[n].way
+        && !breeds.hides
+    {
+        causes.extend(makers(world, &[WorkKind::Barn]));
     }
     let won = (grams > 0).then(|| {
         let kind = EventKind::FoodWon {

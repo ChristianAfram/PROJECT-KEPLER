@@ -286,6 +286,10 @@ pub struct Works {
     /// by people, spent on burnt houses first, then on upkeep, and the rest on the
     /// work under way.
     pub labour: i64,
+    /// After this tick the village builds and storms set fires. 0 but in a world
+    /// that was begun in version 1.0, which knew neither: then the tick at which it
+    /// was first read by a later one, so that its past can be lived again.
+    pub since: Tick,
 }
 
 /// How many permille of what they would be without any works.

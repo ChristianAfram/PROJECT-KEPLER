@@ -39,14 +39,15 @@ use crate::world::{
 
 /// Bump whenever the layout of `World` changes. Old files are refused, never
 /// misread. A change to how a system behaves keeps old files loadable, but
-/// they can then no longer be branched at an earlier tick.
+/// they can then no longer be branched at an earlier tick, unless the change
+/// waits for a tick that the world remembers, like [`Works::since`].
 ///
 /// Version 5 brought realms. A land alone is written as in version 4, with
 /// accounts for the road added at the end of its books, so those files still load.
 /// Version 6 brought [`World::powers`]: what older versions wrote is read as
 /// [`Timeline::BeforePowers`], without them.
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
-/// build from the day it is loaded.
+/// build after the tick at which it is loaded.
 pub const VERSION: u32 = 7;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
@@ -66,6 +67,9 @@ pub enum SaveError {
     },
     /// Damaged bytes, or a history that contradicts itself.
     Corrupt,
+    /// Lived again from its founding the world came out differently: it was begun
+    /// under the rules of an older version. It can only be continued.
+    OlderRules,
     NoSuchBranch(String),
     BranchExists(String),
     /// A branch point must not lie in the branch's future or before the
@@ -89,6 +93,11 @@ impl std::fmt::Display for SaveError {
                 f,
                 "the saved history is damaged or does not match this version of the simulation, \
                  so it was not used"
+            ),
+            Self::OlderRules => write!(
+                f,
+                "this world was begun with an older version of KEPLER, and its past cannot be \
+                 lived again in this one. It can still be continued"
             ),
             Self::NoSuchBranch(name) => write!(f, "there is no branch called '{name}'"),
             Self::BranchExists(name) => write!(f, "a branch called '{name}' already exists"),
@@ -144,6 +153,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     fn replay(&self, at: Tick) -> Result<Self, SaveError>;
     /// Bring what an older version wrote up to date.
     fn update(&mut self);
+    /// See [`Works::since`].
+    fn build_after(&mut self, tick: Tick);
     /// Whether every id and account the rest of the crate indexes with exists.
     fn is_sound(&self) -> bool;
     /// Restore what is not saved, once it is known to be sound.
@@ -293,6 +304,8 @@ where
     let branches = old.branches.into_iter().map(|(name, old)| {
         let mut world: W = old.world.into();
         world.update();
+        let now = world.tick();
+        world.build_after(now);
         let branch = Branch {
             parent: old.parent,
             branched_at: old.branched_at,
@@ -559,21 +572,31 @@ impl Timeline for World {
     }
 
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
-        let mut sim = Sim::found_with(self.homeland, self.seed, self.customs.tradition);
+        let sim = Sim::found_with(self.homeland, self.seed, self.customs.tradition);
+        let mut world = sim.into_world();
+        world.build_after(self.works.since);
+        let mut sim = Sim::from_world(world);
         for logged in self.commands.iter().take_while(|c| c.tick <= at) {
             sim.advance(logged.tick - sim.world().tick);
             sim.apply(logged.command);
         }
         sim.advance(at - sim.world().tick);
-        let past = sim.into_world();
-        recorded(self, &past, at)
-            .then_some(past)
-            .ok_or(SaveError::Corrupt)
+        let mut past = sim.into_world();
+        if !recorded(self, &past, at) {
+            return Err(SaveError::OlderRules);
+        }
+        // From here on it is another world, and builds like any other.
+        past.build_after(self.works.since.min(at));
+        Ok(past)
     }
 
     fn update(&mut self) {
         self.food.add_new_accounts();
         self.money.add_new_accounts();
+    }
+
+    fn build_after(&mut self, tick: Tick) {
+        self.works.since = tick;
     }
 
     fn is_sound(&self) -> bool {
@@ -630,6 +653,8 @@ impl Timeline for Realm {
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
         let tradition = self.lands[0].customs.tradition;
         let mut past = Realm::found(self.seed, tradition, self.road.roads);
+        let since = self.lands[0].works.since;
+        past.build_after(since);
         // Commands to different lands at one tick do not touch each other.
         let given = self.lands.iter().flat_map(|w| {
             let logged = w.commands.iter().take_while(|c| c.tick <= at);
@@ -643,12 +668,20 @@ impl Timeline for Realm {
         }
         past.advance(at - Realm::tick(&past));
         let mut lands = self.lands.iter().zip(&past.lands);
-        let faithful = lands.all(|(origin, past)| recorded(origin, past, at));
-        faithful.then_some(past).ok_or(SaveError::Corrupt)
+        if !lands.all(|(origin, past)| recorded(origin, past, at)) {
+            return Err(SaveError::OlderRules);
+        }
+        past.build_after(since.min(at));
+        Ok(past)
     }
 
     fn update(&mut self) {
         self.lands.iter_mut().for_each(Timeline::update);
+    }
+
+    fn build_after(&mut self, tick: Tick) {
+        let lands = self.lands.iter_mut();
+        lands.for_each(|w| w.build_after(tick));
     }
 
     fn is_sound(&self) -> bool {
@@ -657,6 +690,7 @@ impl Timeline for Realm {
                 w.is_sound()
                     && w.tick == self.lands[0].tick
                     && w.customs.tradition == self.lands[0].customs.tradition
+                    && w.works.since == self.lands[0].works.since
                     && w.events.iter().all(|e| {
                         e.kind
                             .far_cause()
@@ -776,7 +810,7 @@ fn works_are_possible(world: &World) -> bool {
     let person = |p: PersonId| p.index() < world.people.len();
     let past = |t: Tick| (0..=world.tick).contains(&t);
     let plot = |p: u32| p < world.land.home_plots;
-    if works.labour < 0 {
+    if works.labour < 0 || !past(works.since) {
         return false;
     }
     works.built.iter().enumerate().all(|(i, w)| {
@@ -903,6 +937,13 @@ mod tests {
         archive.to_bytes()
     });
 
+    /// The same world, had it been taken up today from an older version's file.
+    fn begun_before_works(sim: Sim) -> Sim {
+        let mut world = sim.into_world();
+        world.build_after(world.tick);
+        Sim::from_world(world)
+    }
+
     #[test]
     fn a_land_saved_before_there_were_roads_still_loads() {
         // `new --seed 3 --land desert` and `run --days 40` by the last build that
@@ -914,6 +955,7 @@ mod tests {
         };
         let mut then = Sim::found(Homeland::Desert, 3);
         then.advance(40 * DAY);
+        let mut then = begun_before_works(then);
         let mut loaded = archive.sim(TRUNK).unwrap();
         assert_eq!(loaded, then);
         assert_eq!(loaded.world().audit(), Vec::<String>::new());
@@ -939,8 +981,9 @@ mod tests {
         then.advance(40 * DAY);
         then.apply(Command::Cold { years: 1 });
         then.advance(10 * DAY);
-        let split = then.clone();
+        let split = begun_before_works(then.clone());
         then.advance(15 * DAY);
+        let mut then = begun_before_works(then);
         let mut loaded = archive.sim(TRUNK).unwrap();
         assert_eq!(loaded, then);
         assert_eq!(loaded.world().audit(), Vec::<String>::new());
@@ -971,6 +1014,7 @@ mod tests {
         then.apply(Homeland::Desert, Command::Drought { years: 1 });
         then.apply(Homeland::Valley, Command::GiftGrain { tons: 60 });
         then.advance(6 * DAY);
+        then.build_after(6 * DAY);
         let mut loaded = archive.sim(TRUNK).unwrap();
         assert!(!loaded.road().under_way.is_empty());
         assert!(loaded == then);
@@ -998,6 +1042,8 @@ mod tests {
         then.apply(Homeland::Desert, Command::Drought { years: 1 });
         then.apply(Homeland::Valley, Command::Fever { severity: 1 });
         then.advance(6 * DAY);
+        // It knew no works, and they begin where it is taken up.
+        then.build_after(6 * DAY);
         let mut loaded = archive.sim(TRUNK).unwrap();
         assert!(loaded == then);
         assert!(!loaded.land(Homeland::Valley).powers.fevers.is_empty());
@@ -1009,6 +1055,60 @@ mod tests {
         let bytes = archive.to_bytes();
         assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
         assert!(RealmArchive::from_bytes(&bytes).unwrap() == archive);
+    }
+
+    /// Whether anything of version 1.1 happened in these years.
+    fn builds_in(world: &World, years: std::ops::Range<Tick>) -> bool {
+        let years = years.start * YEAR + 1..years.end * YEAR + 1;
+        let mut events = world.events.iter().filter(|e| years.contains(&e.tick));
+        events.any(|e| {
+            matches!(
+                e.kind,
+                EventKind::IdeaCame { .. } | EventKind::LightningStruck { .. }
+            )
+        })
+    }
+
+    /// `new --seed 5 --land snow`, `run --years 7`, `do fever 2`, `run --years 23`
+    /// by version 1.0.
+    #[test]
+    fn the_past_of_a_land_of_version_1_0_can_be_lived_again() {
+        let old = include_bytes!("../tests/data/snow_30_years.v6");
+        let mut archive = Archive::from_bytes(old).unwrap();
+        for year in [1, 8, 22, 29] {
+            let name = year.to_string();
+            archive.branch(TRUNK, &name, Some(year * YEAR)).unwrap();
+            assert!(!builds_in(archive.sim(&name).unwrap().world(), 0..year));
+        }
+        // From there on it builds, and so does the trunk from where it was read.
+        let mut early = archive.sim("8").unwrap();
+        early.advance_years(22);
+        assert!(builds_in(early.world(), 8..30));
+        archive.put("8", early).unwrap();
+        let mut late = archive.sim(TRUNK).unwrap();
+        late.advance_years(20);
+        assert!(!builds_in(late.world(), 0..30) && builds_in(late.world(), 30..50));
+        archive.put(TRUNK, late).unwrap();
+        // The past of both can be lived again, before and after they began to.
+        let mut archive = Archive::from_bytes(&archive.to_bytes()).unwrap();
+        for (of, year) in [("8", 5), ("8", 25), (TRUNK, 25), (TRUNK, 45)] {
+            let name = format!("{of} at {year}");
+            archive.branch(of, &name, Some(year * YEAR)).unwrap();
+        }
+    }
+
+    /// `new --seed 4 --land all`, `run --years 12` by version 1.0.
+    #[test]
+    fn the_past_of_a_realm_of_version_1_0_can_be_lived_again() {
+        let old = include_bytes!("../tests/data/realm_12_years.v6");
+        let mut archive = RealmArchive::from_bytes(old).unwrap();
+        let mut trunk = archive.sim(TRUNK).unwrap();
+        trunk.advance(3 * YEAR);
+        archive.put(TRUNK, trunk).unwrap();
+        for year in [5, 11, 14] {
+            let name = year.to_string();
+            archive.branch(TRUNK, &name, Some(year * YEAR)).unwrap();
+        }
     }
 
     #[test]
@@ -1132,7 +1232,7 @@ mod tests {
         // Day 39 precedes the event no replay can produce; day 40 contains it.
         archive.branch(TRUNK, "good", Some(39 * DAY)).unwrap();
         let refused = archive.branch(TRUNK, "false", Some(40 * DAY));
-        assert!(matches!(refused, Err(SaveError::Corrupt)));
+        assert!(matches!(refused, Err(SaveError::OlderRules)));
         archive.branches.remove("good");
         assert_eq!(archive, before);
     }

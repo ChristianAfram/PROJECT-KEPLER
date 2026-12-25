@@ -109,6 +109,8 @@ enum Group {
     Returned,
     Burned,
     Rebuilt,
+    /// From beyond the map. A village hall draws more than one at a time.
+    Caravans,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +133,6 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::FieldsSown { .. }
         | K::HarvestDone { .. }
         | K::FoodWon { .. }
-        | K::CaravanCame { .. }
         | K::CaravanSent { .. }
         | K::CaravanSold { .. }
         | K::CaravanHome { .. }
@@ -148,6 +149,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
             band: StockBand::Scarce,
             ..
         } => class(Tone::Hardship, Filter::Food, None),
+        K::CaravanCame { .. } => class(Tone::Food, Filter::Food, Some(Group::Caravans)),
         K::HouseholdShort { .. } => class(Tone::Hardship, Filter::Food, Some(Group::Short)),
         K::WorkScarce => class(Tone::Hardship, Filter::Food, Some(Group::WorkScarce)),
         K::Born => class(Tone::Life, Filter::People, Some(Group::Born)),
@@ -370,6 +372,7 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
         Group::Born => format!("{events} children were born"),
         Group::Burned => format!("{events} houses burned down"),
         Group::Rebuilt => format!("{events} houses stood again"),
+        Group::Caravans => format!("{events} caravans sold the village grain"),
         Group::Married => format!("{events} couples married"),
         Group::TakenIn => format!("{} moved in with other households", people(heads)),
         Group::Died(reason) => match reason {
@@ -1175,7 +1178,7 @@ mod tests {
     #[test]
     fn chains_lead_through_other_lands() {
         let moment = crate::bridge::Moment {
-            years: 6,
+            years: 8,
             date: [1, 1],
             hour: 0,
             rain: false,
@@ -1290,7 +1293,7 @@ mod tests {
 
         click::<FilterButton>(&mut app, |b| b.0 == Filter::Weather);
         let view = app.world().resource::<Feed>().view();
-        assert!(view.rows.iter().all(|r| r.class.tone == Tone::Weather));
+        assert!(view.rows.iter().all(|r| r.class.topic == Filter::Weather));
         assert_eq!(count::<RowButton>(&mut app), view.rows.len());
     }
 
@@ -1373,6 +1376,10 @@ mod tests {
             ]
         );
         assert_eq!(group_text(Group::Burned, 3, 0, ""), "3 houses burned down");
+        assert_eq!(
+            group_text(Group::Caravans, 2, 0, ""),
+            "2 caravans sold the village grain"
+        );
     }
 
     #[test]

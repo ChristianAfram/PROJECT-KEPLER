@@ -17,13 +17,13 @@
 
 use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::commands::Mark;
-use crate::customs::Tradition;
 use crate::dice::Dice;
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId};
 use crate::ledger::{Food, Water};
 use crate::systems::System;
 use crate::systems::demography::FRAIL_HEALTH;
+use crate::systems::works::is_worn;
 use crate::valley::Valley;
 use crate::works::{Burnt, SOUND, Stage};
 use crate::world::{Regime, SoilBand, World};
@@ -88,12 +88,24 @@ pub(crate) fn strike(world: &mut World, at: Mark, cause: EventId) {
     if !there {
         return;
     }
-    let stroke = world.emit(EventKind::LightningStruck { mark: at }, &[cause]);
+    let kind = EventKind::LightningStruck { mark: at };
+    let struck = holder(world, at);
+    let stroke = world
+        .events
+        .push(world.tick, kind, &[cause], &[], struck, false);
     let mut dice = Dice::new(world.seed, &format!("fire {stroke}"), world.tick);
     match at {
         Mark::Home(plot) => house_fire(world, plot, stroke, &mut dice),
         Mark::Work(index) => damage(world, index as usize, stroke, &mut dice),
         Mark::Store => burn_store(world, stroke, &mut dice),
+    }
+}
+
+/// Whose house a finger points at, for the log to keep: others may live there later.
+pub(crate) fn holder(world: &World, at: Mark) -> Option<HouseholdId> {
+    match at {
+        Mark::Home(plot) => world.last_holder(plot),
+        Mark::Work(_) | Mark::Store => None,
     }
 }
 
@@ -257,7 +269,11 @@ fn damage(world: &mut World, index: usize, stroke: EventId, dice: &mut Dice) {
         }
     };
     if let Some(kind) = told {
-        work.event = world.emit(kind, &[stroke]);
+        let mut causes = vec![stroke];
+        if is_worn(world, &work) {
+            causes.push(work.event);
+        }
+        work.event = world.emit(kind, &causes);
     }
     world.works.built[index] = work;
 }
@@ -273,7 +289,7 @@ fn burn_store(world: &mut World, stroke: EventId, dice: &mut Dice) {
 
 /// Lightning out of a storm.
 fn storm(world: &mut World) {
-    if world.customs.tradition != Tradition::Living {
+    if !world.builds() {
         return;
     }
     let Some((at, rain)) = world.weather.heavy_rain else {
@@ -282,7 +298,8 @@ fn storm(world: &mut World) {
     if world.tick - at >= DAY || !WARM_MONTHS.contains(&Date::at(at).month) {
         return;
     }
-    let mut dice = world.dice(Fire::NAME);
+    // Lands of one world share its seed, but not their thunder.
+    let mut dice = world.dice(&format!("storm {}", world.homeland));
     if !dice.chance(STORM_CHANCE) {
         return;
     }
@@ -308,6 +325,7 @@ fn storm(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::customs::Tradition;
     use crate::works::{WHOLE, Work, WorkKind};
 
     fn village() -> World {
@@ -345,6 +363,46 @@ mod tests {
             EventId(before as u32),
             new.map(|e| e.kind.clone()).collect(),
         )
+    }
+
+    #[test]
+    fn a_stroke_keeps_the_name_of_whom_it_hit() {
+        let mut world = World::found(3, &Valley::generate(3), Tradition::Living);
+        let home = world.resident_households().next().expect("lives there").id;
+        let plot = world.household(home).plot.expect("a house");
+        let at = Mark::Home(plot);
+        let command = crate::commands::apply(&mut world, crate::Command::Strike { at });
+        let stroke = EventId(command.0 + 1);
+        let tell = |w: &World| {
+            [command, stroke].map(|e| crate::narrate::describe(w, w.events.get(e).unwrap()))
+        };
+        let then = tell(&world);
+        let name = format!("the {} household", world.household(home).surname);
+        assert!(then.iter().all(|s| s.contains(&name)), "{then:?}");
+        // Somebody else moves in.
+        let other = world.resident_households().nth(1).expect("another").id;
+        world.holders.insert(plot, other);
+        assert_eq!(tell(&world), then);
+    }
+
+    #[test]
+    fn lands_of_one_seed_have_storms_of_their_own() {
+        let strokes = |land: crate::Homeland| -> Vec<bool> {
+            let mut world = crate::Sim::found(land, 3).into_world();
+            let rain = world.emit(EventKind::HeavyRain { um: 9_000 }, &[EventId(0)]);
+            let mut struck = |day: i64| {
+                world.tick = crate::clock::YEAR + (150 + day) * DAY;
+                world.weather.heavy_rain = Some((world.tick - 1, rain));
+                let before = world.events.len();
+                storm(&mut world);
+                world.events.len() > before
+            };
+            (0..40).map(&mut struck).collect()
+        };
+        assert_ne!(
+            strokes(crate::Homeland::Woods),
+            strokes(crate::Homeland::Snow)
+        );
     }
 
     #[test]

@@ -80,7 +80,9 @@ use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::daily_need;
+use crate::systems::works::makers;
 use crate::systems::{System, agriculture, caravans, livings};
+use crate::works::WorkKind;
 use crate::world::{BASE_PRICE, FieldStage, Regime, StockState, StoreBand, World};
 
 /// The treasury pays out one part in this many of itself per day.
@@ -180,9 +182,10 @@ impl System for Economy {
         let need = mouths(world);
         spoil_and_export(world, need);
         let horizon = horizon_days(world);
-        for _ in 0..world.works.gains().caravans {
+        for nth in 0..world.works.gains().caravans {
             let lacking = lacking(world, need, horizon);
-            caravans::visit(world, lacking);
+            // The first would come without a hall to trade in.
+            caravans::visit(world, lacking, nth > 0);
         }
         let (days, covered) = lasting_days(world, need, horizon);
         world.livings.covered = covered;
@@ -433,7 +436,10 @@ fn update_band(world: &mut World, need: i64, days: i64, horizon: i64) {
         StoreBand::Ample => EventKind::GranaryRecovered { days },
     };
     let mut causes = if band == StoreBand::Ample {
-        relieved_by(world, world.economy.store_event)
+        let mut causes = relieved_by(world, world.economy.store_event);
+        // Less spoiled on the way there.
+        causes.extend(makers(world, &[WorkKind::Storehouse, WorkKind::Barn]));
+        causes
     } else {
         strained_by(world)
     };

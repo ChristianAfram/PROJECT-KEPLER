@@ -2209,6 +2209,47 @@ mod tests {
         world.events.push(tick, kind, causes, &people, home, false)
     }
 
+    /// Hunger may kill when everybody has eaten again. It happens in one world of
+    /// hundreds, so the log is written here.
+    #[test]
+    fn who_dies_after_all_were_fed_belongs_to_the_hunger() {
+        let dies = EventKind::Died {
+            reason: DeathReason::Weakness,
+            age: 30,
+        };
+        for died_late in [true, false] {
+            let mut world = world();
+            let who = world.residents[..world.residents.len() / 5].to_vec();
+            let mut write = |days: Tick, kind: EventKind, person, causes: &[EventId]| {
+                world.tick = (40 + days) * DAY;
+                world.emit_person(kind, causes, person)
+            };
+            let mut hungry = Vec::new();
+            for p in &who {
+                hungry.push(write(0, EventKind::WentHungry, *p, &[EventId(0)]));
+            }
+            for (p, went) in who.iter().zip(&hungry) {
+                write(20, EventKind::HungerEnded, *p, &[*went]);
+            }
+            let death = died_late.then(|| write(26, dies.clone(), who[0], &hungry[..1]));
+            world.tick = 3 * YEAR;
+
+            let entries = of_world(&world);
+            let hungers = of(&entries, EntryKind::Hunger);
+            let [story] = hungers[..] else {
+                panic!("{} stories", hungers.len());
+            };
+            let late = story
+                .text
+                .contains("For the last to die, food came too late.");
+            assert_eq!(late, died_late, "{}", story.text);
+            let one = story.text.contains("1 person died of hunger");
+            assert_eq!(one, died_late, "{}", story.text);
+            assert_eq!(story.until, if died_late { 66 } else { 60 } * DAY);
+            assert!(death.is_none_or(|d| story.events.contains(&d)));
+        }
+    }
+
     /// Begun, then finished ten days on.
     fn build(world: &mut World, tick: Tick, work: WorkKind, nth: u32) -> [EventId; 2] {
         let begun = EventKind::WorkBegun {

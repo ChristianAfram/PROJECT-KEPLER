@@ -57,6 +57,7 @@ use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::{SPARE_DAYS, expected_grams, horizon_days};
 use crate::systems::livings;
+use crate::systems::works::makers;
 use crate::works::WorkKind;
 use crate::world::{FieldStage, Regime, RiverBand, StoreBand, World, note_cause};
 
@@ -244,7 +245,6 @@ fn sow(world: &mut World, labour: i64) {
 
 fn finish_sowing(world: &mut World) {
     let arable = world.arable_ha();
-    let of_ha = arable.round() as i32;
     let fields = &world.agriculture;
     let mut causes = vec![fields.last_harvest.unwrap_or(FOUNDING)];
     let undersown = fields.sown_ha < arable - 0.5;
@@ -258,11 +258,11 @@ fn finish_sowing(world: &mut World) {
     }
     if fields.sown_ha > f64::from(world.land.arable_ha) + 0.5 {
         // More than there was to sow before the village cleared it.
-        let cleared = world.works.standing();
-        let cleared = cleared.filter(|w| w.kind == WorkKind::Clearing);
-        causes.extend(cleared.map(|w| w.event));
+        causes.extend(makers(world, &[WorkKind::Clearing]));
     }
     let ha = fields.sown_ha.round() as i32;
+    // A clearing that decays while they sow gives back what was sown already.
+    let of_ha = ha.max(arable.round() as i32);
     let event = world.emit(EventKind::FieldsSown { ha, of_ha }, &causes);
     let fields = &mut world.agriculture;
     if !undersown {
@@ -338,8 +338,11 @@ fn grow(world: &mut World, labour: i64) {
     let crop = &world.homeland.profile().crop;
     let warm = crop.warmth.map_or(1.0, |w| warmth_factor(world, w));
     let (_, growing_days) = season_days(world);
-    let season = with_works(world, water_factor(world, crop.drinks) * warm);
-    let gain = season * weeding / growing_days;
+    let water = water_factor(world, crop.drinks);
+    // Reckoned apart, so that without works it is to the last bit what it was
+    // before there were any.
+    let spared = with_works(world, water * warm) - water * warm;
+    let gain = water * weeding / growing_days * warm + spared * weeding / growing_days;
     let troubles = growing_trouble(world, crop.drinks, warm);
     let flooded = entered_flood(world);
     let regime = world.weather.regime_event;
@@ -432,7 +435,9 @@ fn finish_harvest(world: &mut World) {
     let fields = &world.agriculture;
     let grams = fields.harvested_grams;
     let lost_grams = fields.standing_grams;
-    let perfect = fields.sown_ha * perfect_yield(world);
+    // With the mill there is, so that it lifts what comes in and not the season.
+    let milled = world.works.gains().harvest as f64 / 1000.0;
+    let perfect = fields.sown_ha * perfect_yield(world) * milled;
     let per_ha_permille = if perfect > 0.0 {
         (grams as f64 / perfect * 1000.0).round() as i32
     } else {
@@ -455,6 +460,19 @@ fn finish_harvest(world: &mut World) {
     if lost_grams * 1000 > (grams + lost_grams) * LOSS_WORTH_EXPLAINING_PERMILLE {
         causes.extend(&fields.labour_lost);
     }
+    let troubled = |c: &EventId| {
+        world.events.get(*c).is_some_and(|e| match e.kind {
+            EventKind::SoilTurned { .. } | EventKind::RiverTurned { .. } => true,
+            EventKind::WeatherTurned { regime } => regime.hinders_growth(),
+            _ => false,
+        })
+    };
+    let helped: &[WorkKind] = if causes.iter().any(troubled) {
+        &[WorkKind::Mill, WorkKind::Smithy, WorkKind::Channel]
+    } else {
+        &[WorkKind::Mill, WorkKind::Smithy]
+    };
+    causes.extend(makers(world, helped));
 
     let kind = EventKind::HarvestDone {
         grams,

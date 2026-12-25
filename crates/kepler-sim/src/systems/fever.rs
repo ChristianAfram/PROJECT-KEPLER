@@ -11,7 +11,8 @@
 //! - Suffering, two to four weeks. Health falls every day by more than a well-fed
 //!   body regains, and the ill stay at home, see `systems::people`. The daily risk
 //!   of death rises with severity, is far higher for the smallest children
-//!   and the old, and three times as high for whom hunger has weakened. `Died` of
+//!   and the old, three times as high for whom hunger has weakened, and lower
+//!   where a healer's house stands. `Died` of
 //!   `Fever` cites the `FellIll` and, if hunger made the difference, that too.
 //! - Recovering. When the fever leaves them people are over it once their health
 //!   no longer puts them in danger, within 60 days, or when it is hunger that keeps
@@ -102,6 +103,7 @@ fn strike(world: &mut World) {
 
 fn suffer(world: &mut World) {
     let mut dice = world.dice(Fever::NAME);
+    let nursed = world.works.gains().risk as f64 / 1000.0;
     for ill in world.powers.ill.clone() {
         let roll = dice.unit();
         if world.tick <= ill.until {
@@ -109,7 +111,8 @@ fn suffer(world: &mut World) {
             // It never kills by this alone, nor lifts up who is starving already.
             let left = (person.health - by_severity(&TOLL, ill.severity)).max(1);
             person.health = person.health.min(left);
-            let mut risk = daily_risk(world.person(ill.person).age(world.tick), ill.severity);
+            let age = world.person(ill.person).age(world.tick);
+            let mut risk = daily_risk(age, ill.severity) * nursed;
             let mut causes = vec![ill.event];
             if roll >= risk && hunger_behind(world, world.person(ill.person)) {
                 risk *= RISK_OF_THE_STARVED;
@@ -140,4 +143,50 @@ fn out_of_danger(world: &World, ill: &Illness) -> bool {
 fn recover(world: &mut World, person: PersonId, ill: &Illness) {
     world.emit_person(EventKind::Recovered, &[ill.event], person);
     world.powers.ill.retain(|i| i.person != person);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{self, Command};
+    use crate::ids::EventId;
+    use crate::works::{Stage, WHOLE, Work, WorkKind};
+    use crate::{Homeland, Sim};
+
+    #[test]
+    fn where_a_healers_house_stands_fewer_die_of_the_same_fever() {
+        let killed = |healer: bool| -> usize {
+            let fever = |seed| {
+                let mut world = Sim::found(Homeland::Woods, seed).world().clone();
+                if healer {
+                    world.works.built.push(Work {
+                        kind: WorkKind::Healer,
+                        nth: 0,
+                        stage: Stage::Standing,
+                        since: 0,
+                        condition: WHOLE,
+                        done: 1,
+                        wanted: 1,
+                        champion: None,
+                        begun: EventId(0),
+                        event: EventId(0),
+                    });
+                }
+                commands::apply(&mut world, Command::Fever { severity: 3 });
+                for _ in 0..60 {
+                    world.tick += DAY;
+                    Fever::run(&mut world);
+                }
+                let of_fever = |e: &&crate::Event| {
+                    let reason = DeathReason::Fever;
+                    matches!(e.kind, EventKind::Died { reason: r, .. } if r == reason)
+                };
+                world.events.iter().filter(of_fever).count()
+            };
+            (1..=8).map(fever).sum()
+        };
+        let (alone, nursed) = (killed(false), killed(true));
+        assert!(alone > 40, "{alone}");
+        assert!(nursed * 100 < alone * 75, "{nursed} of {alone}");
+    }
 }
