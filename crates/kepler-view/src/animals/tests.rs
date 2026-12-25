@@ -110,6 +110,10 @@ fn nobody_stands_in_water_a_house_a_field_or_a_tree() {
             let trees = terrain::standing(&valley);
             let channel = projects::channel(&valley);
             assert!(trees.len() > 500, "{land}: {} plants", trees.len());
+            assert!(
+                channel.iter().all(|p| !ground.pasture(p.to_array())),
+                "{land}: the channel is pasture"
+            );
             for minute in (0..DAY).step_by(10) {
                 let t = (tick + minute) as f64;
                 for animal in &plan.animals {
