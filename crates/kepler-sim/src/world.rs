@@ -37,7 +37,7 @@ const FOUNDING_STOCK: f64 = 0.7;
 /// Physical facts taken from the generated terrain at the founding.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Land {
-    /// Hectares the village can put under crops.
+    /// Hectares the founders could put under crops. See [`World::arable_ha`].
     pub arable_ha: i32,
     /// Share of the catchment under forest, 0..=1000.
     pub forest_permille: i32,
@@ -412,6 +412,11 @@ impl World {
             .filter(|b| self.households.iter().all(|h| h.plot != Some(b.plot)))
             .count();
         (self.land.home_plots as usize).saturating_sub(held + ruins)
+    }
+
+    /// Hectares the village can put under crops today, clearings included.
+    pub fn arable_ha(&self) -> f64 {
+        f64::from(self.land.arable_ha) * self.works.gains().land as f64 / 1000.0
     }
 
     /// Homes nobody owns, lowest first. Nobody moves into a burnt house.

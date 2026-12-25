@@ -80,6 +80,86 @@ impl WorkKind {
     }
 }
 
+/// What a work takes to build in an easy land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cost {
+    /// For stone, iron and what else is not found at home.
+    pub pence: i64,
+    pub minutes: i64,
+}
+
+impl WorkKind {
+    pub(crate) fn cost(self) -> Cost {
+        let (pounds, days) = match self {
+            Self::Storehouse => (1_600, 5_000),
+            Self::Channel => (900, 9_000),
+            Self::Mill => (1_800, 6_000),
+            Self::Smithy => (1_500, 3_500),
+            Self::Clearing => (500, 9_000),
+            Self::Healer => (1_000, 3_500),
+            Self::Barn => (900, 5_500),
+            Self::Hall => (1_600, 7_000),
+        };
+        Cost {
+            pence: pounds * 100,
+            minutes: days * WORKING_DAY,
+        }
+    }
+
+    /// Days in which it loses a point of condition while nobody cares for it.
+    pub(crate) fn lasts(self) -> i64 {
+        match self {
+            // Silt, thatch and timber.
+            Self::Channel | Self::Barn | Self::Mill | Self::Healer => 1,
+            // Scrub comes back slowly, and stone stands long.
+            Self::Clearing | Self::Smithy | Self::Hall | Self::Storehouse => 2,
+        }
+    }
+
+    /// What it is worth while it is sound.
+    fn worth(self) -> Gains {
+        let none = Gains::NONE;
+        match self {
+            Self::Storehouse => Gains {
+                spoiling: 350,
+                ..none
+            },
+            Self::Channel => Gains {
+                drought_loss: 500,
+                harvest: 1_050,
+                ..none
+            },
+            Self::Mill => Gains {
+                harvest: 1_100,
+                craft: 1_100,
+                ..none
+            },
+            Self::Smithy => Gains {
+                toil: 1_250,
+                craft: 1_050,
+                ..none
+            },
+            Self::Clearing => Gains {
+                land: 1_250,
+                ..none
+            },
+            Self::Healer => Gains { risk: 550, ..none },
+            Self::Barn => Gains {
+                herd_loss: 400,
+                hay: 1_600,
+                harvest: 1_080,
+                spoiling: 850,
+                ..none
+            },
+            Self::Hall => Gains {
+                craft: 1_300,
+                caravans: 2,
+                ..none
+            },
+        }
+    }
+}
+
 impl std::str::FromStr for WorkKind {
     type Err = String;
 
@@ -100,6 +180,9 @@ pub enum Stage {
     /// Given up or destroyed. Gives nothing; can be built again on its stones.
     Ruined,
 }
+
+/// What one person gets done in a day at a building site, minutes.
+const WORKING_DAY: i64 = 540;
 
 /// A work is whole at this condition.
 pub const WHOLE: i32 = 1000;
@@ -132,6 +215,16 @@ impl Work {
         self.stage == Stage::Standing
     }
 
+    /// Whether anything is left for it to give: all while it is sound, then less
+    /// with every bit of wear. Permille.
+    pub fn use_left(&self) -> i64 {
+        if self.stands() {
+            i64::from(self.condition.clamp(0, SOUND)) * 1000 / i64::from(SOUND)
+        } else {
+            0
+        }
+    }
+
     /// How far the building has got, 0..=1000.
     pub fn progress(&self) -> i32 {
         match self.stage {
@@ -153,6 +246,21 @@ pub struct Idea {
     pub since: Tick,
     /// The `IdeaCame`.
     pub event: EventId,
+}
+
+/// Why an idea is not begun yet, the first of what `systems::works` asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Burnt houses are rebuilt first.
+    Homes,
+    /// Another work is being built.
+    Work { kind: WorkKind, nth: u32 },
+    /// The store is empty, or too many homes are short of food.
+    Hunger,
+    /// The village is too small to keep up one work more: how many are missing.
+    Hands { people: usize },
+    /// The treasury has to hold several times the price: how much is missing.
+    Money { pence: i64 },
 }
 
 /// A house that burned and is not rebuilt.
@@ -177,7 +285,8 @@ pub struct Works {
     /// Entered by fires, rebuilt and struck off by the works system. No plot twice.
     pub burnt: Vec<Burnt>,
     /// Minutes worked at building sites since the works system last ran. Added to
-    /// by people, spent on burnt houses first and then on the work under way.
+    /// by people, spent on burnt houses first, then on upkeep, and the rest on the
+    /// work under way.
     pub labour: i64,
 }
 
@@ -200,6 +309,10 @@ pub struct Gains {
     pub risk: i64,
     /// Animals lost to winter and want.
     pub herd_loss: i64,
+    /// Feed won for tame herds: hay mown and kept dry.
+    pub hay: i64,
+    /// Not permille: how many caravans call at once, where any do.
+    pub caravans: i64,
 }
 
 impl Gains {
@@ -212,6 +325,8 @@ impl Gains {
         craft: 1000,
         risk: 1000,
         herd_loss: 1000,
+        hay: 1000,
+        caravans: 1,
     };
 }
 
@@ -235,8 +350,48 @@ impl Works {
 
     /// What the works that stand are worth to the village today.
     pub fn gains(&self) -> Gains {
-        Gains::NONE
+        let mut sum = Gains::NONE;
+        for work in self.standing() {
+            let worth = work.kind.worth();
+            let left = work.use_left();
+            let add = |sum: &mut i64, worth: i64| *sum += (worth - 1000) * left / 1000;
+            add(&mut sum.land, worth.land);
+            add(&mut sum.harvest, worth.harvest);
+            add(&mut sum.toil, worth.toil);
+            add(&mut sum.drought_loss, worth.drought_loss);
+            add(&mut sum.spoiling, worth.spoiling);
+            add(&mut sum.craft, worth.craft);
+            add(&mut sum.risk, worth.risk);
+            add(&mut sum.herd_loss, worth.herd_loss);
+            add(&mut sum.hay, worth.hay);
+            if left == 1000 {
+                sum.caravans += worth.caravans - Gains::NONE.caravans;
+            }
+        }
+        sum
     }
+
+    /// Whether there is anything to do at a building site.
+    pub(crate) fn sites(&self) -> Sites {
+        if !self.burnt.is_empty() {
+            Sites::Homes
+        } else if self.under_way().is_some() {
+            Sites::Building
+        } else if self.standing().any(|w| w.condition < WHOLE) {
+            Sites::Upkeep
+        } else {
+            Sites::Quiet
+        }
+    }
+}
+
+/// What the village has to do beyond everyday work, the most urgent of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sites {
+    Homes,
+    Building,
+    Upkeep,
+    Quiet,
 }
 
 #[cfg(test)]

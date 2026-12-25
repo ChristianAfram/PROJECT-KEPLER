@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::FoodSource;
 use crate::people::Occupation;
+use crate::works::WorkKind;
 use crate::world::Regime;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -68,6 +69,7 @@ pub struct Profile {
     pub caravans: Option<Caravans>,
     pub trades: Trades,
     pub founding: Founding,
+    pub building: Building,
 }
 
 impl Profile {
@@ -184,6 +186,8 @@ pub struct Living {
     /// forest this holds where all is forest; less forest holds less.
     pub full_g: f64,
     pub of_forest: bool,
+    /// Whether more of it can live where the village clears land.
+    pub of_the_land: bool,
     /// Brought in per minute of work, from a full stock, grams.
     pub g_per_min: f64,
     pub warmth: Warmth,
@@ -286,6 +290,19 @@ pub struct Founding {
     pub newcomer_children: usize,
     pub grain_months: i64,
     pub treasury: i64,
+}
+
+/// What it takes here to build a work (`works::WorkKind`), and to think of one.
+#[derive(Debug)]
+pub struct Building {
+    /// Of what stone and iron, and digging and hauling, cost in an easy land,
+    /// percent.
+    pub pence_percent: i64,
+    pub toil_percent: i64,
+    /// How much people have to live through that speaks for a work before one of
+    /// them thinks of it, in the order of `WorkKind::ALL`. Low where the land asks
+    /// for that work, high where it would be of little use.
+    pub needs: [i64; WorkKind::ALL.len()],
 }
 
 // ---- terrain ---------------------------------------------------------------
@@ -396,6 +413,12 @@ static VALLEY: Profile = Profile {
         grain_months: 14,
         treasury: 2_000_000,
     },
+    building: Building {
+        pence_percent: 100,
+        toil_percent: 100,
+        // storehouse, channel, mill, smithy, clearing, healer, barn, hall
+        needs: [6, 9, 9, 9, 15, 8, 10, 9],
+    },
 };
 
 /// Expected mid month 9; coming in from mid month 8 to the end of month 10.
@@ -469,6 +492,7 @@ static DESERT: Profile = Profile {
         hands: 0.0,
         full_g: 20_000_000.0,
         of_forest: false,
+        of_the_land: true,
         g_per_min: 40.0,
         warmth: (12.0, 20.0),
         drinks: Drinks::River,
@@ -492,6 +516,12 @@ static DESERT: Profile = Profile {
         newcomer_children: 3,
         grain_months: 14,
         treasury: 2_000_000,
+    },
+    building: Building {
+        pence_percent: 120,
+        toil_percent: 100,
+        // storehouse, channel, mill, smithy, clearing, healer, barn, hall
+        needs: [6, 6, 11, 10, 13, 8, 12, 8],
     },
 };
 
@@ -555,6 +585,7 @@ static WOODS: Profile = Profile {
             hands: 0.0,
             full_g: 20_000_000.0,
             of_forest: true,
+            of_the_land: true,
             g_per_min: 40.0,
             warmth: (5.0, 13.0),
             drinks: Drinks::Soil,
@@ -567,6 +598,7 @@ static WOODS: Profile = Profile {
             hands: 42.0,
             full_g: 150_000_000.0,
             of_forest: true,
+            of_the_land: true,
             g_per_min: 6.0,
             warmth: (5.0, 13.0),
             drinks: Drinks::Soil,
@@ -612,6 +644,12 @@ static WOODS: Profile = Profile {
         newcomer_children: 3,
         grain_months: 14,
         treasury: 2_000_000,
+    },
+    building: Building {
+        pence_percent: 90,
+        toil_percent: 90,
+        // storehouse, channel, mill, smithy, clearing, healer, barn, hall
+        needs: [6, 10, 10, 7, 9, 8, 6, 8],
     },
 };
 
@@ -678,6 +716,7 @@ static SNOW: Profile = Profile {
             hands: 30.0,
             full_g: 130_000_000.0,
             of_forest: false,
+            of_the_land: true,
             g_per_min: 60.0,
             warmth: (3.0, 10.0),
             drinks: Drinks::Soil,
@@ -701,6 +740,7 @@ static SNOW: Profile = Profile {
             hands: 26.0,
             full_g: 70_000_000.0,
             of_forest: false,
+            of_the_land: false,
             g_per_min: 7.0,
             warmth: (-2.0, 6.0),
             drinks: Drinks::River,
@@ -747,6 +787,12 @@ static SNOW: Profile = Profile {
         newcomer_children: 3,
         grain_months: 11,
         treasury: 2_000_000,
+    },
+    building: Building {
+        pence_percent: 110,
+        toil_percent: 115,
+        // storehouse, channel, mill, smithy, clearing, healer, barn, hall
+        needs: [6, 12, 11, 7, 8, 8, 5, 8],
     },
 };
 

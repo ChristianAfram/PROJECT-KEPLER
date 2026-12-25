@@ -38,6 +38,10 @@
 //!    the household's food cost; `WorkScarce` at 45, `WorkReturned` at 130 % of the
 //!    cost. Households without a worker do not look for work.
 //!
+//! Works (`works::Gains`) can lower what spoils, raise what craft sells for, and
+//! have more than one caravan call on the same day. What is lacking is reckoned
+//! again for each; what the next months may bring counts only one a month.
+//!
 //! An empty valley is judged by the need of one adult.
 //!
 //! Where the homeland has livings besides the fields, the food that is expected
@@ -176,8 +180,10 @@ impl System for Economy {
         let need = mouths(world);
         spoil_and_export(world, need);
         let horizon = horizon_days(world);
-        let lacking = lacking(world, need, horizon);
-        caravans::visit(world, lacking);
+        for _ in 0..world.works.gains().caravans {
+            let lacking = lacking(world, need, horizon);
+            caravans::visit(world, lacking);
+        }
         let (days, covered) = lasting_days(world, need, horizon);
         world.livings.covered = covered;
         world.economy.days_of_food = i32::try_from(days).unwrap_or(i32::MAX);
@@ -198,6 +204,7 @@ impl System for Economy {
 
 fn pay_wages(world: &mut World, homes: &[HouseholdId]) {
     let farm_total: i64 = homes.iter().map(|h| world.household(*h).farm_minutes).sum();
+    let craft_gain = world.works.gains().craft;
     let pool = world.money.balance(Money::Treasury) / PAYOUT_DIVISOR;
     for &home in homes {
         let house = world.household(home);
@@ -213,7 +220,7 @@ fn pay_wages(world: &mut World, homes: &[HouseholdId]) {
         pay += world.money.transfer(
             Money::Hinterland,
             Money::Purse(home),
-            craft * CRAFT_PENCE_PER_100_MIN / 100,
+            craft * CRAFT_PENCE_PER_100_MIN * craft_gain / 100_000,
         );
         let house = &mut world.households[home.index()];
         house.income = if house.income == 0 {
@@ -251,7 +258,8 @@ fn mouths(world: &World) -> i64 {
 }
 
 fn spoil_and_export(world: &mut World, need: i64) {
-    let spoiled = world.food.balance(Food::Granary) / SPOIL_DIVISOR;
+    let spoiling = world.works.gains().spoiling;
+    let spoiled = world.food.balance(Food::Granary) * spoiling / (1000 * SPOIL_DIVISOR);
     world.food.transfer(Food::Granary, Food::Spoiled, spoiled);
     let excess = edible(world) - world.customs.sell_above_days() * need;
     if excess > 0 {
@@ -550,6 +558,7 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
                 causes.extend(workless);
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
+            causes.extend(burnt_pantry(world, home));
             causes.extend(meagre_since(world, store));
             if world.customs.relief().workerless < SHORT_BELOW && !has_worker(world, home) {
                 // The founders would have fed them like everybody else.
@@ -576,6 +585,21 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
         }
         _ => {}
     }
+}
+
+/// The fire that took this household's pantry, if they had enough to eat until
+/// the very day of it: without the fire they would not be short today.
+fn burnt_pantry(world: &World, home: HouseholdId) -> Option<EventId> {
+    let first_short = world.tick - Tick::from(SHORT_AFTER_DAYS - 1) * DAY;
+    let day_before = first_short - DAY..first_short;
+    let events = world.events.iter().rev();
+    let mut events = events.take_while(|e| e.tick >= day_before.start);
+    let fire = events.find(|e| {
+        e.kind == EventKind::HouseBurned
+            && e.household == Some(home)
+            && day_before.contains(&e.tick)
+    });
+    fire.map(|e| e.id)
 }
 
 fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
@@ -646,6 +670,7 @@ fn stocked_by(world: &World) -> Vec<EventId> {
     causes.extend(scarcities(world));
     causes.extend(last_hauls(world));
     causes.extend(given_away(world));
+    causes.extend(crate::systems::fire::store_losses(world));
     causes
 }
 

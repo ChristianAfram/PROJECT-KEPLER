@@ -49,6 +49,7 @@ use crate::people::HouseholdStatus;
 use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
 use crate::systems::economy::{horizon_days, livelihood_causes, main_haul};
+use crate::systems::livings::room_for_hands;
 use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand, World};
 
 /// Years of age.
@@ -428,12 +429,13 @@ fn plenty_pulls(world: &World) -> bool {
 /// living counts as the land that its hands could look after instead.
 fn idle_land(world: &World) -> f64 {
     let profile = world.homeland.profile();
-    let hands: f64 = profile.livings.iter().map(|l| l.hands).sum();
+    let livings = profile.livings.iter();
+    let hands: f64 = livings.map(|l| room_for_hands(world, l)).sum();
     let feeds = |p: &&PersonId| world.person(**p).occupation.feeds();
     let workers = world.residents.iter().filter(feeds).count();
     let ha_per_farmer = profile.crop.ha_per_farmer.1;
     let worked = workers as f64 * ha_per_farmer;
-    let land = f64::from(world.land.arable_ha) + hands * ha_per_farmer;
+    let land = world.arable_ha() + hands * ha_per_farmer;
     (1.0 - worked / land).clamp(0.0, 1.0)
 }
 

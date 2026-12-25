@@ -13,7 +13,8 @@ use kepler_sim::events::{ArriveReason, DeathReason, FoodSource};
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::people::{Activity, Occupation};
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
-use kepler_sim::works::WorkKind;
+use kepler_sim::systems::works;
+use kepler_sim::works::{Wait, WorkKind};
 use kepler_sim::world::Regime;
 use kepler_sim::{
     Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, Tradition, World,
@@ -623,6 +624,65 @@ fn somebody_grown(w: &World) -> PersonId {
     let mut residents = w.residents.iter().copied();
     let adult = residents.find(|p| w.person(*p).age(w.tick) >= 20);
     adult.expect("an adult")
+}
+
+/// The first work begun after `since`.
+fn next_begun(w: &World, since: EventId) -> Option<&Event> {
+    let mut later = w.events.iter().filter(|e| e.id > since);
+    later.find(|e| matches!(e.kind, EventKind::WorkBegun { .. }))
+}
+
+#[test]
+fn a_whispered_idea_is_the_next_work_begun() {
+    let followed = for_seeds(|seed| {
+        let mut sim = Sim::new(seed);
+        sim.advance_years(2);
+        let person = somebody_grown(sim.world());
+        let work = WorkKind::Hall;
+        let command = sim.apply(Command::Inspire { person, work });
+        sim.advance_years(5);
+        let w = sim.world();
+        sound(w);
+        let idea = citing(w, command).find(|e| e.kind == EventKind::IdeaCame { work });
+        let idea = idea.expect("it was heard").id;
+        next_begun(w, command).is_some_and(|b| {
+            matches!(b.kind, EventKind::WorkBegun { work: begun, .. } if begun == work)
+                && b.causes.contains(&idea)
+        })
+    });
+    println!("begun next: {followed:?}");
+    assert!(followed.iter().filter(|f| **f).count() >= 8, "{followed:?}");
+}
+
+#[test]
+fn a_village_too_poor_for_a_whispered_idea_does_not_begin() {
+    let poor = for_seeds(|seed| {
+        let mut sim = Sim::new(seed);
+        sim.advance_years(2);
+        let person = somebody_grown(sim.world());
+        let work = WorkKind::Hall;
+        let command = sim.apply(Command::Inspire { person, work });
+        let mut days = 0;
+        for _ in 0..5 * YEAR / DAY {
+            let waits = works::waits_for(sim.world());
+            sim.advance(DAY);
+            let w = sim.world();
+            if let Some(begun) = next_begun(w, command) {
+                let EventKind::WorkBegun { pence, .. } = begun.kind else {
+                    unreachable!("asked for one");
+                };
+                // It held three times the price, and has paid it today.
+                let left = w.money.balance(Money::Treasury);
+                assert!(left >= 2 * pence, "seed {seed}: {left} after {pence}");
+                assert_eq!(begun.people, [person], "seed {seed}");
+                break;
+            }
+            days += i32::from(matches!(waits, Some(Wait::Money { .. })));
+        }
+        days
+    });
+    println!("days spent waiting for money: {poor:?}");
+    assert!(poor.iter().sum::<i32>() > 0, "none was ever too poor");
 }
 
 #[test]
