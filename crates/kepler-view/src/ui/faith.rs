@@ -145,7 +145,11 @@ fn clause(world: &World, event: &Event) -> String {
             feeling.name()
         ),
         EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", subject(), name(*god))
+            // A name with an age or with others after it is closed by a comma.
+            let subject = who(world, event);
+            let comma = if subject.contains(", ") { "," } else { "" };
+            let subject = subject.trim_end_matches(',');
+            format!("{subject}{comma} turned away from {}", name(*god))
         }
         EventKind::VillageFaithTurned {
             god,
@@ -462,13 +466,26 @@ fn lost(worlds: &[&World]) -> Lost {
     if matches!(event.kind, EventKind::LostFaith { .. })
         && let Some(cause) = event.causes.first().and_then(|c| world.events.get(*c))
     {
-        why = format!("{why} It came after this: {}.", clause(world, cause));
+        why = format!("{why} {}", came_after(world, cause));
     }
     Lost {
         who,
         why,
         tick: event.tick,
     }
+}
+
+/// What led to the last loss of faith, as a sentence of its own.
+fn came_after(world: &World, cause: &Event) -> String {
+    // "blamed you for this: somebody died" reads as two sentences run together.
+    if let EventKind::Credited { what, .. } = cause.kind
+        && let Some(what) = world.events.get(what).filter(|e| e.id < cause.id)
+        && let EventKind::Died { reason, age } = what.kind
+    {
+        let loss = death(world, what, reason, age);
+        return format!("It came after a death you were blamed for. {loss}");
+    }
+    format!("It came after this: {}.", clause(world, cause))
 }
 
 /// Who fired the fever that took somebody, if the log leads back to it.

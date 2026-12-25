@@ -196,8 +196,9 @@ pub fn mark(marks: &mut Marks, valley: &Valley, sanctuaries: &Sanctuaries, built
     }
 }
 
-/// Where somebody stands, and the way they look, east and north.
-pub type Station = ([f32; 2], [f32; 2]);
+/// Where somebody stands, the way they look, east and north, and whether they
+/// are there to pray: then they stand still.
+pub type Station = ([f32; 2], [f32; 2], bool);
 
 /// The `nth` station about a middle given in `frame`: the places of the shrine
 /// and, when they are full, rings behind them.
@@ -210,7 +211,7 @@ fn station(valley: &Valley, frame: &Transform, heart: Heart, nth: usize) -> Stat
     let at = frame.transform_point(Vec3::new(local.x, 0.0, local.y));
     let at = space::to_valley(valley, at);
     let middle = space::to_valley(valley, frame.translation);
-    (at, [middle[0] - at[0], middle[1] - at[1]])
+    (at, [middle[0] - at[0], middle[1] - at[1]], false)
 }
 
 /// Who stands at a shrine or at a feast, and where. Those whom the sim has at a
@@ -264,7 +265,7 @@ pub fn gathering(
                 let out = 6.0 + 1.8 * (nth / 24) as f32;
                 let at = plan::polar(valley.square, out, turn);
                 let middle = valley.square;
-                (at, [middle[0] - at[0], middle[1] - at[1]])
+                (at, [middle[0] - at[0], middle[1] - at[1]], false)
             }
         };
         all.insert(id, station);
@@ -312,10 +313,8 @@ fn pray(
             .into_iter()
             .take((heads.max(0) as usize).min(MOST_PRAYING))
         {
-            all.insert(
-                id,
-                station(valley, &frame, heart(stand.built_of), taken[at]),
-            );
+            let station = station(valley, &frame, heart(stand.built_of), taken[at]);
+            all.insert(id, (station.0, station.1, true));
             taken[at] += 1;
         }
     }
@@ -665,7 +664,7 @@ mod tests {
         assert_eq!(at.len(), 30);
         let middle = Vec2::from(valley.shrine(God::You, Feeling::Trust));
         let mut seen: Vec<Vec2> = Vec::new();
-        for (spot, facing) in at.values() {
+        for (spot, facing, _) in at.values() {
             let spot = Vec2::from(*spot);
             assert!((2.5..10.0).contains(&spot.distance(middle)), "{spot}");
             let way = (middle - spot).normalize();
@@ -691,7 +690,8 @@ mod tests {
             // The morning after the midnight at which it was told.
             let mut morning = sim.world().clone();
             morning.tick += 9 * HOUR;
-            seen = seen.max(gathering(&morning, &valley, &all).len());
+            let praying = gathering(&morning, &valley, &all);
+            seen = seen.max(praying.values().filter(|s| s.2).count());
         }
         assert!(seen >= 5, "{seen} at prayer in eight years");
     }
