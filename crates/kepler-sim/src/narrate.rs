@@ -11,13 +11,14 @@
 //! whoever uses `describe` alone must do so too.
 
 use crate::clock::Tick;
-use crate::commands::Command;
+use crate::commands::{Command, Mark};
 use crate::customs::{Form, Lesson};
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, StockBand,
 };
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Occupation;
+use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand, World};
 
 /// One plain English sentence, no trailing full stop, no id or date.
@@ -51,7 +52,7 @@ fn place(world: &World) -> &'static str {
 fn sentence(world: &World, event: &Event) -> String {
     match &event.kind {
         EventKind::Founding => format!("a village was founded in {}", place(world)),
-        EventKind::Command(command) => command_sentence(*command),
+        EventKind::Command(command) => command_sentence(world, event, *command),
 
         EventKind::WeatherTurned { regime } => match regime {
             Regime::Drought if event.causes.len() > 1 => {
@@ -329,7 +330,89 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::SettlersCame { households, of } => settlers_came(*households, *of),
         EventKind::FellIll => format!("{} fell ill with fever", who(world, event)),
         EventKind::Recovered => format!("{} recovered from the fever", who(world, event)),
+
+        EventKind::IdeaCame { work } => format!(
+            "{} wants the village to have {}",
+            who(world, event),
+            one_work(*work)
+        ),
+        EventKind::WorkBegun { work, nth, .. } => {
+            format!("the village began {}", a_work(*work, *nth))
+        }
+        EventKind::WorkFinished { work, nth, days } => format!(
+            "{} was finished after {}",
+            the_work(*work, *nth),
+            days_of(i64::from(*days))
+        ),
+        EventKind::WorkWorn { work, nth } => {
+            format!("{} fell into disrepair", the_work(*work, *nth))
+        }
+        EventKind::WorkMended { work, nth } => format!("{} was mended", the_work(*work, *nth)),
+        EventKind::WorkRuined { work, nth } => {
+            format!("{} fell to ruin", the_work(*work, *nth))
+        }
+        EventKind::LightningStruck { mark } => {
+            format!("lightning struck {}", marked(world, event, *mark))
+        }
+        EventKind::HouseBurned => format!("the house of {} burned down", family(world, event)),
+        EventKind::HouseRebuilt => format!("the house of {} stood again", family(world, event)),
+        EventKind::StoreBurned { grams } => {
+            format!("{} of the common store burned", tonnes(*grams))
+        }
+        EventKind::Healed => format!("{} was healed by no hand anybody saw", who(world, event)),
     }
+}
+
+/// "a mill", "an ..." is not needed for any of them.
+fn one_work(work: WorkKind) -> String {
+    format!("a {}", work.title())
+}
+
+/// The same where there can be several.
+fn a_work(work: WorkKind, nth: u32) -> String {
+    match nth {
+        0 => one_work(work),
+        1 => format!("a second {}", work.title()),
+        _ => format!("a third {}", work.title()),
+    }
+}
+
+fn the_work(work: WorkKind, nth: u32) -> String {
+    match nth {
+        0 => format!("the {}", work.title()),
+        1 => format!("the second {}", work.title()),
+        _ => format!("the third {}", work.title()),
+    }
+}
+
+/// "the Holm household", whose event this is.
+fn family(world: &World, event: &Event) -> String {
+    let home = event
+        .household
+        .and_then(|h| world.households.get(h.index()));
+    home.map_or("nobody".into(), |h| format!("the {} household", h.surname))
+}
+
+/// What a finger points at, to follow "struck".
+fn marked(world: &World, event: &Event, mark: Mark) -> String {
+    match mark {
+        Mark::Store => "the store on the square".into(),
+        Mark::Work(index) => match world.works.built.get(index as usize) {
+            Some(work) => the_work(work.kind, work.nth),
+            None => "the open ground".into(),
+        },
+        // Who held it then, not who does now.
+        Mark::Home(_) => match event.household {
+            Some(_) => format!("the house of {}", family(world, event)),
+            None => "the open ground".into(),
+        },
+    }
+}
+
+/// Somebody the player pointed at.
+fn named(world: &World, person: PersonId) -> String {
+    let person = world.people.get(person.index());
+    person.map_or("nobody".into(), |p| p.name())
 }
 
 fn settlers_came(households: i32, of: i32) -> String {
@@ -352,6 +435,12 @@ fn food_won(source: FoodSource, grams: i64, permille: i32) -> String {
         FoodSource::Fish => {
             let left = left(permille, "the water");
             format!("the fishers landed {food} of fish, leaving {left}")
+        }
+        // With clearings and hay a herd outgrows what the bare land can feed.
+        FoodSource::Herd if permille > 1000 => {
+            format!(
+                "the herders slaughtered animals for {food} of food, keeping more than a full herd"
+            )
         }
         FoodSource::Herd => format!(
             "the herders slaughtered animals for {food} of food, keeping {share} of a full herd"
@@ -407,7 +496,7 @@ fn off_the_usual(days_late: i32) -> String {
     }
 }
 
-fn command_sentence(command: Command) -> String {
+fn command_sentence(world: &World, event: &Event, command: Command) -> String {
     match command {
         Command::Drought { years } => {
             format!(
@@ -448,6 +537,16 @@ fn command_sentence(command: Command) -> String {
             };
             format!("the player sent a {how} fever")
         }
+        Command::Strike { at } => {
+            let what = marked(world, event, at);
+            format!("the player struck {what} with lightning")
+        }
+        Command::Heal { person } => format!("the player healed {}", named(world, person)),
+        Command::Inspire { person, work } => format!(
+            "the player gave {} the idea of {}",
+            named(world, person),
+            one_work(work)
+        ),
     }
 }
 

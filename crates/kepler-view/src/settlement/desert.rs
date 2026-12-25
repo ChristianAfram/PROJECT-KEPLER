@@ -57,14 +57,14 @@ pub const BIN: Bin = Bin {
 };
 
 /// One mud-walled room, open to the sky unless roofed.
-struct Room {
-    w: f32,
-    d: f32,
+pub(super) struct Room {
+    pub w: f32,
+    pub d: f32,
     /// Top of the parapet.
-    high: f32,
-    surf: Surf,
-    seed: f32,
-    ruin: bool,
+    pub high: f32,
+    pub surf: Surf,
+    pub seed: f32,
+    pub ruin: bool,
 }
 
 /// Stops along a wall: fine at the rounded ends, and at every opening.
@@ -143,7 +143,7 @@ impl Room {
     }
 
     /// Walls with their openings, the crown of the parapet and its inner face.
-    fn walls(&self, body: &mut Shell, holes: &[Vec<Hole>; 4], roof: f32) {
+    pub fn walls(&self, body: &mut Shell, holes: &[Vec<Hole>; 4], roof: f32) {
         let walls = Wall::around(self.w, self.d);
         for (side, (w, holes)) in walls.iter().zip(holes).enumerate() {
             let us = stops(w.length, 0.6, holes.iter().flat_map(|h| [h.u0, h.u1]));
@@ -194,7 +194,7 @@ impl Room {
     }
 
     /// The beaten earth of the roof, holed if nobody mends it.
-    fn roof(&self, body: &mut Shell, roof: f32) {
+    pub fn roof(&self, body: &mut Shell, roof: f32) {
         let (x, z) = (self.w * 0.5 - WALL_M * 0.5, self.d * 0.5 - WALL_M * 0.5);
         let (nu, nv) = (7, 5);
         body.sheet(
@@ -250,7 +250,7 @@ fn stops_up(high: f32, holes: &[Hole]) -> Vec<f32> {
 }
 
 /// The ends of the palm trunks that carry a roof.
-fn beams(body: &mut Shell, w: f32, z: f32, y: f32, seed: usize) {
+pub(super) fn beams(body: &mut Shell, w: f32, z: f32, y: f32, seed: usize) {
     let n = ((w - 1.2) / 0.75) as usize;
     for k in 0..=n {
         let x = -w * 0.5 + 0.6 + (w - 1.2) * k as f32 / n.max(1) as f32;
@@ -268,7 +268,7 @@ fn beams(body: &mut Shell, w: f32, z: f32, y: f32, seed: usize) {
 }
 
 /// A small high window: deep in the wall, under a palm lintel.
-fn small_window(
+pub(super) fn small_window(
     body: &mut Shell,
     glass: &mut Shell,
     wall: &Wall,
@@ -294,7 +294,7 @@ fn earth(shape: Shape) -> Surf {
     )
 }
 
-fn trim(ruin: bool) -> Trim {
+pub(super) fn trim(ruin: bool) -> Trim {
     Trim {
         depth: 0.24,
         frame: PALM_WOOD.shade(0.7),

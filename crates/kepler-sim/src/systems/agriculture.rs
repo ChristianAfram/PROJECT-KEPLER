@@ -42,6 +42,10 @@
 //!   moisture and names a low river as its trouble. Where summers can be too cold
 //!   growth also takes a factor from the temperature, and a cold regime that cost
 //!   much of it is named.
+//! - Works (`works::Gains`) add land, make an hour's work go further, save part of
+//!   what drought or a chill would cost and raise what a grown field gives. The
+//!   water that a channel leads is not taken from the river: `approximate`.
+//!   A sowing beyond the founders' land cites the clearings that made room for it.
 //! - Labour beyond what the fields wanted is left to the livings of farmers.
 
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
@@ -53,6 +57,8 @@ use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::{SPARE_DAYS, expected_grams, horizon_days};
 use crate::systems::livings;
+use crate::systems::works::makers;
+use crate::works::WorkKind;
 use crate::world::{FieldStage, Regime, RiverBand, StoreBand, World, note_cause};
 
 /// Minutes of labour to plough and sow one hectare.
@@ -107,7 +113,9 @@ impl System for Agriculture {
     const PERIOD: Tick = DAY;
 
     fn run(world: &mut World) {
-        let labour = std::mem::take(&mut world.agriculture.labour_minutes);
+        let worked = std::mem::take(&mut world.agriculture.labour_minutes);
+        // With better tools the same hours get more done.
+        let labour = worked * world.works.gains().toil / 1000;
         let spare = (labour - world.agriculture.labour_wanted).max(0);
         livings::note_work(&mut world.livings, Occupation::Farmer, spare);
         match world.agriculture.stage {
@@ -154,7 +162,7 @@ fn perfect_yield(world: &World) -> f64 {
 /// before the next harvest, as far as the farmers there are can sow it. Grams.
 pub(super) fn seed_reserve(world: &World) -> i64 {
     let fields = &world.agriculture;
-    let arable = f64::from(world.land.arable_ha);
+    let arable = world.arable_ha();
     let (sowing_days, _) = season_days(world);
     let (left, days) = match fields.stage {
         FieldStage::Fallow => (arable, sowing_days),
@@ -181,7 +189,7 @@ fn needed_ha(world: &World) -> f64 {
 /// with grain it can spare, because the seed is also food.
 fn meant_ha(world: &World) -> f64 {
     let done = world.agriculture.sown_ha;
-    let left = f64::from(world.land.arable_ha) - done;
+    let left = world.arable_ha() - done;
     let needed = (needed_ha(world) - done).max(0.0);
     let to_eat = (horizon_days(world) + SPARE_DAYS) * world.daily_need();
     let held = world.food.balance(Food::Granary) + expected_grams(world, horizon_days(world));
@@ -218,7 +226,7 @@ fn start_sowing(world: &mut World) {
 }
 
 fn sow(world: &mut World, labour: i64) {
-    let left = f64::from(world.land.arable_ha) - world.agriculture.sown_ha;
+    let left = world.arable_ha() - world.agriculture.sown_ha;
     let able = (labour as f64 / SOW_MIN_PER_HA).min(left).max(0.0);
     let mut ha = able.min(meant_ha(world));
     if ha < able {
@@ -236,10 +244,10 @@ fn sow(world: &mut World, labour: i64) {
 }
 
 fn finish_sowing(world: &mut World) {
-    let of_ha = world.land.arable_ha;
+    let arable = world.arable_ha();
     let fields = &world.agriculture;
     let mut causes = vec![fields.last_harvest.unwrap_or(FOUNDING)];
-    let undersown = fields.sown_ha < f64::from(of_ha) - 0.5;
+    let undersown = fields.sown_ha < arable - 0.5;
     if undersown {
         // While sowing, only a seed shortage writes to `season_causes`.
         if fields.season_causes.is_empty() {
@@ -248,7 +256,13 @@ fn finish_sowing(world: &mut World) {
             causes.extend(&fields.season_causes);
         }
     }
+    if fields.sown_ha > f64::from(world.land.arable_ha) + 0.5 {
+        // More than there was to sow before the village cleared it.
+        causes.extend(makers(world, &[WorkKind::Clearing]));
+    }
     let ha = fields.sown_ha.round() as i32;
+    // A clearing that decays while they sow gives back what was sown already.
+    let of_ha = ha.max(arable.round() as i32);
     let event = world.emit(EventKind::FieldsSown { ha, of_ha }, &causes);
     let fields = &mut world.agriculture;
     if !undersown {
@@ -275,6 +289,15 @@ pub(super) fn water_factor(world: &World, drinks: Drinks) -> f64 {
     match drinks {
         Drinks::Soil => on_curve(&MOISTURE_CURVE, f64::from(water.soil_permille)),
         Drinks::River => on_curve(&RIVER_CURVE, f64::from(water.river_level_mm)),
+    }
+}
+
+/// `factor`, 0..=1, of a day's growth, once works have saved a part of what is
+/// lost to dry soil, a low river or a chilled summer.
+pub(super) fn with_works(world: &World, factor: f64) -> f64 {
+    match world.works.gains().drought_loss {
+        1000 => factor,
+        loss => 1.0 - (1.0 - factor) * loss as f64 / 1000.0,
     }
 }
 
@@ -315,7 +338,11 @@ fn grow(world: &mut World, labour: i64) {
     let crop = &world.homeland.profile().crop;
     let warm = crop.warmth.map_or(1.0, |w| warmth_factor(world, w));
     let (_, growing_days) = season_days(world);
-    let gain = water_factor(world, crop.drinks) * weeding / growing_days * warm;
+    let water = water_factor(world, crop.drinks);
+    // Reckoned apart, so that without works it is to the last bit what it was
+    // before there were any.
+    let spared = with_works(world, water * warm) - water * warm;
+    let gain = water * weeding / growing_days * warm + spared * weeding / growing_days;
     let troubles = growing_trouble(world, crop.drinks, warm);
     let flooded = entered_flood(world);
     let regime = world.weather.regime_event;
@@ -359,7 +386,7 @@ fn entered_flood(world: &World) -> bool {
 
 fn start_harvest(world: &mut World) {
     let weather = season_regimes(world);
-    let perfect = perfect_yield(world);
+    let perfect = perfect_yield(world) * world.works.gains().harvest as f64 / 1000.0;
     let fields = &mut world.agriculture;
     if fields.season_causes.is_empty() {
         // Nothing went wrong: the crop is owed to the weather that held.
@@ -408,7 +435,9 @@ fn finish_harvest(world: &mut World) {
     let fields = &world.agriculture;
     let grams = fields.harvested_grams;
     let lost_grams = fields.standing_grams;
-    let perfect = fields.sown_ha * perfect_yield(world);
+    // With the mill there is, so that it lifts what comes in and not the season.
+    let milled = world.works.gains().harvest as f64 / 1000.0;
+    let perfect = fields.sown_ha * perfect_yield(world) * milled;
     let per_ha_permille = if perfect > 0.0 {
         (grams as f64 / perfect * 1000.0).round() as i32
     } else {
@@ -431,6 +460,19 @@ fn finish_harvest(world: &mut World) {
     if lost_grams * 1000 > (grams + lost_grams) * LOSS_WORTH_EXPLAINING_PERMILLE {
         causes.extend(&fields.labour_lost);
     }
+    let troubled = |c: &EventId| {
+        world.events.get(*c).is_some_and(|e| match e.kind {
+            EventKind::SoilTurned { .. } | EventKind::RiverTurned { .. } => true,
+            EventKind::WeatherTurned { regime } => regime.hinders_growth(),
+            _ => false,
+        })
+    };
+    let helped: &[WorkKind] = if causes.iter().any(troubled) {
+        &[WorkKind::Mill, WorkKind::Smithy, WorkKind::Channel]
+    } else {
+        &[WorkKind::Mill, WorkKind::Smithy]
+    };
+    causes.extend(makers(world, helped));
 
     let kind = EventKind::HarvestDone {
         grams,
@@ -448,7 +490,7 @@ fn finish_harvest(world: &mut World) {
 
 fn labour_wanted(world: &World) -> i64 {
     let fields = &world.agriculture;
-    let arable = f64::from(world.land.arable_ha);
+    let arable = world.arable_ha();
     let gang = |ha: f64| ha * FIELD_MIN_PER_HA_DAY;
     match fields.stage {
         FieldStage::Fallow => FALLOW_MIN_PER_DAY,

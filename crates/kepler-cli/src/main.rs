@@ -27,6 +27,7 @@ use kepler_sim::people::Status;
 use kepler_sim::save::{
     Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
 };
+use kepler_sim::works::{SOUND, Stage};
 use kepler_sim::{
     Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, World, narrate,
 };
@@ -46,7 +47,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 46] = [
+const KINDS: [&str; 57] = [
     "founding",
     "command",
     "weather-turned",
@@ -93,6 +94,17 @@ const KINDS: [&str; 46] = [
     "settlers-came",
     "fell-ill",
     "recovered",
+    "idea-came",
+    "work-begun",
+    "work-finished",
+    "work-worn",
+    "work-mended",
+    "work-ruined",
+    "lightning-struck",
+    "house-burned",
+    "house-rebuilt",
+    "store-burned",
+    "healed",
 ];
 
 #[derive(Parser)]
@@ -140,10 +152,13 @@ enum Action {
     },
     /// Intervene: drought <years>, cold <years>, fair <years>, rain <mm>,
     /// gift-grain <tonnes>, open-stores <months>, gift-money <pounds>,
-    /// settlers <households> or fever <1 to 3>.
+    /// settlers <households>, fever <1 to 3>, strike <home:12, work:0 or store>,
+    /// heal <person> or inspire <person> <work>.
     Do {
         what: Intervention,
-        amount: u32,
+        /// The number, what to strike, or who and which work.
+        #[arg(required = true, num_args = 1..=2)]
+        on: Vec<String>,
         /// Where, in a world of all lands.
         #[arg(long)]
         land: Option<Homeland>,
@@ -160,6 +175,14 @@ enum Action {
     },
     /// Every change of a custom, oldest first.
     Customs {
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// What stands, is being built or lies in ruins, and whose idea it was.
+    Works {
         /// One land of a world of all lands.
         #[arg(long)]
         land: Option<Homeland>,
@@ -261,6 +284,9 @@ enum Intervention {
     GiftMoney,
     Settlers,
     Fever,
+    Strike,
+    Heal,
+    Inspire,
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +376,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         Action::Save { to } => Some(Lock::take(to)?),
         Action::Status { .. }
         | Action::Customs { .. }
+        | Action::Works { .. }
         | Action::Events { .. }
         | Action::Why { .. }
         | Action::Road { .. }
@@ -396,10 +423,17 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         }
         Action::Do {
             what,
-            amount,
+            on,
             land,
             branch,
-        } => intervene(file, branch, *what, *amount, *land)?,
+        } => intervene(file, branch, *what, on, *land)?,
+        Action::Works { land, branch } => {
+            let head = Head::read(file, branch)?;
+            match head.pick(*land)? {
+                Asked::Land(world) => works(world),
+                Asked::Realm(realm) => realm::works(realm),
+            }
+        }
         Action::Status { land, branch } => {
             let head = Head::read(file, branch)?;
             match head.pick(*land)? {
@@ -547,6 +581,7 @@ fn explain(error: SaveError, path: &Path) -> String {
             format!("{path} has save version {found}, but this build reads version {VERSION}")
         }
         SaveError::Corrupt => format!("{path} is damaged"),
+        SaveError::OlderRules => format!("{path}: {error}"),
         SaveError::NoSuchBranch(name) => {
             format!("{path} has no branch named '{}'", name.escape_debug())
         }
@@ -783,20 +818,10 @@ fn intervene(
     file: &Path,
     branch: &str,
     what: Intervention,
-    amount: u32,
+    on: &[String],
     land: Option<Homeland>,
 ) -> Result<String, String> {
-    let command = match what {
-        Intervention::Drought => Command::Drought { years: amount },
-        Intervention::Rain => Command::Rain { mm: amount },
-        Intervention::GiftGrain => Command::GiftGrain { tons: amount },
-        Intervention::Cold => Command::Cold { years: amount },
-        Intervention::Fair => Command::Fair { years: amount },
-        Intervention::OpenStores => Command::OpenStores { months: amount },
-        Intervention::GiftMoney => Command::GiftMoney { pounds: amount },
-        Intervention::Settlers => Command::Settlers { households: amount },
-        Intervention::Fever => Command::Fever { severity: amount },
-    };
+    let command = ordered(what, on)?;
     command.check()?;
     let mut archive = match read(file)? {
         Saved::Land(archive) => archive,
@@ -805,10 +830,82 @@ fn intervene(
     let mut sim = archive.sim(branch).map_err(|e| explain(e, file))?;
     is_of(sim.world(), land)?;
     let event = sim.apply(command);
-    let line = narrate::line(sim.world(), event);
+    let told: String = followed(sim.world(), command, event)
+        .map(|id| narrate::line(sim.world(), id) + "\n")
+        .collect();
     archive.put(branch, sim).map_err(|e| explain(e, file))?;
     write(&archive, file)?;
-    Ok(format!("{line}\n"))
+    Ok(told)
+}
+
+/// The command that `do` was asked for.
+fn ordered(what: Intervention, on: &[String]) -> Result<Command, String> {
+    let name = what.to_possible_value();
+    let name = name.as_ref().map_or("do", |v| v.get_name());
+    let one = |wanted: &str| match on {
+        [only] => Ok(only.as_str()),
+        _ => Err(format!("{name} takes {wanted}, not '{}'", on.join(" "))),
+    };
+    let amount = || {
+        let given = one("one whole number")?;
+        let number = given.parse::<u32>();
+        number.map_err(|_| format!("{name} takes one whole number, not '{given}'"))
+    };
+    let person = |given: &str| {
+        let person = given.parse::<PersonId>();
+        person.map_err(|_| format!("'{given}' is not a person; name one like p17"))
+    };
+    Ok(match what {
+        Intervention::Drought => Command::Drought { years: amount()? },
+        Intervention::Rain => Command::Rain { mm: amount()? },
+        Intervention::GiftGrain => Command::GiftGrain { tons: amount()? },
+        Intervention::Cold => Command::Cold { years: amount()? },
+        Intervention::Fair => Command::Fair { years: amount()? },
+        Intervention::OpenStores => Command::OpenStores { months: amount()? },
+        Intervention::GiftMoney => Command::GiftMoney { pounds: amount()? },
+        Intervention::Settlers => Command::Settlers {
+            households: amount()?,
+        },
+        Intervention::Fever => Command::Fever {
+            severity: amount()?,
+        },
+        Intervention::Strike => Command::Strike {
+            at: one("home:<plot>, work:<number> or store")?.parse()?,
+        },
+        Intervention::Heal => Command::Heal {
+            person: person(one("one person")?)?,
+        },
+        Intervention::Inspire => match on {
+            [who, work] => Command::Inspire {
+                person: person(who)?,
+                work: work
+                    .parse()
+                    .map_err(|e: String| format!("'{work}' is not a work; {e}"))?,
+            },
+            _ => {
+                return Err(format!(
+                    "inspire takes a person and a work, like p17 mill, not '{}'",
+                    on.join(" ")
+                ));
+            }
+        },
+    })
+}
+
+/// The order itself and, for one that is pointed at something, what came of it
+/// at once.
+fn followed(world: &World, command: Command, event: EventId) -> impl Iterator<Item = EventId> {
+    let pointed = matches!(
+        command,
+        Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. }
+    );
+    let after = if pointed { world.events.len() } else { 1 };
+    world
+        .events
+        .iter()
+        .skip(event.index())
+        .take(after)
+        .map(|e| e.id)
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -984,6 +1081,66 @@ fn changes(w: &World) -> String {
     }
 }
 
+/// What stands, is being built and lies in ruins, the idea that waits and the
+/// houses that burned.
+fn works(w: &World) -> String {
+    let named = |p: PersonId| {
+        let person = w.people.get(p.index());
+        person.map_or(format!("{p}"), |x| format!("{} ({p})", x.name()))
+    };
+    let mut out = String::new();
+    for (index, work) in w.works.built.iter().enumerate() {
+        let state = match work.stage {
+            Stage::Building => format!("being built, {} % done", work.progress() / 10),
+            Stage::Standing if work.condition < SOUND => {
+                format!("standing but worn, {} % sound", work.condition / 10)
+            }
+            Stage::Standing => format!("standing, {} % sound", work.condition / 10),
+            Stage::Ruined => "in ruins".to_string(),
+        };
+        let nth = match work.kind.most() {
+            1 => String::new(),
+            _ => format!(" {}", work.nth + 1),
+        };
+        let whose = work
+            .champion
+            .map_or(String::new(), |p| format!(", the idea of {}", named(p)));
+        let _ = writeln!(
+            out,
+            "work:{index}  {}{nth}: {state} since {}{whose}",
+            work.kind.title(),
+            Date::at(work.since)
+        );
+    }
+    if let Some(idea) = w.works.idea {
+        let _ = writeln!(
+            out,
+            "wanted: a {}, the idea of {} since {}",
+            idea.kind.title(),
+            named(idea.person),
+            Date::at(idea.since)
+        );
+    }
+    for burnt in &w.works.burnt {
+        let home = w.last_holder(burnt.plot).map(|h| w.household(h));
+        let whose = home.map_or(String::new(), |h| {
+            format!(" of the {} household", h.surname)
+        });
+        let since = w.events.get(burnt.event).map_or(w.tick, |e| e.tick);
+        let _ = writeln!(
+            out,
+            "home:{}  the house{whose}: burnt since {}",
+            burnt.plot,
+            Date::at(since)
+        );
+    }
+    match (out.is_empty(), w.customs.tradition) {
+        (false, _) => out,
+        (true, Tradition::Living) => "nothing has been built and nothing is wanted yet\n".into(),
+        (true, Tradition::Fixed) => "where the ways are fixed nothing but houses is built\n".into(),
+    }
+}
+
 /// What lives or stands on the land besides the fields, and what it gave.
 fn livings(w: &World) -> Vec<(&'static str, String)> {
     let rows = w.homeland.profile().livings.iter().zip(&w.livings.stocks);
@@ -1053,6 +1210,17 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::SettlersCame { .. } => 43,
         EventKind::FellIll => 44,
         EventKind::Recovered => 45,
+        EventKind::IdeaCame { .. } => 46,
+        EventKind::WorkBegun { .. } => 47,
+        EventKind::WorkFinished { .. } => 48,
+        EventKind::WorkWorn { .. } => 49,
+        EventKind::WorkMended { .. } => 50,
+        EventKind::WorkRuined { .. } => 51,
+        EventKind::LightningStruck { .. } => 52,
+        EventKind::HouseBurned => 53,
+        EventKind::HouseRebuilt => 54,
+        EventKind::StoreBurned { .. } => 55,
+        EventKind::Healed => 56,
     };
     KINDS[index]
 }

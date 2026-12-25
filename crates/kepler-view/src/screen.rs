@@ -36,6 +36,11 @@ pub fn time_passes(screen: Option<Res<Screen>>) -> bool {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bare(pub bool);
 
+/// When Escape closes what is inspected, or opens the menu. Whatever it closes
+/// first takes the press before this.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Leading;
+
 /// Escape closes the innermost thing: bare view, then what is inspected, then
 /// it opens the menu. The menus handle it themselves while they are up.
 fn escape(
@@ -116,7 +121,7 @@ impl Plugin for ScreenPlugin {
             .add_systems(
                 Update,
                 (
-                    escape.in_set(crate::bridge::Phase::Input),
+                    escape.in_set(crate::bridge::Phase::Input).in_set(Leading),
                     drift
                         .run_if(|screen: Res<Screen>| *screen == Screen::Title)
                         .before(crate::bridge::Phase::Show),

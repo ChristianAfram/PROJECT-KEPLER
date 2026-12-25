@@ -11,6 +11,7 @@
 //!   `Fever` if somebody ill would have survived at full health; `OldAge` over 60;
 //!   else `Misfortune`. Causes: `troubles()` for the first two, and for the first
 //!   three the illness; `origin` for the last two.
+//!   Works can lower the background risk of residents up to 60 years.
 //! - People away age and die by the background risk only (`Away`, approximate).
 //! - At 14 `CameOfAge`: usually a parent's trade, but Farmer if the fields went
 //!   underworked last season (`sown_ha` under 80 % of `arable_ha`), and never
@@ -28,7 +29,8 @@
 //!   within 10 years, not siblings or parent and child, not of one household; less
 //!   likely when the store is short or either is hungry. `marry` puts them in a new home; no free
 //!   plot, no wedding. By custom they join his or her family's home instead,
-//!   while it has room. Causes: both `origin`s.
+//!   while it has room; where ways are living, that is also what they do when no
+//!   plot is free. Causes: both `origin`s.
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
 //!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
@@ -46,7 +48,7 @@ use crate::homeland::Living;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::{MAX, Occupation, Person, Sex, Status};
-use crate::systems::System;
+use crate::systems::{System, livings};
 use crate::world::{FieldStage, StoreBand, World};
 
 /// Yearly risk of death below `INFANT_UNTIL` years.
@@ -97,6 +99,9 @@ const WEDDING_CHANCE: f64 = 0.08;
 /// Factors on `WEDDING_CHANCE` in bad times.
 const SHORT_STORE_FACTOR: f64 = 0.4;
 const HUNGRY_FACTOR: f64 = 0.3;
+
+/// Most people in a house that takes in a couple for want of a plot.
+const CROWDED_ROOF: usize = 8;
 
 /// A household of one above this many years is taken in.
 const LONE_ELDER_AGE: i32 = 70;
@@ -181,7 +186,14 @@ fn deaths(world: &mut World, dice: &mut Dice) {
 /// Whether `roll` kills this person this month, and why.
 fn fate(world: &World, p: &Person, roll: f64) -> Option<(DeathReason, Vec<EventId>)> {
     let age = p.age(world.tick);
-    let background = monthly_risk(age);
+    // A healer saves nobody from old age, nor those who are not here.
+    let nursed = p.is_resident() && age <= OLD_AGE;
+    let risk = if nursed {
+        world.works.gains().risk
+    } else {
+        1000
+    };
+    let background = monthly_risk(age) * risk as f64 / 1000.0;
     // Conditions beyond the valley are not simulated.
     let health = if p.is_resident() { p.health } else { MAX };
     let starving = p.is_resident() && hunger_behind(world, p);
@@ -251,7 +263,7 @@ fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Op
         trades.nth(dice.below(10))
     };
 
-    let arable = f64::from(world.land.arable_ha);
+    let arable = world.arable_ha();
     let ha_per_farmer = world.homeland.profile().crop.ha_per_farmer.0;
     let farmers_enough = world.workers(Occupation::Farmer) as f64 > arable / ha_per_farmer;
     let no_room = match trade {
@@ -282,7 +294,7 @@ fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Op
 }
 
 fn hands(world: &World, living: &Living) -> f64 {
-    world.workers(living.trade) as f64 / living.hands
+    world.workers(living.trade) as f64 / livings::room_for_hands(world, living)
 }
 
 /// Whether a living besides the fields has all the hands it can use.
@@ -401,7 +413,8 @@ fn matches(world: &World, a: &Person, b: &Person) -> bool {
 
 fn marriages(world: &mut World, dice: &mut Dice) {
     for id in world.residents.clone() {
-        if world.customs.roof() == 0 && world.free_plot().is_none() {
+        let roof = roof(world);
+        if roof == 0 && world.free_plot().is_none() {
             return;
         }
         let bride = world.person(id);
@@ -429,19 +442,35 @@ fn marriages(world: &mut World, dice: &mut Dice) {
         }
         let groom = groom.id;
         if dice.chance(chance) {
-            let roof = shared_roof(world, groom, id);
+            let roof = shared_roof(world, groom, id, roof);
             world.marry(groom, id, roof, &causes);
         }
     }
 }
 
+/// Most people in a house that a young couple still joins. Where every plot of a
+/// village that has grown is taken they live with the family, custom or not.
+fn roof(world: &World) -> usize {
+    let custom = world.customs.roof();
+    if world.builds() && world.free_plots() == 0 {
+        custom.max(CROWDED_ROOF)
+    } else {
+        custom
+    }
+}
+
 /// The home, his or hers, in which custom has them live with the family. `None`
 /// if they are to found their own or there would be too many.
-fn shared_roof(world: &World, groom: PersonId, bride: PersonId) -> Option<HouseholdId> {
+fn shared_roof(
+    world: &World,
+    groom: PersonId,
+    bride: PersonId,
+    roof: usize,
+) -> Option<HouseholdId> {
     let room_for = |host: PersonId, guest: PersonId| {
         let home = world.person(host).household;
         let mouths = world.household(home).members.len() + world.movers(guest).len();
-        (mouths <= world.customs.roof()).then_some(home)
+        (mouths <= roof).then_some(home)
     };
     room_for(groom, bride).or_else(|| room_for(bride, groom))
 }

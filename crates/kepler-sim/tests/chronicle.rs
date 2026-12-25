@@ -70,7 +70,7 @@ fn runs() -> &'static [Run] {
     static RUNS: OnceLock<Vec<Run>> = OnceLock::new();
     RUNS.get_or_init(|| {
         std::thread::scope(|s| {
-            let handles: Vec<_> = (1..=12).map(|seed| s.spawn(move || run(seed))).collect();
+            let handles: Vec<_> = (1..=14).map(|seed| s.spawn(move || run(seed))).collect();
             handles
                 .into_iter()
                 .map(|h| h.join().expect("a world panicked"))
@@ -194,7 +194,7 @@ fn of_hunger(kind: &EventKind) -> bool {
 
 #[test]
 fn nobody_who_dies_of_hunger_is_left_out() {
-    let mut late = 0;
+    let mut dead = 0;
     for (run, entries) in chronicles() {
         for world in run.realm.lands() {
             let hungers: Vec<_> = entries
@@ -202,6 +202,7 @@ fn nobody_who_dies_of_hunger_is_left_out() {
                 .filter(|e| e.kind == EntryKind::Hunger && e.land == world.homeland)
                 .collect();
             for death in world.events.iter().filter(|e| of_hunger(&e.kind)) {
+                dead += 1;
                 let told = |e: &&&Entry| (e.tick..=e.until).contains(&death.tick);
                 assert!(
                     hungers.iter().any(|e| told(&e)),
@@ -211,13 +212,9 @@ fn nobody_who_dies_of_hunger_is_left_out() {
                     death.id
                 );
             }
-            late += hungers
-                .iter()
-                .filter(|e| e.text.contains("food came too late"))
-                .count();
         }
     }
-    assert!(late > 0, "nobody died after all had been fed");
+    assert!(dead > 100, "only {dead} died of hunger");
 }
 
 fn makes_better(kind: &EventKind) -> bool {

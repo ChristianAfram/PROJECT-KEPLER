@@ -22,6 +22,10 @@
 //!   comes in nobody works and all are on the square.
 //! - Hunters go to the Forest, fishers to the Shore, herders to the Pasture, like
 //!   woodcutters: not in heavy rain.
+//! - While the village builds or has a work to keep up, some of those whose own
+//!   work can spare them go to the Site instead (`works::Crew`), in the same hours
+//!   but not in heavy rain. Their minutes go to `works.labour` and are paid from
+//!   the treasury like all work for the village, not as craft.
 //! - An hour of work is 60 minutes x health/1000. Those who fill the common store
 //!   add it to `household.farm_minutes` and to what their work goes into,
 //!   `agriculture.labour_minutes` or `livings.minutes`; the others to
@@ -55,6 +59,7 @@ use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::{Activity, MAX, Occupation, Person, Place, daily_need};
+use crate::systems::works::{self, Crew};
 use crate::systems::{System, economy, livings};
 use crate::world::{FieldStage, World};
 
@@ -143,6 +148,8 @@ struct Hour {
     rest_day: bool,
     downpour: bool,
     stage: FieldStage,
+    /// Who can be spared to build.
+    crew: Crew,
     /// What custom makes of this hour besides.
     rest: Rest,
 }
@@ -183,6 +190,7 @@ impl Hour {
             rest_day: day.rem_euclid(DAYS_PER_WEEK) == DAYS_PER_WEEK - 1,
             downpour: world.weather.rain_um_h > HEAVY_RAIN_UM_H,
             stage: world.agriculture.stage,
+            crew: works::crew(world, date.month),
             rest: rest(world, i64::from(date.day_of_year())),
         }
     }
@@ -368,8 +376,11 @@ fn note_changes(world: &mut World, id: PersonId) {
     match person.weak {
         None if health <= WEAK_AT => {
             let ill = world.powers.illness(id).map(|i| i.event);
-            let mut causes: Vec<EventId> = ill.into_iter().collect();
-            if ill.is_none() || person.hungry.is_some() {
+            let home = world.household(person.household);
+            let mut burnt = world.works.burnt.iter();
+            let burnt = burnt.find(|b| Some(b.plot) == home.plot).map(|b| b.event);
+            let mut causes: Vec<EventId> = ill.into_iter().chain(burnt).collect();
+            if causes.is_empty() || person.hungry.is_some() {
                 let cause = person.hungry.unwrap_or(person.origin);
                 causes.push(cause);
                 causes.extend(economy::meagre_since(world, cause));
@@ -407,12 +418,13 @@ fn ended_by(
 
 fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
     // `away` is for the common store too, but not on the fields.
-    let (mut farm, mut away, mut craft) = (0, 0, 0);
+    let (mut farm, mut away, mut craft, mut built) = (0, 0, 0, 0);
     let household = &mut world.households[home.index()];
     for id in &household.members {
         let person = &mut world.people[id.index()];
         let (place, activity) = routine(
             person.occupation,
+            hour.crew.takes(*id, person.occupation, hour.day),
             person.weak.is_some() || world.powers.illness(*id).is_some(),
             local,
             // Half the village goes out while the other half stays in.
@@ -424,6 +436,7 @@ fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
         if activity == Activity::Working {
             let minutes = MINUTES_PER_HOUR * i64::from(person.health) / i64::from(MAX);
             match person.occupation {
+                _ if place == Place::Site => built += minutes,
                 Occupation::Farmer => farm += minutes,
                 Occupation::Hunter | Occupation::Fisher | Occupation::Herder => {
                     livings::note_work(&mut world.livings, person.occupation, minutes);
@@ -433,13 +446,16 @@ fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
             }
         }
     }
-    household.farm_minutes += farm + away;
+    // Who builds for the village is paid by the village.
+    household.farm_minutes += farm + away + built;
     household.craft_minutes += craft;
     world.agriculture.labour_minutes += farm;
+    world.works.labour += built;
 }
 
 fn routine(
     occupation: Occupation,
+    builds: bool,
     weak: bool,
     local: i64,
     goes_out: bool,
@@ -455,7 +471,9 @@ fn routine(
         return (Place::Home, Activity::Resting);
     }
     if let Some(workplace) = workplace(occupation, local, hour) {
+        let workplace = if builds { Place::Site } else { workplace };
         let exposed = match occupation {
+            _ if builds => true,
             Occupation::Farmer => hour.stage != FieldStage::Harvesting,
             Occupation::Woodcutter
             | Occupation::Hunter

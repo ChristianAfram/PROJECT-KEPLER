@@ -13,6 +13,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::valley::Valley;
 
 use crate::road::track as road;
+use crate::settlement::projects::{self, Marks};
 use crate::settlement::{plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
@@ -34,6 +35,8 @@ pub struct Worn {
     /// South-west corner, valley metres.
     corner: Vec2,
     built: Option<usize>,
+    /// What the works have done to the ground.
+    works: Marks,
 }
 
 /// The points of a track, wandering gently but not at its ends, so that tracks meet.
@@ -53,12 +56,13 @@ pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
 }
 
 impl Worn {
-    fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
+    pub(crate) fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
         let mut worn = Self {
             image: Handle::default(),
             texels: Vec::new(),
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
+            works: Marks::default(),
         };
         worn.draw(valley, 0);
         worn.image = images.add(worn.picture());
@@ -125,6 +129,17 @@ impl Worn {
                 });
             }
         }
+        let works = std::mem::take(&mut self.works);
+        let paths = works.paths.iter().map(|p| (p, 1.0, LANE));
+        let ditches = works.ditches.iter().map(|p| (p, 0.9, YARD));
+        for (line, half, channel) in paths.chain(ditches) {
+            for pair in line.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                self.mark(channel, a.min(b) - half, a.max(b) + half, |p| {
+                    half - plan::off_segment(p.into(), a.into(), b.into())
+                });
+            }
+        }
         let disc = |worn: &mut Self, channel, at: Vec2, r: f32| {
             worn.mark(channel, at - r, at + r, |p| r - p.distance(at));
         };
@@ -137,7 +152,10 @@ impl Worn {
         for (at, r) in shops.chain(homes) {
             disc(self, YARD, Vec2::from(*at), r);
         }
-        for field in &valley.fields {
+        for &(at, r) in &works.yards {
+            disc(self, YARD, at.into(), r);
+        }
+        for field in valley.fields.iter().chain(&works.fields) {
             let (centre, half) = (Vec2::from(field.centre), Vec2::from(field.size) * 0.5);
             let back = Vec2::from_angle(-field.angle);
             let round = half.length();
@@ -146,6 +164,7 @@ impl Worn {
                 -(d.max(Vec2::ZERO).length() + d.max_element().min(0.0))
             });
         }
+        self.works = works;
     }
 
     fn picture(&self) -> Image {
@@ -162,7 +181,17 @@ impl Worn {
         )
     }
 
-    /// Redraw the map if the number of plots ever built on has changed.
+    /// Take in what the works have done to the ground, for the next
+    /// [`Self::follow`].
+    pub fn set_works(&mut self, works: Marks) {
+        if self.works != works {
+            self.works = works;
+            self.built = None;
+        }
+    }
+
+    /// Redraw the map if the number of plots ever built on, or what the works
+    /// have done to the ground, has changed.
     pub fn follow(&mut self, valley: &Valley, built: usize, images: &mut Assets<Image>) {
         if self.built != Some(built) {
             self.draw(valley, built);
@@ -177,7 +206,13 @@ pub(crate) fn load(
     timeline: Res<crate::bridge::Timeline>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    commands.insert_resource(Worn::new(timeline.valley(), &mut images));
+    let valley = timeline.valley();
+    let mut worn = Worn::new(valley, &mut images);
+    // The works are there before anything grows.
+    let marks = projects::marks(valley, &timeline.world().works, 0);
+    worn.set_works(marks);
+    worn.follow(valley, 0, &mut images);
+    commands.insert_resource(worn);
 }
 
 #[cfg(test)]
@@ -222,6 +257,30 @@ mod tests {
             for field in inside {
                 assert!(worn.at(field.centre)[FIELD] > 0.9, "{land}");
             }
+        }
+    }
+
+    #[test]
+    fn works_wear_their_yards_paths_and_fields_into_the_map() {
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let mut images = Assets::default();
+            let mut worn = Worn::new(&valley, &mut images);
+            worn.follow(&valley, 10, &mut images);
+            let site = valley.site(kepler_sim::works::WorkKind::Storehouse, 0);
+            let door = plan::towards(site, valley.square, 40.0);
+            let before = worn.at(site);
+            worn.set_works(Marks {
+                yards: vec![(site, 9.0)],
+                paths: vec![vec![valley.square.into(), door.into()]],
+                ..Marks::default()
+            });
+            worn.follow(&valley, 10, &mut images);
+            assert!(before[YARD] < 0.5 && worn.at(site)[YARD] > 0.9, "{land}");
+            assert!(worn.at(door)[LANE] > 0.5, "{land}: no path");
+            worn.set_works(Marks::default());
+            worn.follow(&valley, 10, &mut images);
+            assert_eq!(worn.at(site), before, "{land}");
         }
     }
 }

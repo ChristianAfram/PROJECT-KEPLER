@@ -13,6 +13,8 @@
 //! that lies in the woods and the fells; the valley has none in the sim, and is
 //! whitened while its temperature is freezing.
 
+pub use forest::standing;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -22,7 +24,7 @@ mod fields;
 mod forest;
 mod grass;
 mod ground;
-mod river;
+pub(crate) mod river;
 
 pub struct TerrainPlugin;
 

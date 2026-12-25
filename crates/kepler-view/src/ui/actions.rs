@@ -13,14 +13,13 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, observe};
-use kepler_sim::Command;
 use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
 use super::look::{Bare, Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, date_text, label, panel, theme};
-use crate::bridge::{Phase, Timeline, WhatIf, WhatIfResult};
+use crate::bridge::{Phase, Power as Kind, Timeline, Trial, WhatIf, WhatIfResult};
 
 const HORIZONS: [i64; 3] = [5, 10, 20];
 const START_HORIZON: i64 = 10;
@@ -39,19 +38,6 @@ const NUMBER_COLUMN: f32 = 100.0;
 /// The two branches: blue and amber stay apart for colour-blind eyes too.
 const UNTOUCHED: Color = theme::RAIN;
 const CHANGED: Color = theme::ACTIVE;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Drought,
-    Rain,
-    Grain,
-    Cold,
-    Fair,
-    Stores,
-    Silver,
-    Settlers,
-    Fever,
-}
 
 /// All powers, in the order of the enum.
 const KINDS: [Kind; 9] = [
@@ -186,34 +172,6 @@ impl Kind {
             Self::Fever => format!("severity {amount}"),
         }
     }
-
-    fn command(self, amount: u32) -> Command {
-        match self {
-            Self::Drought => Command::Drought { years: amount },
-            Self::Rain => Command::Rain { mm: amount },
-            Self::Grain => Command::GiftGrain { tons: amount },
-            Self::Cold => Command::Cold { years: amount },
-            Self::Fair => Command::Fair { years: amount },
-            Self::Stores => Command::OpenStores { months: amount },
-            Self::Silver => Command::GiftMoney { pounds: amount },
-            Self::Settlers => Command::Settlers { households: amount },
-            Self::Fever => Command::Fever { severity: amount },
-        }
-    }
-}
-
-fn kind_of(command: Command) -> Kind {
-    match command {
-        Command::Drought { .. } => Kind::Drought,
-        Command::Rain { .. } => Kind::Rain,
-        Command::GiftGrain { .. } => Kind::Grain,
-        Command::Cold { .. } => Kind::Cold,
-        Command::Fair { .. } => Kind::Fair,
-        Command::OpenStores { .. } => Kind::Stores,
-        Command::GiftMoney { .. } => Kind::Silver,
-        Command::Settlers { .. } => Kind::Settlers,
-        Command::Fever { .. } => Kind::Fever,
-    }
 }
 
 /// One step up or down, held within the limits.
@@ -241,8 +199,11 @@ impl Choices {
         self.amounts[self.chosen as usize]
     }
 
-    fn command(&self) -> Command {
-        self.chosen.command(self.amount())
+    fn trial(&self) -> Trial {
+        Trial {
+            power: self.chosen,
+            amount: self.amount(),
+        }
     }
 
     fn step(&mut self, up: bool) {
@@ -392,17 +353,17 @@ fn title(kind: Kind, years: i64) -> String {
     format!("{}, {years} years on", kind.supposed())
 }
 
-fn what_was_tried(command: Command) -> String {
-    match command {
-        Command::Drought { years } => format!("A {years} year drought"),
-        Command::Rain { mm } => format!("{mm} mm of extra rain"),
-        Command::GiftGrain { tons } => format!("A gift of {tons} t of grain"),
-        Command::Cold { years } => format!("A {years} year cold"),
-        Command::Fair { years } => format!("A {years} year spell of fair weather"),
-        Command::OpenStores { months } => format!("A {months} month opening of the stores"),
-        Command::GiftMoney { pounds } => format!("A gift of {pounds} pounds of silver"),
-        Command::Settlers { households } => format!("A {households} household party of settlers"),
-        Command::Fever { severity } => format!("A fever of severity {severity}"),
+fn what_was_tried(Trial { power, amount }: Trial) -> String {
+    match power {
+        Kind::Drought => format!("A {amount} year drought"),
+        Kind::Rain => format!("{amount} mm of extra rain"),
+        Kind::Grain => format!("A gift of {amount} t of grain"),
+        Kind::Cold => format!("A {amount} year cold"),
+        Kind::Fair => format!("A {amount} year spell of fair weather"),
+        Kind::Stores => format!("A {amount} month opening of the stores"),
+        Kind::Silver => format!("A gift of {amount} pounds of silver"),
+        Kind::Settlers => format!("A {amount} household party of settlers"),
+        Kind::Fever => format!("A fever of severity {amount}"),
     }
 }
 
@@ -589,7 +550,7 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
              mut what_if: ResMut<WhatIf>,
              mut selection: ResMut<Selection>| {
                 what_if.clear();
-                *selection = Selection::Event(timeline.command(choices.command()));
+                *selection = Selection::Event(timeline.command(choices.trial().command()));
             },
         ),
         ChildOf(line),
@@ -601,7 +562,7 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
              choices: Res<Choices>,
              timeline: Res<Timeline>,
              mut what_if: ResMut<WhatIf>| {
-                what_if.start(&timeline, choices.command(), choices.horizon);
+                what_if.start(&timeline, choices.trial(), choices.horizon);
             },
         ),
         ChildOf(line),
@@ -847,7 +808,7 @@ fn spawn_result(
     holder: Entity,
     result: &WhatIfResult,
 ) {
-    let kind = kind_of(result.command);
+    let kind = result.trial.power;
     let (body, head) = spawn_result_panel(commands, holder, title(kind, result.years));
     commands.spawn((
         icon_button(Icon::Close, 16.0),
@@ -857,7 +818,7 @@ fn spawn_result(
     ));
     let note = format!(
         "{}, tried on a copy of {}. Your world is untouched.",
-        what_was_tried(result.command),
+        what_was_tried(result.trial),
         date_text(result.from)
     );
     commands.spawn((label(note, theme::BODY, theme::QUIET), ChildOf(body)));
@@ -986,6 +947,7 @@ impl Plugin for ActionsPlugin {
 mod tests {
     use super::*;
     use crate::bridge::{BridgePlugin, world_at};
+    use kepler_sim::Command;
 
     fn app() -> App {
         let mut app = App::new();
@@ -1060,7 +1022,6 @@ mod tests {
             let commands = &app.world().resource::<Timeline>().world().commands;
             let logged = *commands.last().unwrap();
             assert_eq!(logged.command, command);
-            assert_eq!(kind_of(command), kind);
             assert_eq!(
                 *app.world().resource::<Selection>(),
                 Selection::Event(logged.event)
@@ -1083,7 +1044,7 @@ mod tests {
         }
         let result = app.world().resource::<WhatIf>().result.as_ref();
         let result = result.expect("an answer");
-        assert_eq!(result.command, Command::Drought { years: 3 });
+        assert_eq!(result.trial.command(), Command::Drought { years: 3 });
         assert_eq!((result.years, result.diff.rows.len()), (5, 60));
         assert_eq!(hash(&app), before);
         // Once the live world is changed, "as it is" is no longer true.

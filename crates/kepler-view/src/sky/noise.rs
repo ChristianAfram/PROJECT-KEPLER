@@ -7,6 +7,8 @@ use super::sun::smooth;
 /// Texels per side of the cloud map and of the billow cube.
 pub const MAP_SIZE: usize = 512;
 pub const BILLOW_SIZE: usize = 64;
+/// Heaps of cloud along one side of the map.
+const HEAPS: usize = 12;
 /// How a cloud's footprint fades in about the threshold; as in air.wesl.
 #[cfg(test)]
 pub const EDGE: (f32, f32) = (-0.03, 0.14);
@@ -73,8 +75,10 @@ pub fn cloud_map() -> Vec<u8> {
     let clumps: Vec<f32> = (0..MAP_SIZE * MAP_SIZE)
         .map(|k| {
             let (u, v) = at(k);
-            // Clouds gather in streets and patches, not evenly.
-            fbm(u, v, 16, 5, 3) + 0.4 * fbm(u, v, 4, 2, 40)
+            // Rounded heaps about a kilometre across, their outlines broken,
+            // gathered in patches and not spread evenly.
+            let heap = worley([u * HEAPS as f32, v * HEAPS as f32, 0.0], HEAPS, 61);
+            0.7 * heap + 0.55 * fbm(u, v, 16, 3, 3) + 0.4 * fbm(u, v, 4, 2, 40)
         })
         .collect();
     equalise(&clumps)
@@ -123,7 +127,7 @@ pub fn billows() -> Vec<u8> {
                     salt,
                 )
             };
-            0.55 * lumps(3, 7) + 0.3 * lumps(7, 17) + 0.15 * lumps(14, 27)
+            0.68 * lumps(3, 7) + 0.25 * lumps(7, 17) + 0.07 * lumps(14, 27)
         })
         .collect();
     equalise(&sums)

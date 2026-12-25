@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 to 3 are merged into `main` (PR #7, 24 December). Version 1.0 waits for its tag.
-**Next action:** blocker B3, the human makes the tag `v1.0.0`; the `release` workflow then builds and publishes. Look at the published downloads. After that only the `needs-human` rows of `STATUS.md` are left: H1 speed, H2 feel, H3 sound, H4 play.
+**Milestone:** 0 to 3 are merged into `main` (version 1.0, it waits for its tag, see B3). Now milestone 4, a world that grows, version 1.1 (ADR 0005), on `kepler/m4` (worktree `/home/user/wt/m3`).
+**Next action:** run every test, version 1.1.0, CI of PR #9, merge into `main`; then the human publishes `v1.1.0` (B3).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -127,3 +127,11 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 52 | fixes of row 49 | opus | high | merged; 13 of 13 fixed, each with a test |
 | 53 | fixes of row 50 | opus | medium | merged; 12 of 12 fixed, the other three by the orchestrator |
 | 54 | independent review of interface, camera and picture | opus | medium | 9 findings, all real: keys worked blind behind the opening panel, a drag in flight hurled the camera; all fixed by the orchestrator, 4 with tests seen to fail without the fix |
+| 55 | M4 works: who builds what and why, what it changes, balance (`m4/works`) | opus | high | merged with storms on; after the review: seeds that grew to 160 % in a century valley 10, desert 9, woods 9, snow 8 of 10 (8 needed, snow has no headroom); ruin in 17 of 40 runs (12 needed), hunger kills in 40 |
+| 56 | M4 fire, pointed powers, command line (`m4/fire`) | sonnet | medium | merged; storms held back: with them snow seed 6 fell to 42 residents (G4), so row 55 balances them (`/home/user/wt/fire_storms.patch`) |
+| 57 | M4 viewer: sites, works, ruins, clearings, burnt houses (`m4/build`) | sonnet | medium | merged; flames on houses that did not catch, fixed by the orchestrator; pictures of living worlds after row 55 |
+| 58 | M4 viewer: pages of works, powers on what is selected (`m4/ui`) | sonnet | medium | merged; re-check with real works after row 55 |
+| 59 | M4 viewer: animals, meadow, clouds, lightning (`m4/life`) | sonnet | medium | merged; large animals and camels sent back once each; animals keep clear of trees and works |
+| 60 | M4 independent review, simulation half | opus | medium | 14 findings, 1 must fix (worlds of 1.0 could not go back in time): fixed by the orchestrator, tests added |
+| 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
+| 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |

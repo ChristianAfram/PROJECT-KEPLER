@@ -5,6 +5,7 @@
 //! bushes and young trees; hedgerows run along fields, orchards and old oaks
 //! stand between the houses. Where a plant stands is decoration.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::camera::visibility::VisibilityRange;
@@ -18,6 +19,8 @@ use crate::moving::{ArriveSet, OfLand, on_arrival};
 use crate::road::track as road;
 use crate::scans::Scans;
 use crate::settlement::plan;
+use crate::settlement::projects::{self, Felled, ReadVillage, Village};
+use crate::space;
 use crate::worn;
 
 mod abroad;
@@ -28,7 +31,7 @@ mod stand;
 mod tree;
 
 use material::Greenery;
-use stand::Woods;
+use stand::{Plant, Tile, Woods};
 use tree::{LODS, Skeleton, Variant};
 
 const MOST_TREES: usize = 12_000;
@@ -517,6 +520,39 @@ fn plant(valley: &Valley) -> Vec<Tree> {
     (flora::of(valley.homeland).plant)(&Site::of(valley))
 }
 
+/// What is up to this high can be in an animal's way, metres.
+const HEAD_HIGH_M: f32 = 2.4;
+
+/// How far from its foot a plant of this size reaches at the height of an animal.
+fn girth(skeleton: &Skeleton, size: f32) -> f32 {
+    let limbs = skeleton.limbs.iter().flat_map(|l| l.path.iter());
+    let cards = skeleton.cards.iter().flat_map(|c| {
+        let tip = c.foot + c.along - Vec3::Y * c.droop;
+        [(c.foot, 0.0), (tip, 0.0)]
+    });
+    limbs
+        .copied()
+        .chain(cards)
+        .filter(|(at, _)| at.y * size < HEAD_HIGH_M)
+        .map(|(at, thick)| (at.xz().length() + thick) * size)
+        .fold(0.0, f32::max)
+}
+
+/// Where everything a land grows stands, in valley metres, and how much room it
+/// takes up down among the animals.
+pub fn standing(valley: &Valley) -> Vec<([f32; 2], f32)> {
+    let mut grown: BTreeMap<u32, Skeleton> = BTreeMap::new();
+    plant(valley)
+        .iter()
+        .map(|t| {
+            let skeleton = grown
+                .entry(t.variant as u32)
+                .or_insert_with(|| tree::grow(t.variant));
+            (t.at, girth(skeleton, t.size * stand::width(t)))
+        })
+        .collect()
+}
+
 /// The band of distances in which a grown level of detail shows. Beyond the last
 /// the pictures take over.
 fn range(changes: &[(f32, f32); LODS], lod: usize) -> VisibilityRange {
@@ -549,10 +585,13 @@ pub(super) fn spawn(
     scans.await_image(&leaves);
     let material = materials.add(material::material(leaves, images.add(pictures)));
     commands.insert_resource(Planted(material.clone()));
-    let trees: Vec<_> = plant(valley)
+    let all: Vec<_> = plant(valley)
         .iter()
         .map(|tree| stand::placed(valley, tree))
         .collect();
+    let felled = projects::felled(valley, &timeline.world().works);
+    let gone: Vec<bool> = all.iter().map(|p| is_felled(valley, &felled, p)).collect();
+    let trees = left(&all, &gone);
     let tiles = stand::pictures(&trees, &stock, &frames);
     let of = OfLand::of(&timeline);
     stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material, of);
@@ -564,6 +603,93 @@ pub(super) fn spawn(
         trees.len(),
         started.elapsed().as_secs_f32()
     );
+    commands.insert_resource(Grown {
+        all,
+        gone,
+        felled,
+        stock,
+        frames,
+        material,
+    });
+}
+
+/// Every plant the land grows, and which the village has cut down.
+#[derive(Resource)]
+struct Grown {
+    all: Vec<Plant>,
+    gone: Vec<bool>,
+    felled: Vec<Felled>,
+    stock: Stock,
+    frames: Vec<Option<impostor::Picture>>,
+    material: Handle<Greenery>,
+}
+
+fn is_felled(valley: &Valley, felled: &[Felled], plant: &Plant) -> bool {
+    let at = space::to_valley(valley, plant.transform.translation);
+    felled.iter().any(|f| f.holds(at))
+}
+
+fn left(all: &[Plant], gone: &[bool]) -> Vec<Plant> {
+    let standing = all.iter().zip(gone).filter(|(_, gone)| !**gone);
+    standing.map(|(p, _)| *p).collect()
+}
+
+/// Cut the trees where the village has built or cleared, and let them stand
+/// again where it has not yet. Only the cells and tiles touched are remade.
+fn fell(
+    timeline: Res<Timeline>,
+    village: Res<Village>,
+    mut grown: ResMut<Grown>,
+    mut woods: ResMut<Woods>,
+    tiles: Query<(Entity, &Tile)>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let valley = timeline.valley();
+    let felled = projects::felled(valley, &village.works);
+    if felled == grown.felled {
+        return;
+    }
+    let gone: Vec<bool> = grown
+        .all
+        .iter()
+        .map(|p| is_felled(valley, &felled, p))
+        .collect();
+    let changed = || {
+        let pairs = grown.all.iter().zip(gone.iter().zip(&grown.gone));
+        pairs.filter(|(_, (now, was))| now != was).map(|(p, _)| p)
+    };
+    let cells: BTreeSet<_> = changed()
+        .map(|p| Woods::cell(p.transform.translation))
+        .collect();
+    let squares: BTreeSet<_> = changed()
+        .map(|p| stand::tile_of(p.transform.translation))
+        .collect();
+    let trees = left(&grown.all, &gone);
+    let mut within: BTreeMap<_, Vec<Plant>> = cells.iter().map(|c| (*c, Vec::new())).collect();
+    for plant in &trees {
+        if let Some(cell) = within.get_mut(&Woods::cell(plant.transform.translation)) {
+            cell.push(*plant);
+        }
+    }
+    for (cell, plants) in within {
+        woods.regrow(&mut commands, cell, plants);
+    }
+    for (entity, tile) in &tiles {
+        if squares.contains(&tile.0) {
+            commands.entity(entity).despawn();
+        }
+    }
+    let again: Vec<_> = trees
+        .iter()
+        .filter(|p| squares.contains(&stand::tile_of(p.transform.translation)))
+        .copied()
+        .collect();
+    let remade = stand::pictures(&again, &grown.stock, &grown.frames);
+    let of = OfLand::of(&timeline);
+    stand::spawn_pictures(&mut commands, remade, &mut meshes, &grown.material, of);
+    grown.gone = gone;
+    grown.felled = felled;
 }
 
 pub(super) fn follow(
@@ -590,7 +716,14 @@ pub(super) fn follow(
 pub(super) fn plugin(app: &mut App) {
     on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(material::plugin)
+        .init_resource::<Village>()
         .add_systems(Update, follow.in_set(Phase::Show))
+        .add_systems(
+            Update,
+            fell.run_if(resource_changed::<Village>)
+                .after(ReadVillage)
+                .in_set(Phase::Show),
+        )
         // After the camera has been placed.
         .add_systems(
             PostUpdate,
@@ -751,6 +884,99 @@ mod tests {
             }
             println!("{land}: at most {worst} triangles of plants in view");
             assert!(worst <= 600_000, "{land}: {worst}");
+        }
+    }
+
+    #[test]
+    fn the_trees_make_way_for_works_and_come_back_after_them() {
+        use crate::bridge::{Moment, world_in};
+        use crate::settlement::projects::tests::{everything, floors};
+        use bevy::ecs::system::RunSystemOnce;
+        use kepler_sim::works::{WorkKind, Works};
+
+        let now = Moment {
+            years: 0,
+            date: [6, 1],
+            hour: 12,
+            rain: false,
+        };
+        for land in Homeland::ALL {
+            let timeline = Timeline::of(world_in(land, 7, now));
+            let valley = timeline.valley().clone();
+            let flora = flora::of(land);
+            let stock = Stock::grow(flora.variants);
+            let all: Vec<Plant> = plant(&valley)
+                .iter()
+                .map(|t| stand::placed(&valley, t))
+                .collect();
+            let mut world = World::new();
+            let mut meshes = Assets::<Mesh>::default();
+            world.insert_resource(Woods::new(&all, &stock, flora.changes_m, &mut meshes));
+            world.insert_resource(meshes);
+            world.insert_resource(timeline);
+            world.insert_resource(Grown {
+                gone: vec![false; all.len()],
+                felled: Vec::new(),
+                frames: vec![None; flora.variants.len()],
+                material: default(),
+                all,
+                stock,
+            });
+            // The plants that grow, each by where it stands.
+            let grow = |world: &World| {
+                let woods = world.resource::<Woods>();
+                let mut at: Vec<_> = woods
+                    .plants()
+                    .map(|p| p.transform.translation.to_array().map(f32::to_bits))
+                    .collect();
+                at.sort_unstable();
+                at
+            };
+            let before = grow(&world);
+            world.insert_resource(Village {
+                works: everything(),
+            });
+            world.run_system_once(fell).unwrap();
+            assert!(grow(&world).len() < before.len(), "{land}: nothing felled");
+
+            let channel = projects::channel(&valley);
+            for plant in world.resource::<Woods>().plants() {
+                let root = plant.transform.translation;
+                let p = space::to_valley(&valley, root);
+                assert!(
+                    channel
+                        .windows(2)
+                        .all(|s| to_segment(p, s[0].into(), s[1].into()) > 1.5),
+                    "{land}: a trunk in the channel at {p:?}"
+                );
+                for work in &everything().built {
+                    if work.kind == WorkKind::Clearing {
+                        let field = &valley.clearings[work.nth as usize];
+                        let inside = in_field(field, p).abs();
+                        assert!(
+                            !inside.cmple(Vec2::from(field.size) * 0.5).all(),
+                            "{land}: a trunk in clearing {} at {p:?}",
+                            work.nth
+                        );
+                        continue;
+                    }
+                    let frame = projects::site_transform(&valley, work.kind, work.nth);
+                    let local = frame.to_matrix().inverse().transform_point3(root).xz();
+                    for (at, half) in floors(work.kind, land) {
+                        assert!(
+                            !(local - at).abs().cmple(half).all(),
+                            "{land}: a trunk in the {} at {p:?}",
+                            work.kind.title()
+                        );
+                    }
+                }
+            }
+
+            world.insert_resource(Village {
+                works: Works::default(),
+            });
+            world.run_system_once(fell).unwrap();
+            assert_eq!(grow(&world), before, "{land}: the trees do not come back");
         }
     }
 }

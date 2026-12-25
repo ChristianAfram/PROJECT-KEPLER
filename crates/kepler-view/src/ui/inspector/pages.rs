@@ -3,7 +3,7 @@
 //! Everything is read from the world or counted from its event log. Nothing is
 //! inferred: where the sim records no reason or no state, the page says so.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::mem::{Discriminant, discriminant};
 
 use kepler_sim::clock::{Date, MONTH, Tick, YEAR};
@@ -14,10 +14,15 @@ use kepler_sim::narrate::{describe, grouped};
 use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Status};
 use kepler_sim::realm::Found;
 use kepler_sim::road::{Journey, Load};
+use kepler_sim::works::{Work, WorkKind};
 use kepler_sim::world::{MonthRow, RiverBand, SoilBand};
-use kepler_sim::{Event, EventId, EventKind, Far, Homeland, HouseholdId, PersonId, Realm, World};
+use kepler_sim::{
+    Command, Event, EventId, EventKind, Far, Homeland, HouseholdId, Mark, PersonId, Realm, World,
+};
 
 use super::super::{Selection, date_text};
+use super::work::{self, Deed};
+use crate::settlement::projects;
 
 /// Rows of a history built at first, and added by "show older".
 pub const PAGE: usize = 30;
@@ -81,6 +86,18 @@ pub enum Block {
     },
     /// The "show older" button.
     More,
+    /// A row of buttons for what the page is of.
+    Deeds(Vec<Deed>),
+    /// The second press that a strike asks for, or not.
+    Confirm(Command),
+    /// One thing that can be whispered.
+    Choice {
+        command: Command,
+        title: String,
+        about: &'static str,
+    },
+    /// Leaves a choice unmade.
+    Cancel,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,6 +116,10 @@ pub struct Index {
     seen: usize,
     effects: HashMap<EventId, Vec<EventId>>,
     households: HashMap<HouseholdId, Vec<EventId>>,
+    /// What happened to each work, by kind and number of its kind.
+    works: BTreeMap<(WorkKind, u32), Vec<EventId>>,
+    /// Lightning on a work, by its place in the list of works.
+    struck: HashMap<u32, Vec<EventId>>,
     /// By land: how much of its log is read for what events here led to there.
     seen_afar: [usize; 4],
     afar: HashMap<EventId, Vec<Far>>,
@@ -115,6 +136,16 @@ impl Index {
             }
             if let Some(home) = event.household {
                 self.households.entry(home).or_default().push(event.id);
+            }
+            if let Some(work) = work_of(&event.kind) {
+                self.works.entry(work).or_default().push(event.id);
+            }
+            if let EventKind::LightningStruck {
+                mark: Mark::Work(at),
+            }
+            | EventKind::Command(Command::Strike { at: Mark::Work(at) }) = event.kind
+            {
+                self.struck.entry(at).or_default().push(event.id);
             }
         }
         self.seen = events.len();
@@ -145,8 +176,29 @@ impl Index {
         self.effects.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// The history of a work, oldest first; `at` is its place in the list.
+    pub fn work(&self, work: &Work, at: u32) -> Vec<EventId> {
+        let own = self.works.get(&(work.kind, work.nth));
+        let struck = self.struck.get(&at);
+        let mut all: Vec<EventId> = own.into_iter().chain(struck).flatten().copied().collect();
+        all.sort_unstable();
+        all
+    }
+
     fn household(&self, id: HouseholdId) -> &[EventId] {
         self.households.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Which work an event is about, if it names one.
+fn work_of(kind: &EventKind) -> Option<(WorkKind, u32)> {
+    match *kind {
+        EventKind::WorkBegun { work, nth, .. }
+        | EventKind::WorkFinished { work, nth, .. }
+        | EventKind::WorkWorn { work, nth }
+        | EventKind::WorkMended { work, nth }
+        | EventKind::WorkRuined { work, nth } => Some((work, nth)),
+        _ => None,
     }
 }
 
@@ -174,12 +226,13 @@ pub fn page(
             let event = world.events.get(id)?;
             Some(event_page(world, realm, index, event))
         }
+        Selection::Work(at) => work::page(world, index, at, limit),
     }
 }
 
 // ---- words -----------------------------------------------------------------
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(super) fn count(n: usize, one: &str, many: &str) -> String {
     let word = if n == 1 { one } else { many };
     format!("{n} {word}")
 }
@@ -201,7 +254,12 @@ fn trade(occupation: Occupation) -> &'static str {
     }
 }
 
-fn doing(activity: Activity, place: Place) -> String {
+fn doing(world: &World, activity: Activity, place: Place) -> String {
+    if (activity, place) == (Activity::Working, Place::Site)
+        && let Some(work) = projects::mended(&world.works)
+    {
+        return format!("mending the {}", work.kind.title());
+    }
     let what = match activity {
         Activity::Sleeping => "asleep",
         Activity::Eating => "eating",
@@ -218,6 +276,7 @@ fn doing(activity: Activity, place: Place) -> String {
         Place::Square => "on the square",
         Place::Shore => "at the river",
         Place::Pasture => "with the herds",
+        Place::Site => "at the building site",
     };
     format!("{what} {wherever}")
 }
@@ -268,7 +327,7 @@ fn standing(world: &World, person: &Person) -> String {
     }
 }
 
-fn person_link(world: &World, id: PersonId, lead: Option<&str>) -> Block {
+pub(super) fn person_link(world: &World, id: PersonId, lead: Option<&str>) -> Block {
     let person = world.person(id);
     Block::Link {
         lead: lead.map(str::to_string),
@@ -277,7 +336,7 @@ fn person_link(world: &World, id: PersonId, lead: Option<&str>) -> Block {
     }
 }
 
-fn event_link(world: &World, event: &Event) -> Block {
+pub(super) fn event_link(world: &World, event: &Event) -> Block {
     let mut words = describe(world, event);
     if event.approximate {
         words += " (approximate)";
@@ -300,7 +359,7 @@ fn far_link(realm: &Realm, at: Far) -> Option<Block> {
     })
 }
 
-fn link_to(world: &World, id: EventId) -> Option<Block> {
+pub(super) fn link_to(world: &World, id: EventId) -> Option<Block> {
     world.events.get(id).map(|e| event_link(world, e))
 }
 
@@ -344,7 +403,7 @@ fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
 }
 
 /// Newest first, `limit` of them.
-fn history(world: &World, blocks: &mut Vec<Block>, events: &[EventId], limit: usize) {
+pub(super) fn history(world: &World, blocks: &mut Vec<Block>, events: &[EventId], limit: usize) {
     blocks.push(Block::Heading("History".into()));
     if events.is_empty() {
         blocks.push(Block::Note("Nothing recorded yet.".into()));
@@ -447,13 +506,14 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
     match person.status {
         Status::Resident => {
             // The sim records an hour once it is over.
-            let hour = doing(person.activity, person.place);
+            let hour = doing(world, person.activity, person.place);
             blocks.push(Block::Text(format!("In the past hour: {hour}"), Tone::Ink));
             blocks.push(condition("Hunger", person.hunger, person.hungry.is_some()));
             blocks.push(condition("Health", person.health, person.weak.is_some()));
             for id in person.troubles() {
                 blocks.extend(link_to(world, id));
             }
+            blocks.extend(work::for_person(world, person));
         }
         Status::Away { .. } => blocks.push(Block::Note(
             "Lives beyond the map. What happens there is not simulated.".into(),
@@ -461,6 +521,8 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         Status::Moved { .. } => blocks.push(whereabouts(world, realm, person)),
         Status::Dead { .. } => {}
     }
+
+    work::of_person(world, person, &mut blocks);
 
     blocks.push(Block::Heading("Household".into()));
     blocks.push(household_link(world, person.household, None));
@@ -568,6 +630,7 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
                 },
             });
             blocks.push(fact("Food costs a day", format!("{} pence", grouped(cost))));
+            work::of_household(world, id, &mut blocks);
 
             blocks.push(Block::Heading("Troubles".into()));
             let before = blocks.len();
@@ -779,6 +842,9 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
         Some(event) => blocks.extend(link_to(world, event)),
         None => blocks.push(Block::Note("No harvest yet.".into())),
     }
+    blocks.push(Block::Deeds(vec![Deed::Strike(Mark::Store)]));
+
+    work::in_the_village(world, &mut blocks);
 
     if let Some(realm) = realm {
         on_the_road(realm, world.homeland, &mut blocks);
@@ -884,6 +950,20 @@ fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event
     }
     consequences(world, effects, &mut blocks);
 
+    let of = match event.kind {
+        EventKind::LightningStruck {
+            mark: Mark::Work(at),
+        }
+        | EventKind::Command(Command::Strike { at: Mark::Work(at) }) => Some(at as usize),
+        _ => work_of(&event.kind).and_then(|(kind, nth)| {
+            let mut built = world.works.built.iter();
+            built.position(|w| w.kind == kind && w.nth == nth)
+        }),
+    };
+    if let Some(link) = of.and_then(|at| work::link(world, at, None)) {
+        blocks.push(Block::Heading("Work".into()));
+        blocks.push(link);
+    }
     if let Some(home) = event.household {
         blocks.push(Block::Heading("Household".into()));
         blocks.push(household_link(world, home, None));
@@ -1141,5 +1221,29 @@ mod tests {
             }
         }
         assert!(crossed > 50 && couples > 0, "{crossed} {couples}");
+    }
+
+    #[test]
+    fn whoever_mends_a_work_is_said_to() {
+        use kepler_sim::works::{Stage, WHOLE};
+        let mut world = crisis().world().clone();
+        let at_site = |world: &World| doing(world, Activity::Working, Place::Site);
+        world.works = Default::default();
+        assert_eq!(at_site(&world), "working at the building site");
+        world.works.built = vec![Work {
+            kind: WorkKind::Mill,
+            nth: 0,
+            stage: Stage::Standing,
+            since: 0,
+            condition: WHOLE - 1,
+            done: 0,
+            wanted: 1,
+            champion: None,
+            begun: EventId(0),
+            event: EventId(0),
+        }];
+        assert_eq!(at_site(&world), "mending the mill");
+        world.works.built[0].stage = Stage::Building;
+        assert_eq!(at_site(&world), "working at the building site");
     }
 }

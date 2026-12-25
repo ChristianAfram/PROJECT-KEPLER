@@ -4,8 +4,8 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use kepler_sim::valley::Valley;
-use kepler_sim::{HouseholdId, PersonId, World};
+use kepler_sim::valley::{Field, Valley};
+use kepler_sim::{HouseholdId, PersonId, WorkKind, World};
 
 use super::super::{PointerOnUi, Selection, theme};
 use crate::bridge::Timeline;
@@ -18,6 +18,8 @@ use crate::space;
 /// How near the pointer must be to a person, and to a home, logical pixels.
 const PERSON_PX: f32 = 16.0;
 const HOME_PX: f32 = 30.0;
+/// Works are larger than houses and stand by themselves.
+const WORK_PX: f32 = 36.0;
 /// The pointer may move this far between press and release and still click.
 const CLICK_PX: f32 = 5.0;
 /// Heights aimed at, metres at true size.
@@ -30,31 +32,46 @@ const RAY_M: f32 = 150_000.0;
 
 const PERSON_RING_M: f32 = 1.1;
 const HOME_RING_M: f32 = 9.0;
+const WORK_RING_M: f32 = 14.0;
 /// The ring grows beyond this camera distance, so that it stays in sight.
 const RING_TRUE_TO: f32 = 220.0;
 const RING_LIFT: f32 = 0.4;
 /// Camera distance when starting to follow somebody, metres.
 const FOLLOW_M: f32 = 110.0;
 
-/// What a click means: a person near the pointer comes before a home, a home
-/// before the village.
+/// What a click means: a person near the pointer comes before a home or a work,
+/// the nearer of those before the field being pointed at, and that before the
+/// village.
 pub fn choose(
     pointer: Vec2,
     people: impl Iterator<Item = (PersonId, Vec2)>,
     homes: impl Iterator<Item = (HouseholdId, Vec2)>,
+    works: impl Iterator<Item = (u32, Vec2)>,
+    field: Option<u32>,
     in_village: bool,
 ) -> Selection {
-    fn nearest<T>(pointer: Vec2, within: f32, all: impl Iterator<Item = (T, Vec2)>) -> Option<T> {
+    fn nearest<T>(
+        pointer: Vec2,
+        within: f32,
+        all: impl Iterator<Item = (T, Vec2)>,
+    ) -> Option<(T, f32)> {
         all.map(|(id, at)| (id, at.distance(pointer)))
             .filter(|(_, d)| *d <= within)
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| id)
     }
-    if let Some(id) = nearest(pointer, PERSON_PX, people) {
+    if let Some((id, _)) = nearest(pointer, PERSON_PX, people) {
         return Selection::Person(id);
     }
-    if let Some(id) = nearest(pointer, HOME_PX, homes) {
-        return Selection::Household(id);
+    let home = nearest(pointer, HOME_PX, homes);
+    let work = nearest(pointer, WORK_PX, works);
+    match (home, work) {
+        (Some((id, h)), Some((_, w))) if h <= w => return Selection::Household(id),
+        (_, Some((at, _))) => return Selection::Work(at),
+        (Some((id, _)), None) => return Selection::Household(id),
+        (None, None) => {}
+    }
+    if let Some(at) = field {
+        return Selection::Work(at);
     }
     if in_village {
         Selection::Village
@@ -72,6 +89,20 @@ pub fn in_village(world: &World, valley: &Valley, at: [f32; 2]) -> bool {
         .map(|home| from_square(*home))
         .fold(0.0, f32::max);
     from_square(at) <= reach + VILLAGE_MARGIN_M
+}
+
+fn in_field(field: &Field, at: [f32; 2]) -> bool {
+    let along = Vec2::from_angle(-field.angle).rotate(Vec2::from(at) - Vec2::from(field.centre));
+    along.x.abs() <= field.size[0] / 2.0 && along.y.abs() <= field.size[1] / 2.0
+}
+
+/// The cleared field under a point, by its place in the list of works.
+fn clearing_at(world: &World, valley: &Valley, at: [f32; 2]) -> Option<u32> {
+    let found = world.works.built.iter().position(|work| {
+        let field = valley.clearings.get(work.nth as usize);
+        work.kind == WorkKind::Clearing && field.is_some_and(|f| in_field(f, at))
+    });
+    found.map(|n| n as u32)
 }
 
 /// Where a ray meets the ground, by marching along it in growing steps.
@@ -138,6 +169,7 @@ pub fn click(
         .viewport_to_world(view, pointer)
         .ok()
         .and_then(|ray| ground_hit(valley, ray));
+    let works = timeline.world().works.built.iter().enumerate();
     let chosen = choose(
         pointer,
         people
@@ -150,6 +182,11 @@ pub fn click(
         homes.iter().filter_map(|(mark, at)| {
             Some((mark.0, on_screen(at.translation() + Vec3::Y * HOUSE_M)?))
         }),
+        works.filter_map(|(n, work)| {
+            let at = space::ground(valley, valley.site(work.kind, work.nth));
+            Some((n as u32, on_screen(at + Vec3::Y * HOUSE_M)?))
+        }),
+        ground.and_then(|at| clearing_at(timeline.world(), valley, at)),
         ground.is_some_and(|at| in_village(timeline.world(), valley, at)),
     );
     selection.set_if_neq(chosen);
@@ -171,6 +208,11 @@ fn selected_place(
             let plot = world.households.get(id.index())?.plot?;
             let home = valley.homes.get(plot as usize)?;
             Some((space::ground(valley, *home), HOME_RING_M))
+        }
+        Selection::Work(at) => {
+            let work = world.works.built.get(at as usize)?;
+            let site = valley.site(work.kind, work.nth);
+            Some((space::ground(valley, site), WORK_RING_M))
         }
         _ => None,
     }
@@ -277,7 +319,8 @@ mod tests {
         let people = [(PersonId(1), at(15.0)), (PersonId(2), at(-9.0))];
         let homes = [(HouseholdId(3), at(1.0)), (HouseholdId(4), at(29.0))];
         let pick = |p: &[(PersonId, Vec2)], h: &[(HouseholdId, Vec2)], village| {
-            choose(pointer, p.iter().copied(), h.iter().copied(), village)
+            let (p, h) = (p.iter().copied(), h.iter().copied());
+            choose(pointer, p, h, std::iter::empty(), None, village)
         };
         assert_eq!(pick(&people, &homes, true), Selection::Person(PersonId(2)));
         let far = [(PersonId(1), at(17.0))];
@@ -290,6 +333,44 @@ mod tests {
             Selection::Village
         );
         assert_eq!(pick(&[], &[], false), Selection::None);
+    }
+
+    #[test]
+    fn a_work_is_picked_by_the_nearer_point_or_by_its_field() {
+        let pointer = Vec2::new(100.0, 100.0);
+        let at = |x: f32| pointer + Vec2::new(x, 0.0);
+        let person = [(PersonId(1), at(10.0))];
+        let home = [(HouseholdId(3), at(20.0))];
+        let pick = |p: &[(PersonId, Vec2)], w: f32, field| {
+            let (p, h) = (p.iter().copied(), home.iter().copied());
+            choose(pointer, p, h, [(2, at(w))].into_iter(), field, true)
+        };
+        assert_eq!(pick(&person, 1.0, Some(5)), Selection::Person(PersonId(1)));
+        assert_eq!(pick(&[], 1.0, None), Selection::Work(2));
+        assert_eq!(pick(&[], 25.0, None), Selection::Household(HouseholdId(3)));
+        let alone = |w, field| {
+            choose(
+                pointer,
+                std::iter::empty(),
+                std::iter::empty(),
+                w,
+                field,
+                true,
+            )
+        };
+        assert_eq!(alone([(2, at(35.0))].into_iter(), None), Selection::Work(2));
+        assert_eq!(
+            alone([(2, at(50.0))].into_iter(), Some(5)),
+            Selection::Work(5)
+        );
+        assert_eq!(alone([(2, at(50.0))].into_iter(), None), Selection::Village);
+        let field = Field {
+            centre: [10.0, 10.0],
+            size: [40.0, 10.0],
+            angle: std::f32::consts::FRAC_PI_2,
+        };
+        assert!(in_field(&field, [10.0, 28.0]));
+        assert!(!in_field(&field, [28.0, 10.0]));
     }
 
     #[test]

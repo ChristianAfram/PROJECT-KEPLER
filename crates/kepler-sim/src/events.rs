@@ -7,12 +7,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
-use crate::commands::Command;
+use crate::commands::{Command, Mark};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::Occupation;
+use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand};
 
 /// An event in the log of one of several lands.
@@ -310,6 +311,53 @@ pub enum EventKind {
     FellIll,
     /// The fever is over for this person, and they are not in danger any more.
     Recovered,
+
+    // What a village builds. `nth` counts works of one kind from 0.
+    /// Somebody wants the village to build this.
+    IdeaCame {
+        work: WorkKind,
+    },
+    /// The village took it up. Names whose idea it was.
+    WorkBegun {
+        work: WorkKind,
+        nth: u32,
+        /// Paid at once for stone and iron from beyond the map.
+        pence: i64,
+    },
+    WorkFinished {
+        work: WorkKind,
+        nth: u32,
+        /// Since it was begun.
+        days: i32,
+    },
+    /// For want of upkeep it gives less than it did.
+    WorkWorn {
+        work: WorkKind,
+        nth: u32,
+    },
+    WorkMended {
+        work: WorkKind,
+        nth: u32,
+    },
+    WorkRuined {
+        work: WorkKind,
+        nth: u32,
+    },
+
+    // Fire.
+    /// Sent by the player, or out of a storm.
+    LightningStruck {
+        mark: Mark,
+    },
+    /// The household's home. They live on with the neighbours until it is rebuilt.
+    HouseBurned,
+    HouseRebuilt,
+    /// Part of the common store was lost in a fire.
+    StoreBurned {
+        grams: i64,
+    },
+    /// The player gave them back their health.
+    Healed,
 }
 
 impl EventKind {

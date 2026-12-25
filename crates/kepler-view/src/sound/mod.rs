@@ -29,6 +29,16 @@ use mix::{Ears, Layer, Single, mix};
 
 pub mod mix;
 
+pub use mix::RACING;
+
+/// A clap of thunder, as loud as near it was, to be heard a moment later.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Thunder {
+    /// 0 to 1.
+    pub loud: f32,
+    pub after_s: f32,
+}
+
 /// A short sound of the interface. Other parts of the viewer may ask for one.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
@@ -421,6 +431,48 @@ fn notice(
     *failing = failed;
 }
 
+/// Claps on their way.
+#[derive(Resource, Default)]
+struct Coming(Vec<Thunder>);
+
+/// Thunder of the land just left is not heard in the next.
+fn hush(mut coming: ResMut<Coming>, mut wanted: ResMut<Messages<Thunder>>) {
+    coming.0.clear();
+    wanted.clear();
+}
+
+/// Play the claps as their time comes.
+fn claps(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut wanted: MessageReader<Thunder>,
+    mut coming: ResMut<Coming>,
+    mut dice: Local<Dice>,
+    files: Res<Files>,
+    settings: Res<Settings>,
+) {
+    coming.0.extend(wanted.read().copied());
+    let dt = time.delta_secs().min(0.1);
+    coming.0.retain_mut(|clap| {
+        clap.after_s -= dt;
+        if clap.after_s > 0.0 {
+            return true;
+        }
+        let takes = Single::Thunder.files();
+        let (file, length) = takes[dice.below(takes.len())];
+        commands.spawn((
+            Passing {
+                left: length + 0.5,
+                single: None,
+            },
+            AudioPlayer::new(files.get(file)),
+            PlaybackSettings::ONCE
+                .with_volume(Volume::Linear(clap.loud * settings.gain(Voice::Nature))),
+        ));
+        false
+    });
+}
+
 fn cues(
     mut commands: Commands,
     mut wanted: MessageReader<Cue>,
@@ -472,15 +524,17 @@ pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Cue>()
+            .add_message::<Thunder>()
             .init_resource::<Heard>()
             .init_resource::<Told>()
+            .init_resource::<Coming>()
             .add_observer(click)
             // Another world's history is not news.
-            .add_systems(Leave, |mut told: ResMut<Told>| told.0 = None)
+            .add_systems(Leave, (hush, |mut told: ResMut<Told>| told.0 = None))
             .add_systems(Startup, load.run_if(audible))
             .add_systems(
                 Update,
-                (listen, notice, (beds, singles, music, cues, let_go))
+                (listen, notice, (beds, singles, music, cues, claps, let_go))
                     .chain()
                     .in_set(Phase::Show)
                     .run_if(audible.and_then(resource_exists::<Files>)),
@@ -561,6 +615,23 @@ mod tests {
         }
         assert_eq!(count::<Music>(&mut app), 0, "it ends, and no other soon");
         assert!(count::<Passing>(&mut app) < 8, "singles are let go");
+    }
+
+    #[test]
+    fn sound_thunder_on_its_way_stays_in_the_land_left() {
+        let mut app = app(false);
+        let clap = Thunder {
+            after_s: 5.0,
+            loud: 1.0,
+        };
+        app.world_mut().write_message(clap);
+        app.update();
+        assert_eq!(app.world().resource::<Coming>().0.len(), 1);
+        // And one more, not yet read.
+        app.world_mut().write_message(clap);
+        app.world_mut().run_schedule(Leave);
+        app.update();
+        assert!(app.world().resource::<Coming>().0.is_empty());
     }
 
     #[test]

@@ -145,7 +145,12 @@ fn road_every_day_of_five_years_shows_exactly_the_journeys_near_the_valley() {
 
 #[test]
 fn road_every_day_of_five_years_shows_exactly_the_families_near_the_fells() {
-    let (families, caravans) = five_years(8, Homeland::Snow);
+    // Families seldom move in the first years, so it takes two worlds to see enough.
+    let (a, b) = (
+        five_years(8, Homeland::Snow),
+        five_years(29, Homeland::Snow),
+    );
+    let (families, caravans) = (a.0 + b.0, a.1 + b.1);
     assert!(caravans > 5 && families >= 8, "{families} {caravans}");
 }
 

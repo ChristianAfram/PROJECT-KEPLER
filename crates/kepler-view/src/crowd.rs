@@ -38,6 +38,7 @@ use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::camera::Rig;
 use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
+use crate::settlement::projects::{self, ReadVillage, Task, Village, Yard};
 use crate::space;
 
 /// Metres walked per sim minute when there is time to spare.
@@ -91,6 +92,25 @@ struct Spot {
     indoors: bool,
     /// Direction to face when there, east and north.
     facing: [f32; 2],
+    /// The motion of the work done there, where the place says more than the
+    /// trade.
+    work: Option<Clip>,
+}
+
+/// What the village's works ask of its people.
+#[derive(Clone, Copy, Default)]
+struct Needs {
+    task: Option<Task>,
+    forge: Option<Yard>,
+}
+
+impl Needs {
+    fn of(valley: &Valley, village: &Village) -> Self {
+        Self {
+            task: projects::task(valley, &village.works),
+            forge: projects::forge(valley, &village.works),
+        }
+    }
 }
 
 /// A walk in sim time, straight or over one point.
@@ -247,7 +267,7 @@ fn home_of(world: &World, valley: &Valley, person: &Person) -> [f32; 2] {
 
 /// Where a person is during `hour` (counted from the founding). Stable: the
 /// same person, place and hour always give the same spot.
-fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
+fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i64) -> Spot {
     let id = person.id.0;
     let day = hour.div_euclid(DAY / HOUR);
     let around = |salt, h| jitter(id, h, salt) * TAU;
@@ -262,6 +282,11 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
         at,
         indoors: false,
         facing,
+        work: None,
+    };
+    let working = |at, facing, work| Spot {
+        work: Some(work),
+        ..outdoors(at, facing)
     };
     let beside = |centre: [f32; 2], near: f32, far: f32| {
         let angle = around(3, day);
@@ -275,6 +300,7 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
                     at: polar(home, front, 5.0),
                     indoors: true,
                     facing: outward,
+                    work: None,
                 }
             } else {
                 outdoors(yard(2.4, 7.0, 11.0), outward)
@@ -324,10 +350,37 @@ fn spot(valley: &Valley, person: &Person, home: [f32; 2], hour: i64) -> Spot {
             let site = sites.get(id as usize % sites.len().max(1));
             beside(*site.unwrap_or(&home), 6.0, 45.0)
         }
-        Place::Workshop => {
+        Place::Site if needs.task.is_some() => {
+            let tool = [Clip::Hammer, Clip::Chop, Clip::Hoe];
+            match needs.task {
+                Some(Task::Build(yard)) => {
+                    // Each to their own stretch of it, for the day.
+                    let (at, facing) = yard.spot(valley, jitter(id, day, 20));
+                    working(at, facing, tool[(id % 3) as usize % 2])
+                }
+                Some(Task::Clear(field)) => {
+                    let across = jitter(id, day, 21) * 0.8 - 0.4;
+                    let along = jitter(id, hour, 22) * 0.3 + jitter(id, day, 23) * 0.5 - 0.4;
+                    let at = in_field(&field, across, along);
+                    let facing = toward(at, in_field(&field, across, 0.6));
+                    working(at, facing, tool[1 + (id % 2) as usize])
+                }
+                None => outdoors(yard(2.4, 7.0, 11.0), outward),
+            }
+        }
+        Place::Workshop | Place::Site => {
             let shops = &valley.workshops;
-            let shop = shops.get(id as usize % shops.len().max(1));
-            beside(*shop.unwrap_or(&home), 8.0, 14.0)
+            let shop = projects::workshop_of(person.id.index(), shops.len(), needs.forge.is_some());
+            match (shop, needs.forge) {
+                (None, Some(forge)) => {
+                    let (at, facing) = forge.spot(valley, jitter(id, hour, 24));
+                    working(at, facing, Clip::Hammer)
+                }
+                (shop, _) => {
+                    let shop = shop.and_then(|s| shops.get(s));
+                    beside(*shop.unwrap_or(&home), 8.0, 14.0)
+                }
+            }
         }
         Place::Square => {
             // Little knots of people around the well, new ones every hour.
@@ -654,6 +707,13 @@ fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
             (false, false) => Clip::Walk,
         };
     }
+    if let Some(work) = figure.goal.work
+        && figure.activity == Activity::Working
+        && !figure.weak
+        && !child
+    {
+        return work;
+    }
     match (figure.activity, figure.occupation) {
         (Activity::Working, Occupation::Farmer) => Clip::Hoe,
         (Activity::Working, Occupation::Woodcutter) => Clip::Chop,
@@ -690,6 +750,7 @@ fn follow(
     timeline: Res<Timeline>,
     figures: Res<Figures>,
     river: Res<River>,
+    village: Res<Village>,
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
     leavers: Query<(Entity, &Leaving)>,
@@ -702,11 +763,12 @@ fn follow(
     let start = (hour * HOUR) as f64;
     shown.0.resize(world.people.len(), None);
     let started = started.of(&timeline);
+    let needs = Needs::of(valley, &village);
 
     for &id in &world.residents {
         let person = world.person(id);
         let home = home_of(world, valley, person);
-        let goal = spot(valley, person, home, hour);
+        let goal = spot(valley, &needs, person, home, hour);
         let age = person.age(tick);
         let who = timeline.identity(id).id.0;
         let (dress, size) = (
@@ -1005,11 +1067,17 @@ impl Plugin for CrowdPlugin {
         on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Shown>()
             .init_resource::<Rows>()
+            .init_resource::<Village>()
             .add_systems(Leave, forget::<Shown>)
             .add_systems(
                 Update,
-                (follow.run_if(hour_passed), animate, show)
+                (
+                    follow.run_if(resource_changed::<Village>.or_else(hour_passed)),
+                    animate,
+                    show,
+                )
                     .chain()
+                    .after(ReadVillage)
                     .in_set(Phase::Show),
             )
             .configure_sets(Update, Guests.after(animate).before(show));
@@ -1056,7 +1124,7 @@ mod tests {
             .map(|&id| {
                 let person = world.person(id);
                 let home = home_of(world, valley, person);
-                (id, spot(valley, person, home, hour))
+                (id, spot(valley, &Needs::default(), person, home, hour))
             })
             .collect()
     }
@@ -1068,6 +1136,59 @@ mod tests {
             hour: 10,
             rain: false,
         }
+    }
+
+    #[test]
+    fn people_stand_at_the_site_and_the_anvil_with_tools_in_hand() {
+        use crate::settlement::projects::tests::{everything, work};
+        use kepler_sim::works::{Stage, WorkKind, Works};
+
+        let t = timeline(10);
+        let (world, valley) = (t.world(), t.valley());
+        let village = |works| Village { works };
+        let building = village(Works {
+            built: vec![work(WorkKind::Hall, 0, Stage::Building, 100)],
+            ..Works::default()
+        });
+        let needs = Needs::of(valley, &building);
+        let site = valley.site(WorkKind::Hall, 0);
+        let mut at_work = world.person(world.residents[0]).clone();
+        for n in 0..30 {
+            at_work.id = PersonId(n);
+            at_work.place = Place::Site;
+            let stands = spot(valley, &needs, &at_work, valley.square, 100);
+            assert!(distance(stands.at, site) < 16.0, "{:?}", stands.at);
+            assert!(!stands.indoors);
+            assert!(matches!(stands.work, Some(Clip::Hammer | Clip::Chop)));
+            assert!(stands.work.and_then(Clip::prop).is_some());
+        }
+        // A smithy takes some of the crafters, to its anvil.
+        let needs = Needs::of(valley, &village(everything()));
+        let smithy = valley.site(WorkKind::Smithy, 0);
+        let at_anvil = (0..30)
+            .filter(|&n| {
+                at_work.id = PersonId(n);
+                at_work.place = Place::Workshop;
+                let stands = spot(valley, &needs, &at_work, valley.square, 100);
+                let there = distance(stands.at, smithy) < 14.0;
+                assert_eq!(there, stands.work == Some(Clip::Hammer));
+                there
+            })
+            .count();
+        assert!((5..15).contains(&at_anvil), "{at_anvil}");
+        // Upkeep keeps them round the work that is mended.
+        let mut worn = everything();
+        worn.built[2].condition -= 1;
+        let mended = valley.site(worn.built[2].kind, worn.built[2].nth);
+        let needs = Needs::of(valley, &village(worn));
+        at_work.place = Place::Site;
+        let stands = spot(valley, &needs, &at_work, valley.square, 100);
+        assert!(distance(stands.at, mended) < 16.0, "{:?}", stands.at);
+        assert!(stands.work.is_some());
+        // With nothing to build the place is a workshop, as before.
+        at_work.place = Place::Site;
+        let idle = spot(valley, &Needs::default(), &at_work, valley.square, 100);
+        assert_eq!(idle.work, None);
     }
 
     #[test]

@@ -2,8 +2,12 @@
 //!
 //! Fills `Slot::Left`; hidden when `Selection::None`.
 //! - A left click in the world (pointer off the UI, hardly moved) picks the
-//!   nearest person, else a home, else the village if among its homes, else
-//!   nothing. Escape closes. See `pick`.
+//!   nearest person, else a home or a work, else the village if among its
+//!   homes, else nothing. Escape closes. See `pick`.
+//! - The powers pointed at one thing are buttons on its page; a strike asks
+//!   once and a whisper offers what can be built. See `work`.
+//!   Escape takes the question back and leaves the page, and a question about
+//!   something that is gone is dropped.
 //! - Pages for a person, a household, the village and an event are built as
 //!   data in `pages`. An event page shows its direct causes and direct
 //!   consequences, each clickable, so one can walk the graph both ways; the long
@@ -11,8 +15,9 @@
 //! - "Back" returns to what was selected before, "Follow" keeps the camera on a
 //!   person, and a ring on the ground marks the selected person or home.
 //! - A page is looked at again when the selection, the sim hour or the event
-//!   log changes, and rebuilt only if it then reads differently. The scroll
-//!   position survives such a refresh and resets with a new selection.
+//!   log changes, and rebuilt only if it then reads differently, and not while
+//!   a mouse button is held over it, so that a press keeps its button. The
+//!   scroll position survives such a refresh and resets with a new selection.
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -20,20 +25,26 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::Homeland;
 use kepler_sim::clock::{HOUR, Tick};
 
-use super::look::{Icon, Tip, icon_button};
+use super::look::{Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
 use crate::keys::Act;
 use crate::moving::{Leave, Travel};
+use crate::screen::{Bare, Leading};
+use crate::space;
 use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
+use work::Deed;
 
 mod pages;
 mod pick;
+mod work;
 
 /// Selections "back" remembers.
 const REMEMBER: usize = 50;
+/// How near "Look at it" comes, metres.
+const LOOK_M: f32 = 120.0;
 const CHART: UVec2 = UVec2::new(308, 54);
 const GRAIN: Color = Color::srgb(0.85, 0.74, 0.40);
 
@@ -74,6 +85,7 @@ struct Key {
     hour: Tick,
     events: usize,
     limit: usize,
+    asked: Option<Deed>,
 }
 
 #[derive(Resource, Default)]
@@ -81,6 +93,8 @@ struct Shown {
     index: Index,
     /// History rows asked for.
     limit: usize,
+    /// The button whose question is open on the page.
+    asked: Option<Deed>,
     key: Option<Key>,
     page: Option<Page>,
 }
@@ -101,6 +115,14 @@ struct FollowButton;
 struct CloseButton;
 #[derive(Component)]
 struct MoreButton;
+/// A power pointed at what the page is of.
+#[derive(Component)]
+struct DeedButton(Deed);
+/// Sends its command and shows what became of it.
+#[derive(Component)]
+struct SendButton(kepler_sim::Command);
+#[derive(Component)]
+struct CancelButton;
 /// A line that selects something.
 #[derive(Component)]
 struct Link {
@@ -140,7 +162,9 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Left) else {
         return;
     };
-    let body = commands.spawn((Body, panel(), ChildOf(slot))).id();
+    let body = commands
+        .spawn((Body, Hovered::default(), panel(), ChildOf(slot)))
+        .id();
     commands
         .entity(body)
         .entry::<Node>()
@@ -275,6 +299,84 @@ fn spawn_link(
     commands.spawn((label(words, theme::BODY, theme::INK), ChildOf(face)));
 }
 
+/// The buttons the page itself grows: what they do is in their component.
+fn press_deed(
+    click: On<Activate>,
+    deeds: Query<&DeedButton>,
+    rig: Option<ResMut<Rig>>,
+    mut shown: ResMut<Shown>,
+    mut timeline: ResMut<Timeline>,
+    mut selection: ResMut<Selection>,
+) {
+    let Ok(&DeedButton(deed)) = deeds.get(click.entity) else {
+        return;
+    };
+    if let Deed::Look(kind, nth) = deed {
+        if let Some(mut rig) = rig {
+            let valley = timeline.valley();
+            let focus = space::ground(valley, valley.site(kind, nth)).with_y(0.0);
+            rig.visit(focus, LOOK_M);
+        }
+        return;
+    }
+    match deed.command() {
+        Some(command) => *selection = Selection::Event(timeline.command(command)),
+        None => shown.asked = Some(deed),
+    }
+}
+
+fn press_send(
+    click: On<Activate>,
+    sends: Query<&SendButton>,
+    mut shown: ResMut<Shown>,
+    mut timeline: ResMut<Timeline>,
+    mut selection: ResMut<Selection>,
+) {
+    let Ok(&SendButton(command)) = sends.get(click.entity) else {
+        return;
+    };
+    shown.asked = None;
+    *selection = Selection::Event(timeline.command(command));
+}
+
+fn deed_icon(deed: Deed) -> Option<Icon> {
+    match deed {
+        Deed::Strike(_) => Some(Icon::Strike),
+        Deed::Heal(_) => Some(Icon::Heal),
+        Deed::Whisper(_) => Some(Icon::Idea),
+        Deed::Look(..) => None,
+    }
+}
+
+/// A button on a page: an icon, if it has one, and words.
+fn page_button(picture: Option<Icon>, words: &str) -> impl Bundle {
+    (
+        Button,
+        Hovered::default(),
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(6),
+            padding: UiRect::axes(px(9), px(4)),
+            border_radius: BorderRadius::all(px(7)),
+            ..fixed()
+        },
+        BackgroundColor(theme::BUTTON),
+        Children::spawn((
+            SpawnIter(picture.map(|p| icon(p, 16.0, theme::INK)).into_iter()),
+            Spawn(label(words.to_string(), theme::BODY, theme::INK)),
+        )),
+    )
+}
+
+fn row() -> Node {
+    Node {
+        column_gap: px(6),
+        row_gap: px(6),
+        flex_wrap: FlexWrap::Wrap,
+        ..fixed()
+    }
+}
+
 fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mut Assets<Image>) {
     match block {
         Block::Heading(words) => {
@@ -397,6 +499,56 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
                 .entry::<Node>()
                 .and_modify(|mut node| node.flex_shrink = 0.0);
         }
+        Block::Deeds(deeds) => {
+            let line = commands.spawn((row(), ChildOf(list))).id();
+            for &deed in deeds {
+                commands.spawn((
+                    page_button(deed_icon(deed), deed.words()),
+                    Tip(deed.tip(), None),
+                    DeedButton(deed),
+                    observe(press_deed),
+                    ChildOf(line),
+                ));
+            }
+        }
+        Block::Confirm(command) => {
+            let line = commands.spawn((row(), ChildOf(list))).id();
+            commands.spawn((
+                page_button(Some(Icon::Strike), "Strike"),
+                SendButton(*command),
+                observe(press_send),
+                ChildOf(line),
+            ));
+            spawn_cancel(commands, line);
+        }
+        Block::Choice {
+            command,
+            title,
+            about,
+        } => {
+            commands.spawn((
+                Button,
+                Hovered::default(),
+                SendButton(*command),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::axes(px(9), px(4)),
+                    border_radius: BorderRadius::all(px(7)),
+                    ..fixed()
+                },
+                BackgroundColor(theme::BUTTON),
+                children![
+                    label(title.as_str(), theme::BODY, theme::INK),
+                    label(*about, theme::SMALL, theme::QUIET),
+                ],
+                observe(press_send),
+                ChildOf(list),
+            ));
+        }
+        Block::Cancel => {
+            let line = commands.spawn((row(), ChildOf(list))).id();
+            spawn_cancel(commands, line);
+        }
         Block::More => {
             commands.spawn((
                 button("Show older"),
@@ -406,6 +558,15 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             ));
         }
     }
+}
+
+fn spawn_cancel(commands: &mut Commands, parent: Entity) {
+    commands.spawn((
+        page_button(None, "Not now"),
+        CancelButton,
+        observe(|_: On<Activate>, mut shown: ResMut<Shown>| shown.asked = None),
+        ChildOf(parent),
+    ));
 }
 
 /// The index is of the old land's log, and history leads into it.
@@ -431,6 +592,21 @@ fn track(selection: Res<Selection>, mut history: ResMut<History>, mut shown: Res
     history.note(*selection);
     if selection.is_changed() {
         shown.limit = PAGE;
+        shown.asked = None;
+    }
+}
+
+/// Escape takes back an open question before it closes anything.
+fn take_back(
+    input: Option<ResMut<ButtonInput<KeyCode>>>,
+    bare: Option<Res<Bare>>,
+    mut shown: ResMut<Shown>,
+) {
+    let Some(mut input) = input else { return };
+    // With the panels put away the question is out of sight.
+    if shown.asked.is_some() && !bare.is_some_and(|b| b.0) && input.just_pressed(KeyCode::Escape) {
+        shown.asked = None;
+        input.clear_just_pressed(KeyCode::Escape);
     }
 }
 
@@ -443,13 +619,21 @@ fn refresh(
     mut list: Query<(Entity, &mut ScrollPosition, Option<&Children>), With<List>>,
     mut title: Query<&mut Text, (With<Title>, Without<Subtitle>)>,
     mut subtitle: Query<&mut Text, (With<Subtitle>, Without<Title>)>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    body: Query<&Hovered, With<Body>>,
 ) {
+    let held =
+        mouse.is_some_and(|m| m.get_pressed().next().is_some()) && body.iter().any(Hovered::get);
+    if held && shown.key.is_some_and(|k| k.selection == *selection) {
+        return;
+    }
     let world = timeline.world();
     let key = Key {
         selection: *selection,
         hour: world.tick.div_euclid(HOUR),
         events: world.events.len(),
         limit: shown.limit,
+        asked: shown.asked,
     };
     if shown.key == Some(key) {
         return;
@@ -466,13 +650,21 @@ fn refresh(
     if elsewhere {
         scroll.y = 0.0;
     }
-    let page = pages::page(
+    let mut page = pages::page(
         world,
         timeline.realm(),
         &shown.index,
         key.selection,
         key.limit,
     );
+    if let Some(asked) = key.asked {
+        let offered = |b: &Block| matches!(b, Block::Deeds(d) if d.contains(&asked));
+        match &mut page {
+            Some(page) if page.blocks.iter().any(offered) => work::ask(page, world, asked),
+            // What it asked about is gone, and the question with it.
+            _ => shown.asked = None,
+        }
+    }
     if page == shown.page {
         return;
     }
@@ -562,6 +754,7 @@ impl Plugin for InspectorPlugin {
             Update,
             (pick::click.run_if(resource_exists::<ButtonInput<MouseButton>>),).in_set(Phase::Input),
         )
+        .add_systems(Update, take_back.in_set(Phase::Input).before(Leading))
         .add_systems(
             Update,
             (
@@ -651,6 +844,65 @@ mod tests {
         assert!(!shown::<Body>(&mut app));
     }
 
+    fn last_command(app: &App) -> kepler_sim::Command {
+        let world = app.world().resource::<Timeline>().world();
+        world.commands.last().expect("a command").command
+    }
+
+    /// Through the buttons of the pages, in the world itself.
+    #[test]
+    fn the_pointed_powers_are_used_from_the_pages() {
+        use kepler_sim::{Command, Mark};
+        let mut app = app();
+        let world = app.world().resource::<Timeline>().world();
+        let grown = *world
+            .residents
+            .iter()
+            .find(|p| world.person(**p).occupation != kepler_sim::people::Occupation::Child)
+            .expect("a grown person");
+        let home = world.person(grown).household;
+        let plot = world.household(home).plot.expect("a house");
+        let count = |app: &App| app.world().resource::<Timeline>().world().commands.len();
+        let before = count(&app);
+
+        select(&mut app, Selection::Person(grown));
+        click::<DeedButton>(&mut app, |b| b.0 == Deed::Heal(grown));
+        assert_eq!(last_command(&app), Command::Heal { person: grown });
+        assert!(matches!(selection(&app), Selection::Event(_)));
+
+        select(&mut app, Selection::Person(grown));
+        click::<DeedButton>(&mut app, |b| b.0 == Deed::Whisper(grown));
+        app.update();
+        assert_eq!(count(&app), before + 1, "nothing is sent before the choice");
+        // Whatever this village has not built yet.
+        let works = &app.world().resource::<Timeline>().world().works;
+        let wanted = work::buildable(works)[0];
+        click::<SendButton>(
+            &mut app,
+            |b| matches!(b.0, Command::Inspire { work, .. } if work == wanted),
+        );
+        let work = wanted;
+        let person = grown;
+        assert_eq!(last_command(&app), Command::Inspire { person, work });
+
+        for (selected, at) in [
+            (Selection::Household(home), Mark::Home(plot)),
+            (Selection::Village, Mark::Store),
+        ] {
+            let before = count(&app);
+            select(&mut app, selected);
+            click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+            app.update();
+            click::<CancelButton>(&mut app, |_| true);
+            app.update();
+            assert_eq!(count(&app), before, "asked and not done");
+            click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+            app.update();
+            click::<SendButton>(&mut app, |_| true);
+            assert_eq!(last_command(&app), Command::Strike { at });
+        }
+    }
+
     #[test]
     fn a_refresh_keeps_the_scroll_and_a_new_selection_resets_it() {
         let mut app = app();
@@ -696,5 +948,122 @@ mod tests {
         let before = events(&mut app);
         click::<MoreButton>(&mut app, |_| true);
         assert!(events(&mut app) > before);
+    }
+
+    /// A grown person's household and its house.
+    fn a_house(app: &App) -> (kepler_sim::HouseholdId, u32) {
+        let world = app.world().resource::<Timeline>().world();
+        let found = world
+            .resident_households()
+            .find_map(|h| Some((h.id, h.plot?)));
+        found.expect("a house")
+    }
+
+    fn asks(app: &mut App) -> bool {
+        let world = app.world_mut();
+        let mut sends = world.query::<&SendButton>();
+        sends.iter(world).next().is_some()
+    }
+
+    #[test]
+    fn a_question_about_what_is_gone_does_not_come_back() {
+        use kepler_sim::{Command, Mark};
+        let mut app = app();
+        let houses: Vec<_> = {
+            let world = app.world().resource::<Timeline>().world();
+            let lived = world.resident_households();
+            lived.filter_map(|h| Some((h.id, h.plot?))).collect()
+        };
+        let burnt = |app: &App, plot| {
+            let world = app.world().resource::<Timeline>().world();
+            world.works.is_burnt(plot)
+        };
+        // Ask about one house after another until the lightning takes it.
+        let plot = houses
+            .into_iter()
+            .find_map(|(home, plot)| {
+                select(&mut app, Selection::Household(home));
+                let at = Mark::Home(plot);
+                click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+                app.update();
+                assert!(asks(&mut app));
+                let mut timeline = app.world_mut().resource_mut::<Timeline>();
+                timeline.command(Command::Strike { at });
+                app.update();
+                burnt(&app, plot).then_some(plot)
+            })
+            .expect("a house that burns");
+        assert!(!asks(&mut app));
+        for _ in 0..100 {
+            if !burnt(&app, plot) {
+                break;
+            }
+            app.world_mut()
+                .resource_mut::<Timeline>()
+                .skip(30 * kepler_sim::clock::DAY);
+            app.update();
+        }
+        assert!(!burnt(&app, plot), "never rebuilt");
+        app.update();
+        assert!(!asks(&mut app), "the question came back");
+    }
+
+    #[test]
+    fn escape_takes_back_a_question_and_then_closes_the_page() {
+        use crate::screen::{Screen, ScreenPlugin};
+        let mut app = app();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<crate::keys::Keys>()
+            .insert_resource(Screen::Playing)
+            .add_plugins(ScreenPlugin);
+        let (home, plot) = a_house(&app);
+        select(&mut app, Selection::Household(home));
+        let at = kepler_sim::Mark::Home(plot);
+        click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+        app.update();
+        assert!(asks(&mut app));
+        let escape = |app: &mut App| {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            input.press(KeyCode::Escape);
+            app.update();
+        };
+        escape(&mut app);
+        assert!(!asks(&mut app));
+        assert_eq!(selection(&app), Selection::Household(home));
+        escape(&mut app);
+        assert_eq!(selection(&app), Selection::None);
+    }
+
+    #[test]
+    fn a_page_keeps_its_buttons_while_one_is_held() {
+        let mut app = app();
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::ui::PointerOnUi>();
+        select(&mut app, Selection::Village);
+        let body = find::<Body>(&mut app, |_| true);
+        app.world_mut().entity_mut(body).insert(Hovered(true));
+        let button = find::<DeedButton>(&mut app, |_| true);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        // A day on, the village reads differently.
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .skip(30 * kepler_sim::clock::DAY);
+        app.update();
+        assert!(
+            app.world().get_entity(button).is_ok(),
+            "taken from the hand"
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        assert!(
+            app.world().get_entity(button).is_err(),
+            "never brought up to date"
+        );
     }
 }

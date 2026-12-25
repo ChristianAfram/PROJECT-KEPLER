@@ -32,7 +32,7 @@ struct Air {
 
 // Clouds stand in this layer above the village square, metres.
 const BASE: f32 = 1200.0;
-const TOP: f32 = 2100.0;
+const TOP: f32 = 2300.0;
 const MAP_M: f32 = 14000.0;
 const BILLOW_M: f32 = 1400.0;
 // As in noise.rs.
@@ -40,10 +40,10 @@ const EDGE: vec2<f32> = vec2<f32>(-0.03, 0.14);
 // How far towards the sun the shade of a cloud is gathered, metres.
 const LIGHT_REACH_M: f32 = 440.0;
 // Extinction per metre of the densest cloud.
-const EXTINCTION: f32 = 0.018;
+const EXTINCTION: f32 = 0.014;
 // Clouds farther than this melt into the haze, metres.
 const CLOUD_FADE_M: f32 = 32000.0;
-const WARP_M: f32 = 450.0;
+const WARP_M: f32 = 220.0;
 // Metres over which the banks of mist repeat, how finely they are gathered, and
 // the most the mist hides.
 const BANKS_M: f32 = 9000.0;
@@ -91,14 +91,16 @@ fn density(p: vec3<f32>, fine: bool) -> f32 {
     }
     // Rounded tops that rise higher in the middle of a cloud, ragged bases.
     let tall = mix(0.2, 1.0, smoothstep(1.0 - air.up.w, 1.0 - air.up.w + 0.4, here.r));
+    // Small curls only where they can be told apart: far off they would smear.
     if fine {
-        lumps = mix(lumps, textureSampleLevel(billows, repeat, at * 2.7, 0.0).r, 0.3);
+        let near = 1.0 - smoothstep(3000.0, 9000.0, distance(p.xz, air.eye.xz));
+        lumps = mix(lumps, textureSampleLevel(billows, repeat, at * 2.7, 0.0).r, 0.22 * near);
     }
-    // The billows push the outline in and out, at the sides and on top.
-    let ceiling = tall * (0.55 + 0.75 * lumps);
-    let floor_ = 0.03 + 0.2 * (1.0 - lumps);
-    var body = under * smoothstep(0.0, floor_, height) * smoothstep(ceiling, ceiling * 0.45, height);
-    body = clamp((body - (1.0 - lumps) * 0.75) * 2.2, 0.0, 1.0);
+    // Flat bases; the billows heap up the tops and eat into the sides.
+    let ceiling = tall * (0.5 + 0.7 * lumps);
+    var body = under * smoothstep(0.0, 0.07, height) * smoothstep(ceiling, ceiling * 0.55, height);
+    let eaten = (1.0 - lumps) * mix(0.3, 0.7, height);
+    body = clamp((body - eaten) / (1.0 - 0.6 * eaten), 0.0, 1.0);
     // Overcast: a sheet with heavier and thinner parts.
     let mottled = smoothstep(0.0, 0.12, height) * smoothstep(0.65, 0.2, height);
     let cover = sheet * mottled * clamp(0.15 + 0.9 * (here.g - 0.3) + 0.5 * (lumps - 0.5), 0.06, 1.0);
@@ -147,7 +149,9 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
             continue;
         }
         let height = clamp((p.y - BASE) / (TOP - BASE), 0.0, 1.0);
-        let ambient = mix(air.below.rgb, air.above.rgb, smoothstep(0.0, 0.6, height));
+        var ambient = mix(air.below.rgb, air.above.rgb, smoothstep(0.0, 0.6, height));
+        // Heavy with rain, the bellies are darker than the tops.
+        ambient *= mix(1.0 - 0.45 * air.weather.x, 1.0, smoothstep(0.0, 0.7, height));
         let shade = lit(p);
         let colour = air.sunlit.rgb * shade * phase + ambient;
         let pass_ = exp(-d * stride * EXTINCTION);

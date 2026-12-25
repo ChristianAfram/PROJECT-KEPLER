@@ -13,10 +13,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
+use crate::customs::Tradition;
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
-use crate::systems::migration;
+use crate::people::{MAX, Occupation};
+use crate::systems::{fire, migration};
+use crate::works::{Idea, Stage, WorkKind};
 use crate::world::{Regime, World};
 
 pub const MAX_DROUGHT_YEARS: u32 = 100;
@@ -55,6 +58,24 @@ pub enum Command {
     Settlers { households: u32 },
     /// Let a fever go through the village, 1 for a mild one, 3 for the worst.
     Fever { severity: u32 },
+    /// Lightning out of a clear sky. What it strikes may burn.
+    Strike { at: Mark },
+    /// Give somebody back their health.
+    Heal { person: PersonId },
+    /// Put an idea into somebody's head. Whether the village follows is its own
+    /// affair.
+    Inspire { person: PersonId, work: WorkKind },
+}
+
+/// Something in the village that can be pointed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mark {
+    /// A home plot.
+    Home(u32),
+    /// The place in [`crate::works::Works::built`].
+    Work(u32),
+    /// The old store on the square.
+    Store,
 }
 
 impl Command {
@@ -67,6 +88,7 @@ impl Command {
             Self::GiftMoney { pounds } => pounds,
             Self::Settlers { households } => households,
             Self::Fever { severity } => severity,
+            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => 1,
         }
     }
 
@@ -100,10 +122,12 @@ impl Command {
             Self::Fever { severity } => Self::Fever {
                 severity: severity.min(MAX_FEVER),
             },
+            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => self,
         }
     }
 
     /// `Err` says in one sentence why the amount makes no sense.
+    /// Whether what it is aimed at exists is seen only when it is given.
     pub fn check(self) -> Result<(), String> {
         let (what, max, unit) = match self {
             Self::Drought { .. } => ("a drought", MAX_DROUGHT_YEARS, "years"),
@@ -115,6 +139,7 @@ impl Command {
             Self::GiftMoney { .. } => ("a gift of silver", MAX_GIFT_POUNDS, "pounds"),
             Self::Settlers { .. } => ("a party of settlers", MAX_SETTLERS, "households"),
             Self::Fever { .. } => ("a fever", MAX_FEVER, "in severity"),
+            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => return Ok(()),
         };
         if (1..=max).contains(&self.amount()) {
             Ok(())
@@ -123,6 +148,35 @@ impl Command {
                 "{what} must be between 1 and {max} {unit}, not {}",
                 self.amount()
             ))
+        }
+    }
+}
+
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Home(plot) => write!(f, "home:{plot}"),
+            Self::Work(index) => write!(f, "work:{index}"),
+            Self::Store => f.write_str("store"),
+        }
+    }
+}
+
+impl std::str::FromStr for Mark {
+    type Err = String;
+
+    /// As `Display` prints it.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let expected = || "expected home:<plot>, work:<number> or store".to_string();
+        if s == "store" {
+            return Ok(Self::Store);
+        }
+        let (what, number) = s.split_once(':').ok_or_else(expected)?;
+        let number = number.parse().map_err(|_| expected())?;
+        match what {
+            "home" => Ok(Self::Home(number)),
+            "work" => Ok(Self::Work(number)),
+            _ => Err(expected()),
         }
     }
 }
@@ -228,6 +282,9 @@ impl std::fmt::Display for Command {
             Self::GiftMoney { pounds } => write!(f, "gift-money {pounds}"),
             Self::Settlers { households } => write!(f, "settlers {households}"),
             Self::Fever { severity } => write!(f, "fever {severity}"),
+            Self::Strike { at } => write!(f, "strike {at}"),
+            Self::Heal { person } => write!(f, "heal {person}"),
+            Self::Inspire { person, work } => write!(f, "inspire {person} {}", work.name()),
         }
     }
 }
@@ -274,9 +331,62 @@ fn give_silver(world: &mut World, pounds: u32, event: EventId) {
     remember(&mut world.powers.silver, gift);
 }
 
+/// Full health, a full stomach and no illness. Every trouble that was open is
+/// closed, so that the next one is told afresh.
+fn heal(world: &mut World, id: PersonId, command: EventId) {
+    let Some(person) = world.people.get_mut(id.index()) else {
+        return;
+    };
+    if !person.is_resident() {
+        return;
+    }
+    person.health = MAX;
+    person.hunger = 0;
+    let (hungry, weak) = (person.hungry.take(), person.weak.take());
+    let healed = world.emit_person(EventKind::Healed, &[command], id);
+    let mut recovered = None;
+    if let Some(ill) = world.powers.illness(id).map(|i| i.event) {
+        recovered = Some(world.emit_person(EventKind::Recovered, &[healed, ill], id));
+        world.powers.ill.retain(|i| i.person != id);
+    }
+    let fed = hungry.map(|opened| world.emit_person(EventKind::HungerEnded, &[healed, opened], id));
+    if let Some(opened) = weak {
+        let ended = [Some(healed), fed, recovered, Some(opened)];
+        let causes: Vec<EventId> = ended.into_iter().flatten().collect();
+        world.emit_person(EventKind::Regained, &causes, id);
+    }
+}
+
+/// Give a grown resident the idea of a work, if the village can still have one.
+fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
+    let person = world.people.get(id.index());
+    let grown = person.is_some_and(|p| p.is_resident() && p.occupation != Occupation::Child);
+    let had = world
+        .works
+        .built
+        .iter()
+        .filter(|w| w.kind == work && w.stage != Stage::Ruined)
+        .count();
+    if !grown || had >= work.most() as usize || world.customs.tradition == Tradition::Fixed {
+        return;
+    }
+    let event = world.emit_person(EventKind::IdeaCame { work }, &[command], id);
+    world.works.idea = Some(Idea {
+        kind: work,
+        person: id,
+        since: world.tick,
+        event,
+    });
+}
+
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
-    let event = world.emit(EventKind::Command(command), &[]);
+    let at = match command {
+        Command::Strike { at } => fire::holder(world, at),
+        _ => None,
+    };
+    let kind = EventKind::Command(command);
+    let event = world.events.push(world.tick, kind, &[], &[], at, false);
     let tick = world.tick;
     match command {
         _ if command.amount() == 0 => {}
@@ -316,6 +426,9 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
             };
             remember(&mut world.economy.gifts, gift);
         }
+        Command::Strike { at } => fire::strike(world, at, event),
+        Command::Heal { person } => heal(world, person, event),
+        Command::Inspire { person, work } => inspire(world, person, work, event),
     }
     world.commands.push(LoggedCommand {
         tick: world.tick,

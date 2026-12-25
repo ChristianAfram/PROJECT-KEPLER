@@ -300,6 +300,80 @@ impl Shell {
         self.index.extend(other.index.iter().map(|i| i + first));
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Keep the triangles whose middle passes.
+    pub fn keep(&mut self, stays: impl Fn(Vec3) -> bool) {
+        let at = &self.at;
+        let (triangles, _) = self.index.as_chunks::<3>();
+        let middle =
+            |t: &[u32; 3]| t.iter().map(|&i| Vec3::from(at[i as usize])).sum::<Vec3>() / 3.0;
+        let kept: Vec<u32> = triangles
+            .iter()
+            .filter(|t| stays(middle(t)))
+            .flatten()
+            .copied()
+            .collect();
+        self.index = kept;
+    }
+
+    /// Give every triangle a back, for walls that are seen from within.
+    pub fn line(&mut self) {
+        let front = self.at.len() as u32;
+        self.at.extend_from_within(..);
+        self.uv.extend_from_within(..);
+        self.layer.extend_from_within(..);
+        self.colour.extend_from_within(..);
+        let inward: Vec<_> = self.normal.iter().map(|n| n.map(|c| -c)).collect();
+        self.normal.extend(inward);
+        let (triangles, _) = self.index.as_chunks::<3>();
+        let backs: Vec<u32> = triangles
+            .iter()
+            .flat_map(|[a, b, c]| [a + front, c + front, b + front])
+            .collect();
+        self.index.extend(backs);
+    }
+
+    /// Whether anything faces `eye` on the straight way from there to `to`.
+    #[cfg(test)]
+    pub fn hides(&self, eye: Vec3, to: Vec3) -> bool {
+        let way = to - eye;
+        let (triangles, _) = self.index.as_chunks::<3>();
+        triangles.iter().any(|t| {
+            let [a, b, c] = t.map(|i| Vec3::from(self.at[i as usize]));
+            let n = (b - a).cross(c - a);
+            let toward = way.dot(n);
+            let s = (a - eye).dot(n) / toward;
+            let p = eye + way * s;
+            toward < 0.0
+                && (0.0..=1.0).contains(&s)
+                && [(a, b), (b, c), (c, a)]
+                    .iter()
+                    .all(|(u, v)| (v - u).cross(p - u).dot(n) >= 0.0)
+        })
+    }
+
+    /// Multiply the colour of every vertex by what `by` says for its place.
+    pub fn stain(&mut self, by: impl Fn(Vec3) -> Vec3) {
+        for (at, colour) in self.at.iter().zip(&mut self.colour) {
+            let t = by(Vec3::from(*at));
+            for k in 0..3 {
+                colour[k] *= t[k];
+            }
+        }
+    }
+
+    /// The box round every corner that a triangle uses.
+    #[cfg(test)]
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let points = self.index.iter().map(|&i| Vec3::from(self.at[i as usize]));
+        points.fold((Vec3::MAX, Vec3::MIN), |(low, high), p| {
+            (low.min(p), high.max(p))
+        })
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> usize {
         self.index.len() / 3

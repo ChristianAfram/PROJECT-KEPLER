@@ -9,6 +9,7 @@
 | Event graph and `why` | real | |
 | Commands: drought, cold, fair weather, rain, grain, money, open stores, settlers | real | Logged with their consequences. What is given is entered in the ledgers as a gift |
 | Fever | approximate | The player chooses the severity. One draw per person and fever decides whether it strikes them, on which of 30 days and for how long; nobody infects anybody. Severity, age, hunger and health set the risk of dying. Severity 1, 2 and 3 kill 1.7 to 1.9, 5.7 to 5.9 and 13.8 to 14.9 % of a village, by land, over 40 seeds in each |
+| Pointed powers: strike, heal, inspire | real | Logged with what follows. A stroke may fail to set a house alight. A whispered idea goes before the village's own, but is built only when nothing stands in its way |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
 | Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
 | Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
@@ -24,6 +25,12 @@
 | Customs that travel | approximate | Newcomers show one custom of their old land; a year in which they did counts as one lesson towards it. No single teacher |
 | Customs that change: sharing, stores, hearth, newcomers, rest, sparing | real | Every people starts alike; what it lives through moves its ways, each change with its causes and an effect on the numbers. `--customs fixed` holds them still |
 | How a custom changes | approximate | The village as a whole changes its ways, by counting the years that spoke for and against. No single person holds, argues or teaches a custom. The weights are chosen, not measured |
+| Names: each people has its own | approximate | Lists that sound like such lands, for no real people. Who moves keeps the family name; children are called as people are where they are born. Worlds from 1.0 keep their names |
+| Works: eight kinds a village builds | real | Begun because of what was lived through, as the idea of one named person, for money and hours of labour. Each changes one or two numbers of the systems, wears, is mended or falls to ruin. What it cost is in the ledgers. Harvests, sowings, a filled store, herds and second caravans name the works that helped |
+| How works are chosen, built and used | approximate | The village as a whole weighs twelve years of memories; nobody argues against an idea, and one that waits five years is forgotten without an event. No event names the healer's house for who did not die, or the hall, mill and smithy for better pay. Who builds is a weekly rota. The channel's water is not taken from the river, a clearing adds 18 % of land whatever its size on the map, and the land's shape does not matter |
+| Fire | approximate | Lightning from heavy rain in the warm half of the year, or from the player. A fire is over in a moment, nobody fights it, and only in a drought does it leap, to at most three houses within 40 m. Those who lost a house lose some health and rebuild it; that they sleep at the neighbours' is told, not simulated. In the desert it hardly ever strikes |
+| Worlds from version 1.0 | real | Go on from where they were left, and begin to build that day. Their years before can still be lived again |
+| Growth | real | Nothing adds people: more land, food and work let more live, stay and come. Mean residents over a century about double, with hunger in every run (`docs/GATES.md`, W1 and W2) |
 | Fields, sowing, harvest | real | One crop, all fields share one growth value |
 | Economy: price, wages, rations, relief | real | One granary, one good |
 | The world beyond the map | approximate | Still an outside world, with one land or four: buys grain and craft without limit at a fixed price, sells goods and caravans of grain, sends settlers, takes in who leaves. Only the four lands and the roads between them are simulated |
@@ -47,11 +54,15 @@
 | Snow in the picture | approximate | In the woods and the fells the snow that lies is the sim's snowpack, one depth for the whole land. The valley has none in the sim and is whitened below freezing in winter. What falls is drawn and called snow below freezing, never in the desert |
 | Sun, daylight, cloud, rain | real | Follow sim time, cloud cover and hourly rain. Cloud shapes, morning mist, puddles, moon and stars are decoration |
 | Village | real | One house per home plot; empty plots are told by the sim. The grain column's fill is the stock. Windows light when someone is up at home after dark, chimneys smoke at the household's meals. House looks, yards, paths and lamps are decoration |
+| Works and burnt houses in the picture | approximate | Which stand, how far they are, worn or ruined, and who is at the site is the sim's. How they look, the steps of building, heaps, stumps and where a builder stands is drawn. Flames show for six hours on what the sim says burned, a struck work only smokes |
+| Animals | approximate | One reindeer is drawn for 2 t of the herd, one deer for 5 t of game. Sheep, cattle, goats, pigs, camels, hens, dogs and birds are decoration, and so are the places and ways of all animals |
+| Lightning in the picture | approximate | A bolt falls where the sim says it struck, if that was seen at normal speed. Its shape, and distant flashes in a downpour, are decoration |
 | People | approximate | One figure per resident, at the place the sim gives for the hour just past, so up to an hour late. The walk between places, the exact spot and the pace are drawn by the viewer. Sex, age and occupation choose body, clothes and tool, the activity chooses the motion; faces, dyes and hair are decoration by id. Who moves to another land keeps their build, but takes on the body, dress and colours of the people there. Hungry people are pale and thin, weak ones stoop or sit |
 | Time controls and skips | real | More ticks, never faster animation |
 | Inspector: person, household, village, event | real | |
 | Event feed with cause chains | real | Repeated events on one day are grouped. Folded it shows the last four. Deaths away from the valley have their own row, marked approximate |
-| Powers: nine buttons | real | Sent as logged commands |
+| Powers over a whole land: nine buttons (three more are pointed, see above) | real | Sent as logged commands |
+| Pages of works, ideas and burnt houses | real | What a work gives and what an idea waits for is asked of the sim |
 | What if: compare with a copy | real | Runs a real branch in the background, the valley is untouched |
 | Windows build | real | Built in CI. The release workflow also starts it there for 60 frames. Nobody has played it |
 | 60 fps at 1080p within budget (H1) | needs-human | `docs/PERFORMANCE.md` |

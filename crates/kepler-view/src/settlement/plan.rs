@@ -331,7 +331,8 @@ pub fn tracks(valley: &Valley, built: usize) -> Vec<Track> {
     tracks
 }
 
-fn nearest_in(field: &Field, p: [f32; 2]) -> [f32; 2] {
+/// The point of a field nearest to `p`.
+pub fn nearest_in(field: &Field, p: [f32; 2]) -> [f32; 2] {
     let turn = Vec2::from_angle(field.angle);
     let centre = Vec2::from(field.centre);
     let local = Vec2::new(turn.x, -turn.y).rotate(Vec2::from(p) - centre);

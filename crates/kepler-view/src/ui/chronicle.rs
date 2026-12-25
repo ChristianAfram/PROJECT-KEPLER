@@ -7,8 +7,8 @@
 //! `kepler_sim::chronicle`; aims and the day the player last looked are kept in
 //! the world's notes.
 //!
-//! While playing, a reached aim and a grave new story give a quiet notice under
-//! the top bar. Nothing older than the opening of the world, or than a skip of a
+//! While playing, a reached aim, a grave or great new story and a finished work
+//! give a quiet notice under the top bar. Nothing older than the opening of the world, or than a skip of a
 //! month, is ever announced.
 
 use std::collections::{BTreeSet, VecDeque};
@@ -18,7 +18,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, Progress};
 use kepler_sim::clock::{DAY, Date, MONTH, Tick};
-use kepler_sim::{EventId, Homeland, World};
+use kepler_sim::narrate::describe;
+use kepler_sim::{Event, EventId, EventKind, Homeland, World};
 
 use super::look::{Appear, Icon, Tip, capitals, icon_button, thread};
 use super::map::Map;
@@ -152,6 +153,8 @@ struct Watch {
     /// Stories and aims already announced, or too old to be.
     stories: BTreeSet<(Homeland, String)>,
     aims: BTreeSet<&'static str>,
+    /// How much of each land's log has been looked through for finished works.
+    log: [usize; 4],
     waiting: VecDeque<Notice>,
     /// When the notice on screen goes.
     until_s: Option<f64>,
@@ -162,6 +165,22 @@ fn lands(timeline: &Timeline) -> &[World] {
         Some(realm) => realm.lands(),
         None => std::slice::from_ref(timeline.world()),
     }
+}
+
+/// Works finished that no great story tells of: a second field cleared, or a
+/// ruin built up again.
+fn finished_again<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    land: Homeland,
+    entries: &[Entry],
+) -> Vec<&'a Event> {
+    let told = |id| {
+        let mut great = entries.iter().filter(|e| e.weighty && e.land == land);
+        great.any(|e| e.events.contains(&id))
+    };
+    events
+        .filter(|e| matches!(e.kind, EventKind::WorkFinished { .. }) && !told(e.id))
+        .collect()
 }
 
 fn chosen(here: &Here, aim: Aim) -> Option<Tick> {
@@ -1034,6 +1053,25 @@ fn watch(
         watch.waiting.clear();
     }
     let settled = time.elapsed_secs_f64() >= watch.opened_s + SETTLE_S;
+    for world in lands(&timeline) {
+        let land = world.homeland;
+        let seen = &mut watch.log[land as usize];
+        let new = world.events.iter().skip(*seen);
+        *seen = world.events.len();
+        if fresh || !settled {
+            continue;
+        }
+        for event in finished_again(new, land, &annals.entries) {
+            let mut words = format!("{} in {}", describe(world, event), land.profile().place);
+            if let Some(first) = words.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            watch.waiting.push_back(Notice {
+                words,
+                then: Want::See(land, event.id),
+            });
+        }
+    }
     for entry in annals.entries.iter().filter(|e| e.weighty) {
         let new = watch.stories.insert((entry.land, entry.title.clone()));
         if new && !fresh && settled && entry.tick >= watch.since {
@@ -1192,6 +1230,16 @@ mod tests {
             .insert_resource(Worlds::at(folder.clone()));
         install_file(&mut app, &path, 0).expect("opens");
         (finish(app), folder)
+    }
+
+    /// The way back keeps the world as it is first, and writes that behind the
+    /// scenes: only then is the folder done with.
+    fn gone_back(mut app: App, folder: &std::path::Path) {
+        let mut worlds = app.world_mut().resource_mut::<Worlds>();
+        assert!(worlds.is_opening());
+        worlds.wait_until_opened();
+        assert_eq!(worlds.list().len(), 2, "the world as it was is kept");
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 
     /// Press a key for one frame.
@@ -1376,9 +1424,8 @@ mod tests {
         click(&mut app, |w| matches!(w, Want::Ask(..)));
         let newest = of_realm(&realm()).pop().expect("entries");
         click(&mut app, |w| w == Want::GoBack(day_before(newest.tick)));
-        assert!(app.world().resource::<Worlds>().is_opening());
         assert!(!open(&app));
-        std::fs::remove_dir_all(&folder).expect("removed");
+        gone_back(app, &folder);
     }
 
     #[test]
@@ -1394,6 +1441,28 @@ mod tests {
             .advance_by(Duration::from_secs_f32(seconds));
         // The frame's own clock is not wanted here.
         let _ = app.world_mut().try_run_schedule(Update);
+    }
+
+    #[test]
+    fn a_work_finished_again_is_announced_and_a_first_one_only_as_a_story() {
+        let finished = |n| Event {
+            id: EventId(n),
+            tick: 0,
+            kind: EventKind::WorkFinished {
+                work: kepler_sim::WorkKind::Clearing,
+                nth: n,
+                days: 3,
+            },
+            causes: Vec::new(),
+            people: Vec::new(),
+            household: None,
+            approximate: false,
+        };
+        let events = [finished(0), finished(1)];
+        let mut first = of_realm(&realm()).remove(0);
+        (first.land, first.weighty, first.events) = (Homeland::Valley, true, vec![EventId(0)]);
+        let again = finished_again(events.iter(), Homeland::Valley, &[first]);
+        assert_eq!(again, [&events[1]]);
     }
 
     #[test]
@@ -1496,8 +1565,7 @@ mod tests {
         assert_eq!(app.world().resource::<Book>().cursor, Some(3));
         press(&mut app, KeyCode::Backspace);
         press(&mut app, KeyCode::Backspace);
-        assert!(app.world().resource::<Worlds>().is_opening());
-        std::fs::remove_dir_all(&folder).expect("removed");
+        gone_back(app, &folder);
     }
 
     #[test]

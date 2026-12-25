@@ -14,6 +14,9 @@
 //!   to find the fewer there are.
 //! - What ripens (nuts, dates) grows from nothing each year by warmth and water,
 //!   is picked in its months, and is lost when they end.
+//! - Works (`works::Gains`) let the land carry more of what lives off it, though not
+//!   of the river, make an hour's work go further, and keep tame herds from
+//!   starving in the winter.
 //! - All of it goes `<source> -> Granary` through an account of its own.
 //! - `FoodWon` closes a season: for what breeds every three months, for what
 //!   ripens when its months end. Causes: what went wrong with it (a cold regime,
@@ -33,9 +36,11 @@ use crate::ids::EventId;
 use crate::ledger::Food;
 use crate::people::Occupation;
 use crate::systems::agriculture::{
-    count_day, growing_trouble, main_regimes, warmth_factor, water_factor,
+    count_day, growing_trouble, main_regimes, warmth_factor, water_factor, with_works,
 };
+use crate::systems::works::makers;
 use crate::systems::{System, weather};
+use crate::works::WorkKind;
 use crate::world::{Land, LivingsState, StoreBand, World, note_cause};
 
 /// Trades whose minutes are kept apart, in the order of `LivingsState::minutes`.
@@ -68,13 +73,20 @@ impl System for Livings {
 
     fn run(world: &mut World) {
         let livings = world.homeland.profile().livings;
+        let toil = world.works.gains().toil;
         let mut minutes = std::mem::take(&mut world.livings.minutes);
+        for (slot, trade) in FOOD_TRADES.iter().enumerate() {
+            // What the fields left over was reckoned with better tools already.
+            if *trade != Occupation::Farmer {
+                minutes[slot] = minutes[slot] * toil / 1000;
+            }
+        }
         let now = world.tick;
         world.livings.hauls.retain(|h| now - h.tick < HAUL_MEMORY);
         // The day that ended decides what may be taken in it.
         let month = Date::at(now - DAY).month;
         for (n, living) in livings.iter().enumerate() {
-            let full = full_stock(living, &world.land);
+            let full = carried(world, living);
             let hands = &mut minutes[trade_slot(living.trade).unwrap_or(0)];
             match &living.way {
                 Way::Breeds(breeds) => {
@@ -117,6 +129,24 @@ pub(crate) fn full_stock(living: &Living, land: &Land) -> f64 {
     living.full_g * habitat
 }
 
+/// The same with what the village cleared or fenced since the founding.
+fn carried(world: &World, living: &Living) -> f64 {
+    full_stock(living, &world.land) * cleared(world, living)
+}
+
+fn cleared(world: &World, living: &Living) -> f64 {
+    if living.of_the_land {
+        world.works.gains().land as f64 / 1000.0
+    } else {
+        1.0
+    }
+}
+
+/// How many people of its trade a living can use.
+pub(super) fn room_for_hands(world: &World, living: &Living) -> f64 {
+    living.hands * cleared(world, living)
+}
+
 fn note_weather(world: &mut World, n: usize) {
     let regime = world.weather.regime_event;
     count_day(&mut world.livings.stocks[n].weather, regime);
@@ -133,7 +163,11 @@ fn in_need(world: &World) -> bool {
 fn live(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f64) {
     note_weather(world, n);
     let warm = warmth_factor(world, living.warmth);
-    let grown = breeds.feed_growth * warm * water_factor(world, living.drinks);
+    let mut grown = breeds.feed_growth * warm * water_factor(world, living.drinks);
+    if !breeds.hides {
+        // Hay is mown for what lives with people, not for game or fish.
+        grown *= world.works.gains().hay as f64 / 1000.0;
+    }
     let frost = (-world.weather.temperature_c).max(0.0);
     let stock = &world.livings.stocks[n];
     let appetite = stock.grams / full * (1.0 + breeds.frost_appetite * frost);
@@ -152,10 +186,18 @@ fn live(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f64
     }
 
     let days = (YEAR / DAY) as f64;
+    let herd_loss = world.works.gains().herd_loss;
     let stock = &mut world.livings.stocks[n];
     stock.feed = (stock.feed + grown - eaten).min(breeds.feed_max);
-    let starved = stock.grams * unfed * breeds.starve;
-    stock.grams += stock.grams * (breeds.births * (1.0 - unfed) - breeds.deaths) / days - starved;
+    // Only what lives with people can be brought under a roof.
+    let lost = if breeds.hides {
+        1.0
+    } else {
+        herd_loss as f64 / 1000.0
+    };
+    let starved = stock.grams * unfed * breeds.starve * lost;
+    let deaths = breeds.deaths * lost;
+    stock.grams += stock.grams * (breeds.births * (1.0 - unfed) - deaths) / days - starved;
     stock.thinned.1 += starved;
     for trouble in troubles {
         note_cause(&mut stock.troubles, trouble);
@@ -245,8 +287,10 @@ fn bring_in(world: &mut World, n: usize, living: &Living, grams: i64) {
 
 /// Note scarcity and recovery, and close the season.
 fn judge(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f64) {
-    let share = world.livings.stocks[n].grams / full;
-    let permille = (share * 1000.0).round() as i32;
+    let grams = world.livings.stocks[n].grams;
+    let permille = (grams / full * 1000.0).round() as i32;
+    // Room that a clearing makes for more does not make what there is scarce.
+    let share = grams / full_stock(living, &world.land);
     let source = living.source;
     match world.livings.stocks[n].scarce {
         None if share < breeds.scarce.0 => {
@@ -329,6 +373,11 @@ fn close_season(world: &mut World, n: usize, source: FoodSource, permille: i32) 
     if causes.is_empty() {
         causes = main_regimes(world, &stock.weather);
     }
+    if let Way::Breeds(breeds) = &world.homeland.profile().livings[n].way
+        && !breeds.hides
+    {
+        causes.extend(makers(world, &[WorkKind::Barn]));
+    }
     let won = (grams > 0).then(|| {
         let kind = EventKind::FoodWon {
             source,
@@ -357,7 +406,8 @@ fn close_season(world: &mut World, n: usize, source: FoodSource, permille: i32) 
 fn ripen(world: &mut World, n: usize, living: &Living, months: u8) {
     note_weather(world, n);
     let warm = warmth_factor(world, living.warmth);
-    let gain = warm * water_factor(world, living.drinks) / (f64::from(months) * 30.0);
+    let season = with_works(world, warm * water_factor(world, living.drinks));
+    let gain = season / (f64::from(months) * 30.0);
     let troubles = growing_trouble(world, living.drinks, warm);
     let stock = &mut world.livings.stocks[n];
     stock.growth = (stock.growth + gain).min(1.0);
@@ -420,7 +470,7 @@ pub(super) fn herd_haul(world: &World, days: i64) -> Option<i64> {
         .zip(&world.livings.stocks)
         .filter_map(|(living, stock)| match &living.way {
             Way::Breeds(breeds) if living.months != ALL_YEAR => {
-                let spared = left_alone(world, breeds)[0] * full_stock(living, &world.land);
+                let spared = left_alone(world, breeds)[0] * carried(world, living);
                 let grown = stock.grams * (breeds.births - breeds.deaths) * years;
                 Some((stock.grams + grown - spared).max(0.0) as i64)
             }
@@ -439,7 +489,7 @@ fn to_spare(world: &World, days: i64) -> i64 {
         if let Way::Breeds(breeds) = &living.way
             && living.months == ALL_YEAR
         {
-            let spared = left_alone(world, breeds)[1] * full_stock(living, &world.land);
+            let spared = left_alone(world, breeds)[1] * carried(world, living);
             let grown = stock.grams * (breeds.births - breeds.deaths) * years;
             grams += (stock.grams + grown - spared).max(0.0);
         }

@@ -38,6 +38,10 @@
 //!    the household's food cost; `WorkScarce` at 45, `WorkReturned` at 130 % of the
 //!    cost. Households without a worker do not look for work.
 //!
+//! Works (`works::Gains`) can lower what spoils, raise what craft sells for, and
+//! have more than one caravan call on the same day. What is lacking is reckoned
+//! again for each; what the next months may bring counts only one a month.
+//!
 //! An empty valley is judged by the need of one adult.
 //!
 //! Where the homeland has livings besides the fields, the food that is expected
@@ -76,7 +80,9 @@ use crate::events::{Event, EventKind};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::daily_need;
+use crate::systems::works::makers;
 use crate::systems::{System, agriculture, caravans, livings};
+use crate::works::WorkKind;
 use crate::world::{BASE_PRICE, FieldStage, Regime, StockState, StoreBand, World};
 
 /// The treasury pays out one part in this many of itself per day.
@@ -176,8 +182,11 @@ impl System for Economy {
         let need = mouths(world);
         spoil_and_export(world, need);
         let horizon = horizon_days(world);
-        let lacking = lacking(world, need, horizon);
-        caravans::visit(world, lacking);
+        for nth in 0..world.works.gains().caravans {
+            let lacking = lacking(world, need, horizon);
+            // The first would come without a hall to trade in.
+            caravans::visit(world, lacking, nth > 0);
+        }
         let (days, covered) = lasting_days(world, need, horizon);
         world.livings.covered = covered;
         world.economy.days_of_food = i32::try_from(days).unwrap_or(i32::MAX);
@@ -198,6 +207,7 @@ impl System for Economy {
 
 fn pay_wages(world: &mut World, homes: &[HouseholdId]) {
     let farm_total: i64 = homes.iter().map(|h| world.household(*h).farm_minutes).sum();
+    let craft_gain = world.works.gains().craft;
     let pool = world.money.balance(Money::Treasury) / PAYOUT_DIVISOR;
     for &home in homes {
         let house = world.household(home);
@@ -213,7 +223,7 @@ fn pay_wages(world: &mut World, homes: &[HouseholdId]) {
         pay += world.money.transfer(
             Money::Hinterland,
             Money::Purse(home),
-            craft * CRAFT_PENCE_PER_100_MIN / 100,
+            craft * CRAFT_PENCE_PER_100_MIN * craft_gain / 100_000,
         );
         let house = &mut world.households[home.index()];
         house.income = if house.income == 0 {
@@ -251,7 +261,8 @@ fn mouths(world: &World) -> i64 {
 }
 
 fn spoil_and_export(world: &mut World, need: i64) {
-    let spoiled = world.food.balance(Food::Granary) / SPOIL_DIVISOR;
+    let spoiling = world.works.gains().spoiling;
+    let spoiled = world.food.balance(Food::Granary) * spoiling / (1000 * SPOIL_DIVISOR);
     world.food.transfer(Food::Granary, Food::Spoiled, spoiled);
     let excess = edible(world) - world.customs.sell_above_days() * need;
     if excess > 0 {
@@ -425,7 +436,10 @@ fn update_band(world: &mut World, need: i64, days: i64, horizon: i64) {
         StoreBand::Ample => EventKind::GranaryRecovered { days },
     };
     let mut causes = if band == StoreBand::Ample {
-        relieved_by(world, world.economy.store_event)
+        let mut causes = relieved_by(world, world.economy.store_event);
+        // Less spoiled on the way there.
+        causes.extend(makers(world, &[WorkKind::Storehouse, WorkKind::Barn]));
+        causes
     } else {
         strained_by(world)
     };
@@ -550,6 +564,7 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
                 causes.extend(workless);
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
+            causes.extend(burnt_pantry(world, home));
             causes.extend(meagre_since(world, store));
             if world.customs.relief().workerless < SHORT_BELOW && !has_worker(world, home) {
                 // The founders would have fed them like everybody else.
@@ -576,6 +591,21 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
         }
         _ => {}
     }
+}
+
+/// The fire that took this household's pantry, if they had enough to eat until
+/// the very day of it: without the fire they would not be short today.
+fn burnt_pantry(world: &World, home: HouseholdId) -> Option<EventId> {
+    let first_short = world.tick - Tick::from(SHORT_AFTER_DAYS - 1) * DAY;
+    let day_before = first_short - DAY..first_short;
+    let events = world.events.iter().rev();
+    let mut events = events.take_while(|e| e.tick >= day_before.start);
+    let fire = events.find(|e| {
+        e.kind == EventKind::HouseBurned
+            && e.household == Some(home)
+            && day_before.contains(&e.tick)
+    });
+    fire.map(|e| e.id)
 }
 
 fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
@@ -646,6 +676,7 @@ fn stocked_by(world: &World) -> Vec<EventId> {
     causes.extend(scarcities(world));
     causes.extend(last_hauls(world));
     causes.extend(given_away(world));
+    causes.extend(crate::systems::fire::store_losses(world));
     causes
 }
 
@@ -1233,5 +1264,55 @@ mod tests {
         let seed_days = agriculture::seed_reserve(&w) / w.daily_need();
         assert!(seed_days > 30, "{seed_days}");
         assert!((i64::from(days - w.economy.days_of_food) - seed_days).abs() <= 10);
+    }
+
+    /// Two homes with a full pantry and an empty store: who lost theirs to a fire
+    /// goes short because of it, and nobody else does.
+    #[test]
+    fn a_burnt_pantry_is_named_when_they_go_short() {
+        let mut world = Sim::new(3).world().clone();
+        let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+        for &home in &homes {
+            let full = PANTRY_DAYS * world.household_need(home);
+            let held = world.food.balance(Food::Pantry(home));
+            let missing = (full - held).max(0);
+            world
+                .food
+                .transfer(Food::Granary, Food::Pantry(home), missing);
+        }
+        world.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        world.tick += DAY;
+        Economy::run(&mut world);
+
+        let mark = |home: HouseholdId, w: &World| {
+            commands::Mark::Home(w.household(home).plot.expect("lives somewhere"))
+        };
+        for &home in &homes {
+            let at = mark(home, &world);
+            crate::systems::fire::strike(&mut world, at, FOUNDING);
+            if !world.works.burnt.is_empty() {
+                break;
+            }
+        }
+        let fire = world.works.burnt[0].event;
+        let burnt_out = world.events.get(fire).and_then(|e| e.household);
+        for _ in 0..SHORT_AFTER_DAYS {
+            world.tick += DAY;
+            Economy::run(&mut world);
+        }
+        let mut short: Vec<_> = world
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::HouseholdShort { .. }))
+            .collect();
+        short.retain(|e| e.household == burnt_out || e.causes.contains(&fire));
+        assert_eq!(short.len(), 1, "only they are short because of it");
+        assert_eq!(short[0].household, burnt_out);
+        assert!(short[0].causes.contains(&fire));
+
+        // A fire longer ago than that explains nothing.
+        let home = burnt_out.expect("somebody's house");
+        world.tick += DAY;
+        assert_eq!(burnt_pantry(&world, home), None);
     }
 }

@@ -15,12 +15,17 @@
 //! when there is food, and a workshop's while a crafter works in it. The grain
 //! in the open store beside the barn is the common store against one year's
 //! need. Lanes, clutter and the look of buildings are decoration.
+//!
+//! What the village builds is in [`projects`]; a burnt house stands black until
+//! it is rebuilt and smoulders for some days, see [`fire`].
 
 mod cottage;
 mod desert;
+mod fire;
 mod lands;
 mod mesh;
 pub mod plan;
+pub mod projects;
 mod props;
 mod roof;
 mod smoke;
@@ -44,8 +49,9 @@ use kepler_sim::clock::Date;
 use kepler_sim::ledger::Food;
 use kepler_sim::people::{Activity, Place};
 use kepler_sim::valley::Valley;
-use kepler_sim::{HouseholdId, World};
+use kepler_sim::{Homeland, HouseholdId, World};
 
+use self::projects::{Forge, ReadVillage, Village};
 use self::props::Prop;
 use self::smoke::Smoking;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
@@ -101,17 +107,27 @@ struct Kit {
     built: Handle<Built>,
     glass: Handle<StandardMaterial>,
     lit: Handle<StandardMaterial>,
-    houses: BTreeMap<plan::Shape, HouseMeshes>,
+    /// By shape, and whether it has burnt.
+    houses: BTreeMap<(plan::Shape, bool), HouseMeshes>,
     props: BTreeMap<Prop, Handle<Mesh>>,
     ground: yard::Ground,
 }
 
 impl Kit {
-    fn house(&mut self, meshes: &mut Assets<Mesh>, shape: plan::Shape) -> HouseMeshes {
+    fn house(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        land: Homeland,
+        shape: plan::Shape,
+        burnt: bool,
+    ) -> HouseMeshes {
         self.houses
-            .entry(shape)
+            .entry((shape, burnt))
             .or_insert_with(|| {
-                let house = (self.ways.house)(shape);
+                let mut house = (self.ways.house)(shape);
+                if burnt {
+                    house = fire::charred(house, shape, self.ways, land);
+                }
                 HouseMeshes {
                     near: meshes.add(house.near.mesh()),
                     far: meshes.add(house.far.mesh()),
@@ -127,6 +143,7 @@ impl Kit {
 struct Dwelling {
     household: Option<HouseholdId>,
     shape: plan::Shape,
+    burnt: bool,
 }
 
 #[derive(Component)]
@@ -326,6 +343,7 @@ fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>) -> Dwell
     Dwelling {
         household,
         shape: plan::Shape::of(plot, size),
+        burnt: false,
     }
 }
 
@@ -338,8 +356,13 @@ fn follow_homes(
     mut homes: Query<(Entity, &mut Home)>,
     mut worn: ResMut<Worn>,
     mut images: ResMut<Assets<Image>>,
+    village: Res<Village>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
+    let look = |plot: usize, household| Dwelling {
+        burnt: village.works.is_burnt(plot as u32),
+        ..dwelling(world, plot, household)
+    };
     let mut plots = occupants(world);
     plots.truncate(valley.homes.len());
     let built = plots.len();
@@ -355,11 +378,12 @@ fn follow_homes(
             continue;
         };
         standing[home.plot] = true;
-        let now = dwelling(world, home.plot, household);
+        let now = look(home.plot, household);
         if now == home.shown && !aged {
             continue;
         }
-        let parts = kit.house(&mut meshes, now.shape);
+        let parts = kit.house(&mut meshes, valley.homeland, now.shape, now.burnt);
+        commands.entity(home.glass).insert(shown(!now.burnt));
         commands.entity(home.near).insert(Mesh3d(parts.near));
         commands.entity(home.far).insert(Mesh3d(parts.far));
         commands.entity(home.glass).insert(Mesh3d(parts.glass));
@@ -381,8 +405,8 @@ fn follow_homes(
         home.shown = now;
     }
     for plot in (0..built).filter(|p| !standing[*p]) {
-        let now = dwelling(world, plot, plots[plot]);
-        let parts = kit.house(&mut meshes, now.shape);
+        let now = look(plot, plots[plot]);
+        let parts = kit.house(&mut meshes, valley.homeland, now.shape, now.burnt);
         let here = plan::facing_square(valley, valley.homes[plot], now.shape.half());
         let level = |mesh: Handle<Mesh>, from: (f32, f32), to: (f32, f32)| {
             (
@@ -406,6 +430,7 @@ fn follow_homes(
                 Mesh3d(parts.glass),
                 MeshMaterial3d(kit.glass.clone()),
                 NotShadowCaster,
+                shown(!now.burnt),
             ))
             .id();
         let light = commands
@@ -447,6 +472,7 @@ fn follow_homes(
     }
 
     // The lanes reach whatever has been built.
+    worn.set_works(projects::marks(valley, &village.works, built));
     worn.follow(valley, built, &mut images);
 }
 
@@ -547,6 +573,8 @@ fn follow_life(
     lamp_heads: Query<Entity, With<LampHead>>,
     mut lamp_lights: Query<&mut Visibility, With<LampLight>>,
     mut smoking: ResMut<Smoking>,
+    village: Res<Village>,
+    forges: Query<&Forge>,
 ) {
     let world = timeline.world();
     let night = dark(Date::at(world.tick));
@@ -555,7 +583,10 @@ fn follow_life(
     // The same chimneys every time, should the pool of puffs run short.
     homes.sort_by_key(|(h, _)| h.plot);
     for (home, here) in homes {
-        let held = home.shown.household.filter(|_| home.shown.shape.lived());
+        let held = home
+            .shown
+            .household
+            .filter(|_| home.shown.shape.lived() && !home.shown.burnt);
         let lit = night && held.is_some_and(|id| up_at_home(world, id));
         let glass = if lit { &kit.lit } else { &kit.glass };
         commands
@@ -569,17 +600,38 @@ fn follow_life(
         }
     }
 
-    // Crafters are spread over the workshops as the crowd draws them.
-    let count = timeline.valley().workshops.len().max(1);
-    for chimney in &shops {
-        let working = world.residents.iter().any(|p| {
+    let caught = fire::smouldering(&village.works, world.tick, |id| {
+        world.events.get(id).map(|e| e.tick)
+    });
+    let valley = timeline.valley();
+    for (plot, _) in caught {
+        if let Some(&at) = valley.homes.get(plot as usize) {
+            smoking.0.push(space::ground(valley, at) + Vec3::Y * 0.8);
+        }
+    }
+
+    // Crafters are spread over the workshops and the smithy as the crowd draws
+    // them.
+    let count = valley.workshops.len().max(1);
+    let smithy = !forges.is_empty();
+    let working = |at: Option<usize>| {
+        world.residents.iter().any(|p| {
             let person = world.person(*p);
             person.place == Place::Workshop
                 && person.activity == Activity::Working
-                && p.index() % count == chimney.shop
-        });
-        if working {
+                && projects::workshop_of(p.index(), count, smithy) == at
+        })
+    };
+    for chimney in &shops {
+        if working(Some(chimney.shop)) {
             smoking.0.push(chimney.top);
+        }
+    }
+    for forge in &forges {
+        let hot = working(None);
+        commands.entity(forge.embers).insert(shown(hot));
+        if hot {
+            smoking.0.push(forge.top);
         }
     }
 
@@ -637,19 +689,21 @@ impl Plugin for SettlementPlugin {
     fn build(&self, app: &mut App) {
         on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Smoking>()
-            .add_plugins(smoke::plugin)
+            .add_plugins((smoke::plugin, projects::plugin, fire::plugin))
             .add_systems(Startup, smoke::setup)
             .add_systems(Leave, |mut smoking: ResMut<Smoking>| smoking.0.clear())
             .add_systems(
                 Update,
                 (
-                    follow_homes.run_if(day_passed),
+                    follow_homes.run_if(resource_changed::<Village>.or_else(day_passed)),
                     // A gift shows at once, even while paused.
                     follow_store.run_if(resource_changed::<Timeline>),
-                    follow_life.run_if(hour_passed),
+                    follow_life.run_if(resource_changed::<Village>.or_else(hour_passed)),
                     smoke::drift,
                 )
                     .chain()
+                    .after(ReadVillage)
+                    .after(projects::Dressed)
                     .in_set(Phase::Show),
             );
     }
@@ -659,7 +713,6 @@ impl Plugin for SettlementPlugin {
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
-    use kepler_sim::Homeland;
     use kepler_sim::Sim;
     use kepler_sim::clock::{DAY, HOUR, YEAR};
 
@@ -857,6 +910,68 @@ mod tests {
             assert!(near <= valley.0, "{land}: {near} of {}", valley.0);
             assert!(far <= valley.1, "{land}: {far} of {}", valley.1);
             assert!(meshes <= valley.2, "{land}: {meshes} of {}", valley.2);
+        }
+    }
+
+    #[test]
+    fn a_burnt_house_is_shown_black_without_lights_and_stands_again() {
+        use crate::settlement::projects::Village;
+        use kepler_sim::works::Burnt;
+
+        for land in Homeland::ALL {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<Image>();
+            let timeline = Timeline::of(Sim::found(land, 7));
+            let valley = timeline.valley().clone();
+            let worn = Worn::new(
+                &valley,
+                &mut app.world_mut().resource_mut::<Assets<Image>>(),
+            );
+            app.insert_resource(timeline)
+                .insert_resource(worn)
+                .init_resource::<Village>()
+                .insert_resource(Kit {
+                    ways: ways(land),
+                    built: Handle::default(),
+                    glass: Handle::default(),
+                    lit: Handle::default(),
+                    houses: BTreeMap::new(),
+                    props: BTreeMap::new(),
+                    ground: yard::Ground::new(&valley, 0),
+                })
+                .add_systems(Update, follow_homes);
+            app.update();
+            let house = |app: &mut App, plot| {
+                let world = app.world_mut();
+                let mut homes = world.query::<&Home>();
+                let home = homes.iter(world).find(|h| h.plot == plot).unwrap();
+                let (near, glass) = (home.near, home.glass);
+                (
+                    world.get::<Mesh3d>(near).unwrap().0.id(),
+                    *world.get::<Visibility>(glass).unwrap(),
+                )
+            };
+            let lived = house(&mut app, 2);
+            let other = house(&mut app, 3);
+            app.world_mut().resource_mut::<Village>().works.burnt = vec![Burnt {
+                plot: 2,
+                left: 100,
+                event: kepler_sim::EventId(0),
+            }];
+            app.update();
+            let burnt = house(&mut app, 2);
+            assert_ne!(burnt.0, lived.0, "{land}");
+            assert_eq!(burnt.1, Visibility::Hidden, "{land}");
+            assert_eq!(house(&mut app, 3), other);
+            app.world_mut()
+                .resource_mut::<Village>()
+                .works
+                .burnt
+                .clear();
+            app.update();
+            assert_eq!(house(&mut app, 2), lived, "{land}");
         }
     }
 

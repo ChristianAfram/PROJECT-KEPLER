@@ -17,6 +17,8 @@ use crate::events::EventKind;
 use crate::homeland::Caravans;
 use crate::ledger::{Food, Money};
 use crate::systems::economy::{SPARE_DAYS, main_haul};
+use crate::systems::works::makers;
+use crate::works::WorkKind;
 use crate::world::{StoreBand, World};
 
 /// Grams the treasury can and may pay for at one visit.
@@ -26,7 +28,7 @@ fn affordable(world: &World, caravans: &Caravans) -> i64 {
 }
 
 /// Buy what is lacking, `lacking` being grams.
-pub(super) fn visit(world: &mut World, lacking: i64) {
+pub(super) fn visit(world: &mut World, lacking: i64, to_the_hall: bool) {
     let Some(caravans) = &world.homeland.profile().caravans else {
         return;
     };
@@ -52,6 +54,9 @@ pub(super) fn visit(world: &mut World, lacking: i64) {
     if world.customs.spare_days() > SPARE_DAYS {
         // The founders would have bought less.
         causes.extend(world.customs.departure(CustomKind::Stores));
+    }
+    if to_the_hall {
+        causes.extend(makers(world, &[WorkKind::Hall]));
     }
     let event = world.emit(EventKind::CaravanCame { grams, pence }, &causes);
     world.livings.hauls.push(Recent {
@@ -79,6 +84,8 @@ pub(super) fn expected(world: &World, days: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EventId;
+    use crate::works::{Stage, WHOLE, Work};
     use crate::{Homeland, Sim};
 
     #[test]
@@ -87,7 +94,7 @@ mod tests {
         let caravans = world.homeland.profile().caravans.as_ref().unwrap();
         let treasury = world.money.balance(Money::Treasury);
         let store = world.food.balance(Food::Granary);
-        visit(&mut world, i64::MAX);
+        visit(&mut world, i64::MAX, false);
         let grams = world.food.balance(Food::Granary) - store;
         let paid = treasury - world.money.balance(Money::Treasury);
         assert!(grams > 0 && grams <= caravans.load_g);
@@ -95,7 +102,7 @@ mod tests {
         assert!(paid <= treasury * caravans.purse_percent / 100);
 
         let events = world.events.len();
-        visit(&mut world, 0);
+        visit(&mut world, 0, false);
         assert_eq!(
             world.events.len(),
             events,
@@ -104,11 +111,47 @@ mod tests {
     }
 
     #[test]
+    fn the_caravan_that_a_hall_draws_names_it() {
+        let mut world = Sim::found(Homeland::Desert, 3).world().clone();
+        let finished = EventKind::WorkFinished {
+            work: WorkKind::Hall,
+            nth: 0,
+            days: 1,
+        };
+        let hall = world.emit(finished, &[EventId(0)]);
+        // What is told of it later is not what made it.
+        let worn = EventKind::WorkWorn {
+            work: WorkKind::Hall,
+            nth: 0,
+        };
+        let worn = world.emit(worn, &[EventId(0)]);
+        world.works.built.push(Work {
+            kind: WorkKind::Hall,
+            nth: 0,
+            stage: Stage::Standing,
+            since: 0,
+            condition: WHOLE,
+            done: 1,
+            wanted: 1,
+            champion: None,
+            begun: hall,
+            event: worn,
+        });
+        visit(&mut world, 1_000, false);
+        visit(&mut world, 1_000, true);
+        let mut came = world.events.iter().rev();
+        let second = came.next().expect("it came");
+        let first = came.next().expect("it came");
+        assert_eq!(second.causes.last(), Some(&hall));
+        assert_eq!(second.causes.len(), first.causes.len() + 1);
+    }
+
+    #[test]
     fn no_caravan_comes_to_the_valley_or_through_the_snow() {
         for homeland in [Homeland::Valley, Homeland::Snow] {
             let mut world = Sim::found(homeland, 3).world().clone();
             let store = world.food.balance(Food::Granary);
-            visit(&mut world, i64::MAX);
+            visit(&mut world, i64::MAX, false);
             assert_eq!(world.food.balance(Food::Granary), store, "{homeland}");
         }
     }

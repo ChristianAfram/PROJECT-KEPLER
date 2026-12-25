@@ -6,8 +6,8 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
-use kepler_sim::Homeland;
 use kepler_sim::events::EventKind;
+use kepler_sim::{Command, Homeland};
 
 use crate::bridge::worlds::Here;
 use crate::bridge::{Phase, Timeline};
@@ -28,15 +28,18 @@ enum Hint {
     Why,
     Change,
     Visit,
+    Point,
 }
 
-const ALL: [Hint; 6] = [
+const ALL: [Hint; 7] = [
     Hint::Look,
     Hint::Person,
     Hint::Faster,
     Hint::Why,
     Hint::Change,
     Hint::Visit,
+    // Last, so that the notes of worlds kept earlier still fit.
+    Hint::Point,
 ];
 
 impl Hint {
@@ -61,6 +64,10 @@ impl Hint {
                 "Open Powers, at the bottom left, change something and watch what follows.".into()
             }
             Self::Visit => format!("Visit another land: press {}.", key(Act::Land2)),
+            Self::Point => {
+                "A person's or a house's page has buttons to heal, whisper or strike. Try one."
+                    .into()
+            }
         }
     }
 }
@@ -70,7 +77,7 @@ struct Start {
     world: (String, u64),
     land: Homeland,
     view: Option<View>,
-    /// How long the log of each land was.
+    /// How far the log of each land has been read.
     events: [usize; 4],
 }
 
@@ -127,15 +134,25 @@ fn watch(
             events: lengths(),
         }),
     };
-    let changed = Homeland::ALL
-        .into_iter()
-        .zip(start.events)
-        .any(|(land, seen)| {
-            timeline.world_of(land).is_some_and(|w| {
-                let mut new = w.events.iter().skip(seen);
-                new.any(|e| matches!(e.kind, EventKind::Command(_)))
-            })
-        });
+    // Only what was logged since the last look.
+    let (mut changed, mut pointed) = (false, false);
+    for (land, read) in Homeland::ALL.into_iter().zip(&mut start.events) {
+        let Some(world) = timeline.world_of(land) else {
+            continue;
+        };
+        // Going back in time shortens a log.
+        let new = world.events.iter().skip(*read);
+        for event in new {
+            if let EventKind::Command(command) = &event.kind {
+                changed = true;
+                pointed |= matches!(
+                    command,
+                    Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. }
+                );
+            }
+        }
+        *read = world.events.len();
+    }
     let mut done = before;
     for (at, hint) in ALL.into_iter().enumerate() {
         done[at] |= match hint {
@@ -149,6 +166,7 @@ fn watch(
             Hint::Change => changed,
             // A land by itself has no other to visit.
             Hint::Visit => timeline.shown() != start.land || timeline.lands().count() < 2,
+            Hint::Point => pointed,
         };
     }
     if done != before {
@@ -271,7 +289,7 @@ mod tests {
     use std::fs;
 
     use kepler_sim::save::{Archives, Saved};
-    use kepler_sim::{Command, EventId, Realm, Roads, Tradition};
+    use kepler_sim::{EventId, Realm, Roads, Tradition};
 
     use super::*;
     use crate::bridge::worlds::install_file;
@@ -306,6 +324,39 @@ mod tests {
         shown.then(|| texts.iter(world).map(|t| t.0.clone()).collect())
     }
 
+    fn read(app: &App) -> [usize; 4] {
+        let watched = app.world().resource::<Watched>();
+        watched.0.as_ref().expect("watching").events
+    }
+
+    fn logged(app: &App) -> [usize; 4] {
+        let timeline = app.world().resource::<Timeline>();
+        Homeland::ALL.map(|l| timeline.world_of(l).map_or(0, |w| w.events.len()))
+    }
+
+    #[test]
+    fn each_log_is_read_once_and_from_the_start_of_each_world() {
+        let mut app = app("read");
+        assert_eq!(read(&app), logged(&app));
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .skip(kepler_sim::clock::YEAR);
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::GiftGrain { tons: 5 });
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "0000100");
+        // Another world is read from where it stands.
+        app.world_mut().resource_mut::<Here>().name = "another".into();
+        app.world_mut().resource_mut::<Here>().notes.clear();
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        assert!(!app.world().resource::<Here>().notes.contains_key(NOTE));
+    }
+
     fn starts(app: &mut App, with: &str) {
         app.update();
         let line = line(app).expect("a hint");
@@ -334,13 +385,18 @@ mod tests {
             .resource_mut::<Timeline>()
             .command(Command::GiftGrain { tons: 5 });
         starts(&mut app, "Visit another land: press F2");
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "111110");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111100");
         app.world_mut()
             .resource_mut::<Timeline>()
             .show(Homeland::Desert);
+        starts(&mut app, "A person's or a house's page");
+        let person = app.world().resource::<Timeline>().world().residents[0];
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::Heal { person });
         app.update();
         assert_eq!(line(&mut app), None);
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "111111");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111111");
         assert!(!app.world().resource::<Settings>().hints, "not again");
     }
 
@@ -376,8 +432,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<Timeline>()
             .command(Command::GiftGrain { tons: 5 });
-        app.update();
-        assert_eq!(line(&mut app), None);
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "111111");
+        starts(&mut app, "A person's or a house's page");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111110");
     }
 }

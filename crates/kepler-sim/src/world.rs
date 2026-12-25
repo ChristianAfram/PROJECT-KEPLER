@@ -13,14 +13,15 @@ use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason}
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::names::Names;
 use crate::people::{
-    Activity, FEMALE_NAMES, Household, HouseholdStatus, MALE_NAMES, MAX, Occupation, Person, Place,
-    SURNAMES, Sex, Status, daily_need,
+    Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
 };
 use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
 use crate::valley::Valley;
+use crate::works::Works;
 
 pub const HINTERLAND_POOL: i64 = 20_000;
 /// Pence per kilogram of grain when supply is comfortable.
@@ -36,7 +37,7 @@ const FOUNDING_STOCK: f64 = 0.7;
 /// Physical facts taken from the generated terrain at the founding.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Land {
-    /// Hectares the village can put under crops.
+    /// Hectares the founders could put under crops. See [`World::arable_ha`].
     pub arable_ha: i32,
     /// Share of the catchment under forest, 0..=1000.
     pub forest_permille: i32,
@@ -331,6 +332,7 @@ pub struct World {
     pub(crate) tally: MonthTally,
     pub events: EventLog,
     pub powers: Powers,
+    pub works: Works,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -405,12 +407,63 @@ impl World {
 
     pub fn free_plots(&self) -> usize {
         let held = self.households.iter().filter(|h| h.plot.is_some()).count();
-        (self.land.home_plots as usize).saturating_sub(held)
+        let ruins = self.works.burnt.iter();
+        let ruins = ruins
+            .filter(|b| self.households.iter().all(|h| h.plot != Some(b.plot)))
+            .count();
+        (self.land.home_plots as usize).saturating_sub(held + ruins)
     }
 
-    /// Homes nobody owns, lowest first.
+    /// Hectares the village can put under crops today, clearings included.
+    pub fn arable_ha(&self) -> f64 {
+        f64::from(self.land.arable_ha) * self.works.gains().land as f64 / 1000.0
+    }
+
+    /// Whether what version 1.1 brought happens in this world: works, storms that
+    /// set fires, and married children who stay when no house is free.
+    pub(crate) fn builds(&self) -> bool {
+        self.customs.tradition == Tradition::Living && self.tick > self.works.since
+    }
+
+    /// What newborns and newcomers are called.
+    fn names(&self) -> &'static Names {
+        if self.works.since > 0 {
+            Names::of_old()
+        } else {
+            Names::of(self.homeland)
+        }
+    }
+
+    fn rename(&self, person: &mut Person, sex: Sex, dice: &mut Dice) {
+        person.sex = sex;
+        let names = match sex {
+            Sex::Female => self.names().female,
+            Sex::Male => self.names().male,
+        };
+        person.given = (*dice.pick(names)).to_string();
+    }
+
+    /// Make this a world begun in version 1.0, which lived until `tick`. Whoever
+    /// is here gets the name that version would have given them.
+    pub(crate) fn begun_before_works(&mut self, tick: Tick) {
+        self.works.since = tick;
+        let people = self.people.iter_mut();
+        let families = self.households.iter_mut();
+        let called = people
+            .flat_map(|p| [&mut p.given, &mut p.surname])
+            .chain(families.map(|h| &mut h.surname));
+        for name in called {
+            let mut lands = Homeland::ALL.into_iter().map(Names::of);
+            if let Some(old) = lands.find_map(|n| n.in_other(name, Names::of_old())) {
+                *name = old.to_string();
+            }
+        }
+    }
+
+    /// Homes nobody owns, lowest first. Nobody moves into a burnt house.
     pub fn free_plot(&self) -> Option<u32> {
-        (0..self.land.home_plots).find(|n| self.households.iter().all(|h| h.plot != Some(*n)))
+        let empty = |n: &u32| self.households.iter().all(|h| h.plot != Some(*n));
+        (0..self.land.home_plots).find(|n| !self.works.is_burnt(*n) && empty(n))
     }
 
     /// The household that holds this home plot or, if it stands empty, held it
@@ -447,7 +500,12 @@ impl World {
             ),
             // Both logs are append-only, so length and last entry pin them down.
             (self.commands.len(), self.months.len(), self.months.last()),
-            (self.events.len(), self.events.chain(), &self.powers),
+            (
+                self.events.len(),
+                self.events.chain(),
+                &self.powers,
+                &self.works,
+            ),
         );
         let bytes = postcard::to_stdvec(&state).expect("state serialises");
         StateHash(*blake3::hash(&bytes).as_bytes())
@@ -757,7 +815,7 @@ impl World {
         if self.census.hinterland_pool < size as i64 {
             return None;
         }
-        let surname = (*dice.pick(SURNAMES)).to_string();
+        let surname = (*dice.pick(self.names().surnames)).to_string();
         let home = self.found_household(surname, Some(plot), causes[0]);
         self.draft_family(home, couple, children, (20.0, 34.0), dice);
         self.census.hinterland_pool -= size as i64;
@@ -971,7 +1029,7 @@ impl World {
             hungry: None,
             weak: None,
         };
-        rename(&mut person, sex, dice);
+        self.rename(&mut person, sex, dice);
         person
     }
 
@@ -1001,7 +1059,7 @@ impl World {
             let own_age = age + if n == 0 { 0.0 } else { dice.range(-3.0, 3.0) };
             let mut p = self.draft_person(self.tick - years(own_age), surname.clone(), home, dice);
             if couple {
-                rename(&mut p, if n == 0 { Sex::Female } else { Sex::Male }, dice);
+                self.rename(&mut p, if n == 0 { Sex::Female } else { Sex::Male }, dice);
             }
             p.occupation = if own_age >= 60.0 {
                 Occupation::Elder
@@ -1170,12 +1228,14 @@ impl World {
             holders: BTreeMap::new(),
             events,
             powers: Powers::default(),
+            works: Works::default(),
             on_a_road: false,
         };
 
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
-            let surname = SURNAMES[n % SURNAMES.len()].to_string();
+            let surnames = world.names().surnames;
+            let surname = surnames[n % surnames.len()].to_string();
             let home = world.found_household(surname, Some(n as u32), founding);
             // Mostly young families, some elders.
             let old = dice.chance(0.16);
@@ -1243,16 +1303,6 @@ impl LivingsState {
             covered: 1000,
         }
     }
-}
-
-fn rename(person: &mut Person, sex: Sex, dice: &mut Dice) {
-    person.sex = sex;
-    let names = if sex == Sex::Female {
-        FEMALE_NAMES
-    } else {
-        MALE_NAMES
-    };
-    person.given = (*dice.pick(names)).to_string();
 }
 
 #[cfg(test)]
