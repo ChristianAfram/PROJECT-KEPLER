@@ -886,4 +886,97 @@ mod tests {
             assert!(worst <= 600_000, "{land}: {worst}");
         }
     }
+
+    #[test]
+    fn the_trees_make_way_for_works_and_come_back_after_them() {
+        use crate::bridge::{Moment, world_in};
+        use crate::settlement::projects::tests::{everything, floors};
+        use bevy::ecs::system::RunSystemOnce;
+        use kepler_sim::works::{WorkKind, Works};
+
+        let now = Moment {
+            years: 0,
+            date: [6, 1],
+            hour: 12,
+            rain: false,
+        };
+        for land in Homeland::ALL {
+            let timeline = Timeline::of(world_in(land, 7, now));
+            let valley = timeline.valley().clone();
+            let flora = flora::of(land);
+            let stock = Stock::grow(flora.variants);
+            let all: Vec<Plant> = plant(&valley)
+                .iter()
+                .map(|t| stand::placed(&valley, t))
+                .collect();
+            let mut world = World::new();
+            let mut meshes = Assets::<Mesh>::default();
+            world.insert_resource(Woods::new(&all, &stock, flora.changes_m, &mut meshes));
+            world.insert_resource(meshes);
+            world.insert_resource(timeline);
+            world.insert_resource(Grown {
+                gone: vec![false; all.len()],
+                felled: Vec::new(),
+                frames: vec![None; flora.variants.len()],
+                material: default(),
+                all,
+                stock,
+            });
+            // The plants that grow, each by where it stands.
+            let grow = |world: &World| {
+                let woods = world.resource::<Woods>();
+                let mut at: Vec<_> = woods
+                    .plants()
+                    .map(|p| p.transform.translation.to_array().map(f32::to_bits))
+                    .collect();
+                at.sort_unstable();
+                at
+            };
+            let before = grow(&world);
+            world.insert_resource(Village {
+                works: everything(),
+            });
+            world.run_system_once(fell).unwrap();
+            assert!(grow(&world).len() < before.len(), "{land}: nothing felled");
+
+            let channel = projects::channel(&valley);
+            for plant in world.resource::<Woods>().plants() {
+                let root = plant.transform.translation;
+                let p = space::to_valley(&valley, root);
+                assert!(
+                    channel
+                        .windows(2)
+                        .all(|s| to_segment(p, s[0].into(), s[1].into()) > 1.5),
+                    "{land}: a trunk in the channel at {p:?}"
+                );
+                for work in &everything().built {
+                    if work.kind == WorkKind::Clearing {
+                        let field = &valley.clearings[work.nth as usize];
+                        let inside = in_field(field, p).abs();
+                        assert!(
+                            !inside.cmple(Vec2::from(field.size) * 0.5).all(),
+                            "{land}: a trunk in clearing {} at {p:?}",
+                            work.nth
+                        );
+                        continue;
+                    }
+                    let frame = projects::site_transform(&valley, work.kind, work.nth);
+                    let local = frame.to_matrix().inverse().transform_point3(root).xz();
+                    for (at, half) in floors(work.kind, land) {
+                        assert!(
+                            !(local - at).abs().cmple(half).all(),
+                            "{land}: a trunk in the {} at {p:?}",
+                            work.kind.title()
+                        );
+                    }
+                }
+            }
+
+            world.insert_resource(Village {
+                works: Works::default(),
+            });
+            world.run_system_once(fell).unwrap();
+            assert_eq!(grow(&world), before, "{land}: the trees do not come back");
+        }
+    }
 }

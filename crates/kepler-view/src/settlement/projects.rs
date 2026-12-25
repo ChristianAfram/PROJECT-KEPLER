@@ -860,6 +860,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// The middle and half size of each building of a work, in its own frame.
+    pub fn floors(kind: WorkKind, land: Homeland) -> Vec<(Vec2, Vec2)> {
+        let bays = buildings::plan(kind, land);
+        bays.iter().map(|b| (b.at, b.half)).collect()
+    }
+
     /// Every work there can be, all standing.
     pub fn everything() -> Works {
         let built = WorkKind::ALL
