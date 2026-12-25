@@ -9,6 +9,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 use kepler_sim::clock::{Date, Tick, YEAR};
+use kepler_sim::events::DeathReason;
 use kepler_sim::gods::{Feeling, God, Gods, Verdict, price};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Command, Event, EventId, EventKind, World};
@@ -254,6 +255,10 @@ fn pale_buttons(
 #[derive(Component)]
 struct Strip;
 
+/// The rounded ground of the strip.
+#[derive(Component)]
+struct Pill;
+
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Figure {
     Favour(God),
@@ -295,14 +300,14 @@ fn side(commands: &mut Commands, pill: Entity, god: God) {
         .spawn((
             Node {
                 align_items: AlignItems::Center,
-                column_gap: px(10),
+                column_gap: px(8),
                 ..default()
             },
             ChildOf(pill),
         ))
         .id();
     commands.spawn((
-        label(title, theme::BODY, color(god)),
+        label(title, theme::SMALL, color(god)),
         TextLayout::no_wrap(),
         ChildOf(half),
     ));
@@ -319,7 +324,7 @@ fn side(commands: &mut Commands, pill: Entity, god: God) {
                 ..default()
             },
             children![
-                number(which, theme::TITLE, theme::INK),
+                number(which, theme::BODY, theme::INK),
                 number(under, theme::SMALL, theme::SOFT),
             ],
             ChildOf(half),
@@ -338,7 +343,8 @@ fn spawn_strip(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
             Node {
                 position_type: PositionType::Absolute,
                 display: Display::None,
-                top: px(38),
+                // Under both lines of the figures on the right, with air.
+                top: px(46),
                 left: px(0),
                 right: px(0),
                 justify_content: JustifyContent::Center,
@@ -350,10 +356,11 @@ fn spawn_strip(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
         .id();
     let pill = commands
         .spawn((
+            Pill,
             Node {
                 align_items: AlignItems::Center,
-                column_gap: px(14),
-                padding: UiRect::axes(px(14), px(3)),
+                column_gap: px(10),
+                padding: UiRect::axes(px(11), px(1)),
                 border: UiRect::all(px(1)),
                 border_radius: BorderRadius::all(px(18)),
                 ..default()
@@ -448,7 +455,10 @@ fn lost(worlds: &[&World]) -> Lost {
             n - 1
         ),
     };
-    let mut why = format!("{}.", told(world, event));
+    let mut why = match event.kind {
+        EventKind::Died { reason, age } => death(world, event, reason, age),
+        _ => format!("{}.", told(world, event)),
+    };
     if matches!(event.kind, EventKind::LostFaith { .. })
         && let Some(cause) = event.causes.first().and_then(|c| world.events.get(*c))
     {
@@ -459,6 +469,48 @@ fn lost(worlds: &[&World]) -> Lost {
         why,
         tick: event.tick,
     }
+}
+
+/// Who fired the fever that took somebody, if the log leads back to it.
+fn fever_of(world: &World, event: &Event, steps: u32) -> Option<God> {
+    match event.kind {
+        EventKind::Command(Command::Fever { .. }) => Some(God::You),
+        EventKind::RivalDeed(Command::Fever { .. }) => Some(God::Rival),
+        _ => event
+            .causes
+            .iter()
+            .take_while(|_| steps > 0)
+            .find_map(|id| {
+                let cause = world.events.get(*id).filter(|c| c.id < event.id)?;
+                fever_of(world, cause, steps - 1)
+            }),
+    }
+}
+
+/// The end of a life in one sentence, from the cause the log has.
+fn death(world: &World, event: &Event, reason: DeathReason, age: i32) -> String {
+    let first = event.people.first();
+    let name = first.and_then(|p| world.people.get(p.index()));
+    let name = name.map_or("Somebody".into(), |p| p.name());
+    let age = match age {
+        ..1 => "not yet a year old".into(),
+        1 => "one year old".into(),
+        n => format!("{n} years old"),
+    };
+    let how: &str = match reason {
+        DeathReason::Starvation => "starved for want of food",
+        DeathReason::Weakness => "was too weak from hunger to live through what came next",
+        DeathReason::OldAge => "died quietly of old age",
+        DeathReason::Misfortune => {
+            "was lost to one of those accidents and illnesses that spare no village"
+        }
+        DeathReason::Fever => match fever_of(world, event, 3) {
+            Some(God::You) => "died of the fever that you sent",
+            Some(God::Rival) => "died of the fever that the rival god sent",
+            None => "was carried off by a fever",
+        },
+    };
+    format!("{name}, {age}, {how}.")
 }
 
 /// `worlds` are all the lands held: you have lost when no land remembers you.
@@ -750,6 +802,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kepler_sim::{Homeland, Sim, Tradition, WithGods};
 
+    use super::super::Selection;
     use super::*;
     use crate::bridge::{BridgePlugin, install};
 
@@ -833,6 +886,121 @@ mod tests {
         assert!(refusal(world, 750, 300).contains("Nothing happened"));
     }
 
+    /// The bar as the program lays it out, in a window of so many logical pixels.
+    fn laid_out(wide: u32, high: u32) -> App {
+        use bevy::input::InputPlugin;
+        use bevy::picking::{backend::PointerHits, events::PointerState, hover::HoverMap};
+        use bevy::window::{PrimaryWindow, WindowPlugin};
+
+        // What layout and words need, without anything that draws.
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            InputPlugin,
+            WindowPlugin {
+                primary_window: None,
+                ..default()
+            },
+            bevy::image::ImagePlugin::default(),
+            bevy::camera::CameraPlugin,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<TextureAtlasLayout>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+        .init_resource::<PointerState>()
+        .init_resource::<HoverMap>()
+        .add_message::<bevy::picking::pointer::PointerInput>()
+        .add_message::<PointerHits>()
+        .add_plugins((BridgePlugin, super::super::time::TimePlugin, FaithPlugin))
+        .init_resource::<Selection>()
+        .add_systems(
+            PreStartup,
+            (super::super::spawn_slots, super::super::look::load_type),
+        );
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 0);
+        let window = Window {
+            resolution: (wide, high).into(),
+            ..default()
+        };
+        app.world_mut().spawn((window, PrimaryWindow));
+        // The renderer, which there is none of, would say how large the
+        // camera's picture is.
+        let camera = app.world_mut().spawn(Camera2d).id();
+        let mut camera = app.world_mut().get_mut::<Camera>(camera).expect("camera");
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(wide, high),
+            scale_factor: 1.0,
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        for _ in 0..3 {
+            app.update();
+        }
+        app
+    }
+
+    /// Left, top, right and bottom.
+    fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
+        let scale = node.inverse_scale_factor;
+        Rect::from_center_size(at.translation * scale, node.size * scale)
+    }
+
+    #[test]
+    fn the_bar_of_the_gods_touches_nothing() {
+        for (wide, high) in [(1280, 720), (1536, 864), (1920, 1080)] {
+            let mut app = laid_out(wide, high);
+            // Favour and believers in the thousands.
+            let world = app.world_mut();
+            let mut figures = world.query::<(&Figure, &mut Text)>();
+            for (which, mut text) in figures.iter_mut(world) {
+                if matches!(which, Figure::Favour(_) | Figure::Believers(_)) {
+                    text.0 = "8888".into();
+                }
+            }
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let mut pills =
+                world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Pill>>();
+            let (node, at) = pills.single(world).expect("the bar");
+            let pill = rect(node, at);
+            assert!(pill.width() > 300.0, "{wide}: laid out, {pill:?}");
+            assert!(
+                (pill.center().x - wide as f32 / 2.0).abs() < 8.0,
+                "{pill:?}"
+            );
+            // Between the panels at the sides, which begin further down.
+            assert!(
+                pill.min.x >= 362.0 && pill.max.x <= wide as f32 - 362.0,
+                "{pill:?}"
+            );
+            // Clear of every word of the bar above it.
+            let mut words = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform, &Text), Without<Figure>>();
+            let mut seen = 0;
+            for (node, at, text) in words.iter(world) {
+                let word = rect(node, at);
+                if text.0.is_empty() || word.is_empty() || word.center().y > pill.min.y {
+                    continue;
+                }
+                seen += 1;
+                let apart = pill.inflate(4.0).intersect(word).is_empty();
+                assert!(apart, "{wide}: {} {word:?} {pill:?}", text.0);
+            }
+            assert!(seen > 8, "{wide}: only {seen} words above");
+        }
+    }
+
     /// A world in which the last who believed has died and you are forgotten.
     fn forgotten() -> World {
         let mut sim = sim(WithGods::On);
@@ -862,7 +1030,15 @@ mod tests {
             .expect("death");
         let name = world.person(death.people[0]).name();
         assert!(lost.who.contains(&name), "{}", lost.who);
-        assert!(lost.why.contains("died"), "{}", lost.why);
+        let how = [
+            "starved",
+            "weak",
+            "old age",
+            "accidents and illnesses",
+            "fever",
+        ];
+        assert!(how.iter().any(|h| lost.why.contains(h)), "{}", lost.why);
+        assert!(!lost.why.contains("misfortune"), "{}", lost.why);
         assert_eq!(lost.tick, death.tick);
         assert_eq!(end.won, None);
         // One land that still remembers you is enough.
