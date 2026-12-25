@@ -86,6 +86,12 @@ pub enum Block {
         values: Vec<f32>,
         caption: String,
     },
+    /// Trust and fear of one god over the months, permille.
+    FaithChart {
+        trust: Vec<f32>,
+        fear: Vec<f32>,
+        caption: String,
+    },
     /// The "show older" button.
     More,
     /// A row of buttons for what the page is of.
@@ -412,7 +418,7 @@ pub(super) fn event_link(world: &World, event: &Event) -> Block {
 }
 
 /// An event of another land.
-fn far_link(realm: &Realm, at: Far) -> Option<Block> {
+pub(super) fn far_link(realm: &Realm, at: Far) -> Option<Block> {
     let event = realm.event(at)?;
     Some(Block::FarLink {
         lead: format!("{}, in {}", date_text(event.tick), at.land.profile().place),
@@ -585,6 +591,7 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         Status::Dead { .. } => {}
     }
 
+    creed::of_person(world, realm, person, &mut blocks);
     work::of_person(world, person, &mut blocks);
 
     blocks.push(Block::Heading("Household".into()));
@@ -916,6 +923,8 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
     blocks.push(Block::Heading("Their ways".into()));
     blocks.extend(CustomKind::ALL.map(|kind| custom_link(world, kind)));
 
+    creed::of_village(world, &mut blocks);
+
     blocks.push(Block::Heading("Over the years".into()));
     if world.months.len() < 2 {
         blocks.push(Block::Note("Not enough months to draw yet.".into()));
@@ -989,6 +998,10 @@ fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event
     } = event.kind
     {
         blocks.push(Block::Text(faith::refusal(world, price, held), Tone::Bad));
+    }
+    if let Some(said) = creed::verdict(event, &faith::who(world, event)) {
+        blocks.push(Block::Heading("What they think".into()));
+        blocks.extend(said);
     }
     blocks.push(Block::Heading("Because".into()));
     if event.causes.is_empty() && far_cause.is_none() {

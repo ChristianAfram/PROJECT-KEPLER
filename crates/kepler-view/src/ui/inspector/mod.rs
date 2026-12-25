@@ -501,6 +501,36 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
                 .entry::<Node>()
                 .and_modify(|mut node| node.flex_shrink = 0.0);
         }
+        Block::FaithChart {
+            trust,
+            fear,
+            caption,
+        } => {
+            commands.spawn((
+                label(caption.as_str(), theme::SMALL, theme::QUIET),
+                fixed(),
+                ChildOf(list),
+            ));
+            // Nothing to see, only to hold the scale at the whole.
+            let lines = [
+                chart::Series {
+                    values: &[1000.0, 1000.0],
+                    color: Color::NONE,
+                },
+                chart::Series {
+                    values: trust,
+                    color: theme::GOOD,
+                },
+                chart::Series {
+                    values: fear,
+                    color: theme::BAD,
+                },
+            ];
+            commands
+                .spawn((chart::line_chart(images, CHART, &lines), ChildOf(list)))
+                .entry::<Node>()
+                .and_modify(|mut node| node.flex_shrink = 0.0);
+        }
         Block::Deeds(deeds) => {
             let line = commands.spawn((row(), ChildOf(list))).id();
             for &deed in deeds {

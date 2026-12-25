@@ -739,7 +739,10 @@ impl Plugin for FaithPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::time::TimeUpdateStrategy;
     use kepler_sim::{Homeland, Sim, Tradition, WithGods};
 
     use super::*;
@@ -753,6 +756,8 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, BridgePlugin, FaithPlugin));
         install(&mut app, sim(gods), 1);
+        // No time passes, however slow the machine: what a test sets stays set.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.world_mut().spawn(Slot::Top);
         app.update();
         app.update();
