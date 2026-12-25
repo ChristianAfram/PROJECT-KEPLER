@@ -178,7 +178,28 @@ fn noise2(p: vec2<f32>) -> f32 {
 
 // The colour of a covering on this animal and how it takes the light: 1 fleece,
 // 0.5 fur, 0.15 bare, below 0 wet and shining.
-fn covering(zone: i32, at: vec3<f32>, beast: Beast) -> vec4<f32> {
+// Darker along the back and down the legs, paler below and about the tail, with
+// uneven soft borders.
+fn toned(fur: vec3<f32>, at: vec3<f32>, up: f32, beast: Beast) -> vec3<f32> {
+    let seed = beast.patches.w;
+    let ragged = noise3(at * 11.0 + seed) - 0.5 + 0.5 * (noise3(at * 29.0 + seed) - 0.5);
+    let knee = stance.pivots[LOWER].y;
+    let shoulder = stance.pivots[UPPER].y;
+    var out = fur * (0.82 + 0.36 * noise3(at * 4.5 + seed));
+    let back = smoothstep(0.35, 0.95, up + 0.7 * ragged);
+    out *= 1.0 - 0.38 * back;
+    let legs = 1.0 - smoothstep(knee, shoulder, at.y + 0.3 * ragged);
+    out *= 1.0 - 0.45 * legs;
+    let pale = mix(fur, vec3(0.42, 0.36, 0.27), 0.65);
+    let belly = smoothstep(0.15, 0.75, -up + 0.6 * ragged) * (1.0 - legs);
+    out = mix(out, pale, 0.7 * belly);
+    let tail = stance.pivots[TAIL];
+    let from_tail = length((at - vec3(0.0, tail.y - 0.09, tail.z + 0.02)) * vec3(0.9, 1.0, 1.3));
+    let rump = 1.0 - smoothstep(0.08, 0.27, from_tail + 0.16 * ragged);
+    return mix(out, pale * 1.25, rump * beast.more.w);
+}
+
+fn covering(zone: i32, at: vec3<f32>, up: f32, beast: Beast) -> vec4<f32> {
     let coat = beast.coat.rgb;
     let skin = beast.skin.rgb;
     var fur = coat;
@@ -197,7 +218,7 @@ fn covering(zone: i32, at: vec3<f32>, beast: Beast) -> vec4<f32> {
         case 6: { return vec4(0.30, 0.012, 0.008, 0.15); }
         case 7: { return vec4(fur, 0.5 + 0.5 * beast.coat.w); }
         case 8: { return vec4(0.45, 0.24, 0.03, 0.1); }
-        default: { return vec4(fur, 0.5); }
+        default: { return vec4(toned(fur, at, up, beast), 0.5); }
     }
 }
 
@@ -218,7 +239,7 @@ fn vertex(in: Vertex) -> VertexOutput {
 @if(!PREPASS_PIPELINE)
     out.uv = in.position.zy + in.position.x * 0.7;
 @if(!PREPASS_PIPELINE)
-    out.color = covering(i32(in.color.w + 0.5), in.position, beast) * vec4(vec3(mix(0.55, 1.0, in.uv.x)), 1.0);
+    out.color = covering(i32(in.color.w + 0.5), in.position, in.normal.y, beast) * vec4(vec3(mix(0.55, 1.0, in.uv.x)), 1.0);
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = index;
@@ -266,22 +287,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let woolly = smoothstep(0.55, 0.95, surface);
     // Curls of wool, or hairs drawn out along the back.
     let curl = rest * 32.0;
-    let hair = rest * vec2(30.0, 130.0);
+    let hair = rest * vec2(16.0, 62.0);
     let pixel = length(fwidth(rest));
     let curls = 1.0 - smoothstep(0.25, 0.9, pixel * 32.0);
-    let hairs = 1.0 - smoothstep(0.25, 0.9, pixel * 110.0);
+    let hairs = 1.0 - smoothstep(0.4, 1.4, pixel * 55.0);
     let lump = mix(0.5, noise2(curl) * 0.65 + noise2(curl * 2.2) * 0.35, curls);
-    let strand = mix(0.5, noise2(hair), hairs);
+    let strand = mix(0.5, noise2(hair) * 0.65 + noise2(hair * 2.1 + 7.0) * 0.35, hairs);
     let mottle = noise2(rest * 7.0);
     var colour = in.color.rgb;
     let fur = smoothstep(0.25, 0.45, surface) * (1.0 - woolly);
     colour *= mix(1.0, 0.62 + 0.76 * lump, woolly);
-    colour *= mix(1.0, 0.72 + 0.56 * strand, fur);
+    colour *= mix(1.0, 0.5 + 1.0 * strand, fur);
     colour *= 0.86 + 0.28 * mottle * step(0.0, surface);
 
     // The curls stand up out of the surface.
     let N = normalize(pbr.world_normal);
-    let height = woolly * (lump - 0.5) * 0.024 + fur * (strand - 0.5) * 0.002;
+    let height = woolly * (lump - 0.5) * 0.024 + fur * (strand - 0.5) * 0.009;
     let px = dpdx(in.world_position.xyz);
     let py = dpdy(in.world_position.xyz);
     let across = cross(py, N);
@@ -291,15 +312,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.N = normalize(abs(det) * N - slope + 1.0e-12 * N);
 
     pbr.material.base_color = vec4(colour, 1.0);
-    pbr.material.perceptual_roughness = select(mix(0.75, 0.97, woolly), 0.12, surface < -0.5);
-    pbr.material.reflectance = vec3(select(mix(0.25, 0.1, woolly), 0.6, surface < -0.5));
+    pbr.material.perceptual_roughness = select(mix(0.86 + 0.13 * strand, 0.97, woolly), 0.12, surface < -0.5);
+    pbr.material.reflectance = vec3(select(0.08, 0.6, surface < -0.5));
     pbr.material.metallic = 0.0;
 
     var out: FragmentOutput;
     var lit = apply_pbr_lighting(pbr);
     // A fleece and a coat catch the light round their rim.
     let rim = pow(1.0 - max(dot(pbr.N, pbr.V), 0.0), 3.0);
-    lit = vec4(lit.rgb * (1.0 + rim * (0.3 + 0.5 * woolly)), lit.a);
+    lit = vec4(lit.rgb * (1.0 + rim * (0.08 + 0.7 * woolly)), lit.a);
     out.color = main_pass_post_lighting_processing(pbr, lit);
     return out;
 }

@@ -139,6 +139,16 @@ fn size(seed: u64, animal: &Animal, month: u8) -> f32 {
     }
 }
 
+/// How pale it is about the tail.
+fn rump(species: Species) -> f32 {
+    match species {
+        Species::Deer => 1.0,
+        Species::Reindeer => 0.85,
+        Species::Goat => 0.25,
+        _ => 0.0,
+    }
+}
+
 /// Colours of one animal's coat, skin and patches, linear.
 fn colours(seed: u64, animal: &Animal) -> (Vec4, Vec4, Vec4) {
     let pick = chance(seed, animal.id, 0, 63);
@@ -445,7 +455,8 @@ fn step(
             pose.graze,
             pose.lie,
         );
-        let more = Vec4::new(pose.look, pose.flap, now.rem_euclid(10_000.0) as f32, 0.0);
+        let time = now.rem_euclid(10_000.0) as f32;
+        let more = Vec4::new(pose.look, pose.flap, time, rump(animal.species));
         rows.push([coat, skin, patches, gait, more].map(|v| v.to_array()));
     }
     if rows != menagerie.sent {

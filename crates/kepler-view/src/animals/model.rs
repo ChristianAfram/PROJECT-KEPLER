@@ -416,6 +416,9 @@ struct Legs {
     thick: [f32; 3],
     /// Thicker haunches.
     haunch: f32,
+    /// Half width of the shoulder that runs into the leg, or 0 for none: the
+    /// thigh is as much thicker as the haunch.
+    muscle: f32,
     /// Coverings of the upper and lower leg.
     upper: u8,
     lower: u8,
@@ -438,11 +441,26 @@ fn legs(model: &mut Model, legs: &Legs) {
         let fat = if n >= 2 { legs.haunch } else { 1.0 };
         let ring = |at: Vec3, w: f32, d: f32, a: u8, b: u8, share: f32| (at, w, d, a, b, share);
         let high = hip + (hip - knee) * 0.25;
+        // Part of the body's surface, so that nothing shows where it begins;
+        // the leg swings inside it.
+        let muscle = legs.muscle * fat;
+        if muscle > 0.0 {
+            let inwards = Vec3::new(0.95, 1.0, 1.0);
+            model.blobs.push(cone(
+                BODY,
+                legs.upper,
+                muscle * 0.6,
+                (hip * inwards + Vec3::Y * muscle * 0.5).to_array(),
+                muscle,
+                (hip.lerp(knee, 0.65) * inwards).to_array(),
+                mid * 1.25,
+            ));
+        }
         model.tubes.push(Tube {
             zone: legs.upper,
             rings: vec![
-                ring(high, top * 0.8, top * fat, upper, BODY, 0.7),
-                ring(hip, top, top * 1.3 * fat, upper, BODY, 0.3),
+                ring(high, top * 0.7, top * fat * 0.8, upper, BODY, 0.7),
+                ring(hip, top * 0.85, top * fat, upper, BODY, 0.3),
                 ring(
                     hip.lerp(knee, 0.55),
                     mid * 1.35,
@@ -641,6 +659,7 @@ fn sheep(variant: usize) -> Model {
             ],
             thick: [0.062, 0.027, 0.021],
             haunch: 1.35,
+            muscle: 0.0,
             upper: FLEECE,
             lower: SKIN,
             hoof: DARK,
@@ -695,10 +714,14 @@ fn cow(variant: usize) -> Model {
     );
     m.stance.graze = [1.35, -0.15];
     m.blobs = vec![
-        egg(BODY, COAT, 0.0, [0.0, 0.94, 0.0], [0.34, 0.37, 0.70]),
-        egg(BODY, COAT, 0.16, [0.0, 0.83, 0.05], [0.37, 0.33, 0.45]),
-        egg(BODY, COAT, 0.16, [0.0, 1.0, 0.45], [0.30, 0.37, 0.34]),
-        egg(BODY, COAT, 0.12, [0.0, 1.07, -0.55], [0.30, 0.28, 0.32]),
+        egg(BODY, COAT, 0.0, [0.0, 0.97, -0.02], [0.32, 0.34, 0.68]),
+        // The paunch, the deep chest, the withers and the bones of the hips.
+        egg(BODY, COAT, 0.14, [0.0, 0.86, 0.02], [0.37, 0.31, 0.38]),
+        egg(BODY, COAT, 0.14, [0.0, 0.92, 0.45], [0.29, 0.43, 0.31]),
+        egg(BODY, COAT, 0.1, [0.0, 1.27, 0.36], [0.14, 0.11, 0.22]),
+        egg(BODY, COAT, 0.12, [0.0, 1.07, -0.56], [0.28, 0.26, 0.30]),
+        egg(BODY, COAT, 0.07, [-0.18, 1.24, -0.48], [0.09, 0.07, 0.12]),
+        egg(BODY, COAT, 0.07, [0.18, 1.24, -0.48], [0.09, 0.07, 0.12]),
         cone(
             BODY,
             COAT,
@@ -711,9 +734,9 @@ fn cow(variant: usize) -> Model {
         cone(
             NECK,
             COAT,
-            0.14,
+            0.12,
             [0.0, 1.05, 0.56],
-            0.23,
+            0.25,
             [0.0, 1.27, 0.95],
             0.125,
         ),
@@ -750,9 +773,10 @@ fn cow(variant: usize) -> Model {
         &mut m,
         &Legs {
             front: [[0.22, 0.76, 0.46], [0.21, 0.40, 0.47], [0.21, 0.0, 0.47]],
-            hind: [[0.22, 0.83, -0.56], [0.21, 0.47, -0.66], [0.21, 0.0, -0.59]],
+            hind: [[0.22, 0.83, -0.56], [0.21, 0.47, -0.71], [0.21, 0.0, -0.61]],
             thick: [0.115, 0.054, 0.042],
             haunch: 1.4,
+            muscle: 0.155,
             upper: COAT,
             lower: COAT,
             hoof: DARK,
@@ -805,14 +829,15 @@ fn goat(variant: usize) -> Model {
     m.blobs = vec![
         egg(BODY, COAT, 0.0, [0.0, 0.62, -0.02], [0.17, 0.19, 0.36]),
         egg(BODY, COAT, 0.08, [0.0, 0.59, 0.03], [0.19, 0.17, 0.24]),
-        egg(BODY, COAT, 0.08, [0.0, 0.63, 0.21], [0.155, 0.2, 0.17]),
+        egg(BODY, COAT, 0.07, [0.0, 0.60, 0.21], [0.15, 0.22, 0.16]),
+        egg(BODY, COAT, 0.06, [0.0, 0.77, 0.18], [0.07, 0.06, 0.12]),
         egg(BODY, COAT, 0.08, [0.0, 0.67, -0.27], [0.15, 0.155, 0.16]),
         cone(
             NECK,
             COAT,
             0.07,
             [0.0, 0.66, 0.26],
-            0.105,
+            0.12,
             [0.0, 0.89, 0.42],
             0.062,
         ),
@@ -834,6 +859,7 @@ fn goat(variant: usize) -> Model {
             hind: [[0.10, 0.54, -0.26], [0.10, 0.30, -0.33], [0.10, 0.0, -0.28]],
             thick: [0.052, 0.024, 0.019],
             haunch: 1.35,
+            muscle: 0.068,
             upper: COAT,
             lower: COAT,
             hoof: DARK,
@@ -899,7 +925,7 @@ fn camel(_: usize) -> Model {
             COAT,
             0.14,
             [0.0, 1.46, 0.66],
-            0.20,
+            0.24,
             [0.0, 1.50, 1.08],
             0.13,
         ),
@@ -930,6 +956,7 @@ fn camel(_: usize) -> Model {
             hind: [[0.21, 1.32, -0.55], [0.19, 0.75, -0.68], [0.19, 0.0, -0.60]],
             thick: [0.12, 0.055, 0.042],
             haunch: 1.35,
+            muscle: 0.16,
             upper: COAT,
             lower: COAT,
             hoof: SKIN,
@@ -1003,6 +1030,7 @@ fn pig(_: usize) -> Model {
             hind: [[0.14, 0.38, -0.30], [0.13, 0.19, -0.36], [0.13, 0.0, -0.32]],
             thick: [0.072, 0.034, 0.027],
             haunch: 1.3,
+            muscle: 0.0,
             upper: COAT,
             lower: COAT,
             hoof: DARK,
@@ -1049,24 +1077,32 @@ fn deer(reindeer: bool, variant: usize) -> Model {
             BODY,
             COAT,
             0.0,
-            [0.0, 0.90, -0.02],
-            [0.23 * thick, 0.26 * thick, 0.52],
+            [0.0, 0.94, -0.03],
+            [0.215 * thick, 0.23 * thick, 0.48],
         ),
+        // A deep chest, the withers over it, and behind them the belly drawn up
+        // to a high rump.
         egg(
             BODY,
             COAT,
-            0.12,
-            [0.0, 0.91, 0.28],
-            [0.22 * thick, 0.29 * thick, 0.26],
+            0.1,
+            [0.0, 0.88, 0.27],
+            [0.21 * thick, 0.31 * thick, 0.24],
         ),
         egg(
             BODY,
             COAT,
             0.1,
-            [0.0, 0.95, -0.36],
-            [0.215 * thick, 0.24 * thick, 0.25],
+            [0.0, 1.10, 0.22],
+            [0.11 * thick, 0.10, 0.18],
         ),
-        egg(BODY, PALE, 0.04, [0.0, 0.97, -0.52], [0.14, 0.15, 0.09]),
+        egg(
+            BODY,
+            COAT,
+            0.1,
+            [0.0, 1.0, -0.36],
+            [0.20 * thick, 0.21 * thick, 0.24],
+        ),
     ];
     let [x, y, z] = neck_top;
     if reindeer {
@@ -1074,20 +1110,21 @@ fn deer(reindeer: bool, variant: usize) -> Model {
             cone(
                 NECK,
                 PALE,
-                0.1,
-                [0.0, 0.93, 0.40],
-                0.17,
+                0.09,
+                [0.0, 0.97, 0.38],
+                0.19,
                 [x, y - 0.02, z],
-                0.092,
+                0.095,
             ),
+            // The mane that hangs from throat and breast.
             cone(
                 NECK,
                 PALE,
-                0.06,
-                [0.0, 0.78, 0.46],
                 0.08,
-                [0.0, y - 0.16, z - 0.04],
-                0.05,
+                [0.0, 0.76, 0.47],
+                0.105,
+                [0.0, y - 0.15, z - 0.03],
+                0.06,
             ),
         ]);
     } else {
@@ -1095,10 +1132,10 @@ fn deer(reindeer: bool, variant: usize) -> Model {
             NECK,
             COAT,
             0.09,
-            [0.0, 0.94, 0.40],
-            0.135,
+            [0.0, 0.95, 0.38],
+            0.17,
             [x, y - 0.01, z],
-            0.068,
+            0.07,
         ));
     }
     let muzzle = if reindeer { PALE } else { COAT };
@@ -1117,14 +1154,18 @@ fn deer(reindeer: bool, variant: usize) -> Model {
             [0.0, y + 0.02, z + 0.07],
             0.072,
             [x, y - 0.09, z + 0.24],
-            0.04,
+            if reindeer { 0.055 } else { 0.04 },
         ),
         egg(
             HEAD,
             muzzle,
             0.015,
             [0.0, y - 0.092, z + 0.245],
-            [0.045, 0.04, 0.045],
+            if reindeer {
+                [0.064, 0.05, 0.055]
+            } else {
+                [0.045, 0.04, 0.045]
+            },
         ),
     ]);
     legs(
@@ -1133,11 +1174,12 @@ fn deer(reindeer: bool, variant: usize) -> Model {
             front: [[0.135, 0.74, 0.30], [0.125, 0.41, 0.31], [0.125, 0.0, 0.31]],
             hind: [
                 [0.135, 0.80, -0.36],
-                [0.125, 0.45, -0.47],
-                [0.125, 0.0, -0.39],
+                [0.125, 0.45, -0.51],
+                [0.125, 0.0, -0.40],
             ],
-            thick: [0.075, 0.030, 0.023],
+            thick: [0.075, 0.033, 0.026],
             haunch: 1.4,
+            muscle: 0.105,
             upper: COAT,
             lower: if reindeer { SKIN } else { COAT },
             hoof: DARK,
@@ -1361,6 +1403,7 @@ fn dog(variant: usize) -> Model {
             ],
             thick: [0.047, 0.023, 0.019],
             haunch: 1.4,
+            muscle: 0.0,
             upper: COAT,
             lower: PALE,
             hoof: PALE,
