@@ -20,6 +20,7 @@ pub mod events;
 pub mod homeland;
 pub mod ids;
 pub mod ledger;
+pub mod names;
 pub mod narrate;
 pub mod people;
 pub mod realm;

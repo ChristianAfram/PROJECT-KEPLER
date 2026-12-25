@@ -305,7 +305,7 @@ where
         let mut world: W = old.world.into();
         world.update();
         let now = world.tick();
-        world.build_after(now);
+        world.build_after(now.max(1));
         let branch = Branch {
             parent: old.parent,
             branched_at: old.branched_at,
@@ -586,7 +586,7 @@ impl Timeline for World {
             return Err(SaveError::OlderRules);
         }
         // From here on it is another world, and builds like any other.
-        past.build_after(self.works.since.min(at));
+        past.build_after(self.works.since.min(at.max(1)));
         Ok(past)
     }
 
@@ -596,7 +596,9 @@ impl Timeline for World {
     }
 
     fn build_after(&mut self, tick: Tick) {
-        self.works.since = tick;
+        if tick > 0 {
+            self.begun_before_works(tick);
+        }
     }
 
     fn is_sound(&self) -> bool {
@@ -671,7 +673,7 @@ impl Timeline for Realm {
         if !lands.all(|(origin, past)| recorded(origin, past, at)) {
             return Err(SaveError::OlderRules);
         }
-        past.build_after(since.min(at));
+        past.build_after(since.min(at.max(1)));
         Ok(past)
     }
 
@@ -810,7 +812,7 @@ fn works_are_possible(world: &World) -> bool {
     let person = |p: PersonId| p.index() < world.people.len();
     let past = |t: Tick| (0..=world.tick).contains(&t);
     let plot = |p: u32| p < world.land.home_plots;
-    if works.labour < 0 || !past(works.since) {
+    if works.labour < 0 || !(0..=world.tick.max(1)).contains(&works.since) {
         return false;
     }
     works.built.iter().enumerate().all(|(i, w)| {
@@ -1057,6 +1059,12 @@ mod tests {
         assert!(RealmArchive::from_bytes(&bytes).unwrap() == archive);
     }
 
+    /// Everybody of `past` is called as in the world that remembers them.
+    fn same_names(past: &World, now: &World) -> bool {
+        let names = |w: &World| -> Vec<_> { w.people.iter().map(|p| p.name()).collect() };
+        now.people.len() >= past.people.len() && names(now).starts_with(&names(past))
+    }
+
     /// Whether anything of version 1.1 happened in these years.
     fn builds_in(world: &World, years: std::ops::Range<Tick>) -> bool {
         let years = years.start * YEAR + 1..years.end * YEAR + 1;
@@ -1075,10 +1083,13 @@ mod tests {
     fn the_past_of_a_land_of_version_1_0_can_be_lived_again() {
         let old = include_bytes!("../tests/data/snow_30_years.v6");
         let mut archive = Archive::from_bytes(old).unwrap();
-        for year in [1, 8, 22, 29] {
+        let now = archive.sim(TRUNK).unwrap();
+        for year in [0, 1, 8, 22, 29] {
             let name = year.to_string();
             archive.branch(TRUNK, &name, Some(year * YEAR)).unwrap();
-            assert!(!builds_in(archive.sim(&name).unwrap().world(), 0..year));
+            let past = archive.sim(&name).unwrap();
+            assert!(!builds_in(past.world(), 0..year));
+            assert!(same_names(past.world(), now.world()), "year {year}");
         }
         // From there on it builds, and so does the trunk from where it was read.
         let mut early = archive.sim("8").unwrap();
@@ -1104,10 +1115,14 @@ mod tests {
         let mut archive = RealmArchive::from_bytes(old).unwrap();
         let mut trunk = archive.sim(TRUNK).unwrap();
         trunk.advance(3 * YEAR);
-        archive.put(TRUNK, trunk).unwrap();
+        archive.put(TRUNK, trunk.clone()).unwrap();
         for year in [5, 11, 14] {
             let name = year.to_string();
             archive.branch(TRUNK, &name, Some(year * YEAR)).unwrap();
+            let past = archive.sim(&name).unwrap();
+            for (past, now) in past.lands().iter().zip(trunk.lands()) {
+                assert!(same_names(past, now), "{} {year}", now.homeland);
+            }
         }
     }
 

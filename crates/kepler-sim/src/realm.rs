@@ -821,7 +821,36 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::YEAR;
+    use crate::names::Names;
     use crate::people::Status;
+
+    /// Each people has names of its own. Who comes over the road keeps theirs, and
+    /// whoever is born after it is called as people are there.
+    #[test]
+    fn every_land_calls_its_people_by_names_of_its_own() {
+        let mut realm = Realm::found(7, Tradition::Living, Roads::Open);
+        realm.advance(20 * YEAR);
+        let mut strangers = 0;
+        for world in realm.lands() {
+            let own = Names::of(world.homeland);
+            let mut natives = 0;
+            for (n, person) in world.people.iter().enumerate() {
+                let given = person.given.as_str();
+                let here = own.female.contains(&given) || own.male.contains(&given);
+                let event = world.events.get(person.origin).expect("an origin");
+                let founder = n < world.census.founders as usize;
+                let born_here = event.kind == EventKind::Born && event.people == [person.id];
+                if founder || born_here {
+                    natives += 1;
+                    assert!(here, "{}: {}", world.homeland, person.name());
+                }
+                strangers += usize::from(!here);
+            }
+            assert!(natives > 200, "{}: {natives} natives", world.homeland);
+        }
+        assert!(strangers > 0, "nobody kept a name from another land");
+    }
 
     /// Somebody's partner stays behind in another land and dies there. The one who
     /// left is told and may marry again, and stays married then, whatever name the

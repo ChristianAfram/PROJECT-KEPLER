@@ -9,6 +9,7 @@ Four lands that live without you, remember what happened, and can tell you why.
   half, but hunger, neglect and lightning can bring them down again.
 - Fire: storms and you can set houses alight. They are rebuilt, and nobody forgets.
 - Three powers to point: strike with lightning, heal somebody, whisper an idea.
+- Every people has names of its own. Families who move keep theirs.
 - Animals, meadows in flower, deeper clouds. Worlds from 1.0 go on, and their past can still be visited.
 
 **What you can do**

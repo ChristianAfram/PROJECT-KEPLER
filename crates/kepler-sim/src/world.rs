@@ -13,9 +13,9 @@ use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason}
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::names::Names;
 use crate::people::{
-    Activity, FEMALE_NAMES, Household, HouseholdStatus, MALE_NAMES, MAX, Occupation, Person, Place,
-    SURNAMES, Sex, Status, daily_need,
+    Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
 };
 use crate::systems;
 use crate::systems::hydrology::soil_band;
@@ -425,6 +425,41 @@ impl World {
         self.customs.tradition == Tradition::Living && self.tick > self.works.since
     }
 
+    /// What newborns and newcomers are called.
+    fn names(&self) -> &'static Names {
+        if self.works.since > 0 {
+            Names::of_old()
+        } else {
+            Names::of(self.homeland)
+        }
+    }
+
+    fn rename(&self, person: &mut Person, sex: Sex, dice: &mut Dice) {
+        person.sex = sex;
+        let names = match sex {
+            Sex::Female => self.names().female,
+            Sex::Male => self.names().male,
+        };
+        person.given = (*dice.pick(names)).to_string();
+    }
+
+    /// Make this a world begun in version 1.0, which lived until `tick`. Whoever
+    /// is here gets the name that version would have given them.
+    pub(crate) fn begun_before_works(&mut self, tick: Tick) {
+        self.works.since = tick;
+        let people = self.people.iter_mut();
+        let families = self.households.iter_mut();
+        let called = people
+            .flat_map(|p| [&mut p.given, &mut p.surname])
+            .chain(families.map(|h| &mut h.surname));
+        for name in called {
+            let mut lands = Homeland::ALL.into_iter().map(Names::of);
+            if let Some(old) = lands.find_map(|n| n.in_other(name, Names::of_old())) {
+                *name = old.to_string();
+            }
+        }
+    }
+
     /// Homes nobody owns, lowest first. Nobody moves into a burnt house.
     pub fn free_plot(&self) -> Option<u32> {
         let empty = |n: &u32| self.households.iter().all(|h| h.plot != Some(*n));
@@ -780,7 +815,7 @@ impl World {
         if self.census.hinterland_pool < size as i64 {
             return None;
         }
-        let surname = (*dice.pick(SURNAMES)).to_string();
+        let surname = (*dice.pick(self.names().surnames)).to_string();
         let home = self.found_household(surname, Some(plot), causes[0]);
         self.draft_family(home, couple, children, (20.0, 34.0), dice);
         self.census.hinterland_pool -= size as i64;
@@ -994,7 +1029,7 @@ impl World {
             hungry: None,
             weak: None,
         };
-        rename(&mut person, sex, dice);
+        self.rename(&mut person, sex, dice);
         person
     }
 
@@ -1024,7 +1059,7 @@ impl World {
             let own_age = age + if n == 0 { 0.0 } else { dice.range(-3.0, 3.0) };
             let mut p = self.draft_person(self.tick - years(own_age), surname.clone(), home, dice);
             if couple {
-                rename(&mut p, if n == 0 { Sex::Female } else { Sex::Male }, dice);
+                self.rename(&mut p, if n == 0 { Sex::Female } else { Sex::Male }, dice);
             }
             p.occupation = if own_age >= 60.0 {
                 Occupation::Elder
@@ -1199,7 +1234,8 @@ impl World {
 
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
-            let surname = SURNAMES[n % SURNAMES.len()].to_string();
+            let surnames = world.names().surnames;
+            let surname = surnames[n % surnames.len()].to_string();
             let home = world.found_household(surname, Some(n as u32), founding);
             // Mostly young families, some elders.
             let old = dice.chance(0.16);
@@ -1267,16 +1303,6 @@ impl LivingsState {
             covered: 1000,
         }
     }
-}
-
-fn rename(person: &mut Person, sex: Sex, dice: &mut Dice) {
-    person.sex = sex;
-    let names = if sex == Sex::Female {
-        FEMALE_NAMES
-    } else {
-        MALE_NAMES
-    };
-    person.given = (*dice.pick(names)).to_string();
 }
 
 #[cfg(test)]

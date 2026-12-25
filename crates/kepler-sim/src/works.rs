@@ -288,7 +288,8 @@ pub struct Works {
     pub labour: i64,
     /// After this tick the village builds and storms set fires. 0 but in a world
     /// that was begun in version 1.0, which knew neither: then the tick at which it
-    /// was first read by a later one, so that its past can be lived again.
+    /// was first read by a later one, at least 1, so that its past can be lived
+    /// again. Its people keep to the names of that version.
     pub since: Tick,
 }
 

@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 3 are merged into `main` (version 1.0, it waits for its tag, see B3). Now milestone 4, a world that grows, version 1.1 (ADR 0005), on `kepler/m4` (worktree `/home/user/wt/m3`).
-**Next action:** merge the viewer fixes (row 62, `m4/polish2`) into `kepler/m4`, run every test, version 1.1.0, CI of PR #9, merge into `main`; then the human publishes `v1.1.0` (B3).
+**Next action:** run every test, version 1.1.0, CI of PR #9, merge into `main`; then the human publishes `v1.1.0` (B3).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -134,4 +134,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 59 | M4 viewer: animals, meadow, clouds, lightning (`m4/life`) | sonnet | medium | merged; large animals and camels sent back once each; animals keep clear of trees and works |
 | 60 | M4 independent review, simulation half | opus | medium | 14 findings, 1 must fix (worlds of 1.0 could not go back in time): fixed by the orchestrator, tests added |
 | 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
-| 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | running |
+| 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
