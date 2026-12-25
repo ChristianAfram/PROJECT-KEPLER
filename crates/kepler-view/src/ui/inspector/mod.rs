@@ -326,6 +326,7 @@ fn press_deed(
         return;
     }
     match deed.command() {
+        Some(_) if faith::gone(timeline.world()) => {}
         Some(command) => *selection = Selection::Event(timeline.command(command)),
         None => shown.asked = Some(deed),
     }
@@ -342,7 +343,9 @@ fn press_send(
         return;
     };
     shown.asked = None;
-    *selection = Selection::Event(timeline.command(command));
+    if !faith::gone(timeline.world()) {
+        *selection = Selection::Event(timeline.command(command));
+    }
 }
 
 fn deed_icon(deed: Deed) -> Option<Icon> {

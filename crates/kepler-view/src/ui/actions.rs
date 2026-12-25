@@ -628,6 +628,9 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
              mut timeline: ResMut<Timeline>,
              mut what_if: ResMut<WhatIf>,
              mut selection: ResMut<Selection>| {
+                if faith::gone(timeline.world()) {
+                    return;
+                }
                 what_if.clear();
                 *selection = Selection::Event(timeline.command(choices.trial().command()));
             },
@@ -981,9 +984,10 @@ fn show_prices(
         let short = faith::short(world, &command(price_of.0)).is_some();
         let mut lines = texts.iter_many_mut(children);
         while let Some(Ok((mut text, mut color))) = lines.fetch_next() {
-            text.0 = match gods {
-                true => format!("{} favour", price(&command(price_of.0))),
-                false => String::new(),
+            text.0 = match (gods, faith::gone(world)) {
+                (true, false) => format!("{} favour", price(&command(price_of.0))),
+                (true, true) => "gone".into(),
+                (false, _) => String::new(),
             };
             color.0 = if short { theme::BAD } else { theme::SOFT };
         }
@@ -1285,6 +1289,37 @@ mod tests {
         let world = app.world().resource::<Timeline>().world();
         let kind = &world.events.get(id).expect("logged").kind;
         assert!(matches!(kind, EventKind::PowerRefused { .. }), "{kind:?}");
+    }
+
+    #[test]
+    fn a_forgotten_god_has_no_powers_left_and_is_told_why() {
+        let mut app = app();
+        // Lived through by the sim alone: in this world you are forgotten in
+        // year 21 if you never act.
+        let mut realm = kepler_sim::Realm::found_among(
+            5,
+            kepler_sim::Tradition::Living,
+            kepler_sim::Roads::Open,
+            WithGods::On,
+        );
+        realm.advance_on(4, 22 * kepler_sim::clock::YEAR);
+        crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 1);
+        app.update();
+        let mut timeline = app.world_mut().resource_mut::<Timeline>();
+        timeline.set_speed(0);
+        assert!(faith::gone(timeline.world()), "not forgotten");
+        app.update();
+        assert!(says(&mut app, faith::GONE));
+        assert!(says(&mut app, "gone"));
+        for name in ["Rain", "Drought"] {
+            let button = buttons(&mut app, name)[0];
+            assert!(app.world().get::<Short>(button).is_some(), "{name}");
+        }
+        let before = hash(&app);
+        click(&mut app, "Do it", 0);
+        click(&mut app, "What if?", 0);
+        assert!(!app.world().resource::<WhatIf>().is_running());
+        assert_eq!(hash(&app), before);
     }
 
     #[test]
