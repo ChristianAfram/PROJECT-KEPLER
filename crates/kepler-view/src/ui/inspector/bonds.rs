@@ -117,7 +117,7 @@ pub fn of_household(world: &World, home: HouseholdId, blocks: &mut Vec<Block>) {
     let theirs = |f: &&Feud| f.heads.iter().any(|h| world.person(*h).household == home);
     // The open one, or else the last that was.
     let open = ties.feuds.iter().filter(theirs).find(|f| f.is_open());
-    let Some(feud) = open.or_else(|| ties.feuds.iter().filter(theirs).last()) else {
+    let Some(feud) = open.or_else(|| ties.feuds.iter().rfind(theirs)) else {
         return;
     };
     let heading = if feud.is_open() {
