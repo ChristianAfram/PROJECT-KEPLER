@@ -70,13 +70,13 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     let tuft = detail(at, 1.3, f);
     var c = vec3(0.128, 0.150, 0.061);
     c = mix(c, vec3(0.176, 0.178, 0.080), smoothstep(0.34, 0.82, patchy + 0.25 * (mid - 0.5)));
-    c = mix(c, vec3(0.092, 0.132, 0.046), smoothstep(0.48, 0.90, broad * 0.5 + mid * 0.6 - 0.05));
+    c = mix(c, vec3(0.104, 0.136, 0.048), smoothstep(0.48, 0.90, broad * 0.5 + mid * 0.6 - 0.05));
     // Clover in roundish colonies, its flowers paling it a little.
     let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
-    c = mix(c, vec3(0.092, 0.152, 0.064), clover * 0.8);
+    c = mix(c, vec3(0.108, 0.150, 0.054), clover * 0.6);
     var stands = 0.485;
     if plain < 0.5 { stands = standing(at); }
-    c *= mix(vec3(1.0), vec3(0.56, 0.68, 0.56), 0.85 * smoothstep(0.50, 0.66, stands));
+    c *= mix(vec3(1.0), vec3(0.66, 0.73, 0.60), 0.8 * smoothstep(0.50, 0.66, stands));
     c = mix(c, vec3(0.215, 0.200, 0.102), 0.6 * smoothstep(0.47, 0.32, stands));
     let straw = smoothstep(0.50, 0.92, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
     // Straw is told apart from near by; from afar it only warms the green.

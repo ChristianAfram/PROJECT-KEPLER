@@ -29,6 +29,16 @@ use mix::{Ears, Layer, Single, mix};
 
 pub mod mix;
 
+pub use mix::RACING;
+
+/// A clap of thunder, as loud as near it was, to be heard a moment later.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Thunder {
+    /// 0 to 1.
+    pub loud: f32,
+    pub after_s: f32,
+}
+
 /// A short sound of the interface. Other parts of the viewer may ask for one.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
@@ -421,6 +431,38 @@ fn notice(
     *failing = failed;
 }
 
+/// Play the claps as their time comes.
+fn claps(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut wanted: MessageReader<Thunder>,
+    mut coming: Local<Vec<Thunder>>,
+    mut dice: Local<Dice>,
+    files: Res<Files>,
+    settings: Res<Settings>,
+) {
+    coming.extend(wanted.read().copied());
+    let dt = time.delta_secs().min(0.1);
+    coming.retain_mut(|clap| {
+        clap.after_s -= dt;
+        if clap.after_s > 0.0 {
+            return true;
+        }
+        let takes = Single::Thunder.files();
+        let (file, length) = takes[dice.below(takes.len())];
+        commands.spawn((
+            Passing {
+                left: length + 0.5,
+                single: None,
+            },
+            AudioPlayer::new(files.get(file)),
+            PlaybackSettings::ONCE
+                .with_volume(Volume::Linear(clap.loud * settings.gain(Voice::Nature))),
+        ));
+        false
+    });
+}
+
 fn cues(
     mut commands: Commands,
     mut wanted: MessageReader<Cue>,
@@ -472,6 +514,7 @@ pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Cue>()
+            .add_message::<Thunder>()
             .init_resource::<Heard>()
             .init_resource::<Told>()
             .add_observer(click)
@@ -480,7 +523,7 @@ impl Plugin for SoundPlugin {
             .add_systems(Startup, load.run_if(audible))
             .add_systems(
                 Update,
-                (listen, notice, (beds, singles, music, cues, let_go))
+                (listen, notice, (beds, singles, music, cues, claps, let_go))
                     .chain()
                     .in_set(Phase::Show)
                     .run_if(audible.and_then(resource_exists::<Files>)),

@@ -180,7 +180,7 @@ impl Mix {
 }
 
 /// Above this the days run by too fast for single sounds.
-const RACING: u32 = 5;
+pub const RACING: u32 = 5;
 /// Nothing of the village carries further, metres.
 const VILLAGE_M: f32 = 600.0;
 

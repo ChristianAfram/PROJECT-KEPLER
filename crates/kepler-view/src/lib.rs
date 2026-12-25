@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+pub mod animals;
 pub mod bridge;
 pub mod camera;
 pub mod capture;
@@ -45,7 +46,7 @@ impl Plugin for ViewPlugins {
             terrain::TerrainPlugin,
             settlement::SettlementPlugin,
             figures::FiguresPlugin,
-            (crowd::CrowdPlugin, road::RoadPlugin),
+            (crowd::CrowdPlugin, road::RoadPlugin, animals::AnimalsPlugin),
             (sky::SkyPlugin, sound::SoundPlugin),
             ui::UiPlugin,
             capture::CapturePlugin,

@@ -285,7 +285,7 @@ fn shrub(out: &mut Plants, plant: Plant, height: f32, dice: &mut Dice) {
 fn sward(out: &mut Plants, plant: &Plant, tier: Tier, p: [f32; 2], thick: f32, dice: &mut Dice) {
     let tall = rank(p);
     // Trodden grass is short as well as thin.
-    let height = (0.15 + 0.22 * tall * tall) * dice.between(0.8, 1.25) * (0.35 + 0.65 * thick);
+    let height = (0.18 + 0.22 * tall * tall) * dice.between(0.8, 1.25) * (0.35 + 0.65 * thick);
     let yaw = dice.between(0.0, TAU);
     if tier == Tier::Near {
         for _ in 0..5 {

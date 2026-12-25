@@ -170,7 +170,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     // Each plant leans its own way, so that the sun does not light all alike.
     let turn = tone * 251.0;
     let near = 1.0 - smoothstep(25.0, 90.0, distance(now.root, view.world_position));
-    out.world_normal = normalize(packed.normal + LEAN * near * vec3(cos(turn), 0.0, sin(turn)));
+    out.world_normal = normalize(packed.normal + LEAN * near * now.share * vec3(cos(turn), 0.0, sin(turn)));
 
     return out;
 }
@@ -179,9 +179,12 @@ fn vertex(packed: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
     let picture = textureSampleBias(atlas, clamped, in.uv, view.mip_bias);
-    if picture.a < 0.5 { discard; }
-
     let share = in.uv_b.x;
+    // The photographs are cut straight across their feet, which would lie on the
+    // ground as ruled strokes; each ends ragged instead.
+    let foot = noise(vec2(in.uv.x * 96.0, floor(in.uv.y * 4.0) * 7.0));
+    if picture.a < 0.5 || share < 0.16 * foot { discard; }
+
     let kind = i32(in.uv_b.y + 0.5);
     let under = in.color.rgb;
     let tile = vec2<u32>(in.uv * 4.0);
@@ -215,9 +218,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if kind == STALK {
         albedo = mix(under, vec3(0.30, 0.23, 0.11), 0.65);
     }
-    // Summer grass shades its own foot; winter straw is as pale as its ground.
+    // A plant comes out of the ground in the ground's own colour, so that no
+    // seam shows, and catches more light towards its tips.
     let lush = clamp(look.vigour, 0.0, 1.0);
-    albedo *= mix(mix(0.85, mix(0.34, 0.8, far), lush), mix(1.2, 1.16, lush), smoothstep(0.0, 0.9, share));
+    if kind != SHRUB && kind != REED {
+        albedo = mix(under * mix(0.94, 0.86, lush * (1.0 - far)), albedo, smoothstep(0.05, 0.55, share));
+    }
+    albedo *= mix(0.95, mix(1.2, 1.14, lush), smoothstep(0.1, 0.95, share));
     if kind == GRASS {
         albedo = mix(albedo, albedo * vec3(1.02, 1.01, 0.9), share * share);
     }
