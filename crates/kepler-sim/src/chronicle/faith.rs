@@ -17,7 +17,7 @@ use crate::commands::Command;
 use crate::events::{Event, EventKind};
 use crate::gods::{Feeling, God, Verdict, did};
 use crate::ids::EventId;
-use crate::world::World;
+use crate::world::{SoilBand, World};
 
 /// How long before a power of a god is worth telling again: one that hurts, any
 /// other.
@@ -192,7 +192,11 @@ fn happened(kind: &EventKind) -> Option<&'static str> {
         EventKind::LightningStruck { .. } => "the lightning",
         EventKind::HouseBurned | EventKind::StoreBurned { .. } => "the fire",
         EventKind::FellIll => "the fever",
-        EventKind::SoilTurned { .. } => "the dry fields",
+        EventKind::SoilTurned { band, .. } => match band {
+            SoilBand::Parched | SoilBand::Dry => "the dry fields",
+            SoilBand::Good => "the good fields",
+            SoilBand::Waterlogged => "the drowned fields",
+        },
         EventKind::WentHungry => "the hunger",
         _ => return None,
     })
