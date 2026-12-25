@@ -135,7 +135,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 60 | M4 independent review, simulation half | opus | medium | 14 findings, 1 must fix (worlds of 1.0 could not go back in time): fixed by the orchestrator, tests added |
 | 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
 | 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
-| 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | running |
+| 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | done: 268 sim and CLI tests green, worlds without gods keep the hash of 1.1; the chronicle does not tell of faith yet |
 | 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | running |
 | 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | running |
