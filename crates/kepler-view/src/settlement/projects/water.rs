@@ -253,7 +253,7 @@ pub fn race(valley: &Valley, frame: &Transform) -> Vec<Vec2> {
     let behind = local(0.0, z);
     let river = river_point(valley, behind.to_array());
     let reach = behind.distance(river) - 16.0;
-    let mut line = vec![
+    let line = vec![
         local(-15.0, z - reach),
         local(-13.0, z - 9.0),
         local(-7.0, z),
