@@ -5,8 +5,11 @@ use std::collections::BinaryHeap;
 
 use noise::{NoiseFn, Perlin};
 
-use super::sphere::{Dir, add, scale};
+use super::sphere::{Dir, add, dot, scale};
 use crate::dice::Dice;
+
+/// A turn about an axis that is nobody's.
+const TURN: [Dir; 3] = [[0.0, 0.8, 0.6], [-0.8, 0.36, -0.48], [-0.6, -0.48, 0.64]];
 
 /// Smooth noise in about -1..=1. Frequencies are waves per planet radius.
 #[derive(Clone, Debug)]
@@ -32,9 +35,12 @@ impl Grain {
         self.sum(p, waves, octaves, |n| 1.0 - 3.2 * n.abs())
     }
 
+    /// The lattice behind the noise shows along its own axes, one of which is the
+    /// planet's: so each octave is turned against the last.
     fn sum(&self, p: Dir, waves: f64, octaves: u32, shape: impl Fn(f64) -> f64) -> f64 {
-        let (mut sum, mut weight, mut waves) = (0.0, 1.0, waves);
+        let (mut sum, mut weight, mut waves, mut p) = (0.0, 1.0, waves, p);
         for _ in 0..octaves {
+            p = TURN.map(|row| dot(row, p));
             sum += weight * shape(self.at(p, waves));
             weight *= 0.5;
             waves *= 2.03;

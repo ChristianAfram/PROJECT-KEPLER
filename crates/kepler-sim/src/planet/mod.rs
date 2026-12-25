@@ -33,7 +33,7 @@ use crate::homeland::Homeland;
 use crate::world::StateHash;
 
 /// Goes up whenever the same seed would give another planet.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug)]
 pub struct Planet {
@@ -88,7 +88,7 @@ impl Planet {
     pub fn on(sphere: Arc<Sphere>, seed: u64) -> Self {
         let mut crust = crust::build(&sphere, seed);
         let climate = climate::build(&sphere, seed, &crust.height, &crust.sea);
-        let water = water::build(&sphere, &mut crust.height, &crust.sea, &climate);
+        let water = water::build(&sphere, &mut crust, &climate);
         let life = life::build(&sphere, seed, &crust, &climate, &water);
         let (continent, continents) = pieces(&sphere, &crust.sea);
         let surface = surface::Surface::new(&sphere, seed, &crust.height, &water);

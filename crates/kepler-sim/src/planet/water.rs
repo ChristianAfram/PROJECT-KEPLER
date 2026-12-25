@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::climate::Climate;
+use super::crust::Crust;
 use super::grain::Queue;
 use super::sphere::{CellId, Sphere};
 
@@ -78,8 +79,14 @@ pub struct Flood {
     pub order: Vec<usize>,
 }
 
-/// Fills all hollows from the outlets upwards.
-pub fn flood(sphere: &Sphere, height: &[f64], outlet: impl Fn(usize) -> Option<f64>) -> Flood {
+/// Fills all hollows from the outlets upwards. Of two ways down water takes the
+/// one through softer rock, if it is not much less steep.
+pub fn flood(
+    sphere: &Sphere,
+    height: &[f64],
+    soft: &[f64],
+    outlet: impl Fn(usize) -> Option<f64>,
+) -> Flood {
     let n = height.len();
     let mut level = vec![f64::MAX; n];
     let mut order = Vec::with_capacity(n);
@@ -101,7 +108,7 @@ pub fn flood(sphere: &Sphere, height: &[f64], outlet: impl Fn(usize) -> Option<f
             }
         }
     }
-    // Down the steepest way, and never to one that does not lie lower.
+    // Down the best way, and never to one that does not lie lower.
     let steepest = |i: usize| {
         if outlets[i] {
             return None;
@@ -110,6 +117,7 @@ pub fn flood(sphere: &Sphere, height: &[f64], outlet: impl Fn(usize) -> Option<f
         let mut best = (0.0, None);
         for m in sphere.neighbours(c) {
             let fall = (level[i] - level[m.index()]) / sphere.distance_km(c, *m);
+            let fall = fall * soft[m.index()];
             if fall > best.0 {
                 best = (fall, Some(m.index()));
             }
@@ -176,7 +184,10 @@ fn sill(sphere: &Sphere, hollow: &[usize], flood: &Flood) -> f64 {
 }
 
 /// Finds lakes and rivers. Raises cells that were silted up.
-pub fn build(sphere: &Sphere, height: &mut [f64], sea: &[bool], climate: &Climate) -> Water {
+pub fn build(sphere: &Sphere, crust: &mut Crust, climate: &Climate) -> Water {
+    let Crust {
+        height, sea, soft, ..
+    } = crust;
     let n = sphere.len();
     let cubic =
         |i: usize, mm: f64| mm * 1e-3 * sphere.area_km2(CellId(i as u32)) * 1e6 / SECONDS_A_YEAR;
@@ -193,7 +204,7 @@ pub fn build(sphere: &Sphere, height: &mut [f64], sea: &[bool], climate: &Climat
         .collect();
 
     // First: which hollows would dry up before they spill?
-    let first = flood(sphere, height, |i| sea[i].then_some(0.0));
+    let first = flood(sphere, height, soft, |i| sea[i].then_some(0.0));
     let flow = gather(&first, &runs);
     let mut lakes: Vec<Lake> = Vec::new();
     let mut lake = vec![None; n];
@@ -236,7 +247,9 @@ pub fn build(sphere: &Sphere, height: &mut [f64], sea: &[bool], climate: &Climat
 
     // Then all others, with the salt lakes as outlets.
     let salt = |i: usize| lake[i].map(|l: u16| lakes[usize::from(l)].level);
-    let second = flood(sphere, height, |i| if sea[i] { Some(0.0) } else { salt(i) });
+    let second = flood(sphere, height, soft, |i| {
+        if sea[i] { Some(0.0) } else { salt(i) }
+    });
     for hollow in hollows(sphere, height, &second) {
         let level = sill(sphere, &hollow, &second);
         let least = hollow.iter().map(|i| height[*i]).fold(f64::MAX, f64::min);
