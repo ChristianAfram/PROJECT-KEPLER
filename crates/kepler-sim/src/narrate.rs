@@ -364,9 +364,9 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::Healed => format!("{} was healed by no hand anybody saw", who(world, event)),
 
         EventKind::GodCame { god, favour } => {
-            format!("{} came with the founders and {favour} favour", god.title())
+            format!("{} came with the founders and {favour} favour", title(*god))
         }
-        EventKind::PowerPaid { god, favour } => format!("it cost {} {favour} favour", god.title()),
+        EventKind::PowerPaid { god, favour } => format!("it cost {} {favour} favour", title(*god)),
         EventKind::PowerRefused {
             god,
             command,
@@ -374,24 +374,24 @@ fn sentence(world: &World, event: &Event) -> String {
             held,
         } => format!(
             "{} had only {held} of the {price} favour that it takes for {}",
-            god.title(),
+            title(*god),
             power(world, event, *command)
         ),
         EventKind::Prayed { god, heads, favour } => format!(
             "{} prayed to {}, which is worth {favour} favour",
             people(*heads),
-            god.title()
+            title(*god)
         ),
         EventKind::Thanked { god, heads, favour } => format!(
             "{} gave thanks to {}, which is worth {favour} favour",
             people(*heads),
-            god.title()
+            title(*god)
         ),
         EventKind::OfferingMade { god, grams, favour } => format!(
             "{} offered {} kg of food to {}, which is worth {favour} favour",
             house(world, event),
             grams / 1000,
-            god.title()
+            title(*god)
         ),
         EventKind::Credited {
             what,
@@ -402,11 +402,11 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::CameToBelieve { god, feeling } => format!(
             "{} came to believe in {} out of {}",
             who_all(world, event),
-            god.title(),
+            title(*god),
             feeling.name()
         ),
         EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", who_all(world, event), god.title())
+            format!("{} turned away from {}", who_all(world, event), title(*god))
         }
         EventKind::VillageFaithTurned {
             god,
@@ -414,9 +414,13 @@ fn sentence(world: &World, event: &Event) -> String {
             fear,
             believers,
         } => format!(
-            "the village now trusts {} at {} and fears it at {}, with {}",
-            god.title(),
+            "the village now trusts {} at {} and fears {} at {}, with {}",
+            title(*god),
             percent(*trust),
+            match god {
+                God::You => "you",
+                God::Rival => "it",
+            },
             percent(*fear),
             plural(i64::from(*believers), "believer", "believers")
         ),
@@ -444,13 +448,25 @@ fn sentence(world: &World, event: &Event) -> String {
         } => format!(
             "{} feasted for {} on {} kg of food",
             people(*heads),
-            god.title(),
+            title(*god),
             grams / 1000
         ),
         EventKind::GodForgotten { god } => format!(
-            "nobody had believed in {} for a year, and it was forgotten",
-            god.title()
+            "nobody had believed in {} for a year, and {}",
+            title(*god),
+            match god {
+                God::You => "you were forgotten",
+                God::Rival => "it was forgotten",
+            }
         ),
+    }
+}
+
+/// The reader is the player, so their god is "you".
+fn title(god: God) -> &'static str {
+    match god {
+        God::You => "you",
+        God::Rival => god.title(),
     }
 }
 
@@ -459,10 +475,10 @@ fn people(heads: i32) -> String {
 }
 
 fn shrine(article: &str, god: God, built_of: Feeling) -> String {
-    format!("{article} shrine of {} to {}", built_of.name(), god.title())
+    format!("{article} shrine of {} to {}", built_of.name(), title(god))
 }
 
-/// "Ada Holm, 34, wrongly blamed the player for this: the granary is empty".
+/// "Ada Holm, 34, wrongly blamed you for this: the granary is empty".
 fn credited(
     world: &World,
     event: &Event,
@@ -483,7 +499,7 @@ fn credited(
     // Only ever something earlier, so this comes to an end.
     let earlier = world.events.get(what).filter(|e| e.id < event.id);
     let what = earlier.map_or("something".into(), |e| sentence(world, e));
-    format!("{by} {rightly} {did} {} for this: {what}", god.title())
+    format!("{by} {rightly} {did} {} for this: {what}", title(god))
 }
 
 /// "a mill", "an ..." is not needed for any of them.
@@ -626,25 +642,25 @@ fn command_sentence(world: &World, event: &Event, by: God, command: Command) -> 
         Command::GiftGrain { .. } | Command::GiftMoney { .. } | Command::Fair { .. } => "gave",
         Command::OpenStores { months } => {
             let months = plural(i64::from(months), "month", "months");
-            return format!("{} opened the stores to the poor for {months}", by.title());
+            return format!("{} opened the stores to the poor for {months}", title(by));
         }
         Command::Fever { severity: 0 } => {
-            return format!("{} sent a fever that came to nothing", by.title());
+            return format!("{} sent a fever that came to nothing", title(by));
         }
         Command::Fever { .. } => "sent",
         Command::Strike { at } => {
             let what = marked(world, event, at);
-            return format!("{} struck {what} with lightning", by.title());
+            return format!("{} struck {what} with lightning", title(by));
         }
         Command::Heal { person } => {
-            return format!("{} healed {}", by.title(), named(world, person));
+            return format!("{} healed {}", title(by), named(world, person));
         }
         Command::Inspire { person, work } => {
             let (whom, what) = (named(world, person), one_work(work));
-            return format!("{} gave {whom} the idea of {what}", by.title());
+            return format!("{} gave {whom} the idea of {what}", title(by));
         }
     };
-    format!("{} {did} {}", by.title(), power(world, event, command))
+    format!("{} {did} {}", title(by), power(world, event, command))
 }
 
 /// A power as a thing: "20 t of grain", "lightning on the store on the square".
@@ -1184,7 +1200,7 @@ mod tests {
             &[],
             None,
         );
-        assert_eq!(describe(&w, &gift), "The player gave 20 t of grain");
+        assert_eq!(describe(&w, &gift), "You gave 20 t of grain");
     }
 
     #[test]

@@ -269,13 +269,13 @@ fn ending_is_true(world: &World, entry: &Entry) -> bool {
         causes.any(|c| matches!(get(*c).kind, EventKind::FieldsSown { .. }))
     };
     let fits = match how {
-        "with the player's gift of grain." => {
+        "with your gift of grain." => {
             matches!(credited.kind, EventKind::Command(Command::GiftGrain { .. }))
         }
-        "with the player's gift of silver." => {
+        "with your gift of silver." => {
             matches!(credited.kind, EventKind::Command(Command::GiftMoney { .. }))
         }
-        "thanks to the stores the player opened." => {
+        "thanks to the stores you opened." => {
             assert!(matches!(
                 credited.kind,
                 EventKind::Command(Command::OpenStores { .. })
@@ -354,10 +354,7 @@ fn an_order_is_thanked_for_the_end_of_a_hunger_only_if_it_brought_it() {
     );
 
     let orders = [
-        (
-            Command::OpenStores { months: 24 },
-            "stores the player opened",
-        ),
+        (Command::OpenStores { months: 24 }, "stores you opened"),
         (Command::GiftGrain { tons: 60 }, "gift of grain"),
     ];
     for (command, words) in orders {
@@ -1032,6 +1029,31 @@ fn century(seed: u64, player: Player) -> Faithful {
     }
 }
 
+#[test]
+fn a_year_holds_little_of_faith_and_no_empty_words() {
+    let of_faith = [
+        EntryKind::Faith,
+        EntryKind::Shrine,
+        EntryKind::Feast,
+        EntryKind::Answer,
+        EntryKind::Mistake,
+        EntryKind::Forgotten,
+        EntryKind::Command,
+    ];
+    for run in faithful() {
+        let mut years = BTreeMap::new();
+        for entry in of_realm(&run.realm) {
+            assert!(!entry.text.contains("being begun"), "{}", entry.text);
+            assert!(!entry.text.contains("the player"), "{}", entry.text);
+            if of_faith.contains(&entry.kind) {
+                let n = years.entry((entry.land, entry.tick / YEAR)).or_insert(0);
+                *n += 1;
+                assert!(*n <= 4, "seed {}: {} {}", run.seed, entry.land, entry.title);
+            }
+        }
+    }
+}
+
 /// The god whose doing an event is, by the log.
 fn god_of(world: &World, event: EventId) -> Option<God> {
     God::ALL
@@ -1082,7 +1104,7 @@ fn what_a_god_did_is_never_told_as_natural_or_as_the_others() {
             };
             match cause.and_then(|c| god_of(world, c)) {
                 Some(God::Rival) => assert!(told.contains("rival"), "{what}"),
-                Some(God::You) => assert!(told.contains("player"), "{what}"),
+                Some(God::You) => assert!(told.contains("you"), "{what}"),
                 None => {}
             }
         }
@@ -1101,7 +1123,13 @@ fn the_wrong_god_is_thanked_or_blamed_truly_and_seldom() {
                 .iter()
                 .filter(|e| e.land == land && e.kind == EntryKind::Mistake)
                 .collect();
-            assert!(told.len() <= 5, "{land}: {}", told.len());
+            // At most one in ten years.
+            let mut years: Vec<Tick> = told.iter().map(|e| e.until).collect();
+            years.sort_unstable();
+            assert!(
+                years.windows(2).all(|w| w[1] - w[0] >= 10 * YEAR),
+                "{land}: {years:?}"
+            );
             for entry in told {
                 mistakes += 1;
                 let actual = god_of(world, entry.events[0]).expect("a god's deed");
@@ -1142,7 +1170,7 @@ fn a_century_with_gods_is_not_much_longer_to_read() {
                 run.seed
             );
             assert!(
-                2 * with <= 3 * without,
+                100 * with <= 135 * without,
                 "seed {} {land}: {with}/{without}",
                 run.seed
             );
@@ -1194,5 +1222,10 @@ fn a_world_without_gods_has_the_chronicle_it_had() {
     }
     let entries = of_realm(&realm);
     println!("{} entries", entries.len());
-    assert_eq!(print_of(&format!("{entries:?}")), 9_001_906_677_195_690_186);
+    let old = format!("{entries:?}")
+        .replace("the player's", "your")
+        .replace("The player's", "Your")
+        .replace("the player", "you")
+        .replace("The player", "You");
+    assert_eq!(print_of(&old), 5_955_537_663_300_186_187);
 }
