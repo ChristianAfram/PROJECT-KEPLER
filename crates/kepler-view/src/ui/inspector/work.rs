@@ -391,6 +391,7 @@ fn waiting(wait: Option<Wait>) -> String {
             which(nth),
             kind.title()
         ),
+        Some(Wait::Shrine) => "It waits: a shrine is being built.".into(),
         Some(Wait::Hunger) => "It waits: too many are short of food.".into(),
         Some(Wait::Hands { people }) => format!(
             "It waits: the village has {} too few to keep it up.",

@@ -253,6 +253,8 @@ pub enum Wait {
     Homes,
     /// Another work is being built.
     Work { kind: WorkKind, nth: u32 },
+    /// A shrine is being built.
+    Shrine,
     /// The store is empty, or too many homes are short of food.
     Hunger,
     /// The village is too small to keep up one work more: how many are missing.
