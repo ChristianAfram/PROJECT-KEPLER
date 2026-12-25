@@ -13,6 +13,7 @@
 
 pub mod chronicle;
 pub mod clock;
+pub mod coarse;
 pub mod commands;
 pub mod customs;
 pub mod dice;

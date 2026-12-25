@@ -1,0 +1,509 @@
+//! What a far settlement learns, comes to do differently and builds.
+//!
+//! The lessons, weights and prices of `systems::customs` and `systems::works`; a
+//! custom and a work are the very same data as in the full world. Lightning strikes
+//! on the same days as there. `approximate`: it never leaps from house to house, and
+//! nobody freezes for want of a house.
+
+use super::log::Told;
+use super::numbers::customs::{Rule, rule};
+use super::numbers::works::{self as w, Lived, reasons};
+use super::numbers::{customs as c, fire as f};
+use super::sky::{Day, warmth};
+use super::{Counts, MARKET_DAYS, food};
+use crate::clock::{DAY, Date, Tick, YEAR};
+use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
+use crate::dice::Dice;
+use crate::homeland::Drinks;
+use crate::ids::EventId;
+use crate::works::{Burnt, Cost, Gains, Idea, SOUND, Stage, WHOLE, Work, WorkKind};
+use crate::world::{Regime, SoilBand, StoreBand};
+
+/// How long what was lived through is remembered: `systems::customs::MEMORY`.
+const MEMORY: Tick = 12 * YEAR;
+const LEAST_HOLD: Tick = 6 * YEAR;
+/// `systems::works`: `SETTLING`, `BETWEEN_IDEAS`, `PATIENCE`.
+const SETTLING: Tick = 10 * YEAR;
+const BETWEEN_IDEAS: Tick = 7 * YEAR;
+const PATIENCE: Tick = 5 * YEAR;
+
+fn year(tick: Tick) -> i64 {
+    tick.div_euclid(YEAR)
+}
+
+impl Counts {
+    pub(super) fn builds(&self) -> bool {
+        self.customs.tradition == Tradition::Living
+    }
+
+    // ---- lessons -----------------------------------------------------------
+
+    /// A year teaches the same thing only once.
+    pub(super) fn learn(&mut self, lesson: Lesson, event: EventId) {
+        let tick = self.tick;
+        let known = |m: &Memory| m.lesson == lesson && year(m.tick) == year(tick);
+        if self.builds() && !self.customs.memories.iter().rev().any(known) {
+            self.customs.memories.push(Memory {
+                lesson,
+                tick,
+                event,
+                with: None,
+            });
+        }
+    }
+
+    pub(super) fn live_through(&mut self, lived: Lived, event: EventId) {
+        let tick = self.tick;
+        let known = |l: &(Lived, Tick, EventId)| l.0 == lived && year(l.1) == year(tick);
+        if self.builds() && !self.lived.iter().rev().any(known) {
+            self.lived.push((lived, tick, event));
+        }
+    }
+
+    /// What the weather of the day teaches.
+    pub(super) fn notice_ground(&mut self, soil: bool, river: bool) {
+        self.flooded = river && self.waters.river_band == crate::world::RiverBand::Flood;
+        let drinks = self.homeland.profile().crop.drinks;
+        let dry = match drinks {
+            Drinks::Soil => {
+                soil && matches!(self.waters.soil_band, SoilBand::Parched | SoilBand::Dry)
+            }
+            Drinks::River => river && food::is_low(self.waters.river_band),
+        };
+        if dry {
+            self.live_through(Lived::Drought, self.sky.regime_event);
+        }
+    }
+
+    pub(super) fn winter_turned(&mut self, days_late: i32) {
+        let harsh = if self.sky.frozen {
+            -days_late
+        } else {
+            days_late
+        };
+        if harsh >= w::HARD_WINTER_DAYS {
+            self.live_through(Lived::Cold, self.sky.regime_event);
+        }
+    }
+
+    // ---- customs -----------------------------------------------------------
+
+    pub(super) fn month_of_customs(&mut self) {
+        if !self.builds() {
+            return;
+        }
+        let now = self.tick;
+        self.customs.memories.retain(|m| now - m.tick < MEMORY);
+        self.lived.retain(|l| now - l.1 < MEMORY);
+        self.feel_the_season();
+        for kind in CustomKind::ALL {
+            let held = *self.customs.get(kind);
+            if now - held.since < LEAST_HOLD {
+                continue;
+            }
+            let Some(to) = self.drawn_to(kind, &held) else {
+                continue;
+            };
+            let (form, because) = to;
+            self.change(kind, held.form, form, because);
+        }
+    }
+
+    fn feel_the_season(&mut self) {
+        let climate = &self.homeland.profile().climate;
+        let mean = f64::from(self.sky.mean_mc) / 1000.0;
+        let off = warmth(climate, self.sky.regime);
+        if mean >= c::HEAT_C {
+            // Without a warm regime it is the land alone that is hot.
+            let event = if off > 0.0 {
+                self.sky.regime_event
+            } else {
+                EventId(0)
+            };
+            self.learn(Lesson::Heat, event);
+        } else if mean <= c::HARD_FROST_C && (climate.winter.is_some() || off < 0.0) {
+            self.learn(Lesson::Frost, self.sky.regime_event);
+        }
+    }
+
+    fn drawn_to(&self, kind: CustomKind, held: &Custom) -> Option<(Form, c::Reasons)> {
+        let lived = || self.customs.memories.iter().filter(|m| m.tick > held.since);
+        let weight = |lesson: Lesson, reasons: c::Reasons| {
+            let row = reasons.iter().find(|(l, _)| *l == lesson);
+            row.map_or(0, |(_, weight)| *weight)
+        };
+        let sum = |reasons: c::Reasons| lived().map(|m| weight(m.lesson, reasons)).sum::<i64>();
+        let mut best: Option<(i64, Form, c::Reasons)> = None;
+        let mut consider = |to: Form, because: c::Reasons, against: c::Reasons, needs: i64| {
+            let excess = sum(because) - sum(against) - needs;
+            // The land alone changes nothing: something must have happened.
+            let happened =
+                || lived().any(|m| m.event != EventId(0) && weight(m.lesson, because) > 0);
+            if excess >= 0 && best.is_none_or(|b| excess > b.0) && happened() {
+                best = Some((excess, to, because));
+            }
+        };
+        match rule(kind) {
+            Rule::Graded {
+                forms,
+                up,
+                down,
+                needs,
+            } => {
+                let at = forms.iter().position(|f| *f == held.form)?;
+                if let Some(next) = forms.get(at + 1) {
+                    consider(*next, up, down, needs);
+                }
+                if let Some(before) = at.checked_sub(1) {
+                    consider(forms[before], down, up, needs);
+                }
+            }
+            Rule::Choice { forms, needs } => {
+                let (_, against) = forms.iter().find(|(f, _)| *f == held.form)?;
+                for (form, because) in forms.iter().filter(|(f, _)| *f != held.form) {
+                    consider(*form, because, against, needs);
+                }
+            }
+        }
+        best.map(|(_, to, because)| (to, because))
+    }
+
+    fn change(&mut self, kind: CustomKind, from: Form, to: Form, because: c::Reasons) {
+        let since = self.customs.get(kind).since;
+        let memories = &self.customs.memories;
+        let of = |lesson: Lesson| {
+            let lived = memories.iter().rev();
+            lived.filter(move |m| m.lesson == lesson && m.tick > since)
+        };
+        let counted = because.iter().map(|(l, w)| (w * of(*l).count() as i64, *l));
+        let Some((_, lesson)) = counted.max_by_key(|(sum, _)| *sum) else {
+            return;
+        };
+        let years = of(lesson).count() as u8;
+        let mut causes: Vec<EventId> = of(lesson).map(|m| m.event).collect();
+        causes.sort_by_key(|e| *e == EventId(0));
+        let told = Told::Custom {
+            from,
+            to,
+            lesson,
+            years,
+        };
+        let event = self.tell(told, &causes);
+        self.customs.held[kind as usize] = Custom {
+            form: to,
+            since: self.tick,
+            event,
+        };
+    }
+
+    // ---- works -------------------------------------------------------------
+
+    pub(super) fn pressed(&self) -> bool {
+        if self.market.band == StoreBand::Ample {
+            return false;
+        }
+        let short = self.homes.iter().filter(|h| h.short).count();
+        self.market.band == StoreBand::Empty || short * w::MANY_SHORT > self.homes.len()
+    }
+
+    /// What was done at the building sites since the last market.
+    pub(super) fn build(&mut self) {
+        let mut labour = std::mem::take(&mut self.site_minutes);
+        while labour > 0
+            && let Some(burnt) = self.works.burnt.first_mut()
+        {
+            let done = burnt.left.min(labour);
+            burnt.left -= done;
+            labour -= done;
+            if burnt.left == 0 {
+                self.works.burnt.remove(0);
+            }
+        }
+        if !self.builds() || self.works.built.is_empty() {
+            return;
+        }
+        let pressed = self.pressed();
+        for index in 0..self.works.built.len() {
+            self.keep_up(index, pressed, &mut labour);
+        }
+        let Some(work) = self
+            .works
+            .built
+            .iter_mut()
+            .find(|w| w.stage == Stage::Building)
+        else {
+            return;
+        };
+        work.done += labour;
+        if work.done < work.wanted {
+            return;
+        }
+        work.done = work.wanted;
+        work.stage = Stage::Standing;
+        work.since = self.tick;
+        work.condition = WHOLE;
+        let (kind, nth, begun) = (work.kind, work.nth, work.begun);
+        let told = Told::Finished {
+            work: kind,
+            nth: nth as u8,
+        };
+        let event = self.tell(told, &[begun]);
+        if let Some(work) = self.works.built.iter_mut().find(|w| w.begun == begun) {
+            work.event = event;
+        }
+    }
+
+    fn keep_up(&mut self, index: usize, pressed: bool, labour: &mut i64) {
+        let work = self.works.built[index];
+        let days = MARKET_DAYS;
+        let mut condition = work.condition;
+        // Days in the span on which it loses a point.
+        let day = self.tick / DAY + index as i64;
+        let points = |every: i64| (day / every - (day - days) / every) as i32;
+        let older = self.works.built[..index].iter().filter(|w| w.stands());
+        let too_many = older.count() as i64 >= self.heads() / w::PEOPLE_PER_WORK as i64;
+        match work.stage {
+            Stage::Ruined => return,
+            _ if condition <= 0 => {}
+            Stage::Building if pressed => condition -= w::SITE_DECAY * days as i32,
+            Stage::Building => condition = (condition + w::SITE_DECAY * days as i32).min(WHOLE),
+            Stage::Standing if pressed || too_many => condition -= points(work.kind.lasts()),
+            Stage::Standing => {
+                condition -= points(w::WEAR_DAYS);
+                let most = (WHOLE - condition).min(w::MENDED_A_DAY * days as i32);
+                let done = i64::from(most)
+                    .min(*labour / w::MEND_MINUTES)
+                    .min(self.market.treasury / w::MEND_PENCE)
+                    .max(0);
+                self.market.treasury -= done * w::MEND_PENCE;
+                self.money.spent += done * w::MEND_PENCE;
+                condition += done as i32;
+                *labour -= done * w::MEND_MINUTES;
+            }
+        }
+        let condition = condition.max(0);
+        self.works.built[index].condition = condition;
+        let (kind, nth) = (work.kind, work.nth as u8);
+        let worn =
+            matches!(self.log.get(work.event), Some(e) if matches!(e.told, Told::Worn { .. }));
+        let told = if condition == 0 {
+            Told::Ruined { work: kind, nth }
+        } else if work.stands() && !worn && condition < SOUND {
+            Told::Worn { work: kind, nth }
+        } else if worn && condition >= w::MENDED {
+            Told::Mended { work: kind, nth }
+        } else {
+            return;
+        };
+        let event = self.tell(told, &[self.market.band_event, work.event]);
+        let work = &mut self.works.built[index];
+        work.event = event;
+        if condition == 0 {
+            work.stage = Stage::Ruined;
+            work.since = self.tick;
+        }
+    }
+
+    pub(super) fn month_of_works(&mut self) {
+        if self.builds() {
+            self.think();
+            self.begin();
+        }
+    }
+
+    fn next_of(&self, kind: WorkKind) -> Option<u32> {
+        let can = |nth: &u32| {
+            let work = self.works.get(kind, *nth);
+            work.is_none_or(|w| w.stage == Stage::Ruined)
+        };
+        let ruin = (0..kind.most()).find(|n| can(n) && self.works.get(kind, *n).is_some());
+        ruin.or_else(|| (0..kind.most()).find(can))
+    }
+
+    fn think(&mut self) {
+        let now = self.tick;
+        let latest = self.thought_of.iter().copied().max().unwrap_or(-1);
+        if self.works.idea.is_some()
+            || self.works.under_way().is_some()
+            || !self.works.burnt.is_empty()
+            || now < SETTLING
+            || (latest >= 0 && now - latest < BETWEEN_IDEAS)
+            || self.homes.is_empty()
+        {
+            return;
+        }
+        let needs = &self.homeland.profile().building.needs;
+        let mut best: Option<(i64, WorkKind)> = None;
+        for kind in WorkKind::ALL {
+            if self.next_of(kind).is_none() {
+                continue;
+            }
+            let since = self.thought_of[kind as usize];
+            let times = |lived: Lived| self.times(lived, since).count() as i64;
+            let speaks: i64 = reasons(kind).iter().map(|(l, w)| w * times(*l)).sum();
+            let share = speaks * 1000 / needs[kind as usize];
+            if share >= 1000 && best.is_none_or(|b| share > b.0) {
+                best = Some((share, kind));
+            }
+        }
+        let Some((_, kind)) = best else {
+            return;
+        };
+        let since = self.thought_of[kind as usize];
+        let most = reasons(kind)
+            .iter()
+            .max_by_key(|(l, w)| w * self.times(*l, since).count() as i64);
+        let because: Vec<EventId> = most
+            .map(|(lived, _)| self.times(*lived, since).collect())
+            .unwrap_or_default();
+        let event = self.tell(Told::Idea { work: kind }, &because);
+        self.thought_of[kind as usize] = now;
+        self.works.idea = Some(Idea {
+            kind,
+            person: crate::ids::PersonId(0),
+            since: now,
+            event,
+        });
+    }
+
+    /// The years since then in which this was lived through, latest first.
+    fn times(&self, lived: Lived, since: Tick) -> impl Iterator<Item = EventId> + '_ {
+        let learnt = self.customs.memories.iter().rev().filter(move |m| {
+            lived == Lived::Learnt(m.lesson) && m.tick > since && m.event != EventId(0)
+        });
+        let other = self.lived.iter().rev();
+        let other = other.filter(move |l| l.0 == lived && l.1 > since);
+        learnt.map(|m| m.event).chain(other.map(|l| l.2))
+    }
+
+    fn begin(&mut self) {
+        let Some(idea) = self.works.idea else {
+            return;
+        };
+        let nth = self.next_of(idea.kind);
+        let Some(nth) = nth.filter(|_| self.tick - idea.since < PATIENCE) else {
+            self.works.idea = None;
+            return;
+        };
+        let here = &self.homeland.profile().building;
+        let ruin = self.works.get(idea.kind, nth).is_some();
+        let of_new = if ruin { w::RUIN_PERCENT } else { 100 };
+        let Cost { pence, minutes } = idea.kind.cost();
+        let pence = pence * here.pence_percent * of_new / 10_000;
+        let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
+        if !self.works.burnt.is_empty()
+            || self.works.under_way().is_some()
+            || self.pressed()
+            || self.heads() < wanted as i64
+            || self.market.treasury < w::PURSES * pence
+        {
+            return;
+        }
+        self.market.treasury -= pence;
+        self.money.spent += pence;
+        let told = Told::Begun {
+            work: idea.kind,
+            nth: nth as u8,
+        };
+        let event = self.tell(told, &[idea.event]);
+        let work = Work {
+            kind: idea.kind,
+            nth,
+            stage: Stage::Building,
+            since: self.tick,
+            condition: WHOLE,
+            done: 0,
+            wanted: minutes * here.toil_percent * of_new / 10_000,
+            champion: None,
+            begun: event,
+            event,
+        };
+        let mut built = self.works.built.iter_mut();
+        match built.find(|w| (w.kind, w.nth) == (idea.kind, nth)) {
+            Some(ruin) => *ruin = work,
+            None => self.works.built.push(work),
+        }
+        self.works.idea = None;
+    }
+
+    // ---- fire --------------------------------------------------------------
+
+    /// A stroke out of a storm, on the days on which `systems::fire` has one.
+    pub(super) fn storm(&mut self, day: &Day) {
+        let heavy = self.homeland.profile().climate.heavy_rain_um;
+        let month = Date::at(self.tick - DAY).month;
+        if day.rain_um <= heavy || !f::WARM_MONTHS.contains(&month) || !self.builds() {
+            return;
+        }
+        let stream = format!("storm {}", self.homeland);
+        let mut dice = Dice::new(self.seed, &stream, self.tick);
+        if !dice.chance(f::STORM_CHANCE) {
+            return;
+        }
+        let roll = dice.unit();
+        let mut standing = self.works.built.iter().filter(|w| w.stage != Stage::Ruined);
+        let cause = self.sky.regime_event;
+        if roll < f::ON_HOUSES && !self.homes.is_empty() {
+            self.burn_house(day, &mut dice, cause);
+        } else if (f::ON_HOUSES..f::ON_HOUSES + f::ON_WORKS).contains(&roll)
+            && standing.next().is_some()
+        {
+            self.strike_work(&mut dice);
+        } else {
+            let percent = f::STORE_LOSS.0 + dice.below(f::STORE_LOSS.1) as i64;
+            let grams = self.market.store_g * percent / 100;
+            self.market.store_g -= grams;
+            self.food.burnt += grams;
+            let kg = (grams / 1000) as u32;
+            self.tell(Told::StoreBurned { kg }, &[cause]);
+        }
+    }
+
+    fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId) {
+        let mut chance = match (self.sky.regime, self.waters.soil_band) {
+            (Regime::Drought, _) => f::IN_DROUGHT,
+            (_, SoilBand::Parched | SoilBand::Dry) | (Regime::Dry, _) => f::IN_DRY_SPELL,
+            (_, SoilBand::Waterlogged) => f::WHEN_SODDEN,
+            (_, SoilBand::Good) => f::USUALLY,
+        };
+        if day.wet_hours & (1 << 23) != 0 {
+            chance *= f::DAMPED;
+        }
+        let n = dice.below(self.homes.len());
+        if !dice.chance(chance) || self.homes[n].souls.is_empty() {
+            return;
+        }
+        let home = &mut self.homes[n];
+        self.food.burnt += std::mem::take(&mut home.pantry);
+        for soul in &mut home.souls {
+            let health = i32::from(soul.health);
+            let least = health.min(super::numbers::demography::FRAIL_HEALTH);
+            soul.health = (health - f::NIGHT_TOLL).max(least) as i16;
+        }
+        home.settled = false;
+        let event = self.tell(Told::HouseBurned, &[cause]);
+        self.works.burnt.push(Burnt {
+            plot: n as u32,
+            left: f::REBUILD_MINUTES,
+            event,
+        });
+    }
+
+    fn strike_work(&mut self, dice: &mut Dice) {
+        let standing: Vec<usize> = (0..self.works.built.len())
+            .filter(|n| self.works.built[*n].stage != Stage::Ruined)
+            .collect();
+        let work = &mut self.works.built[*dice.pick(&standing)];
+        let lost = f::DAMAGE.0 + dice.below(f::DAMAGE.1) as i32;
+        if work.stage == Stage::Building {
+            work.done -= work.done * i64::from(lost) / 1000;
+        } else {
+            // What follows is told when it is next looked after.
+            work.condition = (work.condition - lost).max(0);
+        }
+    }
+
+    pub(super) fn gains(&self) -> Gains {
+        self.works.gains()
+    }
+}
