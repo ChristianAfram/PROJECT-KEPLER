@@ -578,7 +578,7 @@ fn b4_who_does_nothing_is_forgotten_and_who_helps_is_not() {
 /// to the log from what the player does to the village.
 #[test]
 fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
-    let runs: Vec<&Lived> = kind().iter().filter(|r| r.seed == 1).collect();
+    let runs: Vec<&Lived> = kind().iter().collect();
     let without = |run: &Lived| {
         let mut sim = Sim::found(run.land, run.seed);
         for order in &run.ordered {
@@ -590,7 +590,7 @@ fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
     };
     let (mut with, mut plain) = (0, 0);
     std::thread::scope(|s| {
-        let halves = runs.chunks(2);
+        let halves = runs.chunks(runs.len().div_ceil(WORKERS));
         let halves: Vec<_> = halves
             .map(|runs| s.spawn(move || runs.iter().map(|r| without(r)).sum::<usize>()))
             .collect();

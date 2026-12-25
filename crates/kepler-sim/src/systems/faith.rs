@@ -133,9 +133,9 @@ impl Voices {
     }
 
     /// Whose people they are: more than nothing if of `god` rather than the other.
+    /// Whom they only fear they do not belong to.
     fn side_with(&self, god: God) -> i32 {
-        let (one, other) = (god as usize, god.other() as usize);
-        (self.trust[one] + self.fear[one]) - (self.trust[other] + self.fear[other])
+        self.trust[god as usize] - self.trust[god.other() as usize]
     }
 }
 
