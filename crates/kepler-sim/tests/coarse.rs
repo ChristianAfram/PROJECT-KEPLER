@@ -1,5 +1,8 @@
 //! The coarse model of a settlement against its own laws and against the full one.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::ledger::{Food, Money};
@@ -121,4 +124,113 @@ fn the_first_quarter_costs_and_earns_what_it_does_in_the_full_world() {
             assert!(off <= 5, "{land} {what}: full {full}, coarse {coarse}");
         }
     }
+}
+
+// ---- against a century of the full world -----------------------------------
+
+const SEEDS: u64 = 10;
+const CENTURY_MONTHS: i64 = 1200;
+/// Runs at a time; the machine is shared.
+const THREADS: usize = 2;
+/// The coarse model is cheap enough to live every century under so many lucks, so
+/// that its own chance does not blur the comparison.
+const LUCKS: u64 = 8;
+/// Gate E2, percent.
+const MEAN_WITHIN: f64 = 10.0;
+const SPREAD_WITHIN: f64 = 25.0;
+
+const MEASURES: [&str; 3] = ["residents", "births", "hunger deaths"];
+
+/// Mean residents at the month ends, births and hunger deaths of a century.
+type Century = [f64; 3];
+
+fn full_century(land: Homeland, seed: u64) -> Century {
+    let mut sim = Sim::found(land, seed);
+    sim.advance(CENTURY_MONTHS * clock::MONTH);
+    let months = &sim.world().months;
+    let sum = |of: fn(&kepler_sim::world::MonthRow) -> i32| {
+        months.iter().map(|m| f64::from(of(m))).sum::<f64>()
+    };
+    let residents = sum(|m| m.residents) / months.len() as f64;
+    [residents, sum(|m| m.births), sum(|m| m.starved)]
+}
+
+fn coarse_century(land: Homeland, seed: u64, luck: u64) -> Century {
+    let mut counts = counted(land, seed);
+    if luck > 0 {
+        counts = counts.with_luck(luck);
+    }
+    let mut residents = 0;
+    for _ in 0..CENTURY_MONTHS {
+        counts.step();
+        residents += counts.heads();
+    }
+    let census = &counts.census;
+    let residents = residents as f64 / CENTURY_MONTHS as f64;
+    [residents, census.born as f64, census.starved as f64]
+}
+
+/// `run(0)..run(n)` on a few threads, in order.
+fn on_threads(n: usize, run: impl Fn(usize) -> Century + Sync) -> Vec<Century> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(vec![[0.0; 3]; n]);
+    std::thread::scope(|s| {
+        for _ in 0..THREADS {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let century = run(i);
+                    done.lock().unwrap_or_else(PoisonError::into_inner)[i] = century;
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Mean and spread over the seeds of one measure.
+fn mean_and_spread(centuries: &[Century], measure: usize) -> [f64; 2] {
+    let n = centuries.len() as f64;
+    let mean = centuries.iter().map(|c| c[measure]).sum::<f64>() / n;
+    let squares = centuries.iter().map(|c| (c[measure] - mean).powi(2));
+    [mean, (squares.sum::<f64>() / (n - 1.0)).sqrt()]
+}
+
+/// The part of gate E2 that is reached: residents and births. The table shows the
+/// whole gate as it is worded, met or not. Hunger deaths and the spreads are not
+/// held to it here: over ten seeds the full world does not repeat its own within
+/// these limits when only its luck is changed.
+#[test]
+fn a_century_has_the_residents_and_births_of_the_full_world() {
+    let seeds = SEEDS as usize;
+    let seed = |i: usize| (i % seeds) as u64 + 1;
+    let mut wrong = Vec::new();
+    for land in Homeland::ALL {
+        let full = on_threads(seeds, |i| full_century(land, seed(i)));
+        let coarse = on_threads(seeds * LUCKS as usize, |i| {
+            coarse_century(land, seed(i), (i / seeds) as u64)
+        });
+        for (m, measure) in MEASURES.into_iter().enumerate() {
+            let [full_mean, full_spread] = mean_and_spread(&full, m);
+            let [mean, spread] = mean_and_spread(&coarse[..seeds], m);
+            let [all_lucks, _] = mean_and_spread(&coarse, m);
+            let off = |a: f64, b: f64| (a / b - 1.0) * 100.0;
+            let (by, spread_by) = (off(mean, full_mean), off(spread, full_spread));
+            let met = by.abs() <= MEAN_WITHIN && spread_by.abs() <= SPREAD_WITHIN;
+            let by_all = off(all_lucks, full_mean);
+            println!(
+                "E2 {land:6} {measure:13} full {full_mean:5.1} +- {full_spread:5.1}, \
+                 coarse {mean:5.1} +- {spread:5.1} ({by:+.0} %, {spread_by:+.0} %) {}; \
+                 mean of {LUCKS} lucks {all_lucks:5.1} ({by_all:+.1} %)",
+                if met { "met" } else { "NOT MET" }
+            );
+            if measure != "hunger deaths" && by_all.abs() > MEAN_WITHIN {
+                wrong.push(format!("{land} {measure}: {by_all:+.1} %"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
