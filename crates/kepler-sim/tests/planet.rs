@@ -393,6 +393,46 @@ fn a_way_is_as_long_there_and_back_but_for_the_climb() {
     assert_eq!(near.len(), days.iter().filter(|d| **d <= 3.0).count());
 }
 
+#[test]
+fn boats_reach_other_lands_from_harbour_to_harbour_and_only_if_asked_for() {
+    let p = planet();
+    let from = p.first_sites().expect("four sites")[0];
+    let land = |c: CellId| p.continent[c.index()];
+    let mut others = p.sites().iter().filter(|s| land(s.cell) == Some(1));
+    let to = others.next().expect("a second continent");
+    assert_eq!(p.travel(from.place, to.place), None);
+    assert_eq!(p.travel_with(from.place, to.place, &p.boats(0.5)), None);
+
+    let boats = p.boats(6.0);
+    let there = p.travel_with(from.place, to.place, &boats).expect("a way");
+    let back = p.travel_with(to.place, from.place, &boats).expect("a way");
+    let climb = (p.height[to.cell.index()] - p.height[from.cell.index()]) / 1_000.0;
+    assert!((there.km - back.km).abs() < 1e-6 && there.days_at_sea > 0.0);
+    // Boats do not climb: from harbour to harbour that part is lost.
+    assert!((there.days - back.days - (UP - DOWN) * climb).abs() < 1.0);
+    assert_eq!(there.cells.first(), Some(&from.cell));
+    assert_eq!(there.cells.last(), Some(&to.cell));
+    for pair in there.cells.windows(2) {
+        assert!(p.sphere.neighbours(pair[0]).contains(&pair[1]), "{pair:?}");
+        for (land, sea) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+            let leaves = p.is_land(land) && p.sea[sea.index()];
+            assert!(!leaves || boats.harbours.contains(&land), "{land}");
+        }
+    }
+    // On one land and without a harbour it is the way on foot.
+    let near = p
+        .sites()
+        .iter()
+        .find(|s| land(s.cell) == land(from.cell) && s.id != from.id);
+    let near = near.expect("another site").place;
+    let mut none = p.boats(6.0);
+    none.harbours.clear();
+    assert_eq!(
+        p.travel_with(from.place, near, &none),
+        p.travel(from.place, near)
+    );
+}
+
 fn moved(from: Dir, east_m: f64, north_m: f64) -> Dir {
     let (east, north) = compass(from);
     let metre = 1.0 / RADIUS_KM / 1_000.0;
