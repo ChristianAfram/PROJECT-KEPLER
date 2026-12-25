@@ -647,6 +647,14 @@ fn save_key(acts: Acts, mut menu: ResMut<Menu>) {
     }
 }
 
+/// Stop on the page where a new world is wished for, as from the pause menu.
+pub(super) fn ask_new_world(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        world.insert_resource(Screen::Paused);
+        world.resource_mut::<Menu>().queue.push(Do::NewWorld);
+    });
+}
+
 /// Watch the worlds: saves that came through, failures, the screen.
 fn watch(
     time: Res<Time<Real>>,

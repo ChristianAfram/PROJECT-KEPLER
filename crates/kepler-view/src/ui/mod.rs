@@ -16,6 +16,7 @@ pub use look::label;
 pub mod actions;
 pub mod chart;
 pub mod chronicle;
+pub mod faith;
 pub mod feed;
 pub mod hints;
 pub mod inspector;
@@ -294,6 +295,7 @@ impl Plugin for UiPlugin {
                 hints::HintsPlugin,
                 place::PlacePlugin,
                 tools::ToolsPlugin,
+                faith::FaithPlugin,
             ));
     }
 }

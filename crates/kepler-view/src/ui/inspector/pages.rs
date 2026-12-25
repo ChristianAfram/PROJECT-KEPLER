@@ -9,8 +9,9 @@ use std::mem::{Discriminant, discriminant};
 use kepler_sim::clock::{Date, MONTH, Tick, YEAR};
 use kepler_sim::customs::CustomKind;
 use kepler_sim::events::EventLog;
+use kepler_sim::gods::{God, price};
 use kepler_sim::ledger::{Food, Money};
-use kepler_sim::narrate::{describe, grouped};
+use kepler_sim::narrate::grouped;
 use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Status};
 use kepler_sim::realm::Found;
 use kepler_sim::road::{Journey, Load};
@@ -20,7 +21,7 @@ use kepler_sim::{
     Command, Event, EventId, EventKind, Far, Homeland, HouseholdId, Mark, PersonId, Realm, World,
 };
 
-use super::super::{Selection, date_text};
+use super::super::{Selection, date_text, faith};
 use super::work::{self, Deed};
 use crate::settlement::projects;
 
@@ -202,9 +203,67 @@ fn work_of(kind: &EventKind) -> Option<(WorkKind, u32)> {
     }
 }
 
+/// What the powers pointed at something cost, under their buttons. A world
+/// without gods has no prices.
+fn priced(world: &World, page: &mut Page) {
+    let Some(held) = faith::held(world) else {
+        return;
+    };
+    let mut at = 0;
+    let mut told_of_choices = false;
+    while at < page.blocks.len() {
+        let line = match &page.blocks[at] {
+            Block::Deeds(deeds) => {
+                let costs: Vec<(&str, i64, bool)> = deeds
+                    .iter()
+                    .filter_map(|deed| {
+                        let command = deed.priced_as()?;
+                        let short = faith::short(world, &command).is_some();
+                        Some((deed.words(), price(&command), short))
+                    })
+                    .collect();
+                (!costs.is_empty()).then(|| {
+                    let listed: Vec<String> = costs
+                        .iter()
+                        .map(|(words, price, _)| format!("{words} costs {price} favour"))
+                        .collect();
+                    let short = costs.iter().any(|c| c.2);
+                    let enough = if short { ": not enough for all" } else { "" };
+                    let words = format!("{}. You have {held}{enough}.", listed.join(". "));
+                    (words, short)
+                })
+            }
+            Block::Confirm(command) => faith::cost_line(world, command),
+            Block::Choice { command, .. } if !told_of_choices => {
+                told_of_choices = true;
+                faith::cost_line(world, command)
+            }
+            _ => None,
+        };
+        at += 1;
+        if let Some((words, short)) = line {
+            let tone = if short { Tone::Bad } else { Tone::Ink };
+            page.blocks.insert(at, Block::Text(words, tone));
+            at += 1;
+        }
+    }
+}
+
 /// `None` if nothing is selected or the id is unknown. `realm` holds `world`, if
 /// there are other lands.
 pub fn page(
+    world: &World,
+    realm: Option<&Realm>,
+    index: &Index,
+    selection: Selection,
+    limit: usize,
+) -> Option<Page> {
+    let mut page = plain_page(world, realm, index, selection, limit)?;
+    priced(world, &mut page);
+    Some(page)
+}
+
+fn plain_page(
     world: &World,
     realm: Option<&Realm>,
     index: &Index,
@@ -339,7 +398,7 @@ pub(super) fn person_link(world: &World, id: PersonId, lead: Option<&str>) -> Bl
 }
 
 pub(super) fn event_link(world: &World, event: &Event) -> Block {
-    let mut words = describe(world, event);
+    let mut words = faith::told(world, event);
     if event.approximate {
         words += " (approximate)";
     }
@@ -355,7 +414,7 @@ fn far_link(realm: &Realm, at: Far) -> Option<Block> {
     let event = realm.event(at)?;
     Some(Block::FarLink {
         lead: format!("{}, in {}", date_text(event.tick), at.land.profile().place),
-        words: describe(realm.land(at.land), event),
+        words: faith::told(realm.land(at.land), event),
         land: at.land,
         to: Selection::Event(at.event),
     })
@@ -919,7 +978,17 @@ fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event
     if event.approximate {
         subtitle += " (approximate)";
     }
-    let mut blocks = vec![Block::Heading("Because".into())];
+    let mut blocks = Vec::new();
+    if let EventKind::PowerRefused {
+        god: God::You,
+        price,
+        held,
+        ..
+    } = event.kind
+    {
+        blocks.push(Block::Text(faith::refusal(world, price, held), Tone::Bad));
+    }
+    blocks.push(Block::Heading("Because".into()));
     if event.causes.is_empty() && far_cause.is_none() {
         let words = match event.kind {
             EventKind::Founding => "Nothing came before: this is where the story starts.",
@@ -981,7 +1050,7 @@ fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event
         }
     }
     Page {
-        title: describe(world, event),
+        title: faith::told(world, event),
         subtitle,
         follow: false,
         blocks,

@@ -25,6 +25,7 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::Homeland;
 use kepler_sim::clock::{HOUR, Tick};
 
+use super::faith::{self, Short};
 use super::look::{Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
@@ -569,6 +570,28 @@ fn spawn_cancel(commands: &mut Commands, parent: Entity) {
     ));
 }
 
+/// Powers there is too little favour for stand pale; pressed, they explain
+/// themselves.
+fn price_buttons(
+    mut commands: Commands,
+    timeline: Res<Timeline>,
+    deeds: Query<(Entity, Option<&DeedButton>, Option<&SendButton>, Has<Short>)>,
+) {
+    let world = timeline.world();
+    for (entity, deed, send, was) in &deeds {
+        let command = deed.and_then(|d| d.0.priced_as());
+        let Some(command) = command.or(send.map(|s| s.0)) else {
+            continue;
+        };
+        let short = faith::short(world, &command).is_some();
+        if short && !was {
+            commands.entity(entity).insert(Short);
+        } else if !short && was {
+            commands.entity(entity).remove::<Short>();
+        }
+    }
+}
+
 /// The index is of the old land's log, and history leads into it.
 fn leave(
     mut commands: Commands,
@@ -758,7 +781,7 @@ impl Plugin for InspectorPlugin {
         .add_systems(
             Update,
             (
-                (track, refresh, chrome, light).chain(),
+                (track, refresh, chrome, light, price_buttons).chain(),
                 (pick::follow, pick::place_ring).run_if(resource_exists::<Rig>),
             )
                 .in_set(Phase::Show),
