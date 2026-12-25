@@ -84,6 +84,9 @@ pub struct Sanctuaries {
     pub feast: Option<Feast>,
     /// Who was prayed to in the last day, and by how many.
     pub prayers: Vec<(God, i32)>,
+    /// Whether the sim has been seen to place anybody at prayer. It is then
+    /// followed alone, and nobody is shown praying whom it does not send.
+    pub sim_prays: bool,
 }
 
 impl Sanctuaries {
@@ -125,6 +128,14 @@ impl Sanctuaries {
         }
         all.offered.reverse();
         all
+    }
+
+    /// Whether the sim has somebody at prayer now.
+    fn prayer_placed(world: &World) -> bool {
+        world.residents.iter().any(|&id| {
+            let person = world.person(id);
+            person.activity == Activity::Praying || matches!(person.place, Place::Shrine(_))
+        })
     }
 
     /// How many offerings lie at shrine `at`.
@@ -285,6 +296,9 @@ fn pray(
     all: &mut BTreeMap<PersonId, Station>,
 ) {
     let Some(gods) = &world.gods else { return };
+    if sanctuaries.sim_prays || Sanctuaries::prayer_placed(world) {
+        return;
+    }
     if !PRAYER_HOURS.contains(&(world.tick.div_euclid(HOUR) % 24)) {
         return;
     }
@@ -296,19 +310,18 @@ fn pray(
             continue;
         };
         let frame = frame(valley, stand.god, stand.built_of);
+        // Only the idle: nobody's page says they were at work while they are
+        // seen here.
         let faithful = |id: &&PersonId| {
             let trust = gods.faith(**id, god).map_or(0, |f| f.trust);
-            trust >= BELIEVES && !all.contains_key(*id)
-        };
-        let mut going: Vec<PersonId> = world.residents.iter().filter(faithful).copied().collect();
-        going.sort_by_key(|id| {
-            let person = world.person(*id);
             let idle = matches!(
-                person.activity,
+                world.person(**id).activity,
                 Activity::Socialising | Activity::Playing | Activity::Resting
             );
-            (!idle, person.weak.is_some(), *id)
-        });
+            trust >= BELIEVES && idle && !all.contains_key(*id)
+        };
+        let mut going: Vec<PersonId> = world.residents.iter().filter(faithful).copied().collect();
+        going.sort_by_key(|id| (world.person(*id).weak.is_some(), *id));
         for id in going
             .into_iter()
             .take((heads.max(0) as usize).min(MOST_PRAYING))
@@ -360,7 +373,9 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
 }
 
 fn read(timeline: Res<Timeline>, mut sanctuaries: ResMut<Sanctuaries>) {
-    sanctuaries.set_if_neq(Sanctuaries::of(timeline.world()));
+    let mut now = Sanctuaries::of(timeline.world());
+    now.sim_prays |= sanctuaries.sim_prays;
+    sanctuaries.set_if_neq(now);
 }
 
 /// A bowl of grain, a few loaves or a jar, as people leave them.
@@ -688,9 +703,23 @@ mod tests {
                 continue;
             }
             // The morning after the midnight at which it was told.
-            let mut morning = sim.world().clone();
-            morning.tick += 9 * HOUR;
-            let praying = gathering(&morning, &valley, &all);
+            let mut later = sim.clone();
+            later.advance(9 * HOUR);
+            let morning = later.world();
+            let praying = gathering(morning, &valley, &all);
+            for (id, station) in &praying {
+                let doing = morning.person(*id).activity;
+                let idle = matches!(
+                    doing,
+                    Activity::Socialising | Activity::Playing | Activity::Resting
+                );
+                assert!(!station.2 || idle, "{doing:?} and seen at prayer");
+            }
+            // Once the sim sends anybody, nobody else is shown.
+            let mut sends = all.clone();
+            sends.sim_prays = true;
+            let sent = gathering(morning, &valley, &sends);
+            assert!(sent.values().all(|s| !s.2));
             seen = seen.max(praying.values().filter(|s| s.2).count());
         }
         assert!(seen >= 5, "{seen} at prayer in eight years");
