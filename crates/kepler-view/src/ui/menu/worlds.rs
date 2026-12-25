@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
-use kepler_sim::Homeland;
+use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Here, PASTS};
 use crate::ui::{date_text, theme};
@@ -86,6 +86,20 @@ pub(super) fn new_world(world: &mut World) {
         let wait = "A long history takes a while to live through.";
         text(world, body, wait, theme::SMALL, theme::QUIET);
     }
+
+    text(world, body, "Gods", theme::SMALL, theme::QUIET);
+    let line = add(world, body, row(8.0));
+    for (words, gods) in [("Yes", WithGods::On), ("No", WithGods::Off)] {
+        choice(world, line, Do::Gods(gods), words, draft.gods == gods);
+    }
+    let about = match draft.gods {
+        WithGods::On => {
+            "You and a rival live on what people believe. Powers cost favour, and a god \
+             nobody believes in is lost."
+        }
+        WithGods::Off => "Nobody believes anything, and your powers are free.",
+    };
+    text(world, body, about, theme::SMALL, theme::QUIET);
 }
 
 /// How long ago, in words.

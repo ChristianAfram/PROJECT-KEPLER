@@ -35,7 +35,9 @@ use kepler_sim::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
 use kepler_sim::road::Identity;
 use kepler_sim::save::{self, Archives, Diff, TRUNK};
 use kepler_sim::valley::Valley;
-use kepler_sim::{Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, World};
+use kepler_sim::{
+    Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, WithGods, World,
+};
 
 use crate::moving::{Leave, time_is_seen};
 use crate::screen::time_passes;
@@ -493,17 +495,27 @@ pub fn world_at(seed: u64, years: i64, date: [i64; 2], hour: i64, rain: bool) ->
     world_in(Homeland::Valley, seed, moment)
 }
 
-/// A land by itself, brought to a moment.
+/// A land by itself, without gods, brought to a moment.
 pub fn world_in(homeland: Homeland, seed: u64, moment: Moment) -> Sim {
-    let mut sim = Sim::found(homeland, seed);
+    world_among(homeland, seed, moment, WithGods::Off)
+}
+
+/// The same, with or without gods.
+pub fn world_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Sim {
+    let mut sim = Sim::found_among(homeland, seed, Tradition::Living, gods);
     moment.reach(&mut sim, Sim::advance, |sim| is_dry(sim.world()));
     sim
 }
 
-/// The four lands and their roads, brought to a moment; the rain is that of
-/// `homeland`.
+/// The four lands and their roads, without gods, brought to a moment; the rain
+/// is that of `homeland`.
 pub fn realm_in(homeland: Homeland, seed: u64, moment: Moment) -> Realm {
-    let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+    realm_among(homeland, seed, moment, WithGods::Off)
+}
+
+/// The same, with or without gods.
+pub fn realm_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Realm {
+    let mut realm = Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
     let run = |realm: &mut Realm, ticks| realm.advance_on(THREADS, ticks);
     moment.reach(&mut realm, run, |realm| is_dry(realm.land(homeland)));
     realm

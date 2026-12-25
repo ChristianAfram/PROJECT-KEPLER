@@ -14,7 +14,7 @@ use bevy::input_focus::{FocusCause, InputFocus, InputFocusSystems};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui_widgets::{Activate, ScrollArea, ScrollIntoView};
-use kepler_sim::Homeland;
+use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
@@ -69,6 +69,7 @@ enum Do {
     Another,
     Land(Homeland),
     Past(i64),
+    Gods(WithGods),
     Found,
     Open(usize),
     Remove(usize),
@@ -105,6 +106,7 @@ struct Draft {
     seed: String,
     land: Homeland,
     past: i64,
+    gods: WithGods,
     copy: String,
 }
 
@@ -411,6 +413,7 @@ fn act_on(world: &mut World, what: Do) {
             menu.draft = Draft {
                 name: name_for(seed).into(),
                 seed: seed.to_string(),
+                gods: WithGods::On,
                 ..default()
             };
             menu.open(Page::NewWorld, what);
@@ -459,6 +462,7 @@ fn act_on(world: &mut World, what: Do) {
         Do::Another => another_seed(world),
         Do::Land(land) => world.resource_mut::<Menu>().draft.land = land,
         Do::Past(past) => world.resource_mut::<Menu>().draft.past = past,
+        Do::Gods(gods) => world.resource_mut::<Menu>().draft.gods = gods,
         Do::Found => {
             let draft = world.resource::<Menu>().draft.clone();
             let wish = Founding {
@@ -466,6 +470,7 @@ fn act_on(world: &mut World, what: Do) {
                 seed: draft.seed.parse().unwrap_or_else(|_| clock_seed()),
                 first: draft.land,
                 past: draft.past,
+                gods: draft.gods,
             };
             begin(world, Then::Found(wish));
         }
