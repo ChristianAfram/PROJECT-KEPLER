@@ -31,6 +31,7 @@ use crate::realm::{Realm, Registers};
 use crate::road::{Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
+use crate::ties::Ties;
 use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
     AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
@@ -48,10 +49,13 @@ use crate::world::{
 /// [`Timeline::BeforePowers`], without them.
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
-pub const VERSION: u32 = 7;
+/// Version 9 brought [`World::ties`], which no older world has.
+pub const VERSION: u32 = 9;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
+const BEFORE_GODS: u32 = 7;
+const BEFORE_TIES: u32 = 8;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -140,6 +144,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     type BeforePowers: DeserializeOwned + Into<Self>;
     /// What version 6 wrote.
     type BeforeWorks: DeserializeOwned + Into<Self>;
+    /// What version 7 wrote.
+    type BeforeTies: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -291,11 +297,13 @@ macro_rules! written_by {
     };
 }
 
-written_by!(before_powers { powers: Powers, works: Works } {});
-written_by!(before_works { works: Works } { powers: Powers });
+written_by!(before_powers { powers: Powers, works: Works, ties: Option<Ties> } {});
+written_by!(before_works { works: Works, ties: Option<Ties> } { powers: Powers });
+written_by!(before_ties { ties: Option<Ties> } { powers: Powers, works: Works });
 
 /// Read an archive in which every world is still an `Old`.
-fn read_old<Old, W>(payload: &[u8]) -> postcard::Result<(Archives<W>, &[u8])>
+/// If it had no works they begin now.
+fn read_old<Old, W>(payload: &[u8], works: bool) -> postcard::Result<(Archives<W>, &[u8])>
 where
     Old: DeserializeOwned + Into<W>,
     W: Timeline,
@@ -303,9 +311,11 @@ where
     let (old, rest) = postcard::take_from_bytes::<Archives<Old>>(payload)?;
     let branches = old.branches.into_iter().map(|(name, old)| {
         let mut world: W = old.world.into();
-        world.update();
-        let now = world.tick();
-        world.build_after(now.max(1));
+        if !works {
+            world.update();
+            let now = world.tick();
+            world.build_after(now.max(1));
+        }
         let branch = Branch {
             parent: old.parent,
             branched_at: old.branched_at,
@@ -436,8 +446,9 @@ impl<W: Timeline> Archives<W> {
             return Err(SaveError::Corrupt);
         }
         let read = match found {
-            ..=BEFORE_POWERS => read_old::<W::BeforePowers, W>(payload),
-            BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload),
+            ..=BEFORE_POWERS => read_old::<W::BeforePowers, W>(payload, false),
+            BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload, false),
+            BEFORE_GODS..=BEFORE_TIES => read_old::<W::BeforeTies, W>(payload, true),
             _ => postcard::take_from_bytes(payload),
         };
         let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
@@ -539,6 +550,7 @@ impl Timeline for World {
     const OLDEST: u32 = BEFORE_ROADS;
     type BeforePowers = before_powers::OldWorld;
     type BeforeWorks = before_works::OldWorld;
+    type BeforeTies = before_ties::OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -556,6 +568,7 @@ impl Timeline for World {
         self.seed == other.seed
             && self.homeland == other.homeland
             && self.customs.tradition == other.customs.tradition
+            && self.ties.is_some() == other.ties.is_some()
     }
 
     fn continues_in(&self, new: &Self) -> bool {
@@ -574,6 +587,7 @@ impl Timeline for World {
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
         let sim = Sim::found_with(self.homeland, self.seed, self.customs.tradition);
         let mut world = sim.into_world();
+        world.bind(self.bonds());
         world.build_after(self.works.since);
         let mut sim = Sim::from_world(world);
         for logged in self.commands.iter().take_while(|c| c.tick <= at) {
@@ -627,6 +641,7 @@ impl Timeline for Realm {
     const OLDEST: u32 = BEFORE_POWERS;
     type BeforePowers = before_powers::OldRealm;
     type BeforeWorks = before_works::OldRealm;
+    type BeforeTies = before_ties::OldRealm;
 
     fn open(self) -> Self {
         self
@@ -654,7 +669,8 @@ impl Timeline for Realm {
 
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
         let tradition = self.lands[0].customs.tradition;
-        let mut past = Realm::found(self.seed, tradition, self.road.roads);
+        let past = Realm::found(self.seed, tradition, self.road.roads);
+        let mut past = past.with_ties(self.lands[0].bonds());
         let since = self.lands[0].works.since;
         past.build_after(since);
         // Commands to different lands at one tick do not touch each other.
@@ -693,6 +709,7 @@ impl Timeline for Realm {
                     && w.tick == self.lands[0].tick
                     && w.customs.tradition == self.lands[0].customs.tradition
                     && w.works.since == self.lands[0].works.since
+                    && w.ties.is_some() == self.lands[0].ties.is_some()
                     && w.events.iter().all(|e| {
                         e.kind
                             .far_cause()
@@ -761,6 +778,7 @@ fn references_resolve(world: &World) -> bool {
         && powers_are_possible(&world.powers, world)
         && memories_are_possible(world)
         && works_are_possible(world)
+        && world.ties.as_ref().is_none_or(|t| t.is_possible(world))
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -856,6 +874,9 @@ fn works_are_possible(world: &World) -> bool {
                 Mark::Store => true,
             },
             EventKind::StoreBurned { grams } => grams > 0,
+            EventKind::FeudBegan { with }
+            | EventKind::FeudTakenUp { with }
+            | EventKind::FeudEnded { with, .. } => with.index() < world.households.len(),
             _ => true,
         })
 }

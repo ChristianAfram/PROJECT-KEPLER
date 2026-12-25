@@ -9,7 +9,7 @@ use kepler_sim::customs::{CustomKind, Tradition};
 use kepler_sim::ledger::Food;
 use kepler_sim::road::Load;
 use kepler_sim::save::{RealmArchive, SaveError};
-use kepler_sim::{Command, EventId, EventKind, Far, Homeland, Realm, Roads, World, narrate};
+use kepler_sim::{Bonds, Command, EventId, EventKind, Far, Homeland, Realm, Roads, World, narrate};
 
 use crate::{
     Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, followed, kind_name, sample,
@@ -32,8 +32,14 @@ fn threads() -> usize {
     cores.min(Homeland::ALL.len())
 }
 
-pub fn found(file: &Path, seed: u64, customs: Tradition, roads: Roads) -> Result<String, String> {
-    let realm = Realm::found(seed, customs, roads);
+pub fn found(
+    file: &Path,
+    seed: u64,
+    customs: Tradition,
+    roads: Roads,
+    ties: Bonds,
+) -> Result<String, String> {
+    let realm = Realm::found(seed, customs, roads).with_ties(ties);
     let mut out = format!(
         "founded {} with seed {seed}, {customs} customs and roads {roads}\n",
         file.display()
@@ -264,6 +270,20 @@ pub fn works(realm: &Realm) -> String {
     let lands = realm.lands().iter();
     lands
         .map(|w| format!("homeland: {}\n{}", w.homeland, crate::works(w)))
+        .collect()
+}
+
+/// The stories of every land, each under its name.
+pub fn stories(realm: &Realm, first: usize) -> String {
+    let lands = realm.lands().iter();
+    lands
+        .map(|w| {
+            format!(
+                "homeland: {}\n{}",
+                w.homeland,
+                crate::told_stories(w, first)
+            )
+        })
         .collect()
 }
 

@@ -18,6 +18,7 @@ use crate::events::{
 };
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Occupation;
+use crate::stories;
 use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand, World};
 
@@ -360,11 +361,22 @@ fn sentence(world: &World, event: &Event) -> String {
             format!("{} of the common store burned", tonnes(*grams))
         }
         EventKind::Healed => format!("{} was healed by no hand anybody saw", who(world, event)),
+
+        EventKind::FoodShared { .. }
+        | EventKind::FoodRefused
+        | EventKind::Sheltered
+        | EventKind::Befriended
+        | EventKind::FellInLove { .. }
+        | EventKind::FellOut
+        | EventKind::FeudBegan { .. }
+        | EventKind::FeudTakenUp { .. }
+        | EventKind::FeudEnded { .. }
+        | EventKind::IdeaPassedOver { .. } => stories::between(world, event),
     }
 }
 
 /// "a mill", "an ..." is not needed for any of them.
-fn one_work(work: WorkKind) -> String {
+pub(crate) fn one_work(work: WorkKind) -> String {
     format!("a {}", work.title())
 }
 
@@ -559,7 +571,7 @@ fn arrival_reason(reason: ArriveReason) -> &'static str {
 }
 
 /// "Ada Holm, 34", the person's age at the event.
-fn aged(world: &World, id: PersonId, tick: Tick) -> String {
+pub(crate) fn aged(world: &World, id: PersonId, tick: Tick) -> String {
     match world.people.get(id.index()) {
         Some(p) => format!("{}, {}", p.name(), p.age(tick)),
         None => "someone".to_string(),
@@ -589,7 +601,7 @@ fn group(world: &World, event: &Event) -> String {
     }
 }
 
-fn household_name(world: &World, id: Option<HouseholdId>) -> Option<String> {
+pub(crate) fn household_name(world: &World, id: Option<HouseholdId>) -> Option<String> {
     let household = world.households.get(id?.index())?;
     Some(format!("the {} household", household.surname))
 }

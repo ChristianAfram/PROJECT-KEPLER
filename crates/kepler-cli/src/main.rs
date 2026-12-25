@@ -29,7 +29,8 @@ use kepler_sim::save::{
 };
 use kepler_sim::works::{SOUND, Stage};
 use kepler_sim::{
-    Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, World, narrate,
+    Bonds, Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, World, narrate,
+    stories,
 };
 
 /// `--branch` value that means every branch.
@@ -47,7 +48,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 57] = [
+const KINDS: [&str; 67] = [
     "founding",
     "command",
     "weather-turned",
@@ -105,6 +106,16 @@ const KINDS: [&str; 57] = [
     "house-rebuilt",
     "store-burned",
     "healed",
+    "food-shared",
+    "food-refused",
+    "sheltered",
+    "befriended",
+    "fell-in-love",
+    "fell-out",
+    "feud-began",
+    "feud-taken-up",
+    "feud-ended",
+    "idea-passed-over",
 ];
 
 #[derive(Parser)]
@@ -136,6 +147,9 @@ enum Action {
         /// Whether people change their customs: living or fixed.
         #[arg(long, default_value_t)]
         customs: Tradition,
+        /// Whether people have ties: friends, lovers, grudges and feuds.
+        #[arg(long, default_value_t)]
+        ties: Bonds,
         /// Overwrite an existing file.
         #[arg(long)]
         force: bool,
@@ -183,6 +197,19 @@ enum Action {
     },
     /// What stands, is being built or lies in ruins, and whose idea it was.
     Works {
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// The stories of the people, the most remarkable first; or one life.
+    Stories {
+        #[arg(long, default_value_t = 10)]
+        first: usize,
+        /// The life and the ties of one person.
+        #[arg(long)]
+        person: Option<PersonId>,
         /// One land of a world of all lands.
         #[arg(long)]
         land: Option<Homeland>,
@@ -377,6 +404,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         Action::Status { .. }
         | Action::Customs { .. }
         | Action::Works { .. }
+        | Action::Stories { .. }
         | Action::Events { .. }
         | Action::Why { .. }
         | Action::Road { .. }
@@ -389,6 +417,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             land,
             roads,
             customs,
+            ties,
             force,
         } => {
             if !force && file.exists() {
@@ -399,9 +428,9 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             }
             match (land, roads) {
                 (Lands::All, roads) => {
-                    realm::found(file, *seed, *customs, roads.unwrap_or_default())?
+                    realm::found(file, *seed, *customs, roads.unwrap_or_default(), *ties)?
                 }
-                (Lands::One(land), None) => found(file, *seed, *land, *customs)?,
+                (Lands::One(land), None) => found(file, *seed, *land, *customs, *ties)?,
                 (Lands::One(_), Some(_)) => {
                     return Err("one land has no roads; pass --land all".into());
                 }
@@ -432,6 +461,20 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             match head.pick(*land)? {
                 Asked::Land(world) => works(world),
                 Asked::Realm(realm) => realm::works(realm),
+            }
+        }
+        Action::Stories {
+            first,
+            person,
+            land,
+            branch,
+        } => {
+            let head = Head::read(file, branch)?;
+            match (head.pick(*land)?, person) {
+                (Asked::Land(world), None) => told_stories(world, *first),
+                (Asked::Land(world), Some(person)) => life(world, *person)?,
+                (Asked::Realm(realm), None) => realm::stories(realm, *first),
+                (Asked::Realm(_), Some(_)) => return Err(realm::NAME_A_LAND.into()),
             }
         }
         Action::Status { land, branch } => {
@@ -646,8 +689,14 @@ fn is_of(world: &World, land: Option<Homeland>) -> Result<(), String> {
 
 // ---- new, run, do, branch --------------------------------------------------
 
-fn found(file: &Path, seed: u64, land: Homeland, customs: Tradition) -> Result<String, String> {
-    let sim = Sim::found_with(land, seed, customs);
+fn found(
+    file: &Path,
+    seed: u64,
+    land: Homeland,
+    customs: Tradition,
+    ties: Bonds,
+) -> Result<String, String> {
+    let sim = Sim::found_with(land, seed, customs).with_ties(ties);
     let (people, households, hash) = (
         sim.world().residents.len(),
         sim.world().households.len(),
@@ -1221,8 +1270,53 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::HouseRebuilt => 54,
         EventKind::StoreBurned { .. } => 55,
         EventKind::Healed => 56,
+        EventKind::FoodShared { .. } => 57,
+        EventKind::FoodRefused => 58,
+        EventKind::Sheltered => 59,
+        EventKind::Befriended => 60,
+        EventKind::FellInLove { .. } => 61,
+        EventKind::FellOut => 62,
+        EventKind::FeudBegan { .. } => 63,
+        EventKind::FeudTakenUp { .. } => 64,
+        EventKind::FeudEnded { .. } => 65,
+        EventKind::IdeaPassedOver { .. } => 66,
     };
     KINDS[index]
+}
+
+/// Each story with its title, years and events, then what is told of it.
+fn told_stories(world: &World, first: usize) -> String {
+    let stories = stories::stories(world);
+    let mut out = String::new();
+    for story in stories.iter().take(first) {
+        let years = [story.from, story.until].map(|t| Date::at(t).year);
+        let events: Vec<String> = story.events.iter().map(|e| e.to_string()).collect();
+        let _ = writeln!(
+            out,
+            "{}, years {} to {} ({})\n  {}\n",
+            story.title,
+            years[0],
+            years[1],
+            events.join(" "),
+            story.text()
+        );
+    }
+    let _ = writeln!(out, "stories: {}", stories.len());
+    out
+}
+
+fn life(world: &World, person: PersonId) -> Result<String, String> {
+    let Some(who) = world.people.get(person.index()) else {
+        return Err(format!("there is no person {person}"));
+    };
+    let mut out = format!("{} ({person})\n", who.name());
+    for sentence in stories::life_of(world, person) {
+        let _ = writeln!(out, "  {} {}", sentence.event, sentence.text);
+    }
+    for felt in stories::ties_of(world, person) {
+        let _ = writeln!(out, "  {:+} {}", felt.tie.warmth, felt.text);
+    }
+    Ok(out)
 }
 
 fn events(

@@ -545,3 +545,33 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
         assert!(works.contains(&format!("homeland: {land}")), "{works}");
     }
 }
+
+#[test]
+fn t4_stories_are_told_from_the_command_line() {
+    let dir = Dir::new("stories");
+    ok(&dir, "new --seed 1 --ties on");
+    ok(&dir, "run --years 30");
+    let told = ok(&dir, "stories --first 3");
+    let count = told
+        .lines()
+        .last()
+        .and_then(|l| l.strip_prefix("stories: "));
+    let count: usize = count.expect("a count").parse().expect("a number");
+    assert!(count > 0, "{told}");
+    // The first event named is in the log.
+    let events = told.lines().next().and_then(|l| l.split_once('('));
+    let first = events.expect("events").1.split([' ', ')']).next();
+    ok(&dir, &format!("why {}", first.expect("an event")));
+    let life = ok(&dir, "stories --person p1");
+    assert!(life.contains("(p1)"), "{life}");
+    refused(&dir, "stories --person p999999");
+
+    ok(&dir, "new --seed 1 --land all --ties on --force");
+    ok(&dir, "run --years 2");
+    assert!(ok(&dir, "stories").contains("homeland: woods"));
+    refused(&dir, "stories --person p1");
+    // Without ties nobody means anything to anybody.
+    ok(&dir, "new --seed 1 --force");
+    ok(&dir, "run --years 2");
+    assert_eq!(ok(&dir, "events --kind befriended"), "");
+}

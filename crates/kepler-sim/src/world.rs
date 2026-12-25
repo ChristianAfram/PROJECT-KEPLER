@@ -20,6 +20,7 @@ use crate::people::{
 use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
+use crate::ties::Ties;
 use crate::valley::Valley;
 use crate::works::Works;
 
@@ -333,6 +334,8 @@ pub struct World {
     pub events: EventLog,
     pub powers: Powers,
     pub works: Works,
+    /// `None` in a world whose people mean nothing to each other.
+    pub ties: Option<Ties>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -507,7 +510,11 @@ impl World {
                 &self.works,
             ),
         );
-        let bytes = postcard::to_stdvec(&state).expect("state serialises");
+        let mut bytes = postcard::to_stdvec(&state).expect("state serialises");
+        // A world without them has the hash it had before there were any.
+        if let Some(ties) = &self.ties {
+            bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -1229,6 +1236,7 @@ impl World {
             events,
             powers: Powers::default(),
             works: Works::default(),
+            ties: None,
             on_a_road: false,
         };
 

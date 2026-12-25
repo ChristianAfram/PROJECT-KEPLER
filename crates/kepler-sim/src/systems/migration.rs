@@ -16,6 +16,8 @@
 //!   livelihood since. `weak` and ill people cannot travel and stay behind, so
 //!   travellers always include an adult who is neither, and children are never left
 //!   without an adult.
+//! - Where people have ties, a household that has cause to leave goes in the same
+//!   month as people it is close to (`go_along`), and cites their `Left` too.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
@@ -50,6 +52,7 @@ use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
 use crate::systems::economy::{horizon_days, livelihood_causes, main_haul};
 use crate::systems::livings::room_for_hands;
+use crate::ties;
 use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand, World};
 
 /// Years of age.
@@ -107,11 +110,13 @@ impl System for Migration {
         // Ids are taken first: a partial departure appends a household.
         let residents: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
         let mouths = world.daily_need();
+        let before = world.events.len();
         for home in residents {
             if !leave_hungry(world, home, mouths, &mut dice) {
                 leave_idle(world, home, &mut dice);
             }
         }
+        go_along(world, before);
         if !anyone_short {
             arrive(world, &mut dice);
         }
@@ -243,13 +248,48 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
             .filter(|c| *c > workless),
     );
     if !lone.is_empty() && dice.chance(LONE_LEAVE) {
-        let goer = *dice.pick(&lone);
+        let goer = ties::goer(world, &lone, *dice.pick(&lone));
         world.depart(&[goer], LeaveReason::NoWork, &causes);
         return;
     }
     let travellers = able(world, home);
     if may_travel(world, home, &travellers) && dice.chance(IDLE_HOUSEHOLD_LEAVE) {
         world.depart(&travellers, LeaveReason::NoWork, &causes);
+    }
+}
+
+/// Households that go because people they are close to went this month (since event
+/// number `before`). Only those who have cause to leave themselves: they are short of
+/// food, or their work has not paid for long. One follows each that left.
+fn go_along(world: &mut World, before: usize) {
+    if world.ties.is_none() {
+        return;
+    }
+    let left = world.events.iter().skip(before);
+    let left = left.filter(|e| matches!(e.kind, EventKind::Left { .. }));
+    let left: Vec<(EventId, Vec<PersonId>)> = left.map(|e| (e.id, e.people.clone())).collect();
+    for (event, gone) in left {
+        let homes = world.resident_households().filter_map(|h| {
+            let hungry = h.short.filter(|_| h.short_days >= HUNGER_AFTER_DAYS);
+            let idle = h.workless.filter(|_| h.idle_days >= IDLE_AFTER_DAYS);
+            let trouble = hungry.or(idle)?;
+            let reason = match hungry {
+                Some(_) => LeaveReason::Hunger,
+                None => LeaveReason::NoWork,
+            };
+            let tie = ties::follows(world, h, &gone)?;
+            let travellers = able(world, h.id);
+            may_travel(world, h.id, &travellers).then_some((
+                tie,
+                reason,
+                vec![trouble, event, tie.why],
+                travellers,
+            ))
+        });
+        let closest = homes.max_by_key(|(tie, ..)| (tie.warmth, std::cmp::Reverse(tie.from)));
+        if let Some((_, reason, causes, travellers)) = closest {
+            world.depart(&travellers, reason, &causes);
+        }
     }
 }
 

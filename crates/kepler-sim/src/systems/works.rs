@@ -21,7 +21,8 @@
 //!   the last idea of its kind speaks for a work; when that is as much as this
 //!   homeland needs for it, the work with most of what it needs becomes the idea of
 //!   somebody it touches: one of the people in those events or their closest kin,
-//!   else one of a trade that would use it. `IdeaCame` cites the events. One idea
+//!   else one of a trade that would use it; where people have ties, whoever of them
+//!   has most people behind them (`ties`). `IdeaCame` cites the events. One idea
 //!   at a time, and not more than one in some years; an idea the player whispered
 //!   takes its place at any time.
 //! - Beginning. With nobody pressed by hunger, people enough to keep up one work
@@ -47,6 +48,7 @@ use std::cmp::Reverse;
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Mark;
 use crate::customs::Lesson;
+use crate::dice::Dice;
 use crate::events::{DeathReason, Event, EventKind};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, PersonId};
@@ -54,6 +56,7 @@ use crate::ledger::Money;
 use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::main_haul;
+use crate::ties;
 use crate::works::{Cost, Idea, SOUND, Sites, Stage, WHOLE, Wait, Work, WorkKind};
 use crate::world::{FieldStage, Regime, RiverBand, SoilBand, StoreBand, World};
 
@@ -558,10 +561,19 @@ fn think(world: &mut World) {
     let Some((_, kind, causes)) = best else {
         return;
     };
-    let Some(person) = champion(world, kind, &causes) else {
+    let could = champions(world, kind, &causes);
+    let Some((person, tie)) = ties::spokesman(world, &could) else {
         return;
     };
     let event = world.emit_person(EventKind::IdeaCame { work: kind }, &causes, person);
+    if person != could[0] {
+        let causes: Vec<EventId> = [event].into_iter().chain(tie).collect();
+        let kind = EventKind::IdeaPassedOver { work: kind };
+        let home = Some(world.person(could[0]).household);
+        let people = [could[0], person];
+        let tick = world.tick;
+        world.events.push(tick, kind, &causes, &people, home, false);
+    }
     world.works.idea = Some(Idea {
         kind,
         person,
@@ -586,8 +598,8 @@ fn counted(back: &Lookback, kind: WorkKind, since: Tick) -> (i64, Vec<EventId>) 
     (by_weight.iter().map(|(sum, _)| sum).sum(), told)
 }
 
-/// Who thinks of it: somebody it touches.
-fn champion(world: &World, kind: WorkKind, causes: &[EventId]) -> Option<PersonId> {
+/// Who could think of it: those it touches, whom it touches most first.
+fn champions(world: &World, kind: WorkKind, causes: &[EventId]) -> Vec<PersonId> {
     let heard = |p: &PersonId| {
         let person = world.person(*p);
         let age = person.age(world.tick);
@@ -610,8 +622,18 @@ fn champion(world: &World, kind: WorkKind, causes: &[EventId]) -> Option<PersonI
             .chain(parents)
             .chain(children.map(|c| c.id))
     });
-    if let Some(person) = kin.into_iter().find(heard) {
-        return Some(person);
+    let mut touched: Vec<PersonId> = Vec::new();
+    for person in kin.filter(heard) {
+        if !touched.contains(&person) {
+            touched.push(person);
+        }
+        // Without ties the first is the one.
+        if world.ties.is_none() {
+            break;
+        }
+    }
+    if !touched.is_empty() {
+        return touched;
     }
     let trades: &[Occupation] = match kind {
         WorkKind::Channel | WorkKind::Clearing | WorkKind::Mill => {
@@ -630,10 +652,20 @@ fn champion(world: &World, kind: WorkKind, causes: &[EventId]) -> Option<PersonI
             .filter(|p| world.person(*p).occupation == *trade)
             .collect();
         if !of_trade.is_empty() {
-            return Some(*dice.pick(&of_trade));
+            return drawn_first(of_trade, &mut dice);
         }
     }
-    (!adults.is_empty()).then(|| *dice.pick(&adults))
+    if adults.is_empty() {
+        return adults;
+    }
+    drawn_first(adults, &mut dice)
+}
+
+fn drawn_first(mut people: Vec<PersonId>, dice: &mut Dice) -> Vec<PersonId> {
+    let drawn = *dice.pick(&people);
+    people.retain(|p| *p != drawn);
+    people.insert(0, drawn);
+    people
 }
 
 // ---- beginning -------------------------------------------------------------
