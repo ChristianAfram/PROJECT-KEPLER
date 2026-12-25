@@ -10,6 +10,12 @@
 | Commands: drought, cold, fair weather, rain, grain, money, open stores, settlers | real | Logged with their consequences. What is given is entered in the ledgers as a gift |
 | Fever | approximate | The player chooses the severity. One draw per person and fever decides whether it strikes them, on which of 30 days and for how long; nobody infects anybody. Severity, age, hunger and health set the risk of dying. Severity 1, 2 and 3 kill 1.7 to 1.9, 5.7 to 5.9 and 13.8 to 14.9 % of a village, by land, over 40 seeds in each |
 | Pointed powers: strike, heal, inspire | real | Logged with what follows. A stroke may fail to set a house alight. A whispered idea goes before the village's own, but is built only when nothing stands in its way |
+| Two gods, favour and prices | real | On `kepler/m5`, not in a release. Every power is paid from favour in a ledger; the rival pays the same prices and may use only what the player can see |
+| Belief: trust and fear per person, thanks and blame, lost faith | real | On `m5/faith`, being balanced; four of its tests are red. People judge by what they saw and may be wrong |
+| Shrines and feasts | approximate | Built by the village's own labour, feasts eaten from its store. No walk to a shrine is simulated: it counts as visited while enough people hold the feeling. A mended shrine is not logged |
+| Who stands praying at a shrine, who gathers at a feast, which shrine shows the offerings | approximate | Chosen by the viewer after a logged prayer, thanks or offering; the simulation is to place them |
+| Ties, feuds and stories | real | On `m6/ties`, off by default: two old gates are red with ties on. "Side by side" means the same trade and age, not the same spot; a feud has no violence; ties stay in the land somebody leaves |
+| Counted settlements (the planet engine) | approximate | On `kepler/engine`. Totals by home instead of days of single people; true to the full model over 200 seeds a land (E2b), not over ten (E2, see `BLOCKERS.md` B4). With gods or roads they cannot be counted yet |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
 | Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
 | Winter, snow cover, meltwater | real | One lumped snowpack; an early or late winter is an event |
