@@ -23,9 +23,10 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
-use kepler_sim::narrate::describe;
-use kepler_sim::{Event, EventId, EventKind, Far, World};
+use kepler_sim::gods::{God, Verdict};
+use kepler_sim::{Command, Event, EventId, EventKind, Far, World};
 
+use super::faith;
 use super::look::{self, Bare, Icon, Tip, icon, on_picture};
 use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
@@ -40,6 +41,9 @@ const PAGE: usize = 40;
 const LATEST: usize = 4;
 /// Causes shown under a row before the middle of the chain is left out.
 const MAX_STEPS: usize = 6;
+/// The village thanks and blames all the time, and the rival gives often: the
+/// same thing is news again only after so long.
+const NEWS_QUIET: Tick = 180 * DAY;
 /// Of those, how many come from the root end when the chain is cut.
 const ROOT_STEPS: usize = 2;
 
@@ -78,6 +82,8 @@ enum Tone {
     Built,
     Fire,
     Player,
+    /// What people make of the gods.
+    Faith,
 }
 
 impl Tone {
@@ -91,6 +97,7 @@ impl Tone {
             Self::Built => BUILT,
             Self::Fire => FIRE,
             Self::Player => theme::INK,
+            Self::Faith => faith::FAITH,
         }
     }
 }
@@ -109,8 +116,31 @@ enum Group {
     Returned,
     Burned,
     Rebuilt,
+    /// The village thanks or blames a god.
+    Credited(God, Verdict),
+    /// The rival's gifts, which it makes often.
+    RivalGift(Gift),
     /// From beyond the map. A village hall draws more than one at a time.
     Caravans,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gift {
+    Grain,
+    Silver,
+    Rain,
+    Idea,
+}
+
+/// `None` for a deed that is news every time: it hurts somebody, or is rare.
+fn gift(command: &Command) -> Option<Gift> {
+    match command {
+        Command::GiftGrain { .. } => Some(Gift::Grain),
+        Command::GiftMoney { .. } => Some(Gift::Silver),
+        Command::Rain { .. } => Some(Gift::Rain),
+        Command::Inspire { .. } => Some(Gift::Idea),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,18 +203,26 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::HouseRebuilt => class(Tone::Built, Filter::People, Some(Group::Rebuilt)),
         K::StoreBurned { .. } => class(Tone::Fire, Filter::Food, None),
         K::Healed => class(Tone::Life, Filter::People, None),
-        K::Command(_) | K::RivalDeed(_) | K::PowerRefused { .. } | K::GodForgotten { .. } => {
-            class(Tone::Player, Filter::Player, None)
-        }
-        K::Credited { .. } | K::VillageFaithTurned { .. } | K::FeastHeld { .. } => {
-            class(Tone::Life, Filter::People, None)
-        }
-        K::ShrineBegun { .. } | K::ShrineFinished { .. } => {
-            class(Tone::Built, Filter::People, None)
-        }
-        K::ShrineWorn { .. } | K::ShrineRuined { .. } => {
-            class(Tone::Hardship, Filter::People, None)
-        }
+        K::Command(_)
+        | K::PowerRefused {
+            god: God::You, ..
+        } => class(Tone::Player, Filter::Player, None),
+        K::Credited { god, verdict, .. } => class(
+            Tone::Faith,
+            Filter::People,
+            Some(Group::Credited(*god, *verdict)),
+        ),
+        K::RivalDeed(command) => class(
+            Tone::Faith,
+            Filter::People,
+            gift(command).map(Group::RivalGift),
+        ),
+        K::GodForgotten { .. }
+        | K::VillageFaithTurned { .. }
+        | K::FeastHeld { .. }
+        | K::ShrineBegun { .. }
+        | K::ShrineFinished { .. }
+        | K::ShrineRuined { .. } => class(Tone::Faith, Filter::People, None),
         K::FoodShared { .. } | K::Sheltered | K::FellInLove { .. } | K::FeudEnded { .. } => {
             class(Tone::Life, Filter::People, None)
         }
@@ -213,6 +251,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::OfferingMade { .. }
         | K::CameToBelieve { .. }
         | K::LostFaith { .. }
+        // Told by the shrine's ruin, if it comes to that.
+        | K::ShrineWorn { .. }
+        | K::PowerRefused { .. }
         | K::Befriended
         | K::IdeaPassedOver { .. } => None,
     }
@@ -259,10 +300,28 @@ impl Feed {
     fn read<'a>(&mut self, events: impl Iterator<Item = &'a Event>) {
         for event in events {
             self.seen += 1;
-            if let Some(class) = classify(&event.kind) {
+            // What one person thinks is on their page.
+            let private = matches!(event.kind, EventKind::Credited { .. });
+            if private && !event.people.is_empty() {
+                continue;
+            }
+            if let Some(class) = classify(&event.kind)
+                && !self.said_lately(event, class)
+            {
                 self.add(event, class);
             }
         }
+    }
+
+    /// A credit or a gift that the feed told of on an earlier day, not long ago.
+    fn said_lately(&self, event: &Event, class: Class) -> bool {
+        let Some(group @ (Group::Credited(..) | Group::RivalGift(_))) = class.group else {
+            return false;
+        };
+        let today = event.tick.div_euclid(DAY);
+        let recent = self.rows.iter().rev();
+        let mut recent = recent.take_while(|row| event.tick - row.tick < NEWS_QUIET);
+        recent.any(|row| row.class.group == Some(group) && row.tick.div_euclid(DAY) != today)
     }
 
     fn add(&mut self, event: &Event, class: Class) {
@@ -420,11 +479,27 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             "{events} households, {}, returned to {place}",
             people(heads)
         ),
+        Group::RivalGift(gift) => {
+            let what = match gift {
+                Gift::Grain => "grain",
+                Gift::Silver => "silver",
+                Gift::Rain => "rain",
+                Gift::Idea => "ideas",
+            };
+            format!("the rival god sent {what} {events} times")
+        }
+        Group::Credited(god, verdict) => {
+            let did = match verdict {
+                Verdict::Thanks => "thanked",
+                Verdict::Blame => "blamed",
+            };
+            format!("the village {did} {} for {events} things", faith::name(god))
+        }
     }
 }
 
 fn sentence(world: &World, event: &Event) -> String {
-    let mut words = describe(world, event);
+    let mut words = faith::told(world, event);
     if event.approximate {
         words += " (approximate)";
     }
@@ -1116,7 +1191,8 @@ mod tests {
     use crate::bridge::world_at;
     use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
-    use kepler_sim::{Command, Sim, WorkKind};
+    use kepler_sim::gods::Feeling;
+    use kepler_sim::{Sim, Tradition, WithGods, WorkKind};
 
     fn fed(world: &World) -> Feed {
         let mut feed = Feed {
@@ -1444,5 +1520,59 @@ mod tests {
             }
         }
         assert!(far > 0, "seed 7 has such days");
+    }
+
+    #[test]
+    fn news_of_faith_has_its_own_colour_and_private_thoughts_are_left_out() {
+        let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let mut event = sim
+            .world()
+            .events
+            .get(EventId(0))
+            .expect("founding")
+            .clone();
+        let credit = EventKind::Credited {
+            what: EventId(0),
+            god: God::You,
+            verdict: Verdict::Thanks,
+            right: true,
+        };
+        event.kind = credit.clone();
+        let mut feed = Feed::default();
+        feed.read([&event].into_iter());
+        assert_eq!(feed.rows.len(), 1);
+        assert_eq!(feed.rows[0].class.tone, Tone::Faith);
+        assert_eq!(Tone::Faith.color(), faith::FAITH);
+        // One person's thought is on their page only.
+        let mut feed = Feed::default();
+        event.people = vec![sim.world().residents[0]];
+        feed.read([&event].into_iter());
+        assert!(feed.rows.is_empty());
+        assert_eq!(feed.seen, 1);
+
+        let lost = EventKind::LostFaith { god: God::You };
+        assert!(classify(&lost).is_none());
+        let ruin = EventKind::ShrineRuined {
+            shrine: 0,
+            god: God::You,
+            built_of: Feeling::Trust,
+        };
+        assert_eq!(classify(&ruin).map(|c| c.tone), Some(Tone::Faith));
+        let group = Group::Credited(God::Rival, Verdict::Blame);
+        let words = group_text(group, 3, 0, "");
+        assert_eq!(words, "the village blamed the rival god for 3 things");
+    }
+
+    #[test]
+    fn faith_is_news_but_not_most_of_the_news() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(8 * YEAR);
+        let mut feed = Feed::default();
+        feed.read(sim.world().events.iter());
+        let faith = |row: &&Row| row.class.tone == Tone::Faith;
+        let of_faith = feed.rows.iter().filter(faith).count();
+        assert!(of_faith > 0, "silence");
+        let all = feed.rows.len();
+        assert!(of_faith * 3 <= all, "{of_faith} of {all}");
     }
 }

@@ -94,6 +94,8 @@ pub struct Ground<'a> {
     store: [[f32; 2]; 2],
     fields: Vec<&'a Field>,
     growth: Arc<Growth>,
+    /// Sites kept for shrines; none in a world without gods.
+    shrines: &'a [[f32; 2]],
 }
 
 fn grove(p: [f32; 2]) -> (i32, i32) {
@@ -117,9 +119,16 @@ impl<'a> Ground<'a> {
         Self {
             valley,
             growth,
+            shrines: &[],
             store: [square.barn, square.silo],
             fields: valley.fields.iter().chain(&valley.clearings).collect(),
         }
+    }
+
+    /// Stock stays clear of where shrines stand or could.
+    pub fn keeping_shrines(mut self) -> Self {
+        self.shrines = &self.valley.shrines;
+        self
     }
 
     pub fn in_water(&self, p: [f32; 2]) -> bool {
@@ -152,6 +161,7 @@ impl<'a> Ground<'a> {
             || near(&self.valley.workshops, SHOP_KEEP_M)
             || near(&self.store, STORE_KEEP_M)
             || near(&self.valley.sites, SITE_KEEP_M)
+            || near(self.shrines, SITE_KEEP_M)
     }
 
     /// Whether the channel comes within `room` metres of a point.

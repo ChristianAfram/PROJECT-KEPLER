@@ -402,12 +402,12 @@ fn sentence(world: &World, event: &Event) -> String {
         } => credited(world, event, *what, *god, *verdict, *right),
         EventKind::CameToBelieve { god, feeling } => format!(
             "{} came to believe in {} out of {}",
-            who(world, event),
+            who_all(world, event),
             god.title(),
             feeling.name()
         ),
         EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", who(world, event), god.title())
+            format!("{} turned away from {}", who_all(world, event), god.title())
         }
         EventKind::VillageFaithTurned {
             god,
@@ -485,11 +485,7 @@ fn credited(
 ) -> String {
     let by = match event.people.len() {
         0 => "the village".to_string(),
-        1 => who(world, event),
-        n => {
-            let others = plural(n as i64 - 1, "other", "others");
-            format!("{} and {others}", who(world, event))
-        }
+        _ => who_all(world, event),
     };
     let rightly = if right { "rightly" } else { "wrongly" };
     let did = match verdict {
@@ -726,6 +722,17 @@ fn who(world: &World, event: &Event) -> String {
     match event.people.first() {
         Some(id) => format!("{},", aged(world, *id, event.tick)),
         None => household_name(world, event.household).unwrap_or_else(|| "someone".to_string()),
+    }
+}
+
+/// The first of them, and how many more.
+fn who_all(world: &World, event: &Event) -> String {
+    match event.people.len() {
+        0 | 1 => who(world, event),
+        n => {
+            let others = plural(n as i64 - 1, "other", "others");
+            format!("{} and {others}", who(world, event))
+        }
     }
 }
 

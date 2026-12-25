@@ -10,7 +10,7 @@
 //! and nowhere else:
 //! - Favour changes only together with an event that says so. [`EventKind::favour`]
 //!   reads the amount back, so the log is the account.
-//! - Trust and fear change only through `World::sway`, which wants the event that
+//! - Trust and fear change only through `World::sway_all`, which wants the event that
 //!   did it and tells when somebody begins or ceases to believe.
 //! - [`Gods::faith`] lists the residents and nobody else. People on the road take
 //!   what they believe along, see [`crate::realm`].
@@ -30,7 +30,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Favour, Food};
 use crate::people::MAX;
 use crate::works::{Stage, WHOLE};
-use crate::world::World;
+use crate::world::{World, note_cause};
 
 /// Whoever trusts or fears a god at least this much believes in it, permille.
 pub const BELIEVES: i32 = 300;
@@ -177,6 +177,18 @@ impl Faith {
             Feeling::Trust
         }
     }
+}
+
+/// Something that moves what one resident holds of a god.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub person: PersonId,
+    pub god: God,
+    pub feeling: Feeling,
+    pub by: i32,
+    /// The event that did it. `None` for what only fades: that is still held, as far
+    /// as it is, because of what last renewed it.
+    pub why: Option<EventId>,
 }
 
 /// What one person holds of both gods, in the order of `God::ALL`.
@@ -525,8 +537,6 @@ impl Standing {
 
 /// What the systems change of the gods, each with the event that says so. All of it
 /// does nothing in a world without them.
-// Until `faith`, `rival` and `shrines` do more than keep the lists.
-#[allow(dead_code)]
 impl World {
     /// Log an event that brings or costs favour and move as much. The only way to
     /// change an account. Panics if the kind says nothing of favour, or if it takes
@@ -582,7 +592,7 @@ impl World {
 
     /// A person, or with nobody named the whole village, holds that a god is behind
     /// `what`. Whether it is so is written down for the player, and nobody in the
-    /// sim may ask. Changes no faith: `sway` with this event as the reason does.
+    /// sim may ask. Changes no faith: `sway_all` with this event as the reason does.
     pub(crate) fn credit(
         &mut self,
         what: EventId,
@@ -602,8 +612,90 @@ impl World {
         Some(log.push(tick, kind, &[what], by, None, false))
     }
 
-    /// Change what a resident holds of a god by `by`, because of `why`. If they
-    /// begin or cease to believe with it, that is an event, which is returned.
+    /// Change what residents hold of the gods. Those who begin or cease to believe
+    /// with all of it are told of together, one event for each god and turn, which
+    /// cites what moved them.
+    pub(crate) fn sway_all(&mut self, changes: &[Change]) -> Vec<EventId> {
+        let mut before: BTreeMap<(PersonId, God), bool> = BTreeMap::new();
+        let homeland = self.homeland;
+        for change in changes {
+            let origin = self.here(self.person(change.person).origin);
+            let Some(held) = self
+                .gods
+                .as_mut()
+                .and_then(|g| g.faith.get_mut(&change.person))
+            else {
+                continue;
+            };
+            let faith = &mut held[change.god as usize];
+            let believed = faith.believes();
+            let (held, cited) = match change.feeling {
+                Feeling::Trust => (&mut faith.trust, &mut faith.trust_why),
+                Feeling::Fear => (&mut faith.fear, &mut faith.fear_why),
+            };
+            let after = held.saturating_add(change.by).clamp(0, MAX);
+            if after == *held {
+                continue;
+            }
+            *held = after;
+            if let Some(event) = change.why {
+                *cited = Far {
+                    land: homeland,
+                    event,
+                };
+            } else if cited.land != homeland {
+                // It fades with them here, far from where it happened.
+                *cited = origin;
+            }
+            before
+                .entry((change.person, change.god))
+                .or_insert(believed);
+        }
+        // To belief out of this feeling, or away from it: who, and because of what.
+        type Turned = (Vec<PersonId>, Vec<EventId>);
+        let mut turned: BTreeMap<(God, Option<Feeling>), Turned> = BTreeMap::new();
+        for ((person, god), believed) in before {
+            let faith = self.gods.as_ref().and_then(|g| g.faith(person, god));
+            let Some(faith) = faith.filter(|f| f.believes() != believed) else {
+                continue;
+            };
+            let turn = (!believed).then(|| faith.strongest());
+            let why = faith.why(faith.strongest());
+            let why = if why.land == homeland {
+                why.event
+            } else {
+                self.person(person).origin
+            };
+            let (people, causes) = turned.entry((god, turn)).or_default();
+            people.push(person);
+            note_cause(causes, why);
+        }
+        let mut told = Vec::new();
+        for ((god, turn), (people, causes)) in turned {
+            let kind = match turn {
+                Some(feeling) => EventKind::CameToBelieve { god, feeling },
+                None => EventKind::LostFaith { god },
+            };
+            let event = match people[..] {
+                [person] => self.emit_person(kind, &causes, person),
+                _ => {
+                    let (tick, log) = (self.tick, &mut self.events);
+                    log.push(tick, kind, &causes, &people, None, false)
+                }
+            };
+            if turn.is_none()
+                && let Some(gods) = &mut self.gods
+            {
+                gods.of_mut(god).last_loss = event;
+            }
+            told.push(event);
+        }
+        told
+    }
+
+    /// The same for one resident and one reason.
+    // For `shrines`, which moves the faith of few at a time.
+    #[allow(dead_code)]
     pub(crate) fn sway(
         &mut self,
         person: PersonId,
@@ -612,30 +704,15 @@ impl World {
         by: i32,
         why: EventId,
     ) -> Option<EventId> {
-        let reason = self.here(why);
-        let gods = self.gods.as_mut()?;
-        let faith = &mut gods.faith.get_mut(&person)?[god as usize];
-        let believed = faith.believes();
-        let (held, cited) = match feeling {
-            Feeling::Trust => (&mut faith.trust, &mut faith.trust_why),
-            Feeling::Fear => (&mut faith.fear, &mut faith.fear_why),
+        let why = Some(why);
+        let change = Change {
+            person,
+            god,
+            feeling,
+            by,
+            why,
         };
-        let after = held.saturating_add(by).clamp(0, MAX);
-        if after == *held {
-            return None;
-        }
-        *held = after;
-        *cited = reason;
-        let kind = match (believed, faith.believes()) {
-            (false, true) => EventKind::CameToBelieve { god, feeling },
-            (true, false) => EventKind::LostFaith { god },
-            _ => return None,
-        };
-        let event = self.emit_person(kind, &[why], person);
-        if believed && let Some(gods) = &mut self.gods {
-            gods.of_mut(god).last_loss = event;
-        }
-        Some(event)
+        self.sway_all(&[change]).first().copied()
     }
 
     /// Tell how the village as a whole holds with a god, if that has moved by

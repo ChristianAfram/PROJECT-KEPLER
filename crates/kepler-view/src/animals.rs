@@ -294,7 +294,11 @@ fn arrive(
 ) {
     let valley = timeline.valley();
     let growth = Arc::new(Growth::of(valley));
-    let plan = herd::lay_out(&Ground::on(valley, growth.clone()));
+    let mut ground = Ground::on(valley, growth.clone());
+    if timeline.world().gods.is_some() {
+        ground = ground.keeping_shrines();
+    }
+    let plan = herd::lay_out(&ground);
     let rows = buffers.add(ShaderBuffer::new(
         vec![Row::default(); ROWS],
         RenderAssetUsages::default(),

@@ -53,6 +53,19 @@ impl Deed {
         }
     }
 
+    /// A command of the power behind it, for its price.
+    pub fn priced_as(self) -> Option<Command> {
+        match self {
+            Self::Strike(at) => Some(Command::Strike { at }),
+            Self::Heal(person) => Some(Command::Heal { person }),
+            Self::Whisper(person) => Some(Command::Inspire {
+                person,
+                work: WorkKind::ALL[0],
+            }),
+            Self::Look(..) => None,
+        }
+    }
+
     /// The command it sends at once; `None` where there is more to ask first.
     pub fn command(self) -> Option<Command> {
         match self {
@@ -391,6 +404,7 @@ fn waiting(wait: Option<Wait>) -> String {
             which(nth),
             kind.title()
         ),
+        Some(Wait::Shrine) => "It waits: a shrine is being built.".into(),
         Some(Wait::Hunger) => "It waits: too many are short of food.".into(),
         Some(Wait::Hands { people }) => format!(
             "It waits: the village has {} too few to keep it up.",

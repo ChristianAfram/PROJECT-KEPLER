@@ -28,6 +28,8 @@ pub mod plan;
 pub mod projects;
 mod props;
 mod roof;
+pub mod shrine;
+pub mod shrines;
 mod smoke;
 mod snow;
 mod wall;
@@ -53,6 +55,7 @@ use kepler_sim::{Homeland, HouseholdId, World};
 
 use self::projects::{Forge, ReadVillage, Village};
 use self::props::Prop;
+use self::shrines::Sanctuaries;
 use self::smoke::Smoking;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
 use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
@@ -357,6 +360,7 @@ fn follow_homes(
     mut worn: ResMut<Worn>,
     mut images: ResMut<Assets<Image>>,
     village: Res<Village>,
+    sanctuaries: Option<Res<Sanctuaries>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
     let look = |plot: usize, household| Dwelling {
@@ -472,7 +476,11 @@ fn follow_homes(
     }
 
     // The lanes reach whatever has been built.
-    worn.set_works(projects::marks(valley, &village.works, built));
+    let mut marks = projects::marks(valley, &village.works, built);
+    if let Some(sanctuaries) = &sanctuaries {
+        shrines::mark(&mut marks, valley, sanctuaries, built);
+    }
+    worn.set_works(marks);
     worn.follow(valley, built, &mut images);
 }
 
@@ -689,21 +697,36 @@ impl Plugin for SettlementPlugin {
     fn build(&self, app: &mut App) {
         on_arrival(app, setup.in_set(ArriveSet::Build));
         app.init_resource::<Smoking>()
-            .add_plugins((smoke::plugin, projects::plugin, fire::plugin))
+            .add_plugins((
+                smoke::plugin,
+                projects::plugin,
+                fire::plugin,
+                shrines::plugin,
+            ))
             .add_systems(Startup, smoke::setup)
             .add_systems(Leave, |mut smoking: ResMut<Smoking>| smoking.0.clear())
             .add_systems(
                 Update,
                 (
-                    follow_homes.run_if(resource_changed::<Village>.or_else(day_passed)),
+                    follow_homes.run_if(
+                        resource_changed::<Village>
+                            .or_else(resource_exists_and_changed::<Sanctuaries>)
+                            .or_else(day_passed),
+                    ),
                     // A gift shows at once, even while paused.
                     follow_store.run_if(resource_changed::<Timeline>),
-                    follow_life.run_if(resource_changed::<Village>.or_else(hour_passed)),
+                    follow_life.run_if(
+                        resource_changed::<Village>
+                            .or_else(resource_exists_and_changed::<Sanctuaries>)
+                            .or_else(hour_passed),
+                    ),
                     smoke::drift,
+                    smoke::rise,
                 )
                     .chain()
                     .after(ReadVillage)
                     .after(projects::Dressed)
+                    .after(shrines::Raised)
                     .in_set(Phase::Show),
             );
     }
