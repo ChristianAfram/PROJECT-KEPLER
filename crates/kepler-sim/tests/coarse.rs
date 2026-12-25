@@ -2,6 +2,7 @@
 
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
+use kepler_sim::ledger::{Food, Money};
 use kepler_sim::{Homeland, Sim, clock};
 
 const YEARS: i64 = 60;
@@ -85,6 +86,39 @@ fn the_weather_is_that_of_the_full_world() {
             assert_eq!(weather.regime, counts.sky.regime, "{land} month {month}");
             let off = weather.temperature_c - f64::from(counts.sky.now_mc) / 1000.0;
             assert!(off.abs() < 0.01, "{land} month {month}: off by {off} C");
+        }
+    }
+}
+
+/// Before luck sets them apart, what is earned, bought and eaten is the same.
+#[test]
+fn the_first_quarter_costs_and_earns_what_it_does_in_the_full_world() {
+    for land in Homeland::ALL {
+        let mut sim = Sim::found(land, 6);
+        let mut counts = Counts::of(sim.world());
+        sim.advance(3 * clock::MONTH);
+        (0..3).for_each(|_| counts.step());
+        let world = sim.world();
+        let homes = || world.resident_households().map(|h| h.id);
+        let full_purses: i64 = homes().map(|h| world.money.balance(Money::Purse(h))).sum();
+        let purses: i64 = counts.homes.iter().map(|h| h.purse).sum();
+        let pairs = [
+            ("purses", full_purses, purses),
+            (
+                "treasury",
+                world.money.balance(Money::Treasury),
+                counts.market.treasury,
+            ),
+            (
+                "store",
+                world.food.balance(Food::Granary),
+                counts.market.store_g,
+            ),
+        ];
+        for (what, full, coarse) in pairs {
+            let off = (coarse - full).abs() * 100 / full;
+            println!("{land} {what}: full {full}, coarse {coarse}");
+            assert!(off <= 5, "{land} {what}: full {full}, coarse {coarse}");
         }
     }
 }

@@ -63,20 +63,19 @@ impl Counts {
                 [relief.workerless, relief.scarce]
             },
             now: self.months(),
+            hands: self.hands,
         };
-        let (mut went_short, mut changed) = (false, false);
+        let mut went_short = false;
         for home in &mut self.homes {
             let was_short = home.short;
-            changed |= home.live(&mut table);
+            home.live(&mut table);
             went_short |= home.short && !was_short;
         }
         self.market.store_g = table.store_g;
         self.market.treasury += table.paid;
         self.food.eaten += table.eaten;
         self.money.spent += table.spent;
-        if changed {
-            self.count_hands();
-        }
+        self.hands = table.hands;
         if went_short {
             self.live_through(Lived::WentShort, self.market.band_event);
         }
@@ -95,6 +94,8 @@ struct Table {
     /// Share of their need the poor are given, without and with somebody who works.
     relief: [i64; 2],
     now: i32,
+    /// Minutes of work an hour, by trade.
+    hands: [i64; 6],
 }
 
 // ---- hunger ----------------------------------------------------------------
@@ -112,19 +113,33 @@ pub(super) fn ceiling(age: i32) -> i32 {
 impl Home {
     /// Pence from the common store and from what was sold, at `pay` for each hand.
     fn earned(&self, pay: &[[i64; 2]; 6]) -> [i64; 2] {
-        let (mut wages, mut sales) = (0, 0);
-        for (hands, [common, own]) in self.hands.iter().zip(pay) {
-            if *hands > 0 {
-                wages += i64::from(*hands) * common;
-                sales += i64::from(*hands) * own;
-            }
-        }
+        let of = |slot: usize, from: usize| i64::from(self.hands[slot]) * pay[slot][from];
+        let wages = (0..6).map(|slot| of(slot, 0)).sum::<i64>();
+        // Only crafters and woodcutters sell.
+        let sales = of(4, 1) + of(5, 1);
         [wages / PENNY, sales / PENNY]
     }
 
-    /// Shop, eat and be judged for a day. Returns whether anybody's health changed.
-    fn live(&mut self, table: &mut Table) -> bool {
+    /// Shop, eat and be judged for a day.
+    fn live(&mut self, table: &mut Table) {
         let need = self.need;
+        // A day's food in thousandths of a penny.
+        let worth = need * table.price;
+        // Most homes on most days fill up what they ate yesterday, and that is all.
+        let full = self.settled && !self.short && self.pantry == (e::PANTRY_DAYS - 1) * need;
+        if full && table.ration >= 1000 && table.store_g >= need {
+            let paid = (worth + 999) / 1000;
+            if self.purse >= paid {
+                self.purse -= paid;
+                table.paid += paid;
+                table.store_g -= need;
+                table.eaten += need;
+                self.short_days = 0;
+                self.spend(worth, table);
+                self.judge_work(worth / 1000);
+                return;
+            }
+        }
         let mut want = (e::PANTRY_DAYS * need - self.pantry).max(0);
         if table.ration < 1000 {
             want = want.min(need * table.ration / 1000);
@@ -148,23 +163,30 @@ impl Home {
             self.pantry += given;
         }
 
-        let excess = self.purse - e::SAVINGS_DAYS * need * table.price / 1000;
+        self.spend(worth, table);
+        self.judge_food(table);
+        self.judge_work(worth / 1000);
+
+        let ate = self.pantry.min(need);
+        self.pantry -= ate;
+        table.eaten += ate;
+        if ate < need || !self.settled {
+            let before = self.hands;
+            self.feel(ate, table.now);
+            for slot in 0..before.len() {
+                table.hands[slot] += i64::from(self.hands[slot] - before[slot]);
+            }
+        }
+    }
+
+    /// Goods from beyond the map, for what is not kept for bad times.
+    fn spend(&mut self, worth: i64, table: &mut Table) {
+        let excess = self.purse - e::SAVINGS_DAYS * worth / 1000;
         if excess > 0 {
             let goods = excess * e::GOODS_PERCENT / 100;
             self.purse -= goods;
             table.spent += goods;
         }
-        self.judge_food(table);
-        self.judge_work(need * table.price / 1000);
-
-        let ate = self.pantry.min(need);
-        self.pantry -= ate;
-        table.eaten += ate;
-        let hungry = ate < need || !self.settled;
-        if hungry {
-            self.feel(ate, table.now);
-        }
-        hungry
     }
 
     fn judge_food(&mut self, table: &Table) {
