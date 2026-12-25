@@ -163,6 +163,42 @@ pub fn verdict(event: &Event, who: &str) -> Option<[Block; 2]> {
     ])
 }
 
+/// Why a ruin is one, as far as its history (oldest first) tells.
+fn fallen<'a>(
+    get: impl Fn(EventId) -> Option<&'a Event> + Copy,
+    history: &[EventId],
+    forgotten: bool,
+) -> &'static str {
+    if forgotten {
+        return "Its god is forgotten, and it fell. Nobody will raise it again.";
+    }
+    let events = history.iter().rev().filter_map(|id| get(*id));
+    let mut events = events.skip_while(|e| !matches!(e.kind, EventKind::ShrineRuined { .. }));
+    let Some(ruin) = events.next() else {
+        return "It lies in ruins.";
+    };
+    let finished = events
+        .find_map(|e| match e.kind {
+            EventKind::ShrineFinished { .. } => Some(true),
+            EventKind::ShrineBegun { .. } => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let hungry = ruin.causes.iter().any(|id| {
+        get(*id).is_some_and(|e| {
+            matches!(
+                e.kind,
+                EventKind::GranaryEmpty | EventKind::GranaryLow { .. }
+            )
+        })
+    });
+    match (finished, hungry) {
+        (true, _) => "Nobody came, and it fell. It may rise again on its stones.",
+        (false, true) => "Hunger stopped the work before it was done. It may be taken up again.",
+        (false, false) => "The work stood still and was given up. It may be taken up again.",
+    }
+}
+
 /// What a shrine is for, in words a new player needs once.
 fn purpose(shrine: &Shrine) -> &'static str {
     match (shrine.god, shrine.built_of) {
@@ -216,9 +252,15 @@ pub fn shrine_page(world: &World, index: &Index, at: u32) -> Option<Page> {
                 tone: Tone::Ink,
             });
         }
-        Stage::Ruined => blocks.push(Block::Note(
-            "Nobody came, and it fell. It may rise again on its stones.".into(),
-        )),
+        Stage::Ruined => {
+            let forgotten = world
+                .gods
+                .as_ref()
+                .is_some_and(|g| g.of(shrine.god).lost.is_some());
+            let get = |id| world.events.get(id);
+            let why = fallen(get, index.shrine(at), forgotten);
+            blocks.push(Block::Note(why.into()));
+        }
     }
     if let Some(begun) = world.events.get(shrine.begun_by) {
         blocks.push(Block::Heading("Why it was begun".into()));
@@ -247,6 +289,57 @@ mod tests {
         let mut index = Index::default();
         index.update(&world.events);
         index
+    }
+
+    #[test]
+    fn a_ruin_says_why_it_is_one() {
+        let (god, built_of) = (God::You, Feeling::Trust);
+        let shrine = 0;
+        let mut log: Vec<Event> = Vec::new();
+        let mut add = |kind: EventKind, causes: &[EventId]| {
+            let id = EventId(log.len() as u32);
+            log.push(Event {
+                id,
+                tick: 0,
+                kind,
+                causes: causes.to_vec(),
+                people: Vec::new(),
+                household: None,
+                approximate: false,
+            });
+            id
+        };
+        let ruin = EventKind::ShrineRuined {
+            shrine,
+            god,
+            built_of,
+        };
+        let hunger = add(EventKind::GranaryEmpty, &[]);
+        let begun = add(
+            EventKind::ShrineBegun {
+                shrine,
+                god,
+                built_of,
+            },
+            &[],
+        );
+        let starved = add(ruin.clone(), &[hunger, begun]);
+        let finished = add(
+            EventKind::ShrineFinished {
+                shrine,
+                god,
+                built_of,
+                days: 9,
+            },
+            &[begun],
+        );
+        let left = add(ruin, &[finished]);
+        let why = |history: &[EventId], forgotten| {
+            fallen(|id| log.get(id.0 as usize), history, forgotten)
+        };
+        assert!(why(&[begun, starved], false).starts_with("Hunger"));
+        assert!(why(&[begun, finished, left], false).starts_with("Nobody came"));
+        assert!(why(&[begun, finished, left], true).contains("forgotten"));
     }
 
     #[test]
