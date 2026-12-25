@@ -1,4 +1,4 @@
-//! Fire: what lightning sets alight, and what it costs.
+//! Fire: what storms and the player set alight, and what it costs.
 //!
 //! Owns what a stroke of lightning does and the health of those whose house
 //! burned. Enters houses in `world.works.burnt`; `systems::works` rebuilds them
@@ -12,9 +12,12 @@
 //! - "Sleeping at the neighbours'" is not simulated. Who lost a house loses some
 //!   health at once, and a little each cold day for up to a year, but never so
 //!   much that it alone makes them weak or likelier to die.
+//! - Storms strike only on a day of heavy rain from April to September, in worlds
+//!   whose people build (`Tradition::Living`): about one house in fifteen years.
 
-use crate::clock::{DAY, Tick, YEAR};
+use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::commands::Mark;
+use crate::customs::Tradition;
 use crate::dice::Dice;
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId};
@@ -49,6 +52,13 @@ const COLD_TOLL: i32 = 12;
 /// Running mean of the temperature below which a lost house is felt, degrees C.
 const COLD_C: f64 = 5.0;
 
+/// Chance that a day of heavy rain in the warm months brings a stroke.
+const STORM_CHANCE: f64 = 0.45;
+const WARM_MONTHS: std::ops::RangeInclusive<u8> = 4..=9;
+/// Shares of the strokes that hit a house and a work; the rest hit the store.
+const ON_HOUSES: f64 = 0.7;
+const ON_WORKS: f64 = 0.15;
+
 /// What a work loses when struck: at least, and how much the draw adds.
 const DAMAGE: (i32, usize) = (300, 401);
 /// Percent of the common store that burns: at least, and how many counts.
@@ -64,6 +74,7 @@ impl System for Fire {
 
     fn run(world: &mut World) {
         shiver(world);
+        storm(world);
     }
 }
 
@@ -260,10 +271,43 @@ fn burn_store(world: &mut World, stroke: EventId, dice: &mut Dice) {
     }
 }
 
+/// Lightning out of a storm.
+fn storm(world: &mut World) {
+    if world.customs.tradition != Tradition::Living {
+        return;
+    }
+    let Some((at, rain)) = world.weather.heavy_rain else {
+        return;
+    };
+    if world.tick - at >= DAY || !WARM_MONTHS.contains(&Date::at(at).month) {
+        return;
+    }
+    let mut dice = world.dice(Fire::NAME);
+    if !dice.chance(STORM_CHANCE) {
+        return;
+    }
+    let roll = dice.unit();
+    let standing: Vec<u32> = (0..)
+        .zip(&world.works.built)
+        .filter(|(_, w)| w.stage != Stage::Ruined)
+        .map(|(i, _)| i)
+        .collect();
+    let plots: Vec<u32> = world.resident_households().filter_map(|h| h.plot).collect();
+    let mark = if roll >= ON_HOUSES + ON_WORKS {
+        Mark::Store
+    } else if roll >= ON_HOUSES && !standing.is_empty() {
+        Mark::Work(*dice.pick(&standing))
+    } else if !plots.is_empty() {
+        Mark::Home(*dice.pick(&plots))
+    } else {
+        Mark::Store
+    };
+    strike(world, mark, rain);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::customs::Tradition;
     use crate::works::{WHOLE, Work, WorkKind};
 
     fn village() -> World {
