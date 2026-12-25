@@ -62,6 +62,7 @@ pub fn charred(mut house: House, shape: Shape, ways: &Ways, land: Homeland) -> H
     for shell in [&mut house.near, &mut house.far] {
         shell.keep(stays);
         shell.stain(soot);
+        shell.line();
     }
     let (x, z) = (w * 0.5 - 0.3, d * 0.5 - 0.3);
     let s = &mut house.near;
@@ -445,6 +446,14 @@ mod tests {
                 let lived = (ways.house)(shape);
                 let burnt = charred((ways.house)(shape), shape, ways, land);
                 assert!(burnt.near.triangles() > 100, "{land} {variant}");
+                // Without a roof the back wall is seen from within.
+                let [_, d, high, _] = shape.measures();
+                let seen = (0..40).filter(|n| {
+                    let x = (*n as f32 / 39.0 - 0.5) * 3.0;
+                    let (eye, to) = (Vec3::new(x, high * 0.5, 0.0), Vec3::new(x, high * 0.5, -d));
+                    burnt.near.hides(eye, to)
+                });
+                assert!(seen.count() > 20, "{land} {variant}: no back wall");
                 let light = |shell: super::super::mesh::Shell| {
                     let c = colours(&shell.mesh());
                     c.iter().map(|c| c[0] + c[1] + c[2]).sum::<f32>() / c.len() as f32
