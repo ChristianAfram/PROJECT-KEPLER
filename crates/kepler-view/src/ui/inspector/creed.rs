@@ -2,7 +2,7 @@
 //! gods, how the village holds with them, and whether what is credited to them
 //! is so. Data only, like the rest of the pages.
 
-use kepler_sim::clock::MONTH;
+use kepler_sim::clock::{Date, MONTH};
 use kepler_sim::gods::{Faith, Feeling, God, Shrine, Verdict};
 use kepler_sim::people::Person;
 use kepler_sim::works::{SOUND, Stage, WHOLE};
@@ -79,8 +79,9 @@ pub fn of_person(world: &World, realm: Option<&Realm>, person: &Person, blocks: 
 }
 
 /// Trust and fear at the end of each month, from what the village was told had
-/// turned. Before the first telling it is taken to have stood as told then.
-fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>) {
+/// turned, and the year it begins in. Nothing is drawn before the first
+/// telling: how things stood then is not known.
+fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>, i64) {
     let told: Vec<(i64, i32, i32)> = (0..world.events.len() as u32)
         .filter_map(|n| world.events.get(EventId(n)))
         .filter_map(|e| match e.kind {
@@ -96,16 +97,22 @@ fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>) {
     let months = world.tick.div_euclid(MONTH) as i32;
     let mut trust = Vec::new();
     let mut fear = Vec::new();
+    let first = told.first().map_or(world.tick, |t| t.0);
+    let mut since = None;
     for month in (months - CHART_MONTHS).max(0)..months {
         let end = i64::from(month + 1) * MONTH;
+        if end < first {
+            continue;
+        }
+        since.get_or_insert(end);
         let last = told.iter().take_while(|t| t.0 <= end).last();
-        let level = last.or(told.first()).map_or(now, |t| (t.1, t.2));
+        let level = last.map_or(now, |t| (t.1, t.2));
         trust.push(level.0 as f32);
         fear.push(level.1 as f32);
     }
     trust.push(now.0 as f32);
     fear.push(now.1 as f32);
-    (trust, fear)
+    (trust, fear, Date::at(since.unwrap_or(world.tick)).year)
 }
 
 /// How the village stands with both gods, and how that moved.
@@ -125,9 +132,10 @@ pub fn of_village(world: &World, blocks: &mut Vec<Block>) {
             gods.believers(god)
         );
         blocks.push(Block::Text(words, Tone::Ink));
-        let (trust, fear) = course(world, god, now);
+        let (trust, fear, since) = course(world, god, now);
         if trust.len() > 2 {
-            let caption = format!("Trust in {of} (green) and fear (red), up to 100%");
+            let caption =
+                format!("Trust in {of} (green) and fear (red) since year {since}, up to 100%");
             blocks.push(Block::FaithChart {
                 trust,
                 fear,
@@ -260,6 +268,33 @@ mod tests {
     use kepler_sim::{Far, Homeland, Sim, Tradition, WithGods};
 
     use super::*;
+
+    #[test]
+    fn the_chart_draws_nothing_before_the_first_thing_known() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(10 * kepler_sim::clock::YEAR);
+        let world = sim.world();
+        let now = world.gods.as_ref().expect("gods").mean(God::You);
+        let turned = |n: u32| {
+            let event = world.events.get(EventId(n))?;
+            let yours = matches!(
+                event.kind,
+                EventKind::VillageFaithTurned { god: God::You, .. }
+            );
+            yours.then_some(event)
+        };
+        let first = (0..world.events.len() as u32).find_map(turned);
+        let first = first.expect("nothing turned in ten years");
+        let (trust, fear, since) = course(world, God::You, now);
+        let months = (world.tick - first.tick) / MONTH;
+        assert!(
+            (trust.len() as i64 - months - 1).abs() <= 1,
+            "{}",
+            trust.len()
+        );
+        assert_eq!(trust.len(), fear.len());
+        assert!(since >= Date::at(first.tick).year, "{since}");
+    }
 
     #[test]
     fn a_shrine_has_a_page_that_says_whose_it_is_and_how_it_stands() {
