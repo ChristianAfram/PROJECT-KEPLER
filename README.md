@@ -4,7 +4,7 @@ Four lands that live without you, remember what happened, and can explain why:
 a valley, a desert, woods and snow, each with its own people, joined by roads.
 They build because of what they live through, and grow or fall by it.
 
-![Evening in the valley](docs/screens/valley.jpg)
+![Evening in the valley, 90 years on](docs/screens/valley.jpg)
 
 | ![Desert](docs/screens/desert.jpg) | ![Woods](docs/screens/woods.jpg) |
 |---|---|
