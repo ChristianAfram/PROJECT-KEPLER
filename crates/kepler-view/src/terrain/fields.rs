@@ -631,12 +631,13 @@ fn before(camera: &Transform) -> Vec3 {
 pub(super) struct Planted {
     at: Option<Vec3>,
     season: Option<Season>,
+    /// Order, place and bareness of the fields.
+    plots: Vec<(usize, Field, bool)>,
 }
 
 /// Keep stalks standing on the ground before the camera.
 pub(super) fn sow_near(
     timeline: Res<Timeline>,
-    village: Res<Village>,
     kit: Res<Kit>,
     camera: Query<&Transform, With<MainCamera>>,
     plots: Query<&Plot>,
@@ -652,13 +653,16 @@ pub(super) fn sow_near(
     let centre = before(camera);
     let last = last.of(&timeline);
     let moved = last.at.is_none_or(|at| at.distance(centre) > PATCH_M * 1.5);
-    let changed = last.season != Some(season) || village.is_changed();
+    let mut fields: Vec<_> = plots.iter().map(|p| (p.order, p.field, p.bare)).collect();
+    fields.sort_by_key(|f| f.0);
+    let changed = last.season != Some(season) || last.plots != fields;
     if !moved && !changed {
         return;
     }
     *last = Planted {
         at: Some(centre),
         season: Some(season),
+        plots: fields,
     };
     let mut there: BTreeMap<(usize, usize), Entity> = BTreeMap::new();
     for (entity, key) in &planted {
@@ -841,5 +845,51 @@ mod tests {
             ..season
         };
         assert!(super::patches(&field(), fallow, 0, 1).is_empty());
+    }
+
+    #[test]
+    fn stalks_are_sown_again_only_when_a_field_changes() {
+        let timeline = Timeline::of(crate::bridge::world_at(7, 3, [7, 1], 9, false));
+        let field = timeline.valley().fields[0];
+        let at = space::ground(timeline.valley(), field.centre) + Vec3::Y * 20.0;
+        let kinds = [Blades::Green, Blades::Ripe, Blades::Stubble];
+        let mut app = App::new();
+        app.insert_resource(timeline)
+            .init_resource::<Village>()
+            .insert_resource(Kit {
+                soil: default(),
+                stalks: kinds.map(|k| (k, default())).into(),
+                leaves: kinds.map(|k| (k, default())).into(),
+                stook: default(),
+                straw: default(),
+            })
+            .add_systems(Update, sow_near);
+        app.world_mut()
+            .spawn((MainCamera, Transform::from_translation(at)));
+        let plot = app
+            .world_mut()
+            .spawn(Plot {
+                field,
+                order: 0,
+                bare: false,
+                shown: None,
+            })
+            .id();
+        app.update();
+        let stalks = |app: &mut App| {
+            let mut query = app.world_mut().query_filtered::<Entity, With<Stalks>>();
+            let mut all: Vec<Entity> = query.iter(app.world()).collect();
+            all.sort();
+            all
+        };
+        let first = stalks(&mut app);
+        assert!(!first.is_empty(), "nothing stands in July");
+        // A day of building somewhere else.
+        app.world_mut().resource_mut::<Village>().works.labour += 1;
+        app.update();
+        assert_eq!(stalks(&mut app), first);
+        app.world_mut().get_mut::<Plot>(plot).expect("plot").bare = true;
+        app.update();
+        assert_ne!(stalks(&mut app), first);
     }
 }

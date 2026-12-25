@@ -19,7 +19,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use kepler_sim::Homeland;
 use kepler_sim::valley::{Field, Valley};
-use kepler_sim::works::{SOUND, Stage, Work, WorkKind, Works};
+use kepler_sim::works::{SOUND, Stage, WHOLE, Work, WorkKind, Works};
 
 use super::cottage::{RUBBLE, SILVERED};
 use super::mesh::{Shell, Surf, hash};
@@ -162,8 +162,22 @@ pub enum Task {
     Clear(Field),
 }
 
+/// The line of the water channel, whether it is dug or not.
+pub fn channel(valley: &Valley) -> Vec<Vec2> {
+    water::route(valley)
+}
+
+/// The standing work that is mended: with nothing to rebuild or build the hands
+/// go to upkeep, which the sim gives to the works in list order.
+pub fn mended(works: &Works) -> Option<&Work> {
+    if !works.burnt.is_empty() || works.under_way().is_some() {
+        return None;
+    }
+    works.standing().find(|w| w.condition < WHOLE)
+}
+
 /// What is worked at now: burnt houses first, as in the sim, then the work
-/// under way.
+/// under way, then upkeep.
 pub fn task(valley: &Valley, works: &Works) -> Option<Task> {
     if let Some(burnt) = works.burnt.first()
         && let Some(&home) = valley.homes.get(burnt.plot as usize)
@@ -173,7 +187,7 @@ pub fn task(valley: &Valley, works: &Works) -> Option<Task> {
         let half = half + Vec2::splat(1.0);
         return Some(Task::Build(Yard { frame, half }));
     }
-    let work = works.under_way()?;
+    let work = works.under_way().or_else(|| mended(works))?;
     if work.kind == WorkKind::Clearing {
         let field = valley.clearings.get(work.nth as usize)?;
         return Some(Task::Clear(*field));
@@ -846,6 +860,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// The middle and half size of each building of a work, in its own frame.
+    pub fn floors(kind: WorkKind, land: Homeland) -> Vec<(Vec2, Vec2)> {
+        let bays = buildings::plan(kind, land);
+        bays.iter().map(|b| (b.at, b.half)).collect()
+    }
+
     /// Every work there can be, all standing.
     pub fn everything() -> Works {
         let built = WorkKind::ALL
@@ -1110,6 +1130,35 @@ pub(crate) mod tests {
             works.built[0].stage = Stage::Standing;
             assert!(task(&valley, &works).is_none());
         }
+    }
+
+    #[test]
+    fn with_nothing_to_build_the_first_worn_work_is_mended() {
+        let valley = Valley::generate(7);
+        let mut works = everything();
+        assert!(mended(&works).is_none() && task(&valley, &works).is_none());
+        for index in [2, 5] {
+            works.built[index].condition = WHOLE - 1;
+        }
+        works.built[0].stage = Stage::Ruined;
+        works.built[0].condition = 0;
+        let first = works.built[2];
+        assert_eq!(mended(&works), Some(&first));
+        let Some(Task::Build(yard)) = task(&valley, &works) else {
+            panic!("nobody mends the {}", first.kind.title());
+        };
+        let (at, _) = yard.spot(&valley, 0.5);
+        assert!(plan::distance(at, valley.site(first.kind, first.nth)) < 16.0);
+        // Building and burnt houses come first.
+        works.burnt.push(Burnt {
+            plot: 4,
+            left: 1,
+            event: EventId(0),
+        });
+        assert!(mended(&works).is_none());
+        works.burnt.clear();
+        works.built[0].stage = Stage::Building;
+        assert!(mended(&works).is_none());
     }
 
     #[test]

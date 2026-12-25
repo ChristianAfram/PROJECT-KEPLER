@@ -1,6 +1,8 @@
-//! Fire: the flames and heavy smoke of the day something is struck, and the
-//! black shell a burnt house is until it is rebuilt. The sim says what burns
-//! and on which day; how the flames lick is decoration.
+//! Fire: the flames and heavy smoke of the hours after a house or the store
+//! burns, and the black shell a burnt house is until it is rebuilt. A struck
+//! work with a roof smokes a little: the sim says that lightning struck it, not
+//! that it burned. The sim says what burns and when; how long it is seen to, and
+//! how the flames lick, is decoration.
 
 use std::f32::consts::TAU;
 
@@ -10,7 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::Homeland;
 use kepler_sim::Mark;
-use kepler_sim::clock::{DAY, Tick};
+use kepler_sim::clock::{DAY, HOUR, Tick};
 use kepler_sim::events::{Event, EventKind};
 use kepler_sim::valley::Valley;
 use kepler_sim::works::{WorkKind, Works};
@@ -19,7 +21,7 @@ use super::cottage::House;
 use super::lands::Ways;
 use super::mesh::{Surf, hash, noise};
 use super::plan::{self, Shape};
-use super::projects::{Village, site_transform};
+use super::projects::{Look, Village, site_transform};
 use super::smoke::{self, Airy, Smoke};
 use super::{props, works};
 use crate::bridge::{Phase, Timeline};
@@ -30,6 +32,11 @@ use crate::space;
 
 const CHAR: Surf = Surf::new(Scan::Planks, 1.6, [0.09, 0.08, 0.075]);
 const ASH: Surf = Surf::new(Scan::Chips, 1.0, [0.35, 0.36, 0.4]);
+/// Sim time for which what burns is seen in flames, and a struck work smokes.
+const FLAMES_FOR: Tick = 6 * HOUR;
+const SMOKES_FOR: Tick = HOUR;
+/// Plume cards of the little smoke of a struck work.
+const WISPS: usize = 8;
 /// Days a burnt house still smoulders.
 const SMOULDER_DAYS: Tick = 4;
 /// Most fires drawn at once, and their cards.
@@ -96,19 +103,28 @@ pub fn charred(mut house: House, shape: Shape, ways: &Ways, land: Homeland) -> H
     house
 }
 
-/// The works and the store that burn today, of the events of one day. A house
-/// that lightning hit may not have caught: only `Works::burnt` says which did.
-pub fn struck<'a>(events: impl Iterator<Item = &'a Event>, today: Tick) -> Vec<Mark> {
+/// The struck works that still smoke and the store while it burns, with the
+/// tick of each. A house that lightning hit may not have caught: only
+/// `Works::burnt` says which did.
+pub fn struck<'a>(events: impl Iterator<Item = &'a Event>, now: Tick) -> Vec<(Tick, Mark)> {
     events
-        .filter(|e| e.tick.div_euclid(DAY) == today)
         .filter_map(|e| match e.kind {
             EventKind::LightningStruck {
                 mark: mark @ Mark::Work(_),
-            } => Some(mark),
-            EventKind::StoreBurned { .. } => Some(Mark::Store),
+            } => Some((e.tick, mark)),
+            EventKind::StoreBurned { .. } => Some((e.tick, Mark::Store)),
             _ => None,
         })
+        .filter(|&(tick, mark)| seen(tick, mark, now))
         .collect()
+}
+
+fn seen(tick: Tick, mark: Mark, now: Tick) -> bool {
+    let lasts = match mark {
+        Mark::Work(_) => SMOKES_FOR,
+        Mark::Home(_) | Mark::Store => FLAMES_FOR,
+    };
+    now - tick < lasts
 }
 
 /// Something alight: the middle of its floor and half its width.
@@ -116,12 +132,14 @@ pub fn struck<'a>(events: impl Iterator<Item = &'a Event>, today: Tick) -> Vec<M
 pub struct Blaze {
     pub at: Vec3,
     pub reach: f32,
+    /// Or only a little smoke.
+    pub flames: bool,
 }
 
 #[derive(Resource, Default)]
 pub struct Blazes(pub Vec<Blaze>);
 
-/// Where to draw fire: what was struck today and the houses that caught today.
+/// Where to draw fire and smoke: what was struck and the houses alight.
 pub fn blazes(
     valley: &Valley,
     works: &Works,
@@ -129,7 +147,7 @@ pub fn blazes(
     caught: impl Iterator<Item = u32>,
 ) -> Vec<Blaze> {
     let struck = struck.iter().copied();
-    struck
+    let mut all: Vec<Blaze> = struck
         .chain(caught.map(Mark::Home))
         .filter_map(|mark| match mark {
             Mark::Home(plot) => {
@@ -139,17 +157,21 @@ pub fn blazes(
                 Some(Blaze {
                     at: here.translation,
                     reach: half.x,
+                    flames: true,
                 })
             }
             Mark::Work(index) => {
                 let work = works.built.get(index as usize)?;
-                if work.kind == WorkKind::Clearing {
+                let open = matches!(work.kind, WorkKind::Channel | WorkKind::Clearing);
+                let roofed = matches!(Look::of(work), Look::Site(3) | Look::Whole | Look::Worn);
+                if open || !roofed {
                     return None;
                 }
                 let here = site_transform(valley, work.kind, work.nth);
                 Some(Blaze {
                     at: here.translation,
-                    reach: 4.5,
+                    reach: 2.0,
+                    flames: false,
                 })
             }
             Mark::Store => {
@@ -157,14 +179,18 @@ pub fn blazes(
                 Some(Blaze {
                     at: space::ground(valley, square.silo),
                     reach: works::CRIB_HALF.x,
+                    flames: true,
                 })
             }
         })
-        .take(MOST)
-        .collect()
+        .collect();
+    // Fires before smoke, should there be more than are drawn.
+    all.sort_by_key(|b| !b.flames);
+    all.truncate(MOST);
+    all
 }
 
-/// Houses that still smoke thinly, and whether they caught today.
+/// Houses that still smoke thinly, and whether they are still in flames.
 pub fn smouldering(
     works: &Works,
     tick: Tick,
@@ -175,10 +201,10 @@ pub fn smouldering(
         .burnt
         .iter()
         .filter_map(|b| {
-            let days = today - lit(b.event)?.div_euclid(DAY);
-            (0..=SMOULDER_DAYS)
-                .contains(&days)
-                .then_some((b.plot, days == 0))
+            let lit = lit(b.event)?;
+            let days = today - lit.div_euclid(DAY);
+            let alight = seen(lit, Mark::Home(b.plot), tick);
+            (alight || (0..=SMOULDER_DAYS).contains(&days)).then_some((b.plot, alight))
         })
         .collect()
 }
@@ -186,8 +212,7 @@ pub fn smouldering(
 #[derive(Default)]
 struct Read {
     events: usize,
-    day: Tick,
-    struck: Vec<Mark>,
+    struck: Vec<(Tick, Mark)>,
 }
 
 /// Keep the list of fires, reading only the events since the last look.
@@ -198,20 +223,18 @@ fn follow_blazes(
     mut fires: ResMut<Blazes>,
 ) {
     let world = timeline.world();
-    let today = world.tick.div_euclid(DAY);
     let read = read.of(&timeline);
-    if read.day != today {
-        read.day = today;
-        read.struck.clear();
-    }
     let new = world.events.iter().skip(read.events);
-    read.struck.extend(struck(new, today));
+    read.struck.extend(struck(new, world.tick));
+    read.struck
+        .retain(|&(tick, mark)| seen(tick, mark, world.tick));
     read.events = world.events.len();
     let caught = smouldering(&village.works, world.tick, |id| {
         world.events.get(id).map(|e| e.tick)
     });
     let caught = caught.iter().filter(|c| c.1).map(|c| c.0);
-    let now = blazes(timeline.valley(), &village.works, &read.struck, caught);
+    let struck: Vec<Mark> = read.struck.iter().map(|s| s.1).collect();
+    let now = blazes(timeline.valley(), &village.works, &struck, caught);
     if fires.0 != now {
         fires.0 = now;
     }
@@ -349,6 +372,11 @@ fn burn(
             visible.set_if_neq(Visibility::Hidden);
             continue;
         };
+        let drawn = blaze.flames || (FLAMES..FLAMES + WISPS).contains(&lick.card);
+        if !drawn {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         visible.set_if_neq(Visibility::Inherited);
         let r = |m| hash((lick.blaze * 97 + lick.card) as i32, m);
         let across = Vec3::new((r(1) - 0.5) * 1.6, 0.0, (r(2) - 0.5) * 1.1) * blaze.reach;
@@ -362,17 +390,17 @@ fn burn(
             at.rotation = Quat::from_rotation_y(to.x.atan2(to.z));
             at.scale = Vec3::new(size * 0.8, size * 1.5, 1.0);
         } else {
-            let age =
-                (t / 11.0 + (lick.card - FLAMES) as f32 / PLUMES as f32 + r(3) * 0.05).fract();
+            let cards = if blaze.flames { PLUMES } else { WISPS };
+            let age = (t / 11.0 + (lick.card - FLAMES) as f32 / cards as f32 + r(3) * 0.05).fract();
             let drift = Vec3::new(9.0, 0.0, -3.0) * age * age;
-            let width = 2.0 + 7.0 * age;
+            let width = (2.0 + 7.0 * age) * if blaze.flames { 1.0 } else { 0.5 };
             at.translation = blaze.at + across * (1.0 - age) + Vec3::Y * (3.0 + 17.0 * age) + drift;
             at.rotation = camera.rotation * Quat::from_rotation_z(r(5) * TAU + age);
             at.scale = Vec3::new(width, width * 0.8, 1.0);
         }
     }
     for (glow, mut at, mut visible) in &mut glows {
-        match fires.0.get(glow.0) {
+        match fires.0.get(glow.0).filter(|b| b.flames) {
             Some(blaze) => {
                 visible.set_if_neq(Visibility::Inherited);
                 at.translation = blaze.at + Vec3::Y * 3.0;
@@ -403,7 +431,7 @@ mod tests {
     use crate::settlement::lands;
     use crate::settlement::projects::tests::{colours, everything};
     use kepler_sim::EventId;
-    use kepler_sim::works::Burnt;
+    use kepler_sim::works::{Burnt, Stage};
 
     #[test]
     fn a_burnt_house_is_a_black_roofless_shell() {
@@ -445,33 +473,53 @@ mod tests {
     }
 
     #[test]
-    fn fire_burns_the_day_of_the_blow_and_smoke_lingers() {
+    fn only_what_burned_flames_and_a_struck_roof_smokes_for_an_hour() {
+        let at = DAY - 10;
         let events = [
-            event(DAY - 1, EventKind::LightningStruck { mark: Mark::Store }),
             event(
-                DAY + 5,
+                at,
                 EventKind::LightningStruck {
                     mark: Mark::Home(3),
                 },
             ),
             event(
-                DAY + 5,
+                at,
                 EventKind::LightningStruck {
                     mark: Mark::Work(1),
                 },
             ),
-            event(DAY + 6, EventKind::StoreBurned { grams: 5 }),
+            event(at, EventKind::StoreBurned { grams: 5 }),
         ];
         // The house did not catch, and nothing pretends that it did.
-        assert_eq!(struck(events.iter(), 1), [Mark::Work(1), Mark::Store]);
-        assert!(struck(events.iter(), 2).is_empty());
+        let marks = |now| struck(events.iter(), now).into_iter().map(|s| s.1);
+        assert!(marks(at).eq([Mark::Work(1), Mark::Store]));
+        // Midnight puts nothing out.
+        assert!(marks(at + SMOKES_FOR - 1).eq([Mark::Work(1), Mark::Store]));
+        assert!(marks(at + FLAMES_FOR - 1).eq([Mark::Store]));
+        assert!(marks(at + FLAMES_FOR).next().is_none());
 
         let valley = Valley::generate(7);
         let works = everything();
-        let here = blazes(&valley, &works, &[Mark::Work(0)], [3, 5].into_iter());
-        assert_eq!(here.len(), 3, "a work and two houses");
-        let site = valley.site(works.built[0].kind, 0);
-        assert!(here[0].at.distance(space::ground(&valley, site)) < 6.0);
+        let all: Vec<Mark> = (0..works.built.len() as u32).map(Mark::Work).collect();
+        for (mark, work) in all.iter().zip(&works.built) {
+            let here = blazes(&valley, &works, &[*mark], std::iter::empty());
+            let open = matches!(work.kind, WorkKind::Channel | WorkKind::Clearing);
+            assert_eq!(here.len(), usize::from(!open), "{:?}", work.kind);
+            assert!(here.iter().all(|b| !b.flames), "{:?}", work.kind);
+        }
+        let mut ruined = works.clone();
+        for work in &mut ruined.built {
+            work.stage = Stage::Ruined;
+        }
+        assert!(blazes(&valley, &ruined, &all, std::iter::empty()).is_empty());
+        let here = blazes(
+            &valley,
+            &works,
+            &[Mark::Work(0), Mark::Store],
+            [3].into_iter(),
+        );
+        let flames: Vec<bool> = here.iter().map(|b| b.flames).collect();
+        assert_eq!(flames, [true, true, false], "the store, a house, a work");
 
         let works = Works {
             burnt: vec![Burnt {
@@ -481,9 +529,12 @@ mod tests {
             }],
             ..Works::default()
         };
-        let after = |days: Tick| smouldering(&works, (10 + days) * DAY, |_| Some(10 * DAY + 60));
+        let lit = 10 * DAY - 10;
+        let after = |time: Tick| smouldering(&works, lit + time, |_| Some(lit));
         assert_eq!(after(0), [(3, true)]);
-        assert_eq!(after(2), [(3, false)]);
-        assert!(after(SMOULDER_DAYS + 1).is_empty());
+        assert_eq!(after(FLAMES_FOR - 1), [(3, true)]);
+        assert_eq!(after(FLAMES_FOR), [(3, false)]);
+        assert_eq!(after(2 * DAY), [(3, false)]);
+        assert!(after((SMOULDER_DAYS + 2) * DAY).is_empty());
     }
 }

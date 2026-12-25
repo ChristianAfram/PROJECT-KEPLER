@@ -127,6 +127,12 @@ impl Woods {
         self.cells.insert(cell, plants);
     }
 
+    /// Every plant that grows now.
+    #[cfg(test)]
+    pub fn plants(&self) -> impl Iterator<Item = &Plant> {
+        self.cells.values().flatten()
+    }
+
     /// How far a level of detail is seen, metres.
     fn reach(&self, lod: usize) -> f32 {
         self.changes[lod].0 + self.changes[lod].1

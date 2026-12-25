@@ -509,7 +509,7 @@ pub fn ask(page: &mut Page, world: &World, asked: Deed) {
             question.push(Block::Cancel);
             if let Some(idea) = world.works.idea {
                 question.push(Block::Note(format!(
-                    "{} already wants a {}.",
+                    "{} already wants a {}. A whisper takes its place.",
                     world.person(idea.person).name(),
                     idea.kind.title()
                 )));
@@ -757,6 +757,20 @@ mod tests {
             })
             .collect();
         assert_eq!(offered, expected);
+        let person = grown;
+        world.works.idea = Some(Idea {
+            kind: WorkKind::Barn,
+            person,
+            since: 0,
+            event: EventId(0),
+        });
+        let mut over = shown(&world, Selection::Person(grown));
+        ask(&mut over, &world, Deed::Whisper(grown));
+        assert!(says(
+            &over,
+            "already wants a great barn. A whisper takes its place."
+        ));
+        world.works.idea = None;
         // A ruin can be built again.
         world.works.built[0].stage = Stage::Ruined;
         assert!(buildable(&world.works).contains(&WorkKind::Mill));

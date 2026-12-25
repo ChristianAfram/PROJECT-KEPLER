@@ -431,19 +431,29 @@ fn notice(
     *failing = failed;
 }
 
+/// Claps on their way.
+#[derive(Resource, Default)]
+struct Coming(Vec<Thunder>);
+
+/// Thunder of the land just left is not heard in the next.
+fn hush(mut coming: ResMut<Coming>, mut wanted: ResMut<Messages<Thunder>>) {
+    coming.0.clear();
+    wanted.clear();
+}
+
 /// Play the claps as their time comes.
 fn claps(
     mut commands: Commands,
     time: Res<Time<Real>>,
     mut wanted: MessageReader<Thunder>,
-    mut coming: Local<Vec<Thunder>>,
+    mut coming: ResMut<Coming>,
     mut dice: Local<Dice>,
     files: Res<Files>,
     settings: Res<Settings>,
 ) {
-    coming.extend(wanted.read().copied());
+    coming.0.extend(wanted.read().copied());
     let dt = time.delta_secs().min(0.1);
-    coming.retain_mut(|clap| {
+    coming.0.retain_mut(|clap| {
         clap.after_s -= dt;
         if clap.after_s > 0.0 {
             return true;
@@ -517,9 +527,10 @@ impl Plugin for SoundPlugin {
             .add_message::<Thunder>()
             .init_resource::<Heard>()
             .init_resource::<Told>()
+            .init_resource::<Coming>()
             .add_observer(click)
             // Another world's history is not news.
-            .add_systems(Leave, |mut told: ResMut<Told>| told.0 = None)
+            .add_systems(Leave, (hush, |mut told: ResMut<Told>| told.0 = None))
             .add_systems(Startup, load.run_if(audible))
             .add_systems(
                 Update,
@@ -604,6 +615,23 @@ mod tests {
         }
         assert_eq!(count::<Music>(&mut app), 0, "it ends, and no other soon");
         assert!(count::<Passing>(&mut app) < 8, "singles are let go");
+    }
+
+    #[test]
+    fn sound_thunder_on_its_way_stays_in_the_land_left() {
+        let mut app = app(false);
+        let clap = Thunder {
+            after_s: 5.0,
+            loud: 1.0,
+        };
+        app.world_mut().write_message(clap);
+        app.update();
+        assert_eq!(app.world().resource::<Coming>().0.len(), 1);
+        // And one more, not yet read.
+        app.world_mut().write_message(clap);
+        app.world_mut().run_schedule(Leave);
+        app.update();
+        assert!(app.world().resource::<Coming>().0.is_empty());
     }
 
     #[test]

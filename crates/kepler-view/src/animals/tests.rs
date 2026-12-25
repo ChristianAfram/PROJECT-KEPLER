@@ -14,6 +14,7 @@ use crate::bridge::{Moment, realm_in, world_in};
 use crate::capture::Capture;
 use crate::moving::MovingPlugin;
 use crate::settlement::plan::{self, Shape};
+use crate::settlement::projects;
 use crate::terrain;
 use crate::ui::Selection;
 
@@ -35,8 +36,9 @@ fn households(world: &Land) -> Vec<(u32, u8)> {
 fn all_of(land: Homeland, seed: u64) -> (Valley, Plan, i64) {
     let sim = world_in(land, seed, NOON);
     let valley = Valley::generate_in(land, sim.world().seed);
-    let mut plan = lay_out(&valley);
-    let yards = keep_yards(&valley, &households(sim.world()));
+    let ground = Ground::new(&valley);
+    let mut plan = lay_out(&ground);
+    let yards = keep_yards(&ground, &households(sim.world()));
     plan.animals.extend(yards);
     (valley, plan, sim.world().tick)
 }
@@ -106,7 +108,12 @@ fn nobody_stands_in_water_a_house_a_field_or_a_tree() {
                 .map(|(_, at)| at)
                 .collect();
             let trees = terrain::standing(&valley);
+            let channel = projects::channel(&valley);
             assert!(trees.len() > 500, "{land}: {} plants", trees.len());
+            assert!(
+                channel.iter().all(|p| !ground.pasture(p.to_array())),
+                "{land}: the channel is pasture"
+            );
             for minute in (0..DAY).step_by(10) {
                 let t = (tick + minute) as f64;
                 for animal in &plan.animals {
@@ -123,6 +130,12 @@ fn nobody_stands_in_water_a_house_a_field_or_a_tree() {
                     );
                     assert!(!ground.in_water(p.at), "in the water: {what}");
                     assert!(!ground.in_field(p.at), "in a field: {what}");
+                    assert!(
+                        channel
+                            .windows(2)
+                            .all(|w| { plan::off_segment(p.at, w[0].into(), w[1].into()) > 1.5 }),
+                        "in the channel: {what}"
+                    );
                     let housed = valley.homes.iter().enumerate().any(|(n, home)| {
                         let front =
                             (Vec2::from(valley.square) - Vec2::from(*home)).normalize_or(Vec2::Y);
@@ -283,4 +296,51 @@ fn two_hundred_cost_under_a_millisecond() {
 fn low_quality_draws_fewer() {
     assert!(share(Quality::Low) < share(Quality::Medium));
     assert!(share(Quality::Medium) < share(Quality::High));
+}
+
+#[test]
+fn a_change_of_plots_touches_only_its_yards_and_plants_nothing() {
+    let mut app = app(Timeline::of(world_in(Homeland::Woods, 7, NOON)));
+    let yards_of = |app: &mut App| {
+        let mut query = app.world_mut().query::<(Entity, &Creature)>();
+        let all = query.iter(app.world());
+        let all = all.filter(|(_, c)| c.yard).map(|(e, c)| (c.animal.id, e));
+        all.collect::<std::collections::BTreeMap<u64, Entity>>()
+    };
+    let before = yards_of(&mut app);
+    // Time passes until the hens and dogs of some plot come or go.
+    let plots = |app: &App| {
+        let lived = households(app.world().resource::<Timeline>().world());
+        let mut plots: Vec<u32> = lived.iter().map(|h| h.0).collect();
+        plots.sort_unstable();
+        plots
+    };
+    let valley = app.world().resource::<Timeline>().valley().clone();
+    let ground = Ground::new(&valley);
+    let ids = |app: &App| {
+        let mut lived = households(app.world().resource::<Timeline>().world());
+        lived.sort_unstable();
+        let kept = keep_yards(&ground, &lived);
+        kept.iter().map(|a| a.id).collect::<BTreeSet<u64>>()
+    };
+    let (first, was) = (plots(&app), ids(&app));
+    for _ in 0..400 {
+        if plots(&app) != first && ids(&app) != was {
+            break;
+        }
+        app.world_mut().resource_mut::<Timeline>().skip(30 * DAY);
+    }
+    assert_ne!(ids(&app), was, "no yard ever changed");
+    let started = Instant::now();
+    app.world_mut().run_system_once(yards).unwrap();
+    let took = started.elapsed();
+    println!("yards after a change of plots: {took:?}");
+    assert!(took < Duration::from_millis(50), "{took:?}");
+    let after = yards_of(&mut app);
+    assert_ne!(before, after);
+    let kept = before.keys().filter(|id| after.contains_key(id));
+    assert!(kept.clone().count() > 0);
+    for id in kept {
+        assert_eq!(before[id], after[id], "{id} was brought again");
+    }
 }

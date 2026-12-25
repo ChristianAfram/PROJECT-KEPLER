@@ -6,6 +6,8 @@
 //!   homes, else nothing. Escape closes. See `pick`.
 //! - The powers pointed at one thing are buttons on its page; a strike asks
 //!   once and a whisper offers what can be built. See `work`.
+//!   Escape takes the question back and leaves the page, and a question about
+//!   something that is gone is dropped.
 //! - Pages for a person, a household, the village and an event are built as
 //!   data in `pages`. An event page shows its direct causes and direct
 //!   consequences, each clickable, so one can walk the graph both ways; the long
@@ -13,8 +15,9 @@
 //! - "Back" returns to what was selected before, "Follow" keeps the camera on a
 //!   person, and a ring on the ground marks the selected person or home.
 //! - A page is looked at again when the selection, the sim hour or the event
-//!   log changes, and rebuilt only if it then reads differently. The scroll
-//!   position survives such a refresh and resets with a new selection.
+//!   log changes, and rebuilt only if it then reads differently, and not while
+//!   a mouse button is held over it, so that a press keeps its button. The
+//!   scroll position survives such a refresh and resets with a new selection.
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -28,6 +31,7 @@ use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
 use crate::keys::Act;
 use crate::moving::{Leave, Travel};
+use crate::screen::{Bare, Leading};
 use crate::space;
 use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
@@ -158,7 +162,9 @@ fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
     let Some((slot, _)) = slots.iter().find(|(_, slot)| **slot == Slot::Left) else {
         return;
     };
-    let body = commands.spawn((Body, panel(), ChildOf(slot))).id();
+    let body = commands
+        .spawn((Body, Hovered::default(), panel(), ChildOf(slot)))
+        .id();
     commands
         .entity(body)
         .entry::<Node>()
@@ -590,6 +596,20 @@ fn track(selection: Res<Selection>, mut history: ResMut<History>, mut shown: Res
     }
 }
 
+/// Escape takes back an open question before it closes anything.
+fn take_back(
+    input: Option<ResMut<ButtonInput<KeyCode>>>,
+    bare: Option<Res<Bare>>,
+    mut shown: ResMut<Shown>,
+) {
+    let Some(mut input) = input else { return };
+    // With the panels put away the question is out of sight.
+    if shown.asked.is_some() && !bare.is_some_and(|b| b.0) && input.just_pressed(KeyCode::Escape) {
+        shown.asked = None;
+        input.clear_just_pressed(KeyCode::Escape);
+    }
+}
+
 fn refresh(
     mut commands: Commands,
     timeline: Res<Timeline>,
@@ -599,7 +619,14 @@ fn refresh(
     mut list: Query<(Entity, &mut ScrollPosition, Option<&Children>), With<List>>,
     mut title: Query<&mut Text, (With<Title>, Without<Subtitle>)>,
     mut subtitle: Query<&mut Text, (With<Subtitle>, Without<Title>)>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    body: Query<&Hovered, With<Body>>,
 ) {
+    let held =
+        mouse.is_some_and(|m| m.get_pressed().next().is_some()) && body.iter().any(Hovered::get);
+    if held && shown.key.is_some_and(|k| k.selection == *selection) {
+        return;
+    }
     let world = timeline.world();
     let key = Key {
         selection: *selection,
@@ -630,8 +657,13 @@ fn refresh(
         key.selection,
         key.limit,
     );
-    if let (Some(page), Some(asked)) = (&mut page, key.asked) {
-        work::ask(page, world, asked);
+    if let Some(asked) = key.asked {
+        let offered = |b: &Block| matches!(b, Block::Deeds(d) if d.contains(&asked));
+        match &mut page {
+            Some(page) if page.blocks.iter().any(offered) => work::ask(page, world, asked),
+            // What it asked about is gone, and the question with it.
+            _ => shown.asked = None,
+        }
     }
     if page == shown.page {
         return;
@@ -722,6 +754,7 @@ impl Plugin for InspectorPlugin {
             Update,
             (pick::click.run_if(resource_exists::<ButtonInput<MouseButton>>),).in_set(Phase::Input),
         )
+        .add_systems(Update, take_back.in_set(Phase::Input).before(Leading))
         .add_systems(
             Update,
             (
@@ -829,9 +862,6 @@ mod tests {
             .expect("a grown person");
         let home = world.person(grown).household;
         let plot = world.household(home).plot.expect("a house");
-        let open = |w: &kepler_sim::WorkKind| !world.works.built.iter().any(|b| b.kind == *w);
-        let mut kinds = kepler_sim::WorkKind::ALL.into_iter();
-        let work = kinds.find(open).expect("something is not built yet");
         let count = |app: &App| app.world().resource::<Timeline>().world().commands.len();
         let before = count(&app);
 
@@ -844,10 +874,14 @@ mod tests {
         click::<DeedButton>(&mut app, |b| b.0 == Deed::Whisper(grown));
         app.update();
         assert_eq!(count(&app), before + 1, "nothing is sent before the choice");
+        // Whatever this village has not built yet.
+        let works = &app.world().resource::<Timeline>().world().works;
+        let wanted = work::buildable(works)[0];
         click::<SendButton>(
             &mut app,
-            |b| matches!(b.0, Command::Inspire { work: w, .. } if w == work),
+            |b| matches!(b.0, Command::Inspire { work, .. } if work == wanted),
         );
+        let work = wanted;
         let person = grown;
         assert_eq!(last_command(&app), Command::Inspire { person, work });
 
@@ -914,5 +948,122 @@ mod tests {
         let before = events(&mut app);
         click::<MoreButton>(&mut app, |_| true);
         assert!(events(&mut app) > before);
+    }
+
+    /// A grown person's household and its house.
+    fn a_house(app: &App) -> (kepler_sim::HouseholdId, u32) {
+        let world = app.world().resource::<Timeline>().world();
+        let found = world
+            .resident_households()
+            .find_map(|h| Some((h.id, h.plot?)));
+        found.expect("a house")
+    }
+
+    fn asks(app: &mut App) -> bool {
+        let world = app.world_mut();
+        let mut sends = world.query::<&SendButton>();
+        sends.iter(world).next().is_some()
+    }
+
+    #[test]
+    fn a_question_about_what_is_gone_does_not_come_back() {
+        use kepler_sim::{Command, Mark};
+        let mut app = app();
+        let houses: Vec<_> = {
+            let world = app.world().resource::<Timeline>().world();
+            let lived = world.resident_households();
+            lived.filter_map(|h| Some((h.id, h.plot?))).collect()
+        };
+        let burnt = |app: &App, plot| {
+            let world = app.world().resource::<Timeline>().world();
+            world.works.is_burnt(plot)
+        };
+        // Ask about one house after another until the lightning takes it.
+        let plot = houses
+            .into_iter()
+            .find_map(|(home, plot)| {
+                select(&mut app, Selection::Household(home));
+                let at = Mark::Home(plot);
+                click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+                app.update();
+                assert!(asks(&mut app));
+                let mut timeline = app.world_mut().resource_mut::<Timeline>();
+                timeline.command(Command::Strike { at });
+                app.update();
+                burnt(&app, plot).then_some(plot)
+            })
+            .expect("a house that burns");
+        assert!(!asks(&mut app));
+        for _ in 0..100 {
+            if !burnt(&app, plot) {
+                break;
+            }
+            app.world_mut()
+                .resource_mut::<Timeline>()
+                .skip(30 * kepler_sim::clock::DAY);
+            app.update();
+        }
+        assert!(!burnt(&app, plot), "never rebuilt");
+        app.update();
+        assert!(!asks(&mut app), "the question came back");
+    }
+
+    #[test]
+    fn escape_takes_back_a_question_and_then_closes_the_page() {
+        use crate::screen::{Screen, ScreenPlugin};
+        let mut app = app();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<crate::keys::Keys>()
+            .insert_resource(Screen::Playing)
+            .add_plugins(ScreenPlugin);
+        let (home, plot) = a_house(&app);
+        select(&mut app, Selection::Household(home));
+        let at = kepler_sim::Mark::Home(plot);
+        click::<DeedButton>(&mut app, |b| b.0 == Deed::Strike(at));
+        app.update();
+        assert!(asks(&mut app));
+        let escape = |app: &mut App| {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            input.press(KeyCode::Escape);
+            app.update();
+        };
+        escape(&mut app);
+        assert!(!asks(&mut app));
+        assert_eq!(selection(&app), Selection::Household(home));
+        escape(&mut app);
+        assert_eq!(selection(&app), Selection::None);
+    }
+
+    #[test]
+    fn a_page_keeps_its_buttons_while_one_is_held() {
+        let mut app = app();
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::ui::PointerOnUi>();
+        select(&mut app, Selection::Village);
+        let body = find::<Body>(&mut app, |_| true);
+        app.world_mut().entity_mut(body).insert(Hovered(true));
+        let button = find::<DeedButton>(&mut app, |_| true);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        // A day on, the village reads differently.
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .skip(30 * kepler_sim::clock::DAY);
+        app.update();
+        assert!(
+            app.world().get_entity(button).is_ok(),
+            "taken from the hand"
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        assert!(
+            app.world().get_entity(button).is_err(),
+            "never brought up to date"
+        );
     }
 }

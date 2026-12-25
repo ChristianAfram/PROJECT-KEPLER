@@ -22,6 +22,7 @@ use kepler_sim::{
 
 use super::super::{Selection, date_text};
 use super::work::{self, Deed};
+use crate::settlement::projects;
 
 /// Rows of a history built at first, and added by "show older".
 pub const PAGE: usize = 30;
@@ -253,7 +254,12 @@ fn trade(occupation: Occupation) -> &'static str {
     }
 }
 
-fn doing(activity: Activity, place: Place) -> String {
+fn doing(world: &World, activity: Activity, place: Place) -> String {
+    if (activity, place) == (Activity::Working, Place::Site)
+        && let Some(work) = projects::mended(&world.works)
+    {
+        return format!("mending the {}", work.kind.title());
+    }
     let what = match activity {
         Activity::Sleeping => "asleep",
         Activity::Eating => "eating",
@@ -500,7 +506,7 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
     match person.status {
         Status::Resident => {
             // The sim records an hour once it is over.
-            let hour = doing(person.activity, person.place);
+            let hour = doing(world, person.activity, person.place);
             blocks.push(Block::Text(format!("In the past hour: {hour}"), Tone::Ink));
             blocks.push(condition("Hunger", person.hunger, person.hungry.is_some()));
             blocks.push(condition("Health", person.health, person.weak.is_some()));
@@ -1215,5 +1221,29 @@ mod tests {
             }
         }
         assert!(crossed > 50 && couples > 0, "{crossed} {couples}");
+    }
+
+    #[test]
+    fn whoever_mends_a_work_is_said_to() {
+        use kepler_sim::works::{Stage, WHOLE};
+        let mut world = crisis().world().clone();
+        let at_site = |world: &World| doing(world, Activity::Working, Place::Site);
+        world.works = Default::default();
+        assert_eq!(at_site(&world), "working at the building site");
+        world.works.built = vec![Work {
+            kind: WorkKind::Mill,
+            nth: 0,
+            stage: Stage::Standing,
+            since: 0,
+            condition: WHOLE - 1,
+            done: 0,
+            wanted: 1,
+            champion: None,
+            begun: EventId(0),
+            event: EventId(0),
+        }];
+        assert_eq!(at_site(&world), "mending the mill");
+        world.works.built[0].stage = Stage::Building;
+        assert_eq!(at_site(&world), "working at the building site");
     }
 }
