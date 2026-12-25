@@ -131,4 +131,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 56 | M4 fire, pointed powers, command line (`m4/fire`) | sonnet | medium | merged; storms held back: with them snow seed 6 fell to 42 residents (G4), so row 55 balances them (`/home/user/wt/fire_storms.patch`) |
 | 57 | M4 viewer: sites, works, ruins, clearings, burnt houses (`m4/build`) | sonnet | medium | merged; flames on houses that did not catch, fixed by the orchestrator; pictures of living worlds after row 55 |
 | 58 | M4 viewer: pages of works, powers on what is selected (`m4/ui`) | sonnet | medium | merged; re-check with real works after row 55 |
-| 59 | M4 viewer: animals, meadow and clouds (`m4/life`) | sonnet | medium | running |
+| 59 | M4 viewer: animals, meadow, clouds, lightning (`m4/life`) | sonnet | medium | merged; large animals sent back once; camels close up and animals inside trees still open |
