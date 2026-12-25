@@ -28,7 +28,7 @@ const FRESH: i64 = 10;
 const BOLT_S: f32 = 0.55;
 const FLASH_S: f32 = 0.45;
 /// Where the bolt leaves the clouds, metres above what it strikes.
-const CLOUD_M: f32 = 650.0;
+const CLOUD_M: f32 = 550.0;
 /// Light of a flash on the land, lux.
 const FLASH_LUX: f32 = 45_000.0;
 /// Rain from which far flashes are seen, micrometres an hour.
@@ -105,7 +105,7 @@ fn jagged(from: Vec3, to: Vec3, halvings: u32, dice: &mut Dice) -> Vec<Vec3> {
     for _ in 0..halvings {
         let mut finer = vec![way[0]];
         for pair in way.windows(2) {
-            let bend = dice.about() * pair[0].distance(pair[1]) * 0.17;
+            let bend = dice.about() * pair[0].distance(pair[1]) * 0.22;
             finer.push(pair[0].midpoint(pair[1]) + bend * Vec3::new(1.0, 0.4, 1.0));
             finer.push(pair[1]);
         }
@@ -121,8 +121,11 @@ fn bolt(seed: u64) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut ribbon = |way: &[Vec3], wide: f32, narrow: f32| {
-        for side in [Vec3::X, Vec3::Z] {
-            for (n, pair) in way.windows(2).enumerate() {
+        for (n, pair) in way.windows(2).enumerate() {
+            let along = pair[1] - pair[0];
+            // Across the stretch both ways, so that one of the two faces any eye.
+            for toward in [Vec3::X, Vec3::Z] {
+                let side = along.cross(toward).normalize_or(Vec3::Y);
                 let width = |k: usize| wide.lerp(narrow, k as f32 / way.len() as f32);
                 let first = positions.len() as u32;
                 for (at, half) in [(pair[0], width(n)), (pair[1], width(n + 1))] {
@@ -134,14 +137,16 @@ fn bolt(seed: u64) -> Mesh {
         }
     };
     let top = Vec3::new(dice.about().x * 130.0, CLOUD_M, dice.about().z * 130.0);
-    let main = jagged(top, Vec3::ZERO, 6, &mut dice);
-    ribbon(&main, 0.9, 0.35);
-    for branch in 0..5 {
-        let from = main[8 + branch * 9 + (dice.unit() * 6.0) as usize];
+    let main = jagged(top, Vec3::ZERO, 7, &mut dice);
+    ribbon(&main, 1.1, 0.45);
+    // Branches leave it in its lower half, where they are seen.
+    for branch in 0..6 {
+        let at = main.len() / 2 + branch * main.len() / 14;
+        let from = main[at + (dice.unit() * 8.0) as usize];
         let out = dice.about().with_y(-0.4 - dice.unit()).normalize();
-        let to = from + out * from.y * (0.2 + 0.25 * dice.unit());
+        let to = from + out * from.y * (0.3 + 0.35 * dice.unit());
         let to = to.with_y(to.y.max(from.y * 0.3));
-        ribbon(&jagged(from, to, 4, &mut dice), 0.35, 0.05);
+        ribbon(&jagged(from, to, 5, &mut dice), 0.5, 0.08);
     }
     let count = positions.len();
     Mesh::new(
@@ -406,6 +411,6 @@ mod tests {
             .unwrap();
         let low = points.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
         let high = points.iter().map(|p| p[1]).fold(0.0, f32::max);
-        assert!(low.abs() < 1.0 && high > 600.0, "{low} to {high}");
+        assert!(low.abs() < 2.0 && high > 500.0, "{low} to {high}");
     }
 }
