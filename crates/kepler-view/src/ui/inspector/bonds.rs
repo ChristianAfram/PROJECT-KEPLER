@@ -38,7 +38,7 @@ fn degree(kind: TieKind, warmth: i32) -> &'static str {
         TieKind::Love => "still dear",
         TieKind::Grudge if strength >= 700 => "bitterly resented",
         TieKind::Grudge if strength >= 550 => "resented",
-        _ => "held against",
+        _ => "not forgiven",
     }
 }
 

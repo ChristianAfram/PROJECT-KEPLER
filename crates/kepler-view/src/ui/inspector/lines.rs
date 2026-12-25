@@ -20,6 +20,10 @@ const COLD: Color = Color::srgb(0.30, 0.62, 1.0);
 const ABOVE_M: f32 = 1.2;
 /// Straight pieces of one line, so that it follows the ground.
 const PIECES: usize = 16;
+/// How high a line arches in the middle, by its length and at the most, so
+/// that walls do not hide it.
+const ARCH: f32 = 0.18;
+const ARCH_M: f32 = 8.0;
 /// Width of a line against the camera's distance, and at the least.
 const WIDTH: f32 = 0.003;
 const LEAST_M: f32 = 0.05;
@@ -27,6 +31,7 @@ const RING_M: f32 = 1.1;
 
 #[derive(Component, Clone, Copy)]
 pub struct Mark {
+    #[cfg(test)]
     pub to: PersonId,
     pub warm: bool,
     pub ring: bool,
@@ -93,10 +98,11 @@ pub fn draw(
         for (to, kind, _) in close_to(world, id) {
             let Some(end) = place(to) else { continue };
             let warm = kind != TieKind::Grudge;
+            let arch = (from.distance(end) * ARCH).min(ARCH_M);
             let over = |share: f32| {
                 let at = from.lerp(end, share);
                 let ground = space::height(valley, at);
-                at.with_y(ground + ABOVE_M)
+                at.with_y(ground + ABOVE_M + arch * (std::f32::consts::PI * share).sin())
             };
             for n in 0..PIECES {
                 let a = over(n as f32 / PIECES as f32);
@@ -109,7 +115,13 @@ pub fn draw(
                     .looking_to(way, Vec3::Y)
                     .with_scale(Vec3::new(width, width, way.length()));
                 let ring = false;
-                wanted.push((Mark { to, warm, ring }, piece));
+                let mark = Mark {
+                    #[cfg(test)]
+                    to,
+                    warm,
+                    ring,
+                };
+                wanted.push((mark, piece));
             }
             let radius = RING_M.max(width * 6.0);
             let round = Transform::from_translation(end + Vec3::Y * 0.3).with_scale(Vec3::new(
@@ -118,7 +130,13 @@ pub fn draw(
                 radius,
             ));
             let ring = true;
-            wanted.push((Mark { to, warm, ring }, round));
+            let mark = Mark {
+                #[cfg(test)]
+                to,
+                warm,
+                ring,
+            };
+            wanted.push((mark, round));
         }
     }
     let look = |mark: &Mark| {
