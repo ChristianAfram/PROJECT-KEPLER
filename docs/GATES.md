@@ -141,6 +141,29 @@ Written before the works were built. "Grown" means a world with living customs a
 | Gate | Passes when | Command |
 |---|---|---|
 | E1 Fast | 1,000 settlements, 1,000 years: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --settlements 1000 --years 1000` |
-| E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `cargo test -p kepler-sim --test coarse e2` |
-| E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | same, `e3` |
+| E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `kepler-cli bench --compare 10 --years 100` (fails today, see B4) |
+| E2b True over many lives | Added 25 December 2026 beside E2, same limits: 200 seeds a land instead of 10. The full model against itself with other luck misses E2 in 42 of 42 pairs, so ten seeds measure luck. E2 stays as it is and stays reported. | `kepler-cli bench --compare 200 --years 100` |
+| E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | `cargo test -p kepler-sim --test coarse e3` |
 | E4 Looking is logged | Same seed and commands, with looking among them, give the same hash twice and with one thread or four. | same, `e4` |
+
+## Milestone 6: blood (written before it was built)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| T1 Ties have causes | Every tie (friendship, love, grudge, feud) cites what the two lived through; walking back ends in weather, a command or the founding. No tie to somebody who never shared the village. | `cargo test -p kepler-sim --test ties t1` |
+| T2 They matter | Against the same world without ties, over 40 runs: who marries, who shares food and whose idea is followed each differ in at least 20 % of cases, the way the tie should move them. | same, `t2` |
+| T3 They are inherited | In at least 20 of 40 runs of 100 years a feud outlives both people who began it, and at least half of all feuds end, each with its cause. | same, `t3` |
+| T4 Stories | Every land and seed gives at least 10 stories in 100 years: 4 or more linked events about the same people or houses, over at least 2 years, each with a turn. No two of a world are of the same events. | same, `t4` |
+| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace` |
+
+## Milestone 7: world (written before it was built)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| W1 A land that makes sense | 20 seeds, each at most 10 s: 25 to 45 % land; every river runs downhill to a sea or lake; it is wet where wind meets mountains and dry behind them, warm at the equator, cold at the poles and on heights; every people finds at least 100 good sites. Same seed, same planet. | `cargo test -p kepler-sim --test planet w1` |
+| W2 Villages found villages | 10 seeds, 1,000 years from the first villages: at least 300 settlements in 8 of 10. Each has a founding event with its cause, and its founders, food and money leave the books of the mother village. | same, `w2` |
+| W3 Fast enough with everything on | 1,000 settlements, 1,000 years with founding, trade and roads: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --world --years 1000` |
+| W4 Any village can be entered | Any settlement opens in full in at most 2 s, and closes again; gates E3 and E4 hold in the whole world. | `cargo test -p kepler-sim --test planet w4` |
+| W5 Towns grow for a reason | Year 1,000, 8 of 10 seeds: the largest settlement has 10 times the people of the middle one, and the largest tenth lies at rivers, coasts or crossroads twice as often as all of them. | same, `w5` |
+| W6 Roads carry life | 10 seeds: in years of hunger, villages with a road to a full neighbour lose fewer people than those without; every load is on both books. | same, `w6` |
+| W7 Shown | From the world to a street without a loading screen, every settlement on the map, each with its page. The look and 60 fps are `needs-human`. | `cargo test -p kepler-view world` |

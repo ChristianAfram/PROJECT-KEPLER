@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 4 are done (version 1.1). Now two tracks of `docs/PLAN.md`: version 1.2 Faith (`kepler/m5`, gates B1 to B7) and the test of the planet engine (`kepler/engine`, gates E1 to E4).
-**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. The human publishes `v1.1.0` (B3).
+**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). PR #9 (1.1) is merged.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -135,3 +135,16 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 60 | M4 independent review, simulation half | opus | medium | 14 findings, 1 must fix (worlds of 1.0 could not go back in time): fixed by the orchestrator, tests added |
 | 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
 | 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
+| 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | done: 268 sim and CLI tests green, worlds without gods keep the hash of 1.1; the chronicle does not tell of faith yet |
+| 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | first part done: 2.13 ms a settlement and year (limit 2.4), 706 MB; E1 to be run on an idle machine; E2 not met as written (B4), E2b added |
+| 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
+| 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | T1 to T4 pass, T5 1.3x met in total; log of one world at +32.4 % of 33 %. Same agent now joins it with gods (row 70) |
+| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
+| 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | merged into `kepler/m5`; read by the orchestrator; B5 not measured yet, belongs to row 67 |
+| 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | merged into `kepler/m5`; 295 viewer tests pass; pictures looked at, five things to polish (row 73) |
+| 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | running |
+| 71 | M5 chronicle tells of faith and the rival (`m5/chronicle`) | sonnet | medium | done, second pass in row 74 |
+| 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | running |
+| 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | running |
+| 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | running; row 71 done, merges once `m5/faith` is green (four faith tests fail with the rival) |
+| 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | next free slot, brief written |
