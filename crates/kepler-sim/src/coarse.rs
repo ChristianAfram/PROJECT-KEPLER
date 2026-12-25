@@ -26,6 +26,7 @@ mod homes;
 pub mod log;
 pub mod look;
 mod numbers;
+pub mod planet;
 pub mod sky;
 mod ways;
 

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::coarse::look::Unwatched;
+use kepler_sim::coarse::planet::{Order, Planet, Settlement};
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Person, Status};
@@ -392,4 +393,94 @@ fn ordered_weather_outlasts_the_look() {
     watched.advance(5 * clock::YEAR);
     let regime = |sim: &Sim| sim.world().weather.regime;
     assert_eq!(regime(&back), regime(&watched));
+}
+
+// ---- looking is a command --------------------------------------------------
+
+/// Eight places for six years, with somebody who looks here and there.
+fn looked_at(threads: usize) -> Planet {
+    let drought = Command::Drought { years: 1 };
+    let grain = Command::GiftGrain { tons: 20 };
+    let script = [
+        (5, Order::Look { place: 2 }),
+        (5, Order::Look { place: 7 }),
+        (
+            9,
+            Order::Give {
+                place: 2,
+                command: drought,
+            },
+        ),
+        (14, Order::LookAway { place: 2 }),
+        (20, Order::Look { place: 0 }),
+        (31, Order::Look { place: 2 }),
+        (
+            31,
+            Order::Give {
+                place: 2,
+                command: grain,
+            },
+        ),
+        (40, Order::LookAway { place: 0 }),
+        (52, Order::LookAway { place: 7 }),
+        (60, Order::Look { place: 7 }),
+    ];
+    let mut planet = Planet::new(21, 8);
+    let mut month = 0;
+    for (at, order) in script {
+        if at > month {
+            planet.advance_months(at - month, threads);
+        }
+        month = at;
+        assert!(planet.apply(order), "{order:?}");
+    }
+    planet.advance_months(72 - month, threads);
+    planet
+}
+
+/// Gate E4: the same seed and commands, with looking among them, give the same hash
+/// twice, and with one thread or four.
+#[test]
+fn e4_looking_is_a_command_and_the_same_for_every_run_and_thread() {
+    let planet = looked_at(1);
+    assert_eq!(planet.hash(), looked_at(1).hash(), "twice");
+    assert_eq!(planet.hash(), looked_at(4).hash(), "one thread and four");
+    assert_eq!(planet.tick(), 6 * clock::YEAR);
+    let watched = |s: &&Settlement| matches!(s, Settlement::Watched(_));
+    assert_eq!(planet.places().iter().filter(watched).count(), 2);
+    for settlement in planet.places() {
+        assert_eq!(settlement.audit(), Vec::<String>::new());
+    }
+
+    // The log of commands alone makes the same planet.
+    assert_eq!(planet.orders().len(), 10);
+    let again = Planet::replay(21, 8, planet.orders(), planet.tick(), 4);
+    assert_eq!(planet.hash(), again.hash(), "replayed");
+
+    // Whoever is not looked at lives as if nobody had looked anywhere.
+    let mut unseen = Planet::new(21, 8);
+    unseen.advance_months(72, 2);
+    let same = |n: &usize| planet.places()[*n].hash() == unseen.places()[*n].hash();
+    let same: Vec<usize> = (0..8).filter(same).collect();
+    assert_eq!(same, [1, 3, 4, 5, 6]);
+}
+
+#[test]
+fn an_order_without_effect_is_not_logged() {
+    let mut planet = Planet::new(22, 1);
+    let place = 0;
+    let command = Command::Rain { mm: 20 };
+    assert!(!planet.apply(Order::Give { place, command }));
+    assert!(!planet.apply(Order::LookAway { place }));
+    assert!(!planet.apply(Order::Look { place: 1 }));
+    assert!(planet.apply(Order::Look { place }));
+    assert!(!planet.apply(Order::Look { place }));
+    assert_eq!(planet.orders().len(), 1);
+    // To look for a moment changes nothing: it is the world that was founded.
+    assert!(planet.apply(Order::LookAway { place }));
+    assert!(planet.apply(Order::Look { place }));
+    let Settlement::Watched(sim) = &planet.places()[0] else {
+        panic!("somebody looks");
+    };
+    assert_eq!(sim.hash(), Sim::found(Homeland::Valley, 22).hash());
 }
