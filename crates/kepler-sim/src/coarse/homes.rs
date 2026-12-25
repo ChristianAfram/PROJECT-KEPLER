@@ -266,6 +266,7 @@ impl Hearths {
         if !self.tables[n].laid {
             self.tables[n] = Table::lay(&mut self.seats, home, now);
         }
+        self.tables[n].uncounted = true;
         for seat in &mut self.seats[self.tables[n].seats()] {
             seat.health = (seat.health - night.toll).max(seat.health.min(night.spared));
         }
@@ -333,7 +334,7 @@ impl Counts {
                 *table = Table::lay(seats, &self.homes[b * ABREAST + n], now);
             }
             let at_table = &mut seats[table.seats()];
-            if let Some(hands) = block.eat(n, table.child_need, at_table) {
+            if let Some(hands) = block.eat(n, table, at_table) {
                 for (slot, sum) in self.hands.iter_mut().enumerate() {
                     *sum += (hands[slot] - block.hands[slot][n]) as i64;
                 }
@@ -536,6 +537,8 @@ fn goods_for(purse: f64, worth: f64) -> f64 {
 #[derive(Clone, Copy, Debug, Default)]
 struct Table {
     laid: bool,
+    /// Whether their health may have changed since their hands were counted.
+    uncounted: bool,
     heads: u32,
     first: u32,
     /// What those under 14 need.
@@ -624,6 +627,7 @@ impl Table {
         }));
         Self {
             laid: true,
+            uncounted: true,
             heads: home.souls.len() as u32,
             first,
             child_need: home.child_need(now) as f64,
@@ -640,8 +644,8 @@ impl Block {
     /// The home lives a day on what it `ate`, as `systems::people` serves it: the same
     /// share for all up to what does no lasting harm, then the children first.
     /// Returns the hands it has now, if that changed.
-    fn eat(&mut self, n: usize, child_need: f64, seats: &mut [Seat]) -> Option<[f64; 6]> {
-        let (need, got) = (self.need[n], self.ate[n]);
+    fn eat(&mut self, n: usize, table: &mut Table, seats: &mut [Seat]) -> Option<[f64; 6]> {
+        let (need, child_need, got) = (self.need[n], table.child_need, self.ate[n]);
         let base = THOUSANDTH.down(need * p::SUBSISTENCE_PERMILLE as f64);
         let child_got = if got <= base {
             Part::of(need).down(got * child_need)
@@ -651,7 +655,8 @@ impl Block {
         };
         let children = Meals::of(child_need, child_got);
         let adults = Meals::of(need - child_need, got - child_got);
-        let (mut settled, mut changed) = (true, false);
+        let mut changed = std::mem::take(&mut table.uncounted);
+        let mut settled = true;
         for seat in &mut *seats {
             changed |= seat.eat(if seat.child { &children } else { &adults });
             settled &= seat.hunger == 0 && seat.health >= seat.ceiling;
@@ -756,5 +761,50 @@ fn next_health(health: i32, hunger: i32, ceiling: i32, meal: usize) -> i32 {
         (health + GAIN[meal]).min(ceiling)
     } else {
         health
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Homeland, Sim};
+
+    /// Whatever a night of fire took from their health, the hands of a home are those of
+    /// the people in it, also when the next meals neither heal nor harm.
+    #[test]
+    fn hands_are_counted_again_after_a_fire() {
+        let founded = Counts::of(Sim::found(Homeland::Valley, 1).world());
+        let night = || Night {
+            toll: 150,
+            spared: 300,
+        };
+        let mut unmoved = 0;
+        for permille in (500..=1000).step_by(20) {
+            let mut counts = founded.clone();
+            for soul in counts.homes.iter_mut().flat_map(|h| &mut h.souls) {
+                (soul.hunger, soul.health) = (400, 700);
+            }
+            counts.homes.iter_mut().for_each(Home::count_hands);
+            let mut hearths = Hearths::default();
+            hearths.load(&counts.homes);
+            for n in 0..counts.homes.len() {
+                hearths.burn(n, &counts.homes[n], counts.months(), night());
+                let table = &mut hearths.tables[n];
+                let seats = &mut hearths.seats[table.seats()];
+                let block = &mut hearths.blocks[n / ABREAST];
+                block.ate[n % ABREAST] = block.need[n % ABREAST] * f64::from(permille) / 1000.0;
+                if let Some(hands) = block.eat(n % ABREAST, table, seats) {
+                    block.set_hands(n % ABREAST, hands);
+                }
+                unmoved += i32::from(seats.iter().all(|s| s.health == 550));
+            }
+            hearths.stow(&mut counts.homes);
+            for home in &mut counts.homes {
+                let hands = home.hands;
+                home.count_hands();
+                assert_eq!(hands, home.hands, "{permille} permille");
+            }
+        }
+        assert!(unmoved > 0, "no meal left everybody's health alone");
     }
 }
