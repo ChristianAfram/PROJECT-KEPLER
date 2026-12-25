@@ -33,6 +33,7 @@ const RAY_M: f32 = 150_000.0;
 const PERSON_RING_M: f32 = 1.1;
 const HOME_RING_M: f32 = 9.0;
 const WORK_RING_M: f32 = 14.0;
+const SHRINE_RING_M: f32 = 7.2;
 /// The ring grows beyond this camera distance, so that it stays in sight.
 const RING_TRUE_TO: f32 = 220.0;
 const RING_LIFT: f32 = 0.4;
@@ -189,6 +190,21 @@ pub fn click(
         ground.and_then(|at| clearing_at(timeline.world(), valley, at)),
         ground.is_some_and(|at| in_village(timeline.world(), valley, at)),
     );
+    // A shrine is large and stands among the houses: near it, it is meant.
+    let shrines = timeline.world().gods.iter().flat_map(|g| &g.shrines);
+    let shrine = shrines
+        .enumerate()
+        .filter_map(|(n, s)| {
+            let at = space::ground(valley, valley.shrine(s.god, s.built_of));
+            let away = on_screen(at + Vec3::Y * HOUSE_M)?.distance(pointer);
+            Some((n as u32, away))
+        })
+        .filter(|(_, away)| *away <= WORK_PX)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let chosen = match shrine {
+        Some((n, _)) if !matches!(chosen, Selection::Person(_)) => Selection::Shrine(n),
+        _ => chosen,
+    };
     selection.set_if_neq(chosen);
 }
 
@@ -208,6 +224,11 @@ fn selected_place(
             let plot = world.households.get(id.index())?.plot?;
             let home = valley.homes.get(plot as usize)?;
             Some((space::ground(valley, *home), HOME_RING_M))
+        }
+        Selection::Shrine(at) => {
+            let shrine = world.gods.as_ref()?.shrines.get(at as usize)?;
+            let site = valley.shrine(shrine.god, shrine.built_of);
+            Some((space::ground(valley, site), SHRINE_RING_M))
         }
         Selection::Work(at) => {
             let work = world.works.built.get(at as usize)?;

@@ -14,6 +14,7 @@ use kepler_sim::valley::Valley;
 
 use crate::road::track as road;
 use crate::settlement::projects::{self, Marks};
+use crate::settlement::shrines::{self, Sanctuaries};
 use crate::settlement::{plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
@@ -37,6 +38,8 @@ pub struct Worn {
     built: Option<usize>,
     /// What the works have done to the ground.
     works: Marks,
+    /// Counts what the works and shrines have changed, for what grows.
+    pub revision: u32,
 }
 
 /// The points of a track, wandering gently but not at its ends, so that tracks meet.
@@ -63,6 +66,7 @@ impl Worn {
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
             works: Marks::default(),
+            revision: 0,
         };
         worn.draw(valley, 0);
         worn.image = images.add(worn.picture());
@@ -186,6 +190,7 @@ impl Worn {
     pub fn set_works(&mut self, works: Marks) {
         if self.works != works {
             self.works = works;
+            self.revision += 1;
             self.built = None;
         }
     }
@@ -209,7 +214,8 @@ pub(crate) fn load(
     let valley = timeline.valley();
     let mut worn = Worn::new(valley, &mut images);
     // The works are there before anything grows.
-    let marks = projects::marks(valley, &timeline.world().works, 0);
+    let mut marks = projects::marks(valley, &timeline.world().works, 0);
+    shrines::mark(&mut marks, valley, &Sanctuaries::of(timeline.world()), 0);
     worn.set_works(marks);
     worn.follow(valley, 0, &mut images);
     commands.insert_resource(worn);

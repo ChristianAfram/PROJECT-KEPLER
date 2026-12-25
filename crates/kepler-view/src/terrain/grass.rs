@@ -118,6 +118,8 @@ struct Meadow(Handle<Grass>);
 struct Stamp {
     built: usize,
     level: i32,
+    /// Of the worn map's works and shrines.
+    works: u32,
     /// The quality's share of the full reach, as bits: it is baked into the
     /// plants.
     reach: u32,
@@ -294,6 +296,7 @@ fn stream(
         let stamp = Stamp {
             built,
             level,
+            works: worn.revision,
             ..patches.stamp
         };
         if patches.stamp != stamp || patches.blocks.is_empty() {

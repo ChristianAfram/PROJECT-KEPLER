@@ -38,6 +38,7 @@ use pages::{Block, Index, PAGE, Page, Series, Tone};
 use pick::Following;
 use work::Deed;
 
+mod creed;
 mod pages;
 mod pick;
 mod work;

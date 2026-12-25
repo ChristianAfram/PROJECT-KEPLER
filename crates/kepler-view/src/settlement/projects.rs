@@ -525,7 +525,7 @@ fn setup(
     });
 }
 
-fn range(end: (f32, f32)) -> VisibilityRange {
+pub(super) fn range(end: (f32, f32)) -> VisibilityRange {
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: end.0..end.1,
@@ -533,7 +533,7 @@ fn range(end: (f32, f32)) -> VisibilityRange {
     }
 }
 
-fn beyond(start: (f32, f32)) -> VisibilityRange {
+pub(super) fn beyond(start: (f32, f32)) -> VisibilityRange {
     VisibilityRange {
         start_margin: start.0..start.1,
         end_margin: 1e6..1e6,

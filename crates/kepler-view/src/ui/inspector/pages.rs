@@ -22,6 +22,7 @@ use kepler_sim::{
 };
 
 use super::super::{Selection, date_text, faith};
+use super::creed;
 use super::work::{self, Deed};
 use crate::settlement::projects;
 
@@ -286,6 +287,7 @@ fn plain_page(
             Some(event_page(world, realm, index, event))
         }
         Selection::Work(at) => work::page(world, index, at, limit),
+        Selection::Shrine(at) => creed::shrine_page(world, at),
     }
 }
 

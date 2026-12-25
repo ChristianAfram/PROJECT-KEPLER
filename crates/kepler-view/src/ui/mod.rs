@@ -40,6 +40,8 @@ pub enum Selection {
     Event(EventId),
     /// Something the village built: its place in `Works::built`.
     Work(u32),
+    /// A shrine: its place in `Gods::shrines`.
+    Shrine(u32),
 }
 
 /// True while the pointer is over a panel, so the world must ignore it.
