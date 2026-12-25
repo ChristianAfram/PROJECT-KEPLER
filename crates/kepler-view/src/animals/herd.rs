@@ -107,6 +107,7 @@ fn in_field(field: &Field, p: [f32; 2], margin: f32) -> bool {
 }
 
 impl<'a> Ground<'a> {
+    #[cfg(test)]
     pub fn new(valley: &'a Valley) -> Self {
         Self::on(valley, Arc::new(Growth::of(valley)))
     }
