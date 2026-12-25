@@ -54,6 +54,7 @@ use crate::ledger::Money;
 use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::main_haul;
+use crate::systems::shrines;
 use crate::works::{Cost, Idea, SOUND, Sites, Stage, WHOLE, Wait, Work, WorkKind};
 use crate::world::{FieldStage, Regime, RiverBand, SoilBand, StoreBand, World};
 
@@ -113,7 +114,12 @@ impl System for Works {
         for index in 0..world.works.built.len() {
             keep_up(world, index, &mut labour);
         }
-        build(world, labour);
+        // One building site at a time: the shrine gets what is left.
+        if shrines::under_way(world).is_some() {
+            world.works.labour = labour;
+        } else {
+            build(world, labour);
+        }
         if world.tick % MONTH == 0 {
             think(world);
             begin(world);
@@ -133,13 +139,17 @@ pub(super) struct Crew {
 }
 
 pub(super) fn crew(world: &World, month: u8) -> Crew {
-    let one_in = match world.works.sites() {
+    let sites = match world.works.sites() {
+        Sites::Upkeep | Sites::Quiet if shrines::under_way(world).is_some() => Sites::Building,
+        sites => sites,
+    };
+    let one_in = match sites {
         Sites::Homes | Sites::Building => 4,
         Sites::Upkeep => 12,
         Sites::Quiet => 0,
     };
     // Hungry people look for food and not for stones; a roof cannot wait.
-    let hungry = world.works.sites() != Sites::Quiet && pressed(world);
+    let hungry = sites != Sites::Quiet && pressed(world);
     let one_in = if hungry && world.works.burnt.is_empty() {
         0
     } else {
@@ -320,7 +330,7 @@ fn neglected(world: &World, index: usize) -> bool {
 
 /// Whether hunger leaves nobody the time for anything else: a bare store, or
 /// many homes short of food. A store that is only low does not.
-fn pressed(world: &World) -> bool {
+pub(super) fn pressed(world: &World) -> bool {
     if world.economy.store_band == StoreBand::Ample {
         return false;
     }
@@ -673,6 +683,9 @@ pub fn waits_for(world: &World) -> Option<Wait> {
         let (kind, nth) = (work.kind, work.nth);
         return Some(Wait::Work { kind, nth });
     }
+    if shrines::under_way(world).is_some() {
+        return Some(Wait::Shrine);
+    }
     if pressed(world) {
         return Some(Wait::Hunger);
     }
@@ -695,6 +708,8 @@ fn made_way(world: &World, idea: EventId, since: Tick) -> Vec<EventId> {
         matches!(
             e.kind,
             EventKind::WorkFinished { .. }
+                | EventKind::ShrineFinished { .. }
+                | EventKind::ShrineRuined { .. }
                 | EventKind::HouseRebuilt
                 | EventKind::GranaryRecovered { .. }
         )

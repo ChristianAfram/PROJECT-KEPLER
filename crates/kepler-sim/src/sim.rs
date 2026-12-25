@@ -4,6 +4,7 @@
 use crate::clock::{DAY, Tick, YEAR};
 use crate::commands::{self, Command};
 use crate::customs::Tradition;
+use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
 use crate::valley::Valley;
@@ -26,10 +27,22 @@ impl Sim {
     }
 
     pub fn found_with(homeland: Homeland, seed: u64, tradition: Tradition) -> Self {
+        Self::found_among(homeland, seed, tradition, WithGods::Off)
+    }
+
+    /// The same, with or without gods who live on what people believe.
+    pub fn found_among(
+        homeland: Homeland,
+        seed: u64,
+        tradition: Tradition,
+        gods: WithGods,
+    ) -> Self {
         let valley = Valley::generate_in(homeland, seed);
-        Self {
-            world: World::found(seed, &valley, tradition),
+        let mut world = World::found(seed, &valley, tradition);
+        if gods == WithGods::On {
+            world.gods_come();
         }
+        Self { world }
     }
 
     pub fn world(&self) -> &World {
