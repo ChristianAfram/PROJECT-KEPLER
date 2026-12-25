@@ -265,10 +265,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let surface = in.color.w;
     let woolly = smoothstep(0.55, 0.95, surface);
     // Curls of wool, or hairs drawn out along the back.
-    let curl = rest * 48.0;
+    let curl = rest * 32.0;
     let hair = rest * vec2(30.0, 130.0);
     let pixel = length(fwidth(rest));
-    let curls = 1.0 - smoothstep(0.25, 0.9, pixel * 48.0);
+    let curls = 1.0 - smoothstep(0.25, 0.9, pixel * 32.0);
     let hairs = 1.0 - smoothstep(0.25, 0.9, pixel * 110.0);
     let lump = mix(0.5, noise2(curl) * 0.65 + noise2(curl * 2.2) * 0.35, curls);
     let strand = mix(0.5, noise2(hair), hairs);
@@ -281,7 +281,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // The curls stand up out of the surface.
     let N = normalize(pbr.world_normal);
-    let height = woolly * (lump - 0.5) * 0.016 + fur * (strand - 0.5) * 0.002;
+    let height = woolly * (lump - 0.5) * 0.024 + fur * (strand - 0.5) * 0.002;
     let px = dpdx(in.world_position.xyz);
     let py = dpdy(in.world_position.xyz);
     let across = cross(py, N);
