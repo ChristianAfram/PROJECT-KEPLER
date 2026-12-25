@@ -1,11 +1,19 @@
-//! Milestone 5: gates B1 and the hash part of B7, and what all of faith rests on.
+//! Milestone 5: gates B1 to B4 and the hash part of B7, and what all of faith rests on.
 //! The wording and the numbers are those of `docs/GATES.md`.
 
-use kepler_sim::clock::{DAY, YEAR};
-use kepler_sim::gods::{BELIEVES, FIRST_FAVOUR, God, did, price};
+mod players;
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use kepler_sim::clock::{DAY, MONTH, YEAR};
+use kepler_sim::events::Far;
+use kepler_sim::gods::{BELIEVES, Beliefs, FIRST_FAVOUR, Feeling, God, Gods, did, price};
+use kepler_sim::ids::PersonId;
 use kepler_sim::ledger::Food;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World};
+use players::Player;
 
 fn sim(land: Homeland, seed: u64) -> Sim {
     Sim::found_among(land, seed, Tradition::Living, WithGods::On)
@@ -126,11 +134,12 @@ fn b1_a_power_without_favour_is_refused_logged_and_does_nothing() {
         assert_eq!((w.commands.len(), w.commands[n].command), (n + 1, command));
     }
     // What is affordable happens, is paid for once, and is known as a god's deed.
+    let rivals = held(sim.world(), God::Rival);
     let event = sim.apply(Command::GiftGrain { tons: 5 });
     let w = sim.world();
     assert_eq!(w.food.volume(Food::Gift), 5_000_000);
     assert_eq!(held(w, God::You), FIRST_FAVOUR - 40);
-    assert_eq!(held(w, God::Rival), FIRST_FAVOUR);
+    assert_eq!(held(w, God::Rival), rivals);
     assert!(did(&w.events, event, God::You) && !did(&w.events, event, God::Rival));
     let cost = w.events.iter().next_back().expect("an event");
     let paid = EventKind::PowerPaid {
@@ -307,4 +316,247 @@ fn a_god_is_forgotten_a_year_after_its_last_believer() {
         assert_eq!(gods.believers(god), 0);
     }
     const { assert!(BELIEVES > 200, "strangers have only heard of gods") }
+}
+
+// ---- gates B2 to B4: the game of faith --------------------------------------
+
+const SEEDS: u64 = 10;
+/// At least so many of the seeds have to come out right, in each land.
+const MOST: usize = 8;
+/// So many runs at a time.
+const WORKERS: usize = 2;
+
+/// One village and its player, as it stood at the end.
+struct Lived {
+    land: Homeland,
+    seed: u64,
+    /// After [`CHOICES`] years.
+    then: Option<Mood>,
+    /// Believers in the player at the end.
+    believers: usize,
+    credited: Credits,
+}
+
+#[derive(Default)]
+struct Credits {
+    right: usize,
+    wrong: usize,
+}
+
+struct Mood {
+    trust: i32,
+    fear: i32,
+    stands: Vec<String>,
+    customs: String,
+}
+
+/// Years after which choices must show, and after which it is asked who believes.
+const CHOICES: i64 = 50;
+const FORGET: i64 = 60;
+const CENTURY: i64 = 100;
+
+/// Every land and seed with this player, for so many years.
+fn play(player: Player, years: i64) -> Vec<Lived> {
+    let runs = Homeland::ALL.into_iter();
+    let runs = runs.flat_map(|land| (1..=SEEDS).map(move |seed| (land, seed)));
+    let next = std::sync::Mutex::new(runs);
+    let live = || {
+        let mut lived = Vec::new();
+        loop {
+            let run = next.lock().expect("no panic").next();
+            let Some((land, seed)) = run else {
+                return lived;
+            };
+            lived.push(live_through(player, land, seed, years));
+        }
+    };
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..WORKERS).map(|_| s.spawn(live)).collect();
+        let runs = threads.into_iter();
+        let mut runs: Vec<Lived> = runs.flat_map(|t| t.join().expect("lived")).collect();
+        runs.sort_by_key(|r| (r.land, r.seed));
+        runs
+    })
+}
+
+fn live_through(player: Player, land: Homeland, seed: u64, years: i64) -> Lived {
+    let mut sim = sim(land, seed);
+    let mut then = None;
+    let mut held = gods(sim.world()).faith.clone();
+    for day in 0..years * 360 {
+        if let Some(command) = player.acts(sim.world()) {
+            sim.apply(command);
+        }
+        sim.advance(DAY);
+        held = changes_have_causes(sim.world(), &held);
+        if day + 1 == CHOICES * 360 {
+            then = Some(mood(sim.world()));
+        }
+    }
+    let world = sim.world();
+    assert_eq!(world.audit(), Vec::<String>::new());
+    Lived {
+        land,
+        seed,
+        then,
+        believers: gods(world).believers(God::You),
+        credited: marked_as_it_is(world),
+    }
+}
+
+fn gods(world: &World) -> &Gods {
+    world.gods.as_ref().expect("gods")
+}
+
+fn mood(world: &World) -> Mood {
+    let (trust, fear) = gods(world).mean(God::You);
+    let works = world.works.standing().map(|w| format!("{:?}", w.kind));
+    let shrines = gods(world).shrines.iter().filter(|s| s.stands());
+    let shrines = shrines.map(|s| format!("{:?} {:?}", s.god, s.built_of));
+    Mood {
+        trust,
+        fear,
+        stands: works.chain(shrines).collect(),
+        customs: format!("{:?}", world.customs.forms()),
+    }
+}
+
+type Held = BTreeMap<PersonId, Beliefs>;
+
+/// Whatever a resident holds otherwise than the day before, they do for a reason:
+/// something of these days that touched them, something their parents told them, or,
+/// if it only faded, what they held it for already. Returns what is held now.
+fn changes_have_causes(world: &World, before: &Held) -> Held {
+    let now = &gods(world).faith;
+    for (person, held) in now {
+        let Some(had) = before.get(person).filter(|had| *had != held) else {
+            continue;
+        };
+        for (god, feeling) in God::ALL.iter().flat_map(|g| Feeling::ALL.map(|f| (*g, f))) {
+            let (is, was) = (&held[god as usize], &had[god as usize]);
+            let (value, why) = (is.of(feeling), is.why(feeling));
+            let up = value > was.of(feeling);
+            if value == was.of(feeling) {
+                assert_eq!(why, was.why(feeling), "{person}: a new reason for the same");
+                continue;
+            }
+            let mut parents = [world.person(*person).mother, world.person(*person).father]
+                .into_iter()
+                .flatten()
+                .filter_map(|p| before.get(&p));
+            let told = parents.any(|p| p[god as usize].why(feeling) == why);
+            let faded = !up && (why == was.why(feeling) || is_coming(world, *person, why));
+            assert!(
+                told || faded || lived_through(world, *person, why),
+                "{}, {person}: {feeling:?} of {god} went from {} to {value} for {why}",
+                world.homeland,
+                was.of(feeling),
+            );
+        }
+    }
+    now.clone()
+}
+
+fn is_coming(world: &World, person: PersonId, why: Far) -> bool {
+    why.land == world.homeland && why.event == world.person(person).origin
+}
+
+/// Whether it is news, and of the whole village or of this person.
+fn lived_through(world: &World, person: PersonId, why: Far) -> bool {
+    let here = why.land == world.homeland;
+    let event = world.events.get(why.event).filter(|_| here);
+    event.is_some_and(|e| {
+        let everybody = e.people.is_empty() && e.household.is_none();
+        world.tick - e.tick <= MONTH && (everybody || e.people.contains(&person))
+    })
+}
+
+/// How much of what was credited is so by the log. Each says of itself what it is.
+fn marked_as_it_is(world: &World) -> Credits {
+    let mut credits = Credits::default();
+    for event in world.events.iter() {
+        let EventKind::Credited {
+            what, god, right, ..
+        } = event.kind
+        else {
+            continue;
+        };
+        assert_eq!(right, did(&world.events, what, god), "{}", event.id);
+        assert_eq!(event.causes[0], what);
+        credits.right += usize::from(right);
+        credits.wrong += usize::from(!right);
+    }
+    credits
+}
+
+/// Each player is played once for all the gates.
+fn kind() -> &'static [Lived] {
+    static LIVED: OnceLock<Vec<Lived>> = OnceLock::new();
+    LIVED.get_or_init(|| play(Player::Kind, CENTURY))
+}
+
+fn cruel() -> &'static [Lived] {
+    static LIVED: OnceLock<Vec<Lived>> = OnceLock::new();
+    LIVED.get_or_init(|| play(Player::Cruel, CHOICES))
+}
+
+/// In every land enough of the seeds. Prints how many.
+fn in_most_seeds(what: &str, runs: &[Lived], holds: impl Fn(&Lived) -> bool) {
+    let mut short = Vec::new();
+    for land in Homeland::ALL {
+        let of_land = runs.iter().filter(|r| r.land == land);
+        let not: Vec<u64> = of_land.filter(|r| !holds(r)).map(|r| r.seed).collect();
+        let good = SEEDS as usize - not.len();
+        println!("{what}, {land}: {good} of {SEEDS}, not {not:?}");
+        if good < MOST {
+            short.push(land);
+        }
+    }
+    assert!(short.is_empty(), "{what}: too few in {short:?}");
+}
+
+/// That every change of trust and fear has a cause is checked on every day of these
+/// runs, in `changes_have_causes`.
+#[test]
+fn b2_people_have_reasons_and_are_often_right_and_often_wrong() {
+    for (player, runs) in [("kind", kind()), ("cruel", cruel())] {
+        assert_eq!(runs.len(), 40);
+        let right: usize = runs.iter().map(|r| r.credited.right).sum();
+        let wrong: usize = runs.iter().map(|r| r.credited.wrong).sum();
+        println!("{player}: {right} right, {wrong} wrong");
+        let least = (right + wrong) / 5;
+        assert!(right > 0 && right >= least, "{player}: {right} right");
+        assert!(wrong > 0 && wrong >= least, "{player}: {wrong} wrong");
+    }
+}
+
+#[test]
+fn b3_choices_show_after_fifty_years() {
+    fn then(run: &Lived) -> &Mood {
+        run.then.as_ref().expect("fifty years")
+    }
+    in_most_seeds("kind is trusted more than feared", kind(), |r| {
+        then(r).trust > then(r).fear
+    });
+    in_most_seeds("cruel is feared more than trusted", cruel(), |r| {
+        then(r).fear > then(r).trust
+    });
+    let twin = |r: &Lived| {
+        let mut all = cruel().iter();
+        let twin = all.find(|c| (c.land, c.seed) == (r.land, r.seed));
+        then(twin.expect("the same land and seed"))
+    };
+    in_most_seeds("other things stand", kind(), |r| {
+        then(r).stands != twin(r).stands
+    });
+    in_most_seeds("other customs hold", kind(), |r| {
+        then(r).customs != twin(r).customs
+    });
+}
+
+#[test]
+fn b4_who_does_nothing_is_forgotten_and_who_helps_is_not() {
+    let absent = play(Player::Absent, FORGET);
+    in_most_seeds("absent is forgotten", &absent, |r| r.believers == 0);
+    in_most_seeds("kind is remembered", kind(), |r| r.believers > 0);
 }
