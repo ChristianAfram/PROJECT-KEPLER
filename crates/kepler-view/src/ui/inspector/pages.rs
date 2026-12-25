@@ -21,8 +21,8 @@ use kepler_sim::{
 };
 
 use super::super::{Selection, date_text};
-use crate::settlement::projects;
 use super::work::{self, Deed};
+use crate::settlement::projects;
 
 /// Rows of a history built at first, and added by "show older".
 pub const PAGE: usize = 30;

@@ -604,10 +604,7 @@ fn take_back(
 ) {
     let Some(mut input) = input else { return };
     // With the panels put away the question is out of sight.
-    if shown.asked.is_some()
-        && !bare.is_some_and(|b| b.0)
-        && input.just_pressed(KeyCode::Escape)
-    {
+    if shown.asked.is_some() && !bare.is_some_and(|b| b.0) && input.just_pressed(KeyCode::Escape) {
         shown.asked = None;
         input.clear_just_pressed(KeyCode::Escape);
     }
@@ -625,8 +622,8 @@ fn refresh(
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     body: Query<&Hovered, With<Body>>,
 ) {
-    let held = mouse.is_some_and(|m| m.get_pressed().next().is_some())
-        && body.iter().any(Hovered::get);
+    let held =
+        mouse.is_some_and(|m| m.get_pressed().next().is_some()) && body.iter().any(Hovered::get);
     if held && shown.key.is_some_and(|k| k.selection == *selection) {
         return;
     }
@@ -956,7 +953,9 @@ mod tests {
     /// A grown person's household and its house.
     fn a_house(app: &App) -> (kepler_sim::HouseholdId, u32) {
         let world = app.world().resource::<Timeline>().world();
-        let found = world.resident_households().find_map(|h| Some((h.id, h.plot?)));
+        let found = world
+            .resident_households()
+            .find_map(|h| Some((h.id, h.plot?)));
         found.expect("a house")
     }
 
@@ -1054,11 +1053,17 @@ mod tests {
             .resource_mut::<Timeline>()
             .skip(30 * kepler_sim::clock::DAY);
         app.update();
-        assert!(app.world().get_entity(button).is_ok(), "taken from the hand");
+        assert!(
+            app.world().get_entity(button).is_ok(),
+            "taken from the hand"
+        );
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .release(MouseButton::Left);
         app.update();
-        assert!(app.world().get_entity(button).is_err(), "never brought up to date");
+        assert!(
+            app.world().get_entity(button).is_err(),
+            "never brought up to date"
+        );
     }
 }

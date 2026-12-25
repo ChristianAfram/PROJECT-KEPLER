@@ -696,7 +696,10 @@ mod tests {
         });
         let mut over = shown(&world, Selection::Person(grown));
         ask(&mut over, &world, Deed::Whisper(grown));
-        assert!(says(&over, "already wants a great barn. A whisper takes its place."));
+        assert!(says(
+            &over,
+            "already wants a great barn. A whisper takes its place."
+        ));
         world.works.idea = None;
         // A ruin can be built again.
         world.works.built[0].stage = Stage::Ruined;

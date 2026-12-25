@@ -391,8 +391,7 @@ fn burn(
             at.scale = Vec3::new(size * 0.8, size * 1.5, 1.0);
         } else {
             let cards = if blaze.flames { PLUMES } else { WISPS };
-            let age =
-                (t / 11.0 + (lick.card - FLAMES) as f32 / cards as f32 + r(3) * 0.05).fract();
+            let age = (t / 11.0 + (lick.card - FLAMES) as f32 / cards as f32 + r(3) * 0.05).fract();
             let drift = Vec3::new(9.0, 0.0, -3.0) * age * age;
             let width = (2.0 + 7.0 * age) * if blaze.flames { 1.0 } else { 0.5 };
             at.translation = blaze.at + across * (1.0 - age) + Vec3::Y * (3.0 + 17.0 * age) + drift;
@@ -513,7 +512,12 @@ mod tests {
             work.stage = Stage::Ruined;
         }
         assert!(blazes(&valley, &ruined, &all, std::iter::empty()).is_empty());
-        let here = blazes(&valley, &works, &[Mark::Work(0), Mark::Store], [3].into_iter());
+        let here = blazes(
+            &valley,
+            &works,
+            &[Mark::Work(0), Mark::Store],
+            [3].into_iter(),
+        );
         let flames: Vec<bool> = here.iter().map(|b| b.flames).collect();
         assert_eq!(flames, [true, true, false], "the store, a house, a work");
 

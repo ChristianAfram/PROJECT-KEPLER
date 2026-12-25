@@ -131,9 +131,9 @@ fn nobody_stands_in_water_a_house_a_field_or_a_tree() {
                     assert!(!ground.in_water(p.at), "in the water: {what}");
                     assert!(!ground.in_field(p.at), "in a field: {what}");
                     assert!(
-                        channel.windows(2).all(|w| {
-                            plan::off_segment(p.at, w[0].into(), w[1].into()) > 1.5
-                        }),
+                        channel
+                            .windows(2)
+                            .all(|w| { plan::off_segment(p.at, w[0].into(), w[1].into()) > 1.5 }),
                         "in the channel: {what}"
                     );
                     let housed = valley.homes.iter().enumerate().any(|(n, home)| {
