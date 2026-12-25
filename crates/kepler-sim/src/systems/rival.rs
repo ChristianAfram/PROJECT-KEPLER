@@ -16,6 +16,11 @@
 //! a village where the player is weak. It keeps favour back for need, waits at
 //! least [`BETWEEN_DEEDS`] and then for a day that suits it. It frightens only a
 //! village that has people and food to spare, because it wants believers.
+//!
+//! Like a player it learns from the feed when a deed counts: soon after people have
+//! prayed to it they will know who answered, and soon after they have prayed to the
+//! other they will thank the other. While it is losing it holds no favour back, but
+//! does its good deeds only when it was asked.
 
 use std::mem::discriminant;
 
@@ -40,13 +45,38 @@ const BETWEEN_HARSH_YEARS: Tick = 10 * YEAR;
 const URGENT: u32 = 700;
 /// Least chance a day that it takes up a deed of the player.
 const ANSWERING: f64 = 0.08;
+/// How long after a prayer to it an answer is still one, and how long people who have
+/// prayed to the player think of the player first.
+const PRAYER_FRESH: Tick = 6 * DAY;
+const THINK_OF_OTHER: Tick = 12 * DAY;
+/// While people prayed to it within so long, it saves its presents for their prayers,
+/// unless it is [`RICH`] and ahead.
+const STILL_PRAYED_TO: Tick = 7 * MONTH;
+/// Favour it then keeps back for the next one, unless something is pressing.
+const FOR_A_PRAYER: i64 = 100;
+/// From this much favour on it need not wait for a prayer to be generous.
+const RICH: i64 = 400;
+/// It frightens only when it holds so many times the price.
+const PLENTY: i64 = 3;
+/// A village with fewer people than this can do with more.
+const SMALL: usize = 250;
 /// Fewest people a village has that it frightens, and that it sends a fever to.
 const FRIGHTENED: usize = 60;
 const FEVERED: usize = 150;
 const FAVOUR_PER_TONNE: i64 = 8;
-/// Days of bread a gift is meant to cover, in need and as a courtesy.
+const POUNDS_PER_FAVOUR: i64 = 5;
+/// Hunger that its last gift of grain did not end is nothing that another would end.
+const BETWEEN_RELIEFS: Tick = 6 * MONTH;
+/// Days of bread a gift is meant to cover in need.
 const RELIEF_DAYS: i64 = 30;
-const COURTESY_DAYS: i64 = 8;
+/// Least favour worth spending on a present, and most grain and silver in any gift, in
+/// tonnes and pounds: a village fed for nothing soon has more people than fields. A
+/// present to a large village may be so many days of bread, or pounds a head.
+const LEAST_GIFT: i64 = 48;
+const MOST_GRAIN: i64 = 12;
+const MOST_SILVER: i64 = 500;
+const PRESENT_DAYS: i64 = 16;
+const SILVER_EACH: i64 = 1;
 
 pub struct Rival;
 
@@ -68,9 +98,11 @@ impl System for Rival {
         let mut dice = world.dice("rival");
         // Whether today is a day for anything, and whether for what can wait.
         // A deed of the player is not left lying for long.
-        let eager = match to_answer(world, gods) {
-            Some(_) => character.eagerness.max(ANSWERING),
-            None => character.eagerness,
+        let prayer = unanswered(world, gods);
+        let eager = match (prayer, to_answer(world, gods)) {
+            (Some(_), _) => character.eagerness.max(character.heeds()),
+            (_, Some(_)) => character.eagerness.max(ANSWERING),
+            _ => character.eagerness,
         };
         let (stirred, idle) = (dice.chance(0.2), dice.chance(eager));
         if !stirred && !idle {
@@ -79,17 +111,33 @@ impl System for Rival {
         let held = gods.of(God::Rival).held();
         let mut wants = Vec::new();
         look(world, gods, &character, &mut dice, &mut wants);
+        let losing = losing(gods);
+        let reserve = if losing { 0 } else { character.reserve };
+        let saves = prayer.is_none() && prayed(world, God::Rival, STILL_PRAYED_TO).is_some();
+        let reserve = if saves {
+            reserve.max(FOR_A_PRAYER)
+        } else {
+            reserve
+        };
+        // Who follows the player thanks the player, unless they have just asked it.
+        let taken = prayer.is_none()
+            && (losing && saves || prayed(world, God::You, THINK_OF_OTHER).is_some());
         wants.retain(|w| {
             let urgent = w.score >= URGENT;
-            let spare = if urgent { 0 } else { character.reserve };
+            let spare = if urgent { 0 } else { reserve };
             let day = if urgent { stirred } else { idle };
-            day && price(&w.command) <= held - spare && !w.causes.is_empty()
+            let credited = !taken || harms(w.command);
+            let costs = price(&w.command);
+            let plenty = !harms(w.command) || costs * PLENTY <= held;
+            day && credited && plenty && costs <= held - spare && !w.causes.is_empty()
         });
-        // While there is a deed to answer, it answers that.
-        if let Some((_, deed)) = to_answer(world, gods)
-            && wants.iter().any(|w| w.causes.contains(&deed))
-        {
-            wants.retain(|w| w.causes.contains(&deed));
+        // A prayer comes first, then a deed to answer.
+        let deed = to_answer(world, gods).map(|a| a.1);
+        for first in [prayer.map(|p| p.0), deed].into_iter().flatten() {
+            if wants.iter().any(|w| w.causes.contains(&first)) {
+                wants.retain(|w| w.causes.contains(&first));
+                break;
+            }
         }
         // The same again is less of a wonder.
         let last = standing.last_deed.and_then(|(_, e)| world.events.get(e));
@@ -126,6 +174,8 @@ pub struct Character {
     pub eagerness: f64,
     /// Favour it keeps back for need.
     pub reserve: i64,
+    /// Share of its favour that it puts into a present, permille.
+    pub openhanded: i64,
     /// How much it likes each kind of power, 1..=16.
     likes: [u64; 12],
 }
@@ -138,11 +188,17 @@ impl Character {
             kindness: dice.range(150.0, 850.0) as u32,
             eagerness: 1.0 / dice.range(8.0, 90.0),
             reserve: dice.range(0.0, 240.0) as i64,
+            openhanded: dice.range(200.0, 600.0) as i64,
             likes: std::array::from_fn(|_| {
                 let like = dice.below(4) as u64 + 1;
                 like * like
             }),
         }
+    }
+
+    /// Chance a day that it answers a prayer.
+    fn heeds(&self) -> f64 {
+        0.6 + f64::from(self.kindness) / 2500.0
     }
 
     fn taste(&self, command: Command) -> u64 {
@@ -180,6 +236,10 @@ fn want(wants: &mut Vec<Want>, command: Command, score: u32, causes: &[EventId])
     });
 }
 
+fn losing(gods: &Gods) -> bool {
+    gods.believers(God::Rival) < gods.believers(God::You)
+}
+
 /// The player's last deed, if it is recent and not answered yet.
 fn to_answer(world: &World, gods: &Gods) -> Option<(Command, EventId)> {
     let (tick, event) = gods.of(God::You).last_deed?;
@@ -189,6 +249,23 @@ fn to_answer(world: &World, gods: &Gods) -> Option<(Command, EventId)> {
     }
     let (_, command) = world.events.get(event)?.kind.deed()?;
     Some((command, event))
+}
+
+/// The last prayer to this god within so long, and what it was about.
+fn prayed(world: &World, to: God, within: Tick) -> Option<(EventId, EventId)> {
+    let mut lately = world.events.iter().rev();
+    let mut lately = lately
+        .by_ref()
+        .take_while(|e| world.tick - e.tick <= within);
+    let prayer = lately.find(|e| matches!(e.kind, EventKind::Prayed { god, .. } if god == to))?;
+    Some((prayer.id, prayer.causes[0]))
+}
+
+/// A prayer to it that is fresh and that it has done nothing about.
+fn unanswered(world: &World, gods: &Gods) -> Option<(EventId, EventId)> {
+    let prayer = prayed(world, God::Rival, PRAYER_FRESH)?;
+    let last = gods.of(God::Rival).last_deed;
+    last.is_none_or(|d| d.1 < prayer.0).then_some(prayer)
 }
 
 fn harms(command: Command) -> bool {
@@ -206,34 +283,81 @@ fn look(world: &World, gods: &Gods, character: &Character, dice: &mut Dice, want
     let answer = to_answer(world, gods);
     // What the player harmed, it is all the readier to comfort.
     let comfort = answer.filter(|a| harms(a.0)).map(|a| a.1);
+    if let Some((prayer, about)) = unanswered(world, gods) {
+        heed(world, gods, character, prayer, about, wants);
+    }
     hunger(world, gods, comfort, wants);
     sickness(world, comfort, wants);
     thirst(world, comfort, wants);
-    court(world, gods, dice, wants);
-    if let Some((_, deed)) = answer {
+    court(world, gods, character, dice, wants);
+    // While it is prayed to, its answer waits for the next prayer.
+    if let Some((_, deed)) = answer
+        && prayed(world, God::Rival, STILL_PRAYED_TO).is_none()
+    {
         let score = 500 + character.kindness / 4;
-        let silver = Command::GiftMoney { pounds: 400 };
-        want(wants, silver, score, &[deed]);
-        want(wants, grain(world, gods, COURTESY_DAYS), score, &[deed]);
+        for present in presents(world, gods, character) {
+            want(wants, present, score, &[deed]);
+        }
     }
     // The kinder it is, the less often it frightens.
     let cruelty = 1000 - character.kindness;
     frighten(world, gods, cruelty, answer.map(|a| a.1), dice, wants);
 }
 
-/// Favour for so many days of bread, as far as it has any.
+/// What was asked for, or else something nice.
+fn heed(
+    world: &World,
+    gods: &Gods,
+    character: &Character,
+    prayer: EventId,
+    about: EventId,
+    wants: &mut Vec<Want>,
+) {
+    let deed = to_answer(world, gods).map(|a| a.1);
+    let causes: Vec<EventId> = [prayer, about].into_iter().chain(deed).collect();
+    let [bread, silver] = presents(world, gods, character);
+    let about = world.events.get(about).map(|e| &e.kind);
+    match about {
+        Some(EventKind::FellIll | EventKind::Weakened) => sickness(world, Some(prayer), wants),
+        Some(EventKind::SoilTurned { .. } | EventKind::RiverTurned { .. }) => {
+            want(wants, Command::Rain { mm: 40 }, 600, &causes);
+        }
+        Some(EventKind::HouseBurned | EventKind::WorkScarce) => {
+            want(wants, silver, 600, &causes);
+        }
+        Some(EventKind::GranaryLow { .. } | EventKind::GranaryEmpty | EventKind::WentHungry) => {
+            want(wants, grain(world, gods, RELIEF_DAYS), 600, &causes)
+        }
+        _ => {
+            for nice in [bread, silver] {
+                want(wants, nice, 400, &causes);
+            }
+        }
+    }
+}
+
+/// Bread for so many days, as far as it has favour for it.
 fn grain(world: &World, gods: &Gods, days: i64) -> Command {
-    let need: i64 = world
-        .resident_households()
-        .map(|h| world.household_need(h.id))
-        .sum();
-    let wanted = (need * days + 999_999) / 1_000_000;
+    let need = world.daily_need() * days;
+    let wanted = ((need + 999_999) / 1_000_000).min(MOST_GRAIN);
     let afford = gods.of(God::Rival).held() / FAVOUR_PER_TONNE;
     // A token is nothing anybody would thank a god for.
     let tons = wanted.min(afford.max((wanted + 3) / 4));
     Command::GiftGrain {
         tons: u32::try_from(tons).unwrap_or(0),
     }
+}
+
+/// Grain and silver for no need, out of what it has.
+fn presents(world: &World, gods: &Gods, character: &Character) -> [Command; 2] {
+    let spends = gods.of(God::Rival).held() * character.openhanded / 1000;
+    let spends = spends.max(LEAST_GIFT);
+    // For many it takes more to be noticed.
+    let most_grain = MOST_GRAIN.max(world.daily_need() * PRESENT_DAYS / 1_000_000);
+    let most_silver = MOST_SILVER.max(world.residents.len() as i64 * SILVER_EACH);
+    let tons = (spends / FAVOUR_PER_TONNE).min(most_grain) as u32;
+    let pounds = (spends * POUNDS_PER_FAVOUR).min(most_silver) as u32;
+    [Command::GiftGrain { tons }, Command::GiftMoney { pounds }]
 }
 
 /// The causes of what moved it, the player's harm first.
@@ -250,7 +374,12 @@ fn hunger(world: &World, gods: &Gods, comfort: Option<EventId>, wants: &mut Vec<
     let band = world.economy.store_band;
     let store = (band != StoreBand::Ample).then_some(world.economy.store_event);
     let in_want = short.len() * 15 > homes;
-    if store.is_none() && !in_want {
+    let mut lately = world.events.iter().rev();
+    let mut lately = lately
+        .by_ref()
+        .take_while(|e| world.tick - e.tick < BETWEEN_RELIEFS);
+    let helped = lately.any(|e| matches!(e.kind, EventKind::RivalDeed(Command::GiftGrain { .. })));
+    if helped || (store.is_none() && !in_want) {
         return;
     }
     let score = match band {
@@ -314,33 +443,45 @@ fn thirst(world: &World, comfort: Option<EventId>, wants: &mut Vec<Want>) {
 }
 
 /// Kindness that wins a village over, above all one where the player is weak.
-fn court(world: &World, gods: &Gods, dice: &mut Dice, wants: &mut Vec<Want>) {
+fn court(
+    world: &World,
+    gods: &Gods,
+    character: &Character,
+    dice: &mut Dice,
+    wants: &mut Vec<Want>,
+) {
     let heads = world.residents.len();
     let theirs = gods.of(God::You).told.2;
     let own = gods.of(God::Rival).told.2;
     let weak = gods.believers(God::You) * 2 < heads;
     let score = if weak { 450 } else { 150 };
-    // Where the player is weak, what last cost it a believer opened the door.
+    // How the village stands to both, where the player is weak that first. That it
+    // has just lost somebody is a reason too, but not that it did years ago.
     let loss = gods.of(God::You).last_loss;
-    let causes = if weak {
-        vec![loss, theirs, own]
-    } else {
-        vec![own, theirs]
+    let news = |e: EventId| {
+        world
+            .events
+            .get(e)
+            .is_some_and(|e| world.tick - e.tick < YEAR)
     };
-    let causes: Vec<EventId> = causes
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| !causes[..*i].contains(c))
-        .map(|(_, c)| *c)
-        .collect();
-    want(wants, grain(world, gods, COURTESY_DAYS), score, &causes);
-    let silver = Command::GiftMoney {
-        pounds: 200 + 100 * dice.below(5) as u32,
-    };
-    want(wants, silver, score, &causes);
-    let rain = Command::Rain { mm: 15 };
-    want(wants, rain, score / 3, &causes);
-    if world.free_plots() > 2 && world.economy.store_band == StoreBand::Ample {
+    let mut causes = if weak { vec![theirs] } else { vec![own] };
+    if weak && news(loss) && loss != theirs {
+        causes.push(loss);
+    }
+    let last = if weak { own } else { theirs };
+    if !causes.contains(&last) {
+        causes.push(last);
+    }
+    let rich = gods.of(God::Rival).held() >= RICH;
+    if (rich && !losing(gods)) || prayed(world, God::Rival, STILL_PRAYED_TO).is_none() {
+        for present in presents(world, gods, character) {
+            want(wants, present, score, &causes);
+        }
+    }
+    // More people only where those who are there have bread and work.
+    let mut homes = world.resident_households();
+    let room = heads < SMALL && homes.all(|h| h.short.is_none() && h.workless.is_none());
+    if room && world.free_plots() > 2 && world.economy.store_band == StoreBand::Ample {
         let settlers = Command::Settlers { households: 1 };
         want(wants, settlers, score / 2, &causes);
     }

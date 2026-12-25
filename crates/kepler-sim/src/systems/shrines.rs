@@ -3,8 +3,9 @@
 //! Owns [`crate::gods::Gods::shrines`]. Runs daily after faith, and does nothing in a
 //! world without gods.
 //! - Beginning. Once a month, when enough people are devout in trust or fear of a
-//!   god and nothing else is being built, the village begins the shrine of that god
-//!   and feeling, or builds it up again on its ruins. It cites the events that made
+//!   god, the village as one has put enough down to it, and nothing else is being
+//!   built, it begins the shrine of that god and feeling, or builds it up again on
+//!   its ruins. It cites the events that made
 //!   the devout feel so, then the mood of the village.
 //! - Building. `works` sends the crew and leaves the shrine what its own work does
 //!   not take. A site that hunger keeps empty, or that nobody cares about, is given
@@ -12,12 +13,13 @@
 //! - Visits. A shrine is visited while some still hold its feeling for its god.
 //!   One to which nobody comes wears and falls to ruin. `approximate`: no single
 //!   walk to a shrine is simulated, and nothing tells of one mended.
-//! - Feasts. On the day of a good harvest or of thanks, at most once a year and
+//! - Feasts. For a god with some thanks behind it, on the day of a good harvest or
+//!   of thanks, at most once a year and
 //!   god, on food from the common store, never while food is short.
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::events::EventKind;
-use crate::gods::{BELIEVES, Feeling, God, Gods, Shrine};
+use crate::gods::{BELIEVES, Feeling, God, Gods, Shrine, Verdict};
 use crate::ids::EventId;
 use crate::ledger::Food;
 use crate::systems::System;
@@ -30,6 +32,10 @@ use crate::world::{StoreBand, World};
 const DEVOUT: i32 = 400;
 /// Share of the village that has to be so devout, percent.
 const DEVOUT_PERCENT: usize = 45;
+/// What a village has to have thanked or blamed a god for before it builds for it, and
+/// thanked it for before it feasts.
+const FOR_A_SHRINE: usize = 20;
+const FOR_A_FEAST: usize = 5;
 /// Fewest people who build one.
 const FEWEST: usize = 30;
 /// Days of work a new shrine takes in an easy land, and a working day in minutes.
@@ -93,6 +99,19 @@ fn holding(gods: &Gods, god: God, feeling: Feeling, much: i32) -> usize {
     held.filter(|f| *f >= much).count()
 }
 
+/// Whether the village as one put so many things down to this god, rightly or not.
+fn has_done(world: &World, god: God, feeling: Feeling, enough: usize) -> bool {
+    let of = match feeling {
+        Feeling::Trust => Verdict::Thanks,
+        Feeling::Fear => Verdict::Blame,
+    };
+    let of_all = world.events.iter().filter(|e| e.people.is_empty());
+    let credited = of_all.filter(|e| {
+        matches!(e.kind, EventKind::Credited { god: g, verdict, .. } if g == god && verdict == of)
+    });
+    credited.take(enough).count() == enough
+}
+
 /// The causes in their order, none twice.
 fn once(causes: impl IntoIterator<Item = EventId>) -> Vec<EventId> {
     let mut all = Vec::new();
@@ -146,6 +165,7 @@ fn begin(world: &mut World) {
                 && gods.of(god).lost.is_none()
                 && devout * 100 >= heads * DEVOUT_PERCENT
                 && best.is_none_or(|b| devout > b.0)
+                && has_done(world, god, feeling, FOR_A_SHRINE)
             {
                 best = Some((devout, god, feeling));
             }
@@ -329,7 +349,7 @@ fn feast_for(world: &mut World, god: God, occasion: EventId) {
         .by_ref()
         .take_while(|e| now - e.tick < YEAR)
         .any(|e| matches!(e.kind, EventKind::FeastHeld { god: g, .. } if g == god));
-    if held || spare < FEASTS_SPARE * grams {
+    if held || spare < FEASTS_SPARE * grams || !has_done(world, god, Feeling::Trust, FOR_A_FEAST) {
         return;
     }
     let place = Feeling::ALL.into_iter().find_map(|f| {
@@ -386,6 +406,19 @@ mod tests {
         }
     }
 
+    /// The village as one put enough down to each god to build for it.
+    fn credited(world: &mut World, held: &[(God, Feeling)], why: EventId) {
+        for (god, feeling) in held {
+            let verdict = match feeling {
+                Feeling::Trust => Verdict::Thanks,
+                Feeling::Fear => Verdict::Blame,
+            };
+            for _ in 0..FOR_A_SHRINE {
+                world.credit(why, *god, verdict, &[]).expect("gods");
+            }
+        }
+    }
+
     /// Days with faith held where the test wants it. One resident never ceases to
     /// trust the player, so that the god is not forgotten.
     fn live(world: &mut World, days: i64, held: &[(God, Feeling)], why: EventId) {
@@ -413,6 +446,7 @@ mod tests {
         let mut w = world();
         let why = act(&mut w, God::You, Command::Rain { mm: 10 }, &[]);
         let held = [(God::You, Feeling::Trust)];
+        credited(&mut w, &held, why);
         live(&mut w, 3 * 360, &held, why);
         let begun = first(&w, 0, |k| matches!(k, EventKind::ShrineBegun { .. }));
         assert!(begun.causes.contains(&why), "{:?}", begun.causes);
@@ -449,6 +483,7 @@ mod tests {
     fn every_god_and_feeling_gets_its_own_shrine_on_its_own_site() {
         let mut w = world();
         let all = God::ALL.map(|god| Feeling::ALL.map(|f| (god, f)));
+        credited(&mut w, all.as_flattened(), EventId(0));
         live(&mut w, 8 * 360, all.as_flattened(), EventId(0));
         let gods = w.gods.as_ref().expect("gods");
         assert_eq!(gods.shrines.len(), 4);
@@ -468,7 +503,9 @@ mod tests {
     #[test]
     fn a_feast_takes_food_from_the_common_store_once_a_year() {
         let mut w = world();
-        feel(&mut w, &[(God::You, Feeling::Trust)], EventId(0));
+        let held = [(God::You, Feeling::Trust)];
+        feel(&mut w, &held, EventId(0));
+        credited(&mut w, &held, EventId(0));
         let harvest = EventKind::HarvestDone {
             grams: 0,
             lost_grams: 0,

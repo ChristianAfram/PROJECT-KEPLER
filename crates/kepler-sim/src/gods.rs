@@ -38,6 +38,8 @@ pub const BELIEVES: i32 = 300;
 pub const FORGOTTEN_AFTER: Tick = YEAR;
 /// What each god has in each land at the founding: a good deed or two.
 pub const FIRST_FAVOUR: i64 = 300;
+/// One in so many has to begin or cease to believe at once to be news.
+const NEWS_PART: usize = 20;
 /// How far the mean trust or fear of a village moves before it is told again.
 pub const TOLD_STEP: i32 = 100;
 
@@ -614,7 +616,8 @@ impl World {
 
     /// Change what residents hold of the gods. Those who begin or cease to believe
     /// with all of it are told of together, one event for each god and turn, which
-    /// cites what moved them.
+    /// cites what moved them. Too few to matter to the village are not told of,
+    /// except the last to cease; what moved them is still kept with what they hold.
     pub(crate) fn sway_all(&mut self, changes: &[Change]) -> Vec<EventId> {
         let mut before: BTreeMap<(PersonId, God), bool> = BTreeMap::new();
         let homeland = self.homeland;
@@ -672,6 +675,12 @@ impl World {
         }
         let mut told = Vec::new();
         for ((god, turn), (people, causes)) in turned {
+            let few = people.len() * NEWS_PART < self.residents.len();
+            let was_last =
+                turn.is_none() && self.gods.as_ref().is_some_and(|g| g.believers(god) == 0);
+            if few && !was_last {
+                continue;
+            }
             let kind = match turn {
                 Some(feeling) => EventKind::CameToBelieve { god, feeling },
                 None => EventKind::LostFaith { god },
@@ -819,17 +828,42 @@ mod tests {
         let told = &w.events.get(wrong).expect("logged").kind;
         assert!(matches!(told, EventKind::Credited { right: false, .. }));
 
-        assert_eq!(w.sway(p, god, trust, BELIEVES - 1, thanks), None);
-        let came = w.sway(p, god, trust, 1, thanks).expect("believes");
-        let kind = |w: &World, e: EventId| w.events.get(e).expect("logged").kind.clone();
-        let feeling = trust;
-        assert_eq!(kind(&w, came), EventKind::CameToBelieve { god, feeling });
+        // One of so many is no news, but what moved them is kept.
+        assert_eq!(w.sway(p, god, trust, BELIEVES, thanks), None);
         let faith = *gods(&w).faith(p, god).expect("a resident");
+        assert!(faith.believes());
         assert_eq!((faith.trust, faith.trust_why), (BELIEVES, w.here(thanks)));
         assert_eq!(faith.fear_why, w.here(FOUNDING));
-        let lost = w.sway(p, god, trust, -1, wrong).expect("turned away");
-        assert_eq!(kind(&w, lost), EventKind::LostFaith { god });
-        assert_eq!(gods(&w).of(god).last_loss, lost);
+
+        let kind = |w: &World, e: EventId| w.events.get(e).expect("logged").kind.clone();
+        let all = |w: &World, by: i32, why: EventId| -> Vec<Change> {
+            let others = w.residents.iter().filter(|r| **r != p);
+            let of = |r: &PersonId| Change {
+                person: *r,
+                god,
+                feeling: trust,
+                by,
+                why: Some(why),
+            };
+            others.map(of).collect()
+        };
+        for feeling in Feeling::ALL {
+            for person in w.residents.clone().into_iter().filter(|r| *r != p) {
+                w.sway(person, god, feeling, -MAX, FOUNDING);
+            }
+        }
+        assert!(w.sway_all(&all(&w, BELIEVES - 1, thanks)).is_empty());
+        let came = w.sway_all(&all(&w, 1, thanks));
+        let feeling = trust;
+        assert_eq!(kind(&w, came[0]), EventKind::CameToBelieve { god, feeling });
+        assert_eq!(w.events.get(came[0]).expect("logged").causes, [thanks]);
+        let lost = w.sway_all(&all(&w, -1, wrong));
+        assert_eq!(kind(&w, lost[0]), EventKind::LostFaith { god });
+        assert_eq!(gods(&w).of(god).last_loss, lost[0]);
+        // The last to turn away is always told of.
+        let last = w.sway(p, god, trust, -1, wrong).expect("the last");
+        assert_eq!(kind(&w, last), EventKind::LostFaith { god });
+        assert_eq!(gods(&w).of(god).last_loss, last);
         assert_eq!(w.sway(p, god, trust, 0, wrong), None);
     }
 

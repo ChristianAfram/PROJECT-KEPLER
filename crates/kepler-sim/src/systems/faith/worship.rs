@@ -1,11 +1,10 @@
 //! What people give to their gods, and what they ask of them.
 //!
-//! Who trusts a god prays to it: once a season, and every month while something is
+//! Who trusts a god prays to it: twice a year, and every season while something is
 //! wrong. A prayer cites what it is about, so that a god can know what to do, and one
 //! that nobody hears costs trust. The two gods have their own days for prayer, half a
 //! month apart, so that people can tell who has answered. Who fears a god more than
-//! they trust it does not pray, but puts food out for it, the more so when they were
-//! struck.
+//! they trust it does not pray, but puts food out for it.
 
 use crate::clock::{DAY, MONTH, Tick, is_due};
 use crate::events::{Event, EventKind};
@@ -18,26 +17,33 @@ use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
 use super::{moved_most, talkers};
 
-/// Favour for a season's prayer, for one in need, and for thanks for something that
+/// How long from one common prayer to a god to the next.
+const PRAYERS_APART: Tick = 6 * MONTH;
+/// The same while something is wrong.
+const PLEAS_APART: Tick = 3 * MONTH;
+/// Favour for a common prayer, for one in need, and for thanks for something that
 /// could not mean more, for the root of how many pray, whoever trusts by half
 /// counting half: the first voices weigh most, so that a small village has a god too.
-const PRAYER: i64 = 6;
+const PRAYER: i64 = 10;
 const PLEA: i64 = 3;
 const THANKS: i64 = 4;
 /// People give thanks for what meant so much to them. A present is only welcome.
 const HELP: i32 = 750;
 /// An act of worship worth less is not told, and moves nothing.
 const LEAST: i64 = 3;
+/// Trust from which people try a prayer, if they are no believers yet: a god who has
+/// lost them can still be asked, and so has something to win them back with.
+const HOPES: i32 = 100;
 /// Share of their trust that a prayer nobody heard costs who prayed, permille.
 const UNHEARD: i32 = 80;
 /// One hungry villager in so many is the affair of all.
 const HUNGRY_PART: usize = 10;
 
 /// Days after its day for prayer from which on people put out food for a god, as soon
-/// as somebody has some to spare: every season, and every month in which they blamed
-/// it for something.
+/// as somebody has some to spare, once a season.
 const OFFERING_AFTER: Tick = 7 * DAY;
 const OFFERING_WITHIN: Tick = 21 * DAY;
+const OFFERINGS_APART: Tick = 3 * MONTH;
 /// Days of its own food that a household gives, and must have left.
 const GIVES_DAYS: i64 = 1;
 const KEEPS_DAYS: i64 = 2;
@@ -45,11 +51,13 @@ const KEEPS_DAYS: i64 = 2;
 /// root of how many they are.
 const OFFERING: i64 = 6;
 
-/// When people pray to a god: how far into the month.
+/// When people pray to a god: how far into the month. Much of what happens by itself
+/// comes as the month begins, and then neither prayer may be fresh, or that god would
+/// be thanked for it all.
 fn day_of(god: God) -> Tick {
     match god {
-        God::You => 0,
-        God::Rival => MONTH / 2,
+        God::You => 3 * DAY,
+        God::Rival => 3 * DAY + MONTH / 2,
     }
 }
 
@@ -60,12 +68,12 @@ pub(super) fn worship(world: &mut World) {
         if is_lost || into < 0 {
             continue;
         }
-        if is_due(into, MONTH) {
-            pray(world, god, is_due(into, 3 * MONTH));
+        if is_due(into, PLEAS_APART) {
+            pray(world, god, is_due(into, PRAYERS_APART));
         }
         let since = into - OFFERING_AFTER;
-        if since >= 0 && since % MONTH < OFFERING_WITHIN {
-            offer(world, god, since % MONTH, since % (3 * MONTH) < MONTH);
+        if since >= 0 && since % OFFERINGS_APART < OFFERING_WITHIN {
+            offer(world, god, since % OFFERINGS_APART);
         }
     }
 }
@@ -73,7 +81,7 @@ pub(super) fn worship(world: &mut World) {
 /// Those who trust a god enough to turn to it, and all their trust.
 fn faithful(world: &World, god: God) -> (i32, i64) {
     let trust = talkers(world).map(|(_, held)| held[god as usize].trust);
-    let trust = trust.filter(|t| *t >= BELIEVES);
+    let trust = trust.filter(|t| *t >= HOPES);
     trust.fold((0, 0), |(heads, sum), t| (heads + 1, sum + i64::from(t)))
 }
 
@@ -140,11 +148,11 @@ fn wish(world: &World) -> Option<EventId> {
         .or_else(poor)
 }
 
-/// They prayed a month ago, the trouble is still there, and nothing that came since
+/// They prayed a season ago, the trouble is still there, and nothing that came since
 /// was this god's doing as they see it.
 fn despair(world: &mut World, god: God, trouble: EventId) {
     let mut unheard = None;
-    for event in lately(world, MONTH) {
+    for event in lately(world, PLEAS_APART) {
         match event.kind {
             EventKind::Prayed { god: to, .. } if to == god => {
                 unheard = (event.causes[0] == trouble).then_some(event.id);
@@ -162,7 +170,7 @@ fn despair(world: &mut World, god: God, trouble: EventId) {
     let mut changes = Vec::new();
     for (person, held) in talkers(world) {
         let trust = held[god as usize].trust;
-        if trust >= BELIEVES {
+        if trust >= HOPES {
             changes.push(Change {
                 person,
                 god,
@@ -189,10 +197,10 @@ pub(super) fn give_thanks(world: &mut World, god: God, hard: i32, credited: Even
 }
 
 /// `waited` for so long since the day of offerings came round.
-fn offer(world: &mut World, god: God, waited: Tick, season: bool) {
+fn offer(world: &mut World, god: God, waited: Tick) {
     let to = |k: &EventKind| matches!(k, EventKind::OfferingMade { god: to, .. } if *to == god);
     let done = waited > 0 && lately(world, waited).any(|e| to(&e.kind));
-    if done || (!season && !was_blamed(world, god)) {
+    if done {
         return;
     }
     let mut homes: Vec<HouseholdId> = Vec::new();
@@ -223,13 +231,6 @@ fn offer(world: &mut World, god: God, waited: Tick, season: bool) {
 fn lately(world: &World, within: Tick) -> impl Iterator<Item = &Event> {
     let events = world.events.iter().rev();
     events.take_while(move |e| world.tick - e.tick <= within)
-}
-
-/// Whether anybody held something bad of the last month to be this god's doing.
-fn was_blamed(world: &World, god: God) -> bool {
-    lately(world, MONTH).any(|e| {
-        matches!(e.kind, EventKind::Credited { god: by, verdict: Verdict::Blame, .. } if by == god)
-    })
 }
 
 /// Nobody gives away what they need themselves.
