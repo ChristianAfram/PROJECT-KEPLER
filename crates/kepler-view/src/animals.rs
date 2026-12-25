@@ -179,14 +179,14 @@ fn colours(seed: u64, animal: &Animal) -> (Vec4, Vec4, Vec4) {
         }
         Species::Goat => {
             if pick < 0.35 {
-                (white, 0.0, c(0.30, 0.22, 0.17), 0.3, brown)
+                (white, 0.3, c(0.30, 0.22, 0.17), 0.3, brown)
             } else if pick < 0.7 {
-                (brown, 0.0, black * 2.0, 0.35, black)
+                (brown, 0.3, black * 2.0, 0.35, black)
             } else {
-                (c(0.055, 0.04, 0.03), 0.0, black, 0.3, white)
+                (c(0.055, 0.04, 0.03), 0.3, black, 0.3, white)
             }
         }
-        Species::Camel => (c(0.40, 0.23, 0.095), 0.0, c(0.09, 0.055, 0.03), 0.0, black),
+        Species::Camel => (c(0.36, 0.205, 0.08), 0.45, c(0.09, 0.055, 0.03), 0.0, black),
         Species::Pig => {
             if pick < 0.6 {
                 (c(0.36, 0.18, 0.12), 0.0, c(0.34, 0.14, 0.11), 0.0, black)

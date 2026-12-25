@@ -263,11 +263,15 @@ pub(super) fn spawn_pictures(
     }
 }
 
+/// No two quite alike: how much wider or narrower than its sort a tree is.
+pub(super) fn width(tree: &Tree) -> f32 {
+    let cell = (tree.at[0] as i32, tree.at[1] as i32);
+    0.92 + 0.24 * super::hash(cell.0, cell.1, 98)
+}
+
 /// Where and how a tree stands.
 pub(super) fn placed(valley: &kepler_sim::valley::Valley, tree: &Tree) -> Plant {
-    // No two quite alike.
-    let cell = (tree.at[0] as i32, tree.at[1] as i32);
-    let wide = 0.92 + 0.24 * super::hash(cell.0, cell.1, 98);
+    let wide = width(tree);
     let at = space::ground(valley, tree.at) - Vec3::Y * 0.05;
     Plant {
         variant: tree.variant,

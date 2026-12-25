@@ -216,7 +216,8 @@ fn covering(zone: i32, at: vec3<f32>, up: f32, beast: Beast) -> vec4<f32> {
         case 4: { return vec4(0.006, 0.004, 0.003, -1.0); }
         case 5: { return vec4(mix(coat, vec3(0.55, 0.46, 0.33), 0.75), 0.4); }
         case 6: { return vec4(0.30, 0.012, 0.008, 0.15); }
-        case 7: { return vec4(fur, 0.5 + 0.5 * beast.coat.w); }
+        // A sheep's fleece, or the darker wool of a camel's hump.
+        case 7: { return vec4(fur * mix(0.42, 1.0, step(0.9, beast.coat.w)), 0.5 + 0.5 * beast.coat.w); }
         case 8: { return vec4(0.45, 0.24, 0.03, 0.1); }
         default: { return vec4(toned(fur, at, up, beast), 0.5); }
     }
