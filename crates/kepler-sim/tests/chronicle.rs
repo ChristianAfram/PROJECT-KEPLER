@@ -1,5 +1,7 @@
 //! Gate P6: the chronicle is true, and aims are measured from the state alone.
 
+mod players;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -7,10 +9,12 @@ use std::time::Instant;
 use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, of_realm, of_world};
 use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::{DeathReason, LeaveReason};
+use kepler_sim::gods::{God, did};
 use kepler_sim::save::{RealmArchive, TRUNK};
 use kepler_sim::{
-    Command, Event, EventId, EventKind, Homeland, Realm, Roads, Sim, Tradition, World,
+    Command, Event, EventId, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World,
 };
+use players::Player;
 
 const YEARS: i64 = 50;
 
@@ -86,34 +90,38 @@ fn chronicles() -> impl Iterator<Item = (&'static Run, Vec<Entry>)> {
 #[test]
 fn every_entry_cites_what_happened_within_its_time() {
     for (run, entries) in chronicles() {
-        let now = run.realm.tick();
-        assert!(entries.windows(2).all(|w| w[0].tick <= w[1].tick));
-        for entry in entries {
-            let what = format!("seed {}: {} {}", run.seed, entry.land, entry.title);
-            assert!(entry.tick <= entry.until && entry.until <= now, "{what}");
-            assert!(!entry.events.is_empty(), "{what}");
-            assert!(!entry.title.is_empty() && !entry.text.is_empty(), "{what}");
-            let world = run.realm.land(entry.land);
-            let mut named = BTreeSet::new();
-            for id in &entry.events {
-                let event = world.events.get(*id).unwrap_or_else(|| panic!("{what}"));
-                assert!(
-                    (entry.tick..=entry.until).contains(&event.tick),
-                    "{what}: {id} at {} is outside {}..{}",
-                    event.tick,
-                    entry.tick,
-                    entry.until
-                );
-                named.extend(event.people.iter().copied());
-            }
-            for cause in &entry.causes {
-                assert!(run.realm.event(*cause).is_some(), "{what}: {cause}");
-            }
-            for person in &entry.people {
-                assert!(named.contains(person), "{what}: {person} is not cited");
-                let name = world.person(*person).name();
-                assert!(entry.text.contains(&name), "{what}: {name} is not named");
-            }
+        cites_what_happened(run.seed, &run.realm, entries);
+    }
+}
+
+fn cites_what_happened(seed: u64, realm: &Realm, entries: Vec<Entry>) {
+    let now = realm.tick();
+    assert!(entries.windows(2).all(|w| w[0].tick <= w[1].tick));
+    for entry in entries {
+        let what = format!("seed {seed}: {} {}", entry.land, entry.title);
+        assert!(entry.tick <= entry.until && entry.until <= now, "{what}");
+        assert!(!entry.events.is_empty(), "{what}");
+        assert!(!entry.title.is_empty() && !entry.text.is_empty(), "{what}");
+        let world = realm.land(entry.land);
+        let mut named = BTreeSet::new();
+        for id in &entry.events {
+            let event = world.events.get(*id).unwrap_or_else(|| panic!("{what}"));
+            assert!(
+                (entry.tick..=entry.until).contains(&event.tick),
+                "{what}: {id} at {} is outside {}..{}",
+                event.tick,
+                entry.tick,
+                entry.until
+            );
+            named.extend(event.people.iter().copied());
+        }
+        for cause in &entry.causes {
+            assert!(realm.event(*cause).is_some(), "{what}: {cause}");
+        }
+        for person in &entry.people {
+            assert!(named.contains(person), "{what}: {person} is not cited");
+            let name = world.person(*person).name();
+            assert!(entry.text.contains(&name), "{what}: {name} is not named");
         }
     }
 }
@@ -971,4 +979,220 @@ fn only_families_new_to_a_land_count_as_families_that_moved() {
         );
     }
     assert!(alone > 0 && home > 0, "{alone} alone, {home} came home");
+}
+
+// ---- gods ------------------------------------------------------------------
+
+/// Four lands with gods for a century, with one of the scripted players in all of
+/// them, and the same seed without gods.
+struct Faithful {
+    seed: u64,
+    realm: Realm,
+    /// Read every month.
+    chronicler: Chronicler,
+    without: Vec<Entry>,
+}
+
+fn faithful() -> &'static [Faithful] {
+    static RUNS: OnceLock<Vec<Faithful>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        let players = [(1, Player::Kind), (2, Player::Cruel), (3, Player::Absent)];
+        std::thread::scope(|s| {
+            let handles = players.map(|(seed, player)| s.spawn(move || century(seed, player)));
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("a world panicked"))
+                .collect()
+        })
+    })
+}
+
+fn century(seed: u64, player: Player) -> Faithful {
+    let found = |gods| Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
+    let mut realm = found(WithGods::On);
+    let mut chronicler = Chronicler::default();
+    for day in 0..100 * 360 {
+        for land in Homeland::ALL {
+            if let Some(command) = player.acts(realm.land(land)) {
+                realm.apply(land, command);
+            }
+        }
+        realm.advance(DAY);
+        if day % 30 == 29 {
+            chronicler.read(realm.lands());
+        }
+    }
+    let mut without = found(WithGods::Off);
+    without.advance(realm.tick());
+    Faithful {
+        seed,
+        realm,
+        chronicler,
+        without: of_realm(&without),
+    }
+}
+
+/// The god whose doing an event is, by the log.
+fn god_of(world: &World, event: EventId) -> Option<God> {
+    God::ALL
+        .into_iter()
+        .find(|god| did(&world.events, event, *god))
+}
+
+#[test]
+fn with_gods_every_entry_still_cites_what_happened() {
+    for run in faithful() {
+        let entries = of_realm(&run.realm);
+        assert_eq!(
+            entries,
+            run.chronicler.entries(run.realm.lands(), Some(&run.realm))
+        );
+        let mut titles = BTreeSet::new();
+        for entry in &entries {
+            assert!(
+                titles.insert((entry.land, entry.title.clone())),
+                "{}",
+                entry.title
+            );
+        }
+        cites_what_happened(run.seed, &run.realm, entries);
+    }
+}
+
+#[test]
+fn what_a_god_did_is_never_told_as_natural_or_as_the_others() {
+    let mut rivals = 0;
+    for run in faithful() {
+        for entry in of_realm(&run.realm) {
+            let world = run.realm.land(entry.land);
+            let what = format!("seed {}: {} {}", run.seed, entry.title, entry.text);
+            let told = format!("{} {}", entry.title, entry.text).to_lowercase();
+            for id in &entry.events {
+                let event = world.events.get(*id).expect("cited");
+                if matches!(event.kind, EventKind::RivalDeed(_)) {
+                    rivals += 1;
+                    assert!(told.contains("rival"), "{what}");
+                }
+            }
+            let weather = matches!(entry.kind, EntryKind::Drought | EntryKind::Cold);
+            let cause = match entry.kind {
+                EntryKind::Fire => entry.causes.first().map(|c| c.event),
+                _ if weather => entry.events.first().copied(),
+                _ => None,
+            };
+            match cause.and_then(|c| god_of(world, c)) {
+                Some(God::Rival) => assert!(told.contains("rival"), "{what}"),
+                Some(God::You) => assert!(told.contains("player"), "{what}"),
+                None => {}
+            }
+        }
+    }
+    assert!(rivals > 10, "{rivals}");
+}
+
+#[test]
+fn the_wrong_god_is_thanked_or_blamed_truly_and_seldom() {
+    let mut mistakes = 0;
+    for run in faithful() {
+        for land in Homeland::ALL {
+            let world = run.realm.land(land);
+            let of_land = of_realm(&run.realm);
+            let told: Vec<&Entry> = of_land
+                .iter()
+                .filter(|e| e.land == land && e.kind == EntryKind::Mistake)
+                .collect();
+            assert!(told.len() <= 5, "{land}: {}", told.len());
+            for entry in told {
+                mistakes += 1;
+                let actual = god_of(world, entry.events[0]).expect("a god's deed");
+                let end = match actual {
+                    God::You => ["it was you.", "it was you who sent it."],
+                    God::Rival => ["it was the rival.", "it was the rival who sent it."],
+                };
+                assert!(
+                    end.iter().any(|e| entry.text.ends_with(e)),
+                    "{}",
+                    entry.text
+                );
+                let thought = match actual {
+                    God::You => God::Rival,
+                    God::Rival => God::You,
+                };
+                let credited = world.events.iter().any(|e| {
+                    matches!(e.kind, EventKind::Credited { what, god, right: false, .. }
+                        if god == thought && god_of(world, what) == Some(actual))
+                });
+                assert!(credited, "{}", entry.text);
+            }
+        }
+    }
+    assert!(mistakes > 0);
+}
+
+#[test]
+fn a_century_with_gods_is_not_much_longer_to_read() {
+    let mut kinds = Vec::new();
+    for run in faithful() {
+        let with = of_realm(&run.realm);
+        for land in Homeland::ALL {
+            let count = |all: &[Entry]| all.iter().filter(|e| e.land == land).count();
+            let (with, without) = (count(&with), count(&run.without));
+            println!(
+                "seed {} {land}: {with} entries with gods, {without} without",
+                run.seed
+            );
+            assert!(
+                2 * with <= 3 * without,
+                "seed {} {land}: {with}/{without}",
+                run.seed
+            );
+        }
+        kinds.extend(with.iter().map(|e| e.kind));
+    }
+    for kind in [
+        EntryKind::Faith,
+        EntryKind::Shrine,
+        EntryKind::Feast,
+        EntryKind::Answer,
+        EntryKind::Mistake,
+    ] {
+        assert!(kinds.contains(&kind), "{kind:?}");
+    }
+}
+
+/// A number for a text that stays the same between builds (FNV-1a).
+fn print_of(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Every kind of order, in a world without gods, told as it was before there were
+/// any.
+#[test]
+fn a_world_without_gods_has_the_chronicle_it_had() {
+    let mut realm = Realm::found(5, Tradition::Living, Roads::Open);
+    for month in 0..60 * 12 {
+        let land = Homeland::ALL[(month / 12 % 4) as usize];
+        let at = kepler_sim::commands::Mark::Store;
+        let command = match month % 97 {
+            5 => Some(Command::Drought { years: 2 }),
+            17 => Some(Command::GiftGrain { tons: 30 }),
+            23 => Some(Command::Rain { mm: 90 }),
+            31 => Some(Command::Cold { years: 2 }),
+            43 => Some(Command::Fever { severity: 2 }),
+            51 => Some(Command::Strike { at }),
+            60 => Some(Command::OpenStores { months: 8 }),
+            71 => Some(Command::GiftMoney { pounds: 300 }),
+            80 => Some(Command::Settlers { households: 2 }),
+            _ => None,
+        };
+        if let Some(command) = command {
+            realm.apply(land, command);
+        }
+        realm.advance(MONTH);
+    }
+    let entries = of_realm(&realm);
+    println!("{} entries", entries.len());
+    assert_eq!(print_of(&format!("{entries:?}")), 9_001_906_677_195_690_186);
 }
