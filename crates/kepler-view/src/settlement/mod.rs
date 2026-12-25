@@ -28,6 +28,7 @@ pub mod plan;
 pub mod projects;
 mod props;
 mod roof;
+pub mod shrine;
 mod smoke;
 mod snow;
 mod wall;
