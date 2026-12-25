@@ -1,12 +1,15 @@
 //! The coarse model of a settlement against its own laws and against the full one.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
+use kepler_sim::coarse::look::Unwatched;
 use kepler_sim::ledger::{Food, Money};
-use kepler_sim::{Homeland, Sim, clock};
+use kepler_sim::narrate::describe;
+use kepler_sim::people::{Person, Status};
+use kepler_sim::world::MonthRow;
+use kepler_sim::{Command, EventKind, Homeland, Sim, World, clock};
 
 const YEARS: i64 = 60;
 
@@ -128,109 +131,265 @@ fn the_first_quarter_costs_and_earns_what_it_does_in_the_full_world() {
 
 // ---- against a century of the full world -----------------------------------
 
-const SEEDS: u64 = 10;
-const CENTURY_MONTHS: i64 = 1200;
-/// Runs at a time; the machine is shared.
-const THREADS: usize = 2;
-/// The coarse model is cheap enough to live every century under so many lucks, so
-/// that its own chance does not blur the comparison.
-const LUCKS: u64 = 8;
-/// Gate E2, percent.
-const MEAN_WITHIN: f64 = 10.0;
-const SPREAD_WITHIN: f64 = 25.0;
-
-const MEASURES: [&str; 3] = ["residents", "births", "hunger deaths"];
-
-/// Mean residents at the month ends, births and hunger deaths of a century.
-type Century = [f64; 3];
+/// Mean residents at the month ends, and births, of a century.
+type Century = [f64; 2];
 
 fn full_century(land: Homeland, seed: u64) -> Century {
     let mut sim = Sim::found(land, seed);
-    sim.advance(CENTURY_MONTHS * clock::MONTH);
+    sim.advance_years(100);
     let months = &sim.world().months;
-    let sum = |of: fn(&kepler_sim::world::MonthRow) -> i32| {
-        months.iter().map(|m| f64::from(of(m))).sum::<f64>()
-    };
-    let residents = sum(|m| m.residents) / months.len() as f64;
-    [residents, sum(|m| m.births), sum(|m| m.starved)]
+    let sum = |of: fn(&MonthRow) -> i32| months.iter().map(|m| f64::from(of(m))).sum::<f64>();
+    [
+        sum(|m| m.residents) / months.len() as f64,
+        sum(|m| m.births),
+    ]
 }
 
 fn coarse_century(land: Homeland, seed: u64, luck: u64) -> Century {
-    let mut counts = counted(land, seed);
-    if luck > 0 {
-        counts = counts.with_luck(luck);
-    }
+    let mut counts = counted(land, seed).with_luck(luck);
     let mut residents = 0;
-    for _ in 0..CENTURY_MONTHS {
+    for _ in 0..1200 {
         counts.step();
         residents += counts.heads();
     }
-    let census = &counts.census;
-    let residents = residents as f64 / CENTURY_MONTHS as f64;
-    [residents, census.born as f64, census.starved as f64]
+    [residents as f64 / 1200.0, counts.census.born as f64]
 }
 
-/// `run(0)..run(n)` on a few threads, in order.
-fn on_threads(n: usize, run: impl Fn(usize) -> Century + Sync) -> Vec<Century> {
-    let next = AtomicUsize::new(0);
-    let done = Mutex::new(vec![[0.0; 3]; n]);
-    std::thread::scope(|s| {
-        for _ in 0..THREADS {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n {
-                        break;
+/// A quick look for what went badly wrong, over all lands together: so few centuries
+/// tell nothing about a single land. Whether the model is true enough is not decided
+/// here but by gates E2 and E2b, which `kepler-cli bench --compare` runs.
+#[test]
+fn a_few_centuries_have_about_as_many_people_as_the_full_world() {
+    const SEEDS: u64 = 3;
+    /// The coarse model is cheap enough to take its own chance out of this.
+    const LUCKS: u64 = 8;
+    const WITHIN_PERCENT: f64 = 10.0;
+    let jobs = Homeland::ALL.map(|land| (1..=SEEDS).map(move |seed| (land, seed)));
+    let waiting = Mutex::new(jobs.into_iter().flatten());
+    let sums = Mutex::new([[0.0; 2]; 2]);
+    let next = || waiting.lock().expect("no panic").next();
+    std::thread::scope(|scope| {
+        // The machine is shared.
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while let Some((land, seed)) = next() {
+                    let full = full_century(land, seed);
+                    let lucks = (0..LUCKS).map(|luck| coarse_century(land, seed, luck));
+                    let lucks: Vec<Century> = lucks.collect();
+                    let mut sums = sums.lock().expect("no panic");
+                    for m in 0..2 {
+                        sums[0][m] += full[m];
+                        sums[1][m] += lucks.iter().map(|l| l[m]).sum::<f64>() / LUCKS as f64;
                     }
-                    let century = run(i);
-                    done.lock().unwrap_or_else(PoisonError::into_inner)[i] = century;
                 }
             });
         }
     });
-    done.into_inner().unwrap_or_else(PoisonError::into_inner)
+    let [full, coarse] = sums.into_inner().expect("no panic");
+    for (m, measure) in ["residents", "births"].into_iter().enumerate() {
+        let off = (coarse[m] / full[m] - 1.0) * 100.0;
+        println!("{measure}: {off:+.1} %");
+        assert!(off.abs() <= WITHIN_PERCENT, "{measure}: {off:+.1} %");
+    }
 }
 
-/// Mean and spread over the seeds of one measure.
-fn mean_and_spread(centuries: &[Century], measure: usize) -> [f64; 2] {
-    let n = centuries.len() as f64;
-    let mean = centuries.iter().map(|c| c[measure]).sum::<f64>() / n;
-    let squares = centuries.iter().map(|c| (c[measure] - mean).powi(2));
-    [mean, (squares.sum::<f64>() / (n - 1.0)).sqrt()]
+// ---- people, counts and people again ---------------------------------------
+
+/// Who somebody is, which nobody may lose by not being looked at.
+fn identity(p: &Person) -> impl PartialEq + std::fmt::Debug + use<> {
+    let parents = (p.mother, p.father);
+    (p.id, p.name(), p.sex, p.born, parents, p.origin)
 }
 
-/// The part of gate E2 that is reached: residents and births. The table shows the
-/// whole gate as it is worded, met or not. Hunger deaths and the spreads are not
-/// held to it here: over ten seeds the full world does not repeat its own within
-/// these limits when only its luck is changed.
+fn away(world: &World) -> i64 {
+    let gone = |p: &&Person| matches!(p.status, Status::Away { .. });
+    world.people.iter().filter(gone).count() as i64
+}
+
+/// What is there now is what was counted, to the last head, gram and penny.
+fn same_sums(world: &World, counts: &Counts, at: &str) {
+    assert_eq!(world.audit(), Vec::<String>::new(), "{at}");
+    assert_eq!(world.tick, counts.tick, "{at}");
+    assert_eq!(world.residents.len() as i64, counts.heads(), "{at}");
+    let homes = || counts.homes.iter();
+    let purses: i64 = homes().map(|h| h.purse).sum();
+    let abroad: i64 = counts.away.iter().map(|g| g.purse).sum();
+    let pantries: i64 = homes().map(|h| h.pantry).sum();
+    let w = &counts.waters;
+    let sums = [
+        (world.food.balance(Food::Granary), counts.market.store_g),
+        (world.food.in_stock(), counts.market.store_g + pantries),
+        (world.money.balance(Money::Treasury), counts.market.treasury),
+        (
+            world.money.in_stock(),
+            counts.market.treasury + purses + abroad,
+        ),
+        (
+            world.water.in_stock(),
+            w.soil_um + w.ground_um + w.river_um + w.snow_um,
+        ),
+    ];
+    for (full, counted) in sums {
+        assert_eq!(full, counted, "{at}");
+    }
+    // Home by home, and counted anew it is the same settlement.
+    let again = Counts::of(world);
+    assert_eq!(again.by_age(), counts.by_age(), "{at}");
+    let mut owned = [&again, counts].map(|c| {
+        let homes = c.homes.iter();
+        let each = homes.map(|h| (h.souls.len(), h.pantry, h.purse, h.income, h.short));
+        each.collect::<Vec<_>>()
+    });
+    owned.iter_mut().for_each(|o| o.sort_unstable());
+    assert_eq!(owned[0], owned[1], "{at}");
+}
+
+/// Gate E3: a hundred times full, a month, coarse, a year, full again.
 #[test]
-fn a_century_has_the_residents_and_births_of_the_full_world() {
-    let seeds = SEEDS as usize;
-    let seed = |i: usize| (i % seeds) as u64 + 1;
-    let mut wrong = Vec::new();
+fn e3_people_become_counts_and_people_again() {
+    const ROUNDS: usize = 25;
+    let (mut first_seen, mut no_parents, mut died_unseen) = (0, 0, 0);
     for land in Homeland::ALL {
-        let full = on_threads(seeds, |i| full_century(land, seed(i)));
-        let coarse = on_threads(seeds * LUCKS as usize, |i| {
-            coarse_century(land, seed(i), (i / seeds) as u64)
-        });
-        for (m, measure) in MEASURES.into_iter().enumerate() {
-            let [full_mean, full_spread] = mean_and_spread(&full, m);
-            let [mean, spread] = mean_and_spread(&coarse[..seeds], m);
-            let [all_lucks, _] = mean_and_spread(&coarse, m);
-            let off = |a: f64, b: f64| (a / b - 1.0) * 100.0;
-            let (by, spread_by) = (off(mean, full_mean), off(spread, full_spread));
-            let met = by.abs() <= MEAN_WITHIN && spread_by.abs() <= SPREAD_WITHIN;
-            let by_all = off(all_lucks, full_mean);
-            println!(
-                "E2 {land:6} {measure:13} full {full_mean:5.1} +- {full_spread:5.1}, \
-                 coarse {mean:5.1} +- {spread:5.1} ({by:+.0} %, {spread_by:+.0} %) {}; \
-                 mean of {LUCKS} lucks {all_lucks:5.1} ({by_all:+.1} %)",
-                if met { "met" } else { "NOT MET" }
+        let mut sim = Sim::found(land, 11);
+        for round in 0..ROUNDS {
+            let at = format!("{land}, round {round}");
+            sim.advance(clock::MONTH);
+            let before = sim.world().clone();
+            let mut far = Unwatched::leave(sim);
+            assert_eq!(far.counts.heads(), before.residents.len() as i64);
+            far.counts.step_years(1);
+            let counts = far.counts.clone();
+            assert_eq!(counts.audit(), Vec::<String>::new());
+            sim = far.look();
+            let world = sim.world();
+            same_sums(world, &counts, &at);
+
+            let census = &counts.census;
+            let births = world.census.births() - before.census.births();
+            assert_eq!(births, census.born, "{at}");
+            if census.away_lost == 0 {
+                let gone = census.left - census.returned - census.away_died;
+                assert_eq!(away(world), away(&before) + gone, "{at}");
+                let deaths = world.census.deaths() - before.census.deaths();
+                assert_eq!(deaths, census.died + census.away_died, "{at}");
+            }
+
+            // Whoever had been seen is still who they were, and their past only grew.
+            assert!(
+                world
+                    .events
+                    .iter()
+                    .zip(before.events.iter())
+                    .all(|(a, b)| a == b)
             );
-            if measure != "hunger deaths" && by_all.abs() > MEAN_WITHIN {
-                wrong.push(format!("{land} {measure}: {by_all:+.1} %"));
+            for old in &before.people {
+                let new = world.person(old.id);
+                assert_eq!(identity(old), identity(new), "{at}");
+                let (then, now) = (before.events.history(old.id), world.events.history(old.id));
+                assert!(now.starts_with(then), "{at}");
+                if old.is_alive() && new.is_dead() {
+                    let last = now.last().and_then(|e| world.events.get(*e));
+                    let last = last.expect("a death is told");
+                    assert!(matches!(last.kind, EventKind::Died { .. }) && last.approximate);
+                    died_unseen += 1;
+                }
+            }
+            // The others have a name and a beginning, and only parents who are known.
+            let looked = world.events.iter().rev();
+            let mut looked = looked.filter(|e| describe(world, e).contains("not recorded"));
+            assert_eq!(looked.next().map(|e| e.tick), Some(world.tick), "{at}");
+            for new in &world.people[before.people.len()..] {
+                first_seen += 1;
+                assert!(!new.given.is_empty() && !new.surname.is_empty());
+                let began = world.events.get(new.origin).expect("a beginning");
+                assert!(began.approximate && began.tick > before.tick, "{began:?}");
+                assert!(!describe(world, began).is_empty());
+                for parent in new.mother.iter().chain(&new.father) {
+                    assert!(world.person(*parent).born < new.born, "{at}");
+                }
+                no_parents += usize::from(new.mother.is_none());
+            }
+            // No event explains itself by what never happened.
+            let told = world.events.iter().skip(before.events.len());
+            for event in told {
+                assert!(event.approximate, "{event:?}");
+                let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+                assert!(causes.clone().all(|c| c.tick <= event.tick), "{event:?}");
+                assert!(event.kind.may_be_root() || causes.count() > 0, "{event:?}");
             }
         }
+        // And life goes on in full.
+        sim.advance(clock::YEAR);
+        assert_eq!(sim.world().audit(), Vec::<String>::new());
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    println!(
+        "{first_seen} people were first seen when somebody looked again, {no_parents} of them \
+         without a mother on record; {died_unseen} who had been seen died unseen"
+    );
+    assert!(first_seen > 200 && died_unseen > 200);
+}
+
+/// Long after: hardly anybody is left whom the founders' register names.
+#[test]
+fn a_settlement_nobody_ever_saw_opens_after_two_centuries() {
+    for land in Homeland::ALL {
+        let mut far = Unwatched::founded(land, 12);
+        far.counts.step_years(200);
+        (0..5).for_each(|_| far.counts.step());
+        let counts = far.counts.clone();
+        let mut sim = far.look();
+        let world = sim.world();
+        same_sums(world, &counts, &format!("{land}"));
+        let named: i64 = world.people.iter().filter(|p| p.is_dead()).count() as i64;
+        assert!(named > 100, "the founders are buried: {named}");
+        assert!(world.events.iter().all(|e| !describe(world, e).is_empty()));
+        sim.advance(clock::YEAR);
+        assert_eq!(sim.world().audit(), Vec::<String>::new());
+    }
+}
+
+/// Names hang on the number, not on when somebody asks.
+#[test]
+fn a_name_does_not_depend_on_when_somebody_looks() {
+    let mut far = Unwatched::founded(Homeland::Woods, 13);
+    far.counts.step_years(20);
+    let early = far.clone().look();
+    far.counts.step();
+    let late = far.look();
+    let founders = Sim::found(Homeland::Woods, 13).world().people.len();
+    let names = |sim: &Sim| -> Vec<_> {
+        let new = sim.world().people[founders..].iter();
+        new.map(|p| (p.born, p.sex, p.name())).collect()
+    };
+    let (early, late) = (names(&early), names(&late));
+    let known = early.iter().filter(|p| late.contains(p)).count();
+    // One or the other died or left in that month.
+    assert!(
+        known + 5 > early.len() && known > 50,
+        "{known} of {}",
+        early.len()
+    );
+}
+
+/// Weather that somebody ordered goes on when nobody looks, and ends when it should.
+#[test]
+fn ordered_weather_outlasts_the_look() {
+    let mut watched = Sim::found(Homeland::Valley, 14);
+    watched.apply(Command::Drought { years: 2 });
+    watched.advance(clock::YEAR);
+    let mut far = Unwatched::leave(watched.clone());
+    for month in 0..36 {
+        watched.advance(clock::MONTH);
+        far.counts.step();
+        // It ends in the last hour of a day, which the counts leave to the next one.
+        if watched.world().tick != 2 * clock::YEAR {
+            let regime = watched.world().weather.regime;
+            assert_eq!(regime, far.counts.sky.regime, "month {month}");
+        }
+    }
+    let mut back = far.look();
+    back.advance(5 * clock::YEAR);
+    watched.advance(5 * clock::YEAR);
+    let regime = |sim: &Sim| sim.world().weather.regime;
+    assert_eq!(regime(&back), regime(&watched));
 }

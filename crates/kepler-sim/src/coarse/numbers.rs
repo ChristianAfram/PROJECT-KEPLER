@@ -265,6 +265,8 @@ pub(super) mod customs {
 }
 
 pub(super) mod works {
+    pub use crate::systems::works::Lived;
+
     use crate::customs::Lesson;
     use crate::works::WorkKind;
     /// Weight of one year of each.
@@ -282,23 +284,6 @@ pub(super) mod works {
     pub(crate) const MENDED: i32 = 750;
     pub(crate) const CHILD_UNDER_AGE: i32 = 5;
     pub(crate) const HARD_WINTER_DAYS: i32 = 6;
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-    pub enum Lived {
-        Learnt(Lesson),
-        /// Dry soil, or a low river where the fields drink from it.
-        Drought,
-        /// A winter that came early or stayed long, or a year colder than it should be.
-        Cold,
-        /// A small child died of something other than hunger.
-        ChildDied,
-        FeverKilled,
-        /// A household could not get enough to eat.
-        WentShort,
-        /// Every hectare there is was under the plough.
-        AllSown,
-        /// Traders came to sell their grain.
-        TradersCame,
-    }
     pub(crate) fn reasons(kind: WorkKind) -> Reasons {
         use Lesson as L;
         use Lived::{

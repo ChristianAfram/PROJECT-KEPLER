@@ -16,11 +16,15 @@
 //! with the same odds. So a year here is a year as it might have been.
 //!
 //! Money, food, water and people balance exactly, see [`Counts::audit`].
+//!
+//! Somebody who was seen in full keeps their id here, and everybody else has a number
+//! by order of birth or arrival. [`look`] makes a full world of it all again.
 
 mod folk;
 pub mod food;
 mod homes;
 pub mod log;
+pub mod look;
 mod numbers;
 pub mod sky;
 mod ways;
@@ -31,7 +35,7 @@ use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::Customs;
 use crate::dice::Dice;
-use crate::events::{Event, EventKind};
+use crate::events::{DeathReason, Event, EventKind};
 use crate::homeland::{Drinks, Homeland};
 use crate::ids::{EventId, PersonId};
 use crate::ledger::{Food, Money, Water};
@@ -57,9 +61,18 @@ fn trade_slot(trade: Occupation) -> Option<usize> {
     TRADES.iter().position(|t| *t == trade)
 }
 
+/// From here on numbers are those of people nobody has seen, below it `PersonId`s.
+const UNSEEN: u32 = 1 << 31;
+/// No parent is recorded, or no household that was ever seen.
+const NOBODY: u32 = u32::MAX;
+
 /// Somebody who is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Soul {
+    /// See [`UNSEEN`]; so are the parents'.
+    id: u32,
+    mother: u32,
+    father: u32,
     /// Month of birth, 0 being the first after the founding.
     pub born: i32,
     /// Month in which she last gave birth.
@@ -77,8 +90,11 @@ pub struct Soul {
 }
 
 impl Soul {
-    fn new(born: i32, sex: Sex, trade: Occupation, family: u8) -> Self {
+    fn new(id: u32, born: i32, sex: Sex, trade: Occupation, family: u8) -> Self {
         Self {
+            id,
+            mother: NOBODY,
+            father: NOBODY,
             born,
             last_birth: i32::MIN / 2,
             hunger: 0,
@@ -95,10 +111,16 @@ impl Soul {
     pub fn age(&self, month: i32) -> i32 {
         (month - self.born).div_euclid(12)
     }
+
+    fn was_seen(&self) -> bool {
+        self.id < UNSEEN
+    }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Home {
+    /// The `HouseholdId` of one that was seen in full, else `NOBODY`.
+    house: u32,
     pub souls: Vec<Soul>,
     /// Grams, pence.
     pub pantry: i64,
@@ -120,9 +142,31 @@ pub struct Home {
     hands: [u32; 6],
 }
 
+impl Default for Home {
+    fn default() -> Self {
+        Self {
+            house: NOBODY,
+            souls: Vec::new(),
+            pantry: 0,
+            purse: 0,
+            income: 0,
+            short_days: 0,
+            idle_days: 0,
+            short: false,
+            workless: false,
+            settled: false,
+            moved: false,
+            need: 0,
+            workers: 0,
+            hands: [0; 6],
+        }
+    }
+}
+
 /// People who left and may come back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gone {
+    house: u32,
     pub since: i32,
     pub souls: Vec<Soul>,
     pub purse: i64,
@@ -195,6 +239,36 @@ impl Moves {
     }
 }
 
+/// The death of somebody who was seen in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Death {
+    id: u32,
+    tick: Tick,
+    reason: DeathReason,
+    /// If hunger was behind it.
+    event: Option<EventId>,
+    away: bool,
+}
+
+/// What became of those who were seen in full and are counted no more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Fates {
+    deaths: Vec<Death>,
+    /// Households in which nobody is left, and since when.
+    ended: Vec<(u32, Tick)>,
+    /// Away for longer than anybody comes back from.
+    lost: Vec<Gone>,
+}
+
+impl Fates {
+    /// `home` is about to be forgotten because nobody lives there.
+    fn end(&mut self, house: u32, now: Tick) {
+        if house != NOBODY {
+            self.ended.push((house, now));
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Counts {
     pub seed: u64,
@@ -226,6 +300,11 @@ pub struct Counts {
     /// more exactly.
     origin: EventId,
     flooded: bool,
+    /// When the counting began.
+    since: Tick,
+    /// How many were born or came since, which numbers them.
+    numbered: u32,
+    fates: Fates,
 
     /// By trade, what each worked today for the common store and at their own craft,
     /// thousandths of hours.
@@ -243,6 +322,7 @@ impl Counts {
     /// twelve years go on being remembered, but what they were is told no more.
     pub fn of(world: &World) -> Self {
         assert_eq!(world.tick % DAY, 0, "a settlement is counted at midnight");
+        assert!(world.gods.is_none(), "what people believe is not counted");
         let mut log = Log::default();
         let land = log.push(0, Told::Land, &[]);
         let residents = world.residents.len() as u32;
@@ -291,6 +371,9 @@ impl Counts {
                 now_mc: (world.weather.temperature_c * 1000.0).round() as i32,
                 mean_mc: (world.weather.mean_c * 1000.0).round() as i32,
                 frozen: frozen(world),
+                turned: None,
+                held: world.weather.held.clone(),
+                forced_by: forced_by(world),
             },
             waters: Waters {
                 soil_um: water(Water::Soil),
@@ -299,6 +382,8 @@ impl Counts {
                 snow_um: water(Water::Snowpack),
                 came_um: world.water.in_stock(),
                 went_um: 0,
+                streams_um: 0,
+                ran_off_um: 0,
                 soil_band: world.hydrology.soil_band,
                 river_band: world.hydrology.river_band,
                 river_mm: world.hydrology.river_level_mm,
@@ -313,6 +398,7 @@ impl Counts {
                 harvested_at: harvested_at.map(|e| e.tick),
                 because: vec![origin],
                 sown_before: fields.last_sowing.is_some(),
+                sown_last: None,
             },
             stocks: world
                 .livings
@@ -333,6 +419,7 @@ impl Counts {
                         _ => 0,
                     },
                     in_season: s.taken,
+                    won: 0,
                 })
                 .collect(),
             market: Market {
@@ -364,6 +451,9 @@ impl Counts {
             log,
             origin,
             flooded: false,
+            since: world.tick,
+            numbered: 0,
+            fates: Fates::default(),
             hours: [[0; 2]; 6],
             site_minutes: 0,
             need: 0,
@@ -375,6 +465,7 @@ impl Counts {
             let souls = souls_of(world, &household.members);
             match household.status {
                 HouseholdStatus::Resident => counts.homes.push(Home {
+                    house: household.id.0,
                     souls,
                     pantry: world.food.balance(Food::Pantry(household.id)),
                     purse,
@@ -386,6 +477,7 @@ impl Counts {
                     ..Home::default()
                 }),
                 HouseholdStatus::Away { since } => counts.away.push(Gone {
+                    house: household.id.0,
                     since: (since / MONTH) as i32,
                     souls,
                     purse,
@@ -510,13 +602,20 @@ impl Counts {
         }
     }
 
+    /// The number of the next one who is born or comes.
+    fn number(&mut self) -> u32 {
+        next_number(&mut self.numbered)
+    }
+
     fn day(&mut self, gains: &crate::works::Gains) {
         let profile = self.homeland.profile();
         let climate = &profile.climate;
         let start = self.tick;
-        if let Some(regime) = sky::turn(climate, self.seed, start, self.sky.regime) {
+        if let Some((regime, command)) = self.sky.turn(climate, self.seed, start) {
             self.sky.regime = regime;
-            self.sky.regime_event = self.tell(Told::Weather { regime }, &[]);
+            let because = command.map(|_| self.origin);
+            self.sky.forced_by = command;
+            self.sky.regime_event = self.tell(Told::Weather { regime }, because.as_slice());
             if food::is_cold(regime) {
                 self.live_through(Lived::Cold, self.sky.regime_event);
             }
@@ -629,6 +728,12 @@ impl Counts {
     }
 }
 
+fn next_number(numbered: &mut u32) -> u32 {
+    let id = UNSEEN | *numbered;
+    *numbered += 1;
+    id
+}
+
 /// Hash of many settlements, in their order.
 pub fn hash_all(settlements: &[Counts]) -> StateHash {
     let mut all = blake3::Hasher::new();
@@ -639,6 +744,12 @@ pub fn hash_all(settlements: &[Counts]) -> StateHash {
 }
 
 // ---- taking over a full world -------------------------------------------------
+
+/// The command that made the present weather.
+fn forced_by(world: &World) -> Option<EventId> {
+    let turned = world.events.get(world.weather.regime_event)?;
+    turned.causes.first().copied()
+}
 
 fn frozen(world: &World) -> bool {
     let last = world.weather.winter_event.and_then(|e| world.events.get(e));
@@ -670,7 +781,10 @@ fn souls_of(world: &World, members: &[PersonId]) -> Vec<Soul> {
             }
         };
         let family = heads.iter().position(of).map_or(0, |n| n as u8 + 1);
-        let mut soul = Soul::new(month_of(person.born), person.sex, person.occupation, family);
+        let born = month_of(person.born);
+        let mut soul = Soul::new(id.0, born, person.sex, person.occupation, family);
+        let parent = |p: Option<PersonId>| p.map_or(NOBODY, |p| p.0);
+        (soul.mother, soul.father) = (parent(person.mother), parent(person.father));
         soul.wed = person.partner.is_some_and(|p| members.contains(&p));
         (soul.hunger, soul.health) = (person.hunger as i16, person.health as i16);
         (soul.hungry, soul.weak) = (person.hungry.is_some(), person.weak.is_some());
@@ -707,7 +821,10 @@ fn moves_of(world: &World, origin: EventId) -> Moves {
         matches!(
             kind,
             Some(
-                EventKind::Arrived { .. } | EventKind::Returned { .. } | EventKind::Settled { .. }
+                EventKind::Arrived { .. }
+                    | EventKind::Returned { .. }
+                    | EventKind::Settled { .. }
+                    | EventKind::Counted(Told::Came { .. })
             )
         )
     };
@@ -747,7 +864,6 @@ fn lived_of(world: &World, origin: EventId) -> LivedThrough {
 
 /// `systems::works::taught_by`.
 fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
-    use crate::events::DeathReason;
     use crate::world::{Regime, RiverBand, SoilBand};
     use numbers::works::{CHILD_UNDER_AGE, HARD_WINTER_DAYS};
     match event.kind {
@@ -775,6 +891,7 @@ fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
         EventKind::CaravanCame { .. } => Some(Lived::TradersCame),
         EventKind::HouseholdShort { .. } => Some(Lived::WentShort),
         EventKind::FieldsSown { ha, of_ha } if ha >= of_ha => Some(Lived::AllSown),
+        EventKind::Counted(Told::Lived { what }) => Some(what),
         _ => None,
     }
 }

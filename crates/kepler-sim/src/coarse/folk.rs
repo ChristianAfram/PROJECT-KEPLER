@@ -9,11 +9,13 @@ use std::cmp::Reverse;
 
 use super::log::Told;
 use super::numbers::{demography as d, migration as m, people as p};
-use super::{Counts, Gone, Home, Lived, Soul, homes, trade_slot};
-use crate::clock::{DAY, MONTH, YEAR};
+use super::{
+    Counts, Death, Fates, Gone, Home, Lived, NOBODY, Soul, homes, next_number, trade_slot,
+};
+use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Lesson};
 use crate::dice::Dice;
-use crate::events::{ArriveReason, LeaveReason};
+use crate::events::{ArriveReason, DeathReason, LeaveReason};
 use crate::homeland::Drinks;
 use crate::people::{MAX, Occupation, Sex, daily_need};
 use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand};
@@ -23,11 +25,11 @@ use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand};
 const PURSE_A_HEAD: i64 = 5_000;
 const PACK_DAYS: i64 = 7;
 /// Months away after which nobody comes back: `migration::MAX_AWAY`.
-const MAX_AWAY: i32 = 15 * 12;
+pub(super) const MAX_AWAY: i32 = 15 * 12;
 /// Months between births: `demography::BIRTH_SPACING`.
 const BIRTH_SPACING: i32 = 20;
 
-fn yearly_risk(age: i32) -> f64 {
+pub(super) fn yearly_risk(age: i32) -> f64 {
     if age < d::INFANT_UNTIL {
         d::INFANT_RISK
     } else if age < d::ADULT_AGE {
@@ -78,18 +80,28 @@ impl Counts {
         self.births(&mut dice, now);
         self.weddings(&mut dice, now);
         self.care(&mut dice, now);
-        self.homes.retain(|h| !h.souls.is_empty());
+        self.forget_empty_homes();
         self.recount(true);
         let mut dice = self.dice("coarse migration");
         let anyone_short = self.homes.iter().any(|h| h.short);
         self.leaving(&mut dice, now);
-        self.homes.retain(|h| !h.souls.is_empty());
+        self.forget_empty_homes();
         self.recount(false);
         if !anyone_short {
             self.arriving(&mut dice, now);
             self.recount(false);
         }
         self.moves.close_month();
+    }
+
+    fn forget_empty_homes(&mut self) {
+        let (fates, now) = (&mut self.fates, self.tick);
+        self.homes.retain(|h| {
+            if h.souls.is_empty() {
+                fates.end(h.house, now);
+            }
+            !h.souls.is_empty()
+        });
     }
 
     /// Months since the founding. Ages are whole at the end of each.
@@ -102,6 +114,8 @@ impl Counts {
     fn deaths(&mut self, dice: &mut Dice, now: i32) {
         let nursing = self.works.gains().risk as f64 / 1000.0;
         let (mut starved, mut other, mut child) = (0u16, 0u16, false);
+        let (fates, tick) = (&mut self.fates, self.tick);
+        let told_before = fates.deaths.len();
         for home in &mut self.homes {
             let mut n = 0;
             while n < home.souls.len() {
@@ -123,12 +137,20 @@ impl Counts {
                     n += 1;
                     continue;
                 }
-                if starving && (soul.health <= 0 || roll >= background) {
+                let reason = if soul.health <= 0 && soul.hungry {
+                    DeathReason::Starvation
+                } else if starving && (soul.health <= 0 || roll >= background) {
+                    DeathReason::Weakness
+                } else {
+                    of_age_or_mishap(age)
+                };
+                if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                     starved += 1;
                 } else {
                     other += 1;
                     child |= age < super::numbers::works::CHILD_UNDER_AGE;
                 }
+                fates.death(&soul, tick, reason, false);
                 home.lose(n);
             }
             if home.souls.is_empty() {
@@ -146,6 +168,13 @@ impl Counts {
         if starved > 0 {
             let because = [self.market.band_event, self.market.haul];
             let event = self.tell(Told::Starved { heads: starved }, &because);
+            for death in &mut self.fates.deaths[told_before..] {
+                let hunger = matches!(
+                    death.reason,
+                    DeathReason::Starvation | DeathReason::Weakness
+                );
+                death.event = hunger.then_some(event);
+            }
             self.learn(Lesson::HungerKilled, event);
             let plenty = self.stocks.iter().any(|s| {
                 s.last_won.is_some()
@@ -157,20 +186,31 @@ impl Counts {
         }
         // Beyond the map people age and die too, reckoned once a year.
         if self.tick % YEAR == 0 {
+            let (fates, tick) = (&mut self.fates, self.tick);
             for gone in &mut self.away {
                 let before = gone.souls.len();
-                gone.souls
-                    .retain(|s| dice.unit() >= yearly_risk(s.age(now)));
+                gone.souls.retain(|s| {
+                    let age = s.age(now);
+                    let lives = dice.unit() >= yearly_risk(age);
+                    if !lives {
+                        fates.death(s, tick, of_age_or_mishap(age), true);
+                    }
+                    lives
+                });
                 self.census.away_died += (before - gone.souls.len()) as i64;
             }
             // Who never comes back is still somewhere, but no longer followed, and what
             // they own stays beyond the map.
-            let followed = |g: &Gone| now - g.since <= MAX_AWAY && !g.souls.is_empty();
-            for gone in self.away.iter().filter(|g| !followed(g)) {
+            let followed = |g: &mut Gone| now - g.since <= MAX_AWAY && !g.souls.is_empty();
+            for gone in self.away.extract_if(.., |g| !followed(g)) {
                 self.census.away_lost += gone.souls.len() as i64;
                 self.money.spent += gone.purse;
+                if gone.souls.is_empty() {
+                    fates.end(gone.house, tick);
+                } else if gone.souls.iter().any(Soul::was_seen) {
+                    fates.lost.push(gone);
+                }
             }
-            self.away.retain(followed);
         }
     }
 
@@ -289,8 +329,11 @@ impl Counts {
                 } else {
                     Sex::Male
                 };
-                home.souls
-                    .push(Soul::new(now, sex, Occupation::Child, mother.family));
+                let id = next_number(&mut self.numbered);
+                let mut child = Soul::new(id, now, sex, Occupation::Child, mother.family);
+                child.mother = mother.id;
+                child.father = home.husband(&mother).map_or(NOBODY, |f| f.id);
+                home.souls.push(child);
                 home.settled = false;
                 born += 1;
             }
@@ -563,7 +606,12 @@ impl Counts {
         let heads = party.souls.len();
         let eats: i64 = party.souls.iter().map(|s| daily_need(s.age(now))).sum();
         self.need -= eats;
+        if self.homes[h].souls.is_empty() {
+            // The household goes on, elsewhere.
+            party.house = std::mem::replace(&mut self.homes[h].house, NOBODY);
+        }
         self.away.push(Gone {
+            house: party.house,
             since: now,
             souls: party.souls,
             purse: party.purse,
@@ -641,6 +689,7 @@ impl Counts {
             Some(gone) if room => {
                 let gone = self.away.remove(gone);
                 let mut home = Home {
+                    house: gone.house,
                     souls: gone.souls,
                     purse: gone.purse,
                     ..Home::default()
@@ -669,12 +718,14 @@ impl Counts {
         let mut because = vec![self.market.haul, self.market.band_event];
         because.sort_by_key(|c| Reverse(*c));
         because.extend(self.customs.departure(CustomKind::Newcomers));
+        let first = self.numbered - if back { 0 } else { u32::from(heads) };
         let back = if back { heads } else { 0 };
         let event = self.tell(
             Told::Came {
                 heads,
                 back,
                 reason,
+                first,
             },
             &because,
         );
@@ -703,7 +754,8 @@ impl Counts {
                 Sex::Male
             };
             let trade = profile.trades.nth(dice.below(10));
-            let mut soul = Soul::new(now - months(own), sex, trade, u8::from(couple));
+            let born = now - months(own);
+            let mut soul = Soul::new(self.number(), born, sex, trade, u8::from(couple));
             soul.wed = couple;
             home.souls.push(soul);
         }
@@ -715,7 +767,10 @@ impl Counts {
             } else {
                 Sex::Male
             };
-            home.souls.push(Soul::new(born, sex, Occupation::Child, 1));
+            let mut child = Soul::new(self.number(), born, sex, Occupation::Child, 1);
+            // Only couples bring children, and she is the first of the two.
+            (child.mother, child.father) = (home.souls[0].id, home.souls[1].id);
+            home.souls.push(child);
             home.souls[0].last_birth = home.souls[0].last_birth.max(born);
         }
         home.purse = PURSE_A_HEAD * home.souls.len() as i64;
@@ -724,9 +779,37 @@ impl Counts {
     }
 }
 
+/// What takes people who have enough to eat.
+pub(super) fn of_age_or_mishap(age: i32) -> DeathReason {
+    if age > d::OLD_AGE {
+        DeathReason::OldAge
+    } else {
+        DeathReason::Misfortune
+    }
+}
+
+impl Fates {
+    fn death(&mut self, soul: &Soul, tick: Tick, reason: DeathReason, away: bool) {
+        if soul.was_seen() {
+            self.deaths.push(Death {
+                id: soul.id,
+                tick,
+                reason,
+                event: None,
+                away,
+            });
+        }
+    }
+}
+
 impl Home {
     pub(super) fn works(&self) -> bool {
         self.workers > 0
+    }
+
+    fn husband(&self, wife: &Soul) -> Option<&Soul> {
+        let mut souls = self.souls.iter();
+        souls.find(|s| s.wed && s.family == wife.family && s.id != wife.id)
     }
 
     /// Somebody dies. The widowed are free again; what is left to nobody goes to the

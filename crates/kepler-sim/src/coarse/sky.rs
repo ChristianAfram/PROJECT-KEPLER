@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::numbers::{hydrology as h, weather as w};
 use crate::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
+use crate::commands::HeldWeather;
 use crate::dice::Dice;
 use crate::homeland::{Climate, Profile};
 use crate::ids::EventId;
@@ -24,6 +25,12 @@ pub struct Sky {
     pub mean_mc: i32,
     /// Where winter rules the year: whether it is here.
     pub frozen: bool,
+    /// When it last came or went, how many days late, and under which regime.
+    pub(super) turned: Option<(Tick, i32, EventId)>,
+    /// Commands that hold the weather, as in `WeatherState::held`. Their events, and
+    /// the one that made this regime, are in the log of the full world.
+    pub(super) held: Vec<HeldWeather>,
+    pub(super) forced_by: Option<EventId>,
 }
 
 /// Micrometres of depth over the catchment, as in `ledger::Water`.
@@ -36,6 +43,9 @@ pub struct Waters {
     /// All that ever came in, with what was there at first, and all that went.
     pub came_um: i64,
     pub went_um: i64,
+    /// Of what came: from the mountains. Of what went: down the river.
+    pub(super) streams_um: i64,
+    pub(super) ran_off_um: i64,
     pub soil_band: SoilBand,
     pub river_band: RiverBand,
     pub river_mm: i32,
@@ -110,25 +120,16 @@ pub(super) fn warmth(climate: &Climate, regime: Regime) -> f64 {
     row.map_or(0.0, |r| r.warmth_c)
 }
 
-/// The regime of the month that begins at `start`, if it turns.
-pub(super) fn turn(climate: &Climate, seed: u64, start: Tick, held: Regime) -> Option<Regime> {
-    if start % MONTH != 0 {
-        return None;
-    }
-    let mut dice = Dice::new(seed, "weather-regime", start + HOUR);
-    if dice.chance(w::REGIME_STAY) {
-        return None;
-    }
+/// `systems::weather::draw_regime`.
+fn draw_regime(climate: &Climate, dice: &mut Dice) -> Regime {
     let mut left = dice.unit();
-    let mut drawn = Regime::Wet;
     for row in &climate.regimes {
         if left < row.share {
-            drawn = row.regime;
-            break;
+            return row.regime;
         }
         left -= row.share;
     }
-    (drawn != held).then_some(drawn)
+    Regime::Wet
 }
 
 /// The day's mean temperature of the season alone.
@@ -138,6 +139,38 @@ fn seasonal(climate: &Climate, day: f64) -> f64 {
 }
 
 impl Sky {
+    /// The regime of the day that begins at `start`, if it turns, and the command
+    /// that made it turn: `systems::weather::update_regime`.
+    pub(super) fn turn(
+        &mut self,
+        climate: &Climate,
+        seed: u64,
+        start: Tick,
+    ) -> Option<(Regime, Option<EventId>)> {
+        self.held.retain(|h| h.until > start);
+        if let Some(held) = self.held.first() {
+            let turns = self.forced_by != Some(held.event);
+            return turns.then_some((held.regime, Some(held.event)));
+        }
+        let dice = |tick| Dice::new(seed, "weather-regime", tick);
+        let released = self.forced_by.is_some();
+        let mut regime = if released {
+            draw_regime(climate, &mut dice(start))
+        } else {
+            self.regime
+        };
+        let mut turned = released;
+        if start % MONTH == 0 {
+            let mut dice = dice(start + HOUR);
+            if !dice.chance(w::REGIME_STAY) {
+                let drawn = draw_regime(climate, &mut dice);
+                turned |= drawn != regime;
+                regime = drawn;
+            }
+        }
+        turned.then_some((regime, None))
+    }
+
     /// The day that ends at `now`.
     pub(super) fn pass(&mut self, climate: &Climate, now: Tick, day: &Day) {
         let off = day.offset_c + warmth(climate, self.regime);
@@ -170,6 +203,7 @@ impl Sky {
             usual.begins
         };
         self.frozen = !self.frozen;
+        self.turned = Some((now, today - expected, self.regime_event));
         Some(today - expected)
     }
 }
@@ -224,6 +258,7 @@ impl Waters {
             let um = (mountains.year_um / days * season * factor).round() as i64;
             let springs = um * mountains.springs_permille / 1000;
             self.came_um += um;
+            self.streams_um += um;
             self.ground_um += springs;
             self.river_um += um - springs;
         }
@@ -252,6 +287,7 @@ impl Waters {
         let out = self.river_um * h::OUTFLOW_PERMILLE / 1000;
         self.river_um -= out;
         self.went_um += led + up + out;
+        self.ran_off_um += out;
 
         self.river_mm = (self.river_um * profile.waters.rating_mm2_per_um).isqrt() as i32;
     }

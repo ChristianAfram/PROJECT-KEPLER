@@ -182,6 +182,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::ShrineBegun { .. } | K::ShrineFinished { .. } => {
             class(Tone::Built, Filter::People, None)
         }
+        K::Counted(_) => class(Tone::Life, Filter::All, None),
         K::ShrineWorn { .. } | K::ShrineRuined { .. } => {
             class(Tone::Hardship, Filter::People, None)
         }

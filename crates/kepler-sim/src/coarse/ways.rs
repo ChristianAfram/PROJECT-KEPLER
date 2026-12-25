@@ -404,6 +404,7 @@ impl Counts {
         let told = Told::Begun {
             work: idea.kind,
             nth: nth as u8,
+            pence: pence as u32,
         };
         let event = self.tell(told, &[idea.event]);
         let work = Work {

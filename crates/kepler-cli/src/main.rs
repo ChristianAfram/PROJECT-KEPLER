@@ -50,7 +50,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 74] = [
+const KINDS: [&str; 75] = [
     "founding",
     "command",
     "weather-turned",
@@ -125,6 +125,7 @@ const KINDS: [&str; 74] = [
     "shrine-ruined",
     "feast-held",
     "god-forgotten",
+    "counted",
 ];
 
 #[derive(Parser)]
@@ -1353,6 +1354,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::ShrineRuined { .. } => 71,
         EventKind::FeastHeld { .. } => 72,
         EventKind::GodForgotten { .. } => 73,
+        EventKind::Counted(_) => 74,
     };
     KINDS[index]
 }

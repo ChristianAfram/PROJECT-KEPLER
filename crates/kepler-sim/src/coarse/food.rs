@@ -41,6 +41,8 @@ pub struct Fields {
     /// Why this crop is what it is, latest last.
     pub because: Vec<EventId>,
     pub sown_before: bool,
+    /// The last sowing that was finished: when, hectares, and of how many.
+    pub(super) sown_last: Option<(Tick, i32, i32)>,
 }
 
 /// What `Profile::livings` describes, in the same order.
@@ -58,6 +60,8 @@ pub struct Stock {
     pub full_permille: i32,
     /// Taken since the last season closed.
     pub in_season: i64,
+    /// Taken since the counting began.
+    pub(super) won: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -372,8 +376,9 @@ impl Counts {
             FieldStage::Sowing if !sowing => {
                 fields.stage = FieldStage::Growing;
                 fields.sown_before = true;
-                let ha = self.sown_ha().round();
-                if ha >= self.arable_ha(gains).round() {
+                let (ha, of_ha) = (self.sown_ha().round(), self.arable_ha(gains).round());
+                self.fields.sown_last = Some((self.tick, ha as i32, of_ha as i32));
+                if ha >= of_ha {
                     self.live_through(Lived::AllSown, self.market.haul);
                 }
             }
@@ -398,6 +403,7 @@ impl Counts {
         let share = grams as f64 / (self.sown_ha() * perfect).max(1.0);
         let told = Told::Harvest {
             kg: (grams / 1000) as u32,
+            lost_kg: (self.fields.standing_g / 1000) as u32,
             permille: (share * 1000.0).round() as u16,
         };
         // The weather that did it: whatever hindered it, else what held last.
@@ -588,6 +594,7 @@ impl Counts {
         stock.grams -= grams;
         stock.taken += grams;
         stock.in_season += grams;
+        stock.won += grams;
         self.market.store_g += grams;
         self.food.won += grams;
     }
@@ -609,7 +616,7 @@ impl Counts {
                 self.learn(Lesson::StockScarce, event);
             }
             Some(opened) if share > breeds.scarce.1 => {
-                self.tell(Told::Recovered { source }, &[weather, opened]);
+                self.tell(Told::Recovered { source, permille }, &[weather, opened]);
                 self.stocks[n].scarce = None;
             }
             _ => {}
@@ -625,8 +632,12 @@ impl Counts {
 
     /// A year of this living, or the months in which it ripened.
     fn close_season(&mut self, n: usize) {
-        let grams = std::mem::take(&mut self.stocks[n].taken);
         self.stocks[n].in_season = 0;
+        let grams = std::mem::take(&mut self.stocks[n].taken);
+        self.tell_won(n, grams);
+    }
+
+    pub(super) fn tell_won(&mut self, n: usize, grams: i64) {
         if grams == 0 {
             return;
         }
@@ -634,7 +645,13 @@ impl Counts {
         let mut because = vec![self.sky.regime_event];
         because.extend(self.stocks[n].scarce);
         let kg = (grams / 1000) as u32;
-        let event = self.tell(Told::Won { source, kg }, &because);
+        let permille = self.stocks[n].full_permille as u16;
+        let told = Told::Won {
+            source,
+            kg,
+            permille,
+        };
+        let event = self.tell(told, &because);
         self.stocks[n].last_won = Some(event);
         if grams > self.fields.harvested_g {
             self.market.haul = event;
@@ -872,12 +889,17 @@ impl Counts {
         }
         self.market.price_logged = price;
         let because = [self.market.band_event, self.market.haul];
+        let (low, high) = (
+            price < from && price < BASE_PRICE,
+            price > from && price > BASE_PRICE,
+        );
+        let (from, to) = (from as u32, price as u32);
         // Around the normal price it says little, and little follows from it.
-        if price > from && price > BASE_PRICE {
-            let event = self.tell(Told::PriceRose { to: price as u32 }, &because);
+        if high {
+            let event = self.tell(Told::PriceRose { from, to }, &because);
             self.market.dear = Some(event);
-        } else if price < from && price < BASE_PRICE {
-            let event = self.tell(Told::PriceFell { to: price as u32 }, &because);
+        } else if low {
+            let event = self.tell(Told::PriceFell { from, to }, &because);
             self.learn(Lesson::Glut, event);
         }
     }
