@@ -127,7 +127,7 @@ fn log_end(s: &mut Shell, at: Vec3, out: Vec3, r: f32) {
 }
 
 /// Log walls round a `w` by `d` room, with notched corners.
-fn log_walls(
+pub(super) fn log_walls(
     body: &mut Shell,
     w: f32,
     d: f32,
@@ -186,7 +186,7 @@ fn log_walls(
 }
 
 /// A square window whose frame and glass show between the logs.
-fn openings(
+pub(super) fn openings(
     body: &mut Shell,
     glass: &mut Shell,
     w: f32,

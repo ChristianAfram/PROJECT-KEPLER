@@ -25,6 +25,7 @@ use crate::narrate::describe;
 use crate::people::Status;
 use crate::realm::{Found, Realm};
 use crate::road::Identity;
+use crate::works::WorkKind;
 use crate::world::{MonthRow, Regime, World};
 
 /// Hunger has ended when nobody has gone hungry again for this long.
@@ -63,6 +64,8 @@ const AGE_OF: Tick = 10 * YEAR;
 /// Away at least this long to make a homecoming.
 const LONG_AWAY: Tick = 6 * YEAR;
 const OLD_AGE: i32 = 85;
+/// A work that stood so long is missed.
+const OLD_WORK: Tick = 20 * YEAR;
 const HOUSE_AGE: Tick = 50 * YEAR;
 const MORE_THAN: [i32; 8] = [150, 250, 300, 400, 500, 600, 800, 1000];
 const FEWER_THAN: [i32; 4] = [150, 100, 50, 25];
@@ -94,6 +97,12 @@ pub enum EntryKind {
     Traders,
     Scarcity,
     Command,
+    /// The first work of its kind.
+    FirstWork,
+    /// An old work fallen to ruin.
+    Ruin,
+    /// What burned on one day.
+    Fire,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +234,14 @@ struct Order {
     title: String,
 }
 
+/// What burned on one day.
+#[derive(Clone, Debug)]
+struct Blaze {
+    since: Tick,
+    events: Vec<EventId>,
+    title: String,
+}
+
 /// What an entry says, before it has a title of its own.
 struct Told {
     kind: EntryKind,
@@ -262,7 +279,7 @@ impl Told {
             events: self.events,
             causes: self.causes,
             people: self.people,
-            weighty: self.kind == EntryKind::Custom,
+            weighty: matches!(self.kind, EntryKind::Custom | EntryKind::FirstWork),
         }
     }
 }
@@ -322,6 +339,13 @@ struct Reading {
     traders: BTreeSet<Homeland>,
     /// When a thing last grew scarce and was told, by its ledger account.
     scarce_told: BTreeMap<&'static str, Tick>,
+    /// The kinds of work whose first has been told.
+    built: BTreeSet<WorkKind>,
+    /// Since when each work that was finished has stood, and the event.
+    stood: BTreeMap<(WorkKind, u32), (Tick, EventId)>,
+    /// Works finished and fallen since the last count.
+    works: (usize, usize),
+    fire: Option<Blaze>,
 }
 
 impl Reading {
@@ -420,6 +444,12 @@ impl Reading {
             if let Some(spell) = &mut self.spell {
                 spell.title = Some(title);
             }
+        }
+        let burnt_out = |f: &Blaze| now.div_euclid(DAY) > f.since.div_euclid(DAY);
+        if self.fire.as_ref().is_some_and(burnt_out)
+            && let Some(fire) = self.fire.take()
+        {
+            self.done.push(fire_entry(world, &fire, false));
         }
         while let Some(at) = self.orders.iter().position(|o| now > o.since + AFTERMATH) {
             let order = self.orders.remove(at);
@@ -561,8 +591,77 @@ impl Reading {
                     self.done.push(entry);
                 }
             }
+            EventKind::WorkFinished { work, nth, days } => {
+                self.finished(world, event, *work, *nth, *days);
+            }
+            EventKind::WorkRuined { work, nth } => self.ruined(world, event, *work, *nth),
+            EventKind::HouseBurned | EventKind::StoreBurned { .. } => self.burned(event),
             _ => {}
         }
+    }
+
+    fn finished(&mut self, world: &World, event: &Event, work: WorkKind, nth: u32, days: i32) {
+        self.works.0 += 1;
+        self.stood.insert((work, nth), (event.tick, event.id));
+        if !self.built.insert(work) {
+            return;
+        }
+        let what = work.title();
+        let title = format!("The first {what}, year {}", year(event.tick));
+        let mut text = format!(
+            "The village finished its first {what} {} after it was begun.",
+            plural(days.max(0) as usize, "day", "days")
+        );
+        let begun = self.latest(world, |e| {
+            matches!(e.kind, EventKind::WorkBegun { work: w, nth: n, .. } if (w, n) == (work, nth))
+        });
+        let champion = begun.and_then(|b| b.people.first().copied());
+        if let Some(who) = champion {
+            text += &format!(" It was the idea of {}.", world.person(who).name());
+        }
+        let mut told = Told::of(world, EntryKind::FirstWork, event, title, text);
+        if let Some(begun) = begun {
+            told.span.0 = begun.tick;
+            told.events.push(begun.id);
+            told.causes = begun.causes.iter().map(|c| here(world, *c)).collect();
+        }
+        told.people = champion.into_iter().collect();
+        self.tell(world, told);
+    }
+
+    fn ruined(&mut self, world: &World, event: &Event, work: WorkKind, nth: u32) {
+        self.works.1 += 1;
+        let Some((since, finished)) = self.stood.remove(&(work, nth)) else {
+            return;
+        };
+        let stood = event.tick - since;
+        if stood < OLD_WORK {
+            return;
+        }
+        let what = work.title();
+        let title = format!("The {what} falls, year {}", year(event.tick));
+        let text = format!(
+            "The {what} had stood for {} when it fell to ruin.",
+            span_words(stood)
+        );
+        let mut told = Told::of(world, EntryKind::Ruin, event, title, text);
+        told.span.0 = since;
+        told.events.push(finished);
+        self.tell(world, told);
+    }
+
+    /// Kept until the day is over, as one storm may light more than one roof.
+    fn burned(&mut self, event: &Event) {
+        if let Some(fire) = &mut self.fire {
+            fire.events.push(event.id);
+            return;
+        }
+        let title = self.claim(format!("Fire, year {}", year(event.tick)));
+        self.fire = Some(Blaze {
+            since: event.tick,
+            events: vec![event.id],
+            title,
+        });
     }
 
     fn weigh_hunger(&mut self) {
@@ -1032,7 +1131,16 @@ impl Reading {
             0 => "nobody".to_string(),
             n => count(n, "person", "people"),
         };
-        let text = format!("{lived} In ten years {born} had been born and {died} had died.");
+        let mut text = format!("{lived} In ten years {born} had been born and {died} had died.");
+        let (finished, fallen) = std::mem::take(&mut self.works);
+        if finished > 0 {
+            let many = "works were finished";
+            text += &format!(" {}.", plural(finished, "work was finished", many));
+        }
+        if fallen > 0 {
+            let many = "works fell to ruin";
+            text += &format!(" {}.", plural(fallen, "work fell to ruin", many));
+        }
         let mut told = Told::of(world, EntryKind::Decade, last, title, text);
         told.span.1 = row.tick;
         told.causes.clear();
@@ -1093,6 +1201,9 @@ impl Reading {
         }
         if let Some(winter) = self.winter.as_ref().filter(|w| w.title.is_some()) {
             entries.push(winter_entry(world, winter, now, None, true));
+        }
+        if let Some(fire) = &self.fire {
+            entries.push(fire_entry(world, fire, true));
         }
         for order in &self.orders {
             entries.push(order_entry(world, order, now, true));
@@ -1482,12 +1593,66 @@ fn winter_entry(
     }
 }
 
+fn fire_entry(world: &World, fire: &Blaze, going: bool) -> Entry {
+    let mut homes = Vec::new();
+    let mut grams = 0;
+    let mut causes: Vec<Far> = Vec::new();
+    let mut until = fire.since;
+    for event in fire.events.iter().filter_map(|id| world.events.get(*id)) {
+        until = event.tick;
+        match event.kind {
+            EventKind::StoreBurned { grams: lost } => grams += lost,
+            _ => {
+                let home = event
+                    .household
+                    .and_then(|h| world.households.get(h.index()));
+                homes.extend(home.map(|h| h.surname.as_str()));
+            }
+        }
+        for cause in &event.causes {
+            let cause = here(world, *cause);
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+        }
+    }
+    let mut text = match homes.split_last() {
+        None => String::new(),
+        Some((one, [])) => format!("Fire took the house of the {one} household."),
+        Some((last, rest)) => format!(
+            "Fire took {} houses, of the {} and {last} households.",
+            homes.len(),
+            rest.join(", ")
+        ),
+    };
+    if grams > 0 {
+        if !text.is_empty() {
+            text += " ";
+        }
+        text += &format!("{} of the common store burned.", tonnes(grams));
+    }
+    Entry {
+        land: world.homeland,
+        tick: fire.since,
+        until,
+        going,
+        kind: EntryKind::Fire,
+        title: fire.title.clone(),
+        text,
+        events: fire.events.clone(),
+        causes,
+        people: Vec::new(),
+        weighty: true,
+    }
+}
+
 /// What traces back to a command through the cause graph, in the years after it.
 fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry {
     let first = order.event.index();
     let mut of_it = vec![true];
     let (mut died, mut starved, mut left, mut fed, mut short) = (0, 0, 0, 0, 0);
     let (mut ill, mut settlers, mut settled) = (0, 0, None);
+    let (mut burned, mut begun, mut fallen) = (0, 0, 0);
     let mut cited = vec![order.event];
     let mut kinds = BTreeSet::new();
     let mut n = first + 1;
@@ -1520,6 +1685,18 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
                 ill += 1;
                 7
             }
+            EventKind::HouseBurned => {
+                burned += 1;
+                8
+            }
+            EventKind::WorkBegun { .. } => {
+                begun += 1;
+                9
+            }
+            EventKind::WorkRuined { .. } => {
+                fallen += 1;
+                10
+            }
             EventKind::Died { reason, .. } => {
                 died += 1;
                 let hunger = matches!(reason, DeathReason::Starvation | DeathReason::Weakness);
@@ -1547,6 +1724,17 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
     let mut came = Vec::new();
     if ill > 0 {
         came.push(format!("{} falling ill", plural(ill, "person", "people")));
+    }
+    if burned > 0 {
+        came.push(format!("{} burning", plural(burned, "house", "houses")));
+    }
+    if begun > 0 {
+        let many = "works being begun";
+        came.push(plural(begun, "work being begun", many));
+    }
+    if fallen > 0 {
+        let many = "works falling to ruin";
+        came.push(plural(fallen, "work falling to ruin", many));
     }
     if died > 0 {
         let mut words = plural(died, "death", "deaths");
@@ -1989,5 +2177,192 @@ fn new_ways(lands: &[World], since: Tick) -> Progress {
         part: share(best as i64, kinds as i64),
         words: format!("{best} of {kinds} customs have changed in one land."),
         reached,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Mark;
+    use crate::customs::Tradition;
+    use crate::sim::Sim;
+
+    /// A world a day old, and a way to write into its log what no system does
+    /// yet.
+    fn world() -> World {
+        let mut sim = Sim::found_with(Homeland::Valley, 7, Tradition::Living);
+        sim.advance(DAY);
+        sim.world().clone()
+    }
+
+    fn log(world: &mut World, tick: Tick, kind: EventKind, causes: &[EventId]) -> EventId {
+        world.tick = tick;
+        let home = matches!(kind, EventKind::HouseBurned).then(|| {
+            let burning = world
+                .events
+                .iter()
+                .filter(|e| e.kind == EventKind::HouseBurned);
+            world.households[burning.count()].id
+        });
+        let champion = matches!(kind, EventKind::WorkBegun { .. }).then(|| world.residents[0]);
+        let people: Vec<_> = champion.into_iter().collect();
+        world.events.push(tick, kind, causes, &people, home, false)
+    }
+
+    /// Begun, then finished ten days on.
+    fn build(world: &mut World, tick: Tick, work: WorkKind, nth: u32) -> [EventId; 2] {
+        let begun = EventKind::WorkBegun {
+            work,
+            nth,
+            pence: 0,
+        };
+        let begun = log(world, tick, begun, &[EventId(0)]);
+        let done = EventKind::WorkFinished {
+            work,
+            nth,
+            days: 10,
+        };
+        [begun, log(world, tick + 10 * DAY, done, &[begun])]
+    }
+
+    fn of(entries: &[Entry], kind: EntryKind) -> Vec<&Entry> {
+        entries.iter().filter(|e| e.kind == kind).collect()
+    }
+
+    fn cites_within_its_time(world: &World, entry: &Entry) {
+        for id in &entry.events {
+            let tick = world.events.get(*id).expect("cited").tick;
+            assert!(
+                (entry.tick..=entry.until).contains(&tick),
+                "{}",
+                entry.title
+            );
+        }
+        for who in &entry.people {
+            assert!(entry.text.contains(&world.person(*who).name()));
+            let cited = entry.events.iter().filter_map(|id| world.events.get(*id));
+            assert!(cited.flat_map(|e| &e.people).any(|p| p == who));
+        }
+    }
+
+    #[test]
+    fn only_the_first_work_of_a_kind_is_told_with_whose_idea_it_was() {
+        let mut world = world();
+        let first = build(&mut world, 2 * DAY, WorkKind::Clearing, 0);
+        build(&mut world, 30 * DAY, WorkKind::Clearing, 1);
+        build(&mut world, 60 * DAY, WorkKind::Mill, 0);
+        let entries = of_world(&world);
+        let told = of(&entries, EntryKind::FirstWork);
+        assert_eq!(told.len(), 2);
+        assert!(told.iter().all(|e| e.weighty));
+        assert_eq!(told[0].events, [first[1], first[0]]);
+        let name = world.person(world.residents[0]).name();
+        assert_eq!(
+            told[0].text,
+            format!(
+                "The village finished its first clearing 10 days after it was begun. \
+                 It was the idea of {name}."
+            )
+        );
+        for entry in told {
+            cites_within_its_time(&world, entry);
+        }
+    }
+
+    #[test]
+    fn a_ruin_is_told_when_the_work_had_stood_twenty_years() {
+        let mut world = world();
+        let ruin = |work| EventKind::WorkRuined { work, nth: 0 };
+        let mill = build(&mut world, 2 * DAY, WorkKind::Mill, 0);
+        build(&mut world, 20 * DAY, WorkKind::Hall, 0);
+        let young = 12 * DAY + 20 * YEAR - DAY;
+        log(&mut world, young, ruin(WorkKind::Hall), &[mill[1]]);
+        assert!(of(&of_world(&world), EntryKind::Ruin).is_empty());
+        let old = 12 * DAY + 20 * YEAR;
+        let fell = log(&mut world, old, ruin(WorkKind::Mill), &[mill[1]]);
+        let entries = of_world(&world);
+        let told = of(&entries, EntryKind::Ruin);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].events, [fell, mill[1]]);
+        assert_eq!(
+            told[0].text,
+            "The mill had stood for 20 years when it fell to ruin."
+        );
+        cites_within_its_time(&world, told[0]);
+    }
+
+    #[test]
+    fn the_fires_of_one_day_are_one_story() {
+        let mut world = world();
+        let strike = EventKind::Command(Command::Strike { at: Mark::Store });
+        let struck = log(&mut world, 2 * DAY, strike, &[]);
+        let burned = [
+            EventKind::HouseBurned,
+            EventKind::HouseBurned,
+            EventKind::StoreBurned { grams: 2_500_000 },
+        ]
+        .map(|kind| log(&mut world, 2 * DAY, kind, &[struck]));
+        let going = of_world(&world);
+        assert!(of(&going, EntryKind::Fire)[0].going);
+        log(&mut world, 4 * DAY, EventKind::HouseBurned, &[struck]);
+        let entries = of_world(&world);
+        let told = of(&entries, EntryKind::Fire);
+        assert_eq!(told.len(), 2);
+        assert!(!told[0].going && told[0].weighty);
+        assert_eq!(told[0].events, burned);
+        let names = [0, 1].map(|n| world.households[n].surname.clone());
+        assert_eq!(
+            told[0].text,
+            format!(
+                "Fire took 2 houses, of the {} and {} households. \
+                 2.5 t of the common store burned.",
+                names[0], names[1]
+            )
+        );
+        assert_ne!(told[0].title, told[1].title);
+        cites_within_its_time(&world, told[0]);
+        let order = of(&entries, EntryKind::Command);
+        assert!(
+            order[0].text.contains("3 houses burning"),
+            "{}",
+            order[0].text
+        );
+    }
+
+    #[test]
+    fn the_ten_years_count_the_works() {
+        let mut sim = Sim::found_with(Homeland::Valley, 7, Tradition::Living);
+        sim.advance(DAY);
+        let mut early = sim.world().clone();
+        build(&mut early, 2 * DAY, WorkKind::Mill, 0);
+        build(&mut early, 30 * DAY, WorkKind::Barn, 0);
+        log(
+            &mut early,
+            50 * DAY,
+            EventKind::WorkRuined {
+                work: WorkKind::Barn,
+                nth: 0,
+            },
+            &[EventId(0)],
+        );
+        // The months of ten years, with the works already in the log.
+        sim.advance(AGE_OF);
+        let later = sim.world();
+        let mut reading = Reading {
+            events: later.events.len(),
+            ..Reading::default()
+        };
+        for event in early.events.iter() {
+            reading.event(&early, event);
+        }
+        for row in &later.months {
+            reading.month(later, row);
+        }
+        let decade = of(&reading.done, EntryKind::Decade);
+        let text = &decade.first().expect("ten years").text;
+        assert!(
+            text.ends_with(" 2 works were finished. 1 work fell to ruin."),
+            "{text}"
+        );
     }
 }
