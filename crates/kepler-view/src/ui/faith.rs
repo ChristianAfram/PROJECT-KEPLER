@@ -565,7 +565,7 @@ fn text(commands: &mut Commands, parent: Entity, words: &str, size: f32, color: 
 
 /// A calm dark screen with its column in the middle.
 fn backdrop(commands: &mut Commands, which: Screenful) -> Entity {
-    let dark = if which == Screenful::Lost { 0.9 } else { 0.72 };
+    let dark = if which == Screenful::Lost { 0.97 } else { 0.85 };
     let root = commands
         .spawn((
             which,
