@@ -17,6 +17,7 @@ use std::f64::consts::TAU;
 use noise::{NoiseFn, Perlin};
 
 use crate::dice::Dice;
+use crate::gods::{Feeling, God};
 use crate::homeland::{Homeland, Terrain};
 use crate::works::WorkKind;
 
@@ -67,6 +68,9 @@ pub struct Valley {
     /// The fields that clearings would add, one for each. Their sites are the
     /// centres.
     pub clearings: Vec<Field>,
+    /// Where shrines stand or could, one for each god and feeling. See
+    /// [`Valley::shrine`].
+    pub shrines: Vec<[f32; 2]>,
 }
 
 /// Metres between height samples.
@@ -148,6 +152,7 @@ impl Valley {
             fields: Vec::new(),
             sites: Vec::new(),
             clearings: Vec::new(),
+            shrines: Vec::new(),
         };
         valley.workshops = place_workshops(seed, square);
         valley.homes = place_homes(seed, square, &valley.workshops, &valley.river);
@@ -157,6 +162,7 @@ impl Valley {
         // Last, with dice of their own: nothing above depends on them (gate L4).
         valley.clearings = place_clearings(seed, &valley);
         valley.sites = place_sites(seed, &valley);
+        valley.shrines = place_shrines(seed, &valley);
         valley
     }
 
@@ -165,6 +171,11 @@ impl Valley {
         let before = WorkKind::ALL.iter().take_while(|k| **k != kind);
         let first: u32 = before.map(|k| k.most()).sum();
         self.sites[(first + nth.min(kind.most() - 1)) as usize]
+    }
+
+    /// Where the shrine to a god stands that is built of trust or of fear.
+    pub fn shrine(&self, god: God, built_of: Feeling) -> [f32; 2] {
+        self.shrines[god as usize * Feeling::ALL.len() + built_of as usize]
     }
 
     /// Height anywhere, interpolated bilinearly. Clamps at the edges.
@@ -869,6 +880,21 @@ fn place_sites(seed: u64, valley: &Valley) -> Vec<[f32; 2]> {
     sites
 }
 
+/// God by god, trust before fear. On free ground at the edge of the village.
+fn place_shrines(seed: u64, valley: &Valley) -> Vec<[f32; 2]> {
+    let mut dice = Dice::new(seed, "valley-shrines", 0);
+    let mut taken = valley.sites.clone();
+    let first = taken.len();
+    while taken.len() < first + God::ALL.len() * Feeling::ALL.len() {
+        let site = in_the_village(&mut dice, valley, &taken);
+        let mut cleared = valley.clearings.iter();
+        if cleared.all(|f| distance_to(f, site) > HEDGE_M) {
+            taken.push(site);
+        }
+    }
+    taken.split_off(first)
+}
+
 /// As near to the square as there is room between the houses.
 fn in_the_village(dice: &mut Dice, valley: &Valley, taken: &[[f32; 2]]) -> [f32; 2] {
     let mut reach = SITE_FROM_M;
@@ -1061,6 +1087,26 @@ mod tests {
                     .min_by(|a, b| dist(**a, *h).total_cmp(&dist(**b, *h)));
                 let bed = v.height_at(*bed.expect("river"));
                 assert!(v.height_at(*h) > bed + 1.0, "{seed}: home {i} floods");
+            }
+        }
+    }
+
+    #[test]
+    fn there_is_room_for_every_shrine() {
+        for (name, v) in every_land() {
+            let all = God::ALL.map(|god| Feeling::ALL.map(|f| v.shrine(god, f)));
+            assert_eq!(all.as_flattened(), v.shrines, "{name}");
+            for (i, at) in v.shrines.iter().enumerate() {
+                let far = dist(*at, v.square);
+                assert!(far < 600.0, "{name}: a shrine is {far} m away");
+                assert!(distance_to_line(&v.river, *at) > 90.0, "{name}");
+                let others = v.homes.iter().chain(&v.workshops).chain(&v.sites);
+                for other in others.chain(&v.shrines[..i]) {
+                    assert!(dist(*other, *at) >= SITE_GAP_M, "{name}: no room");
+                }
+                for field in v.fields.iter().chain(&v.clearings) {
+                    assert!(distance_to(field, *at) > HEDGE_M, "{name}: in a field");
+                }
             }
         }
     }

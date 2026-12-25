@@ -1,6 +1,10 @@
 //! Player interventions. The only way anything outside the sim changes it.
 //! Every command is logged as an event with no cause: the player is a root.
 //!
+//! In a world with gods the rival uses the same commands. Both go through [`act`],
+//! which takes their price from the god's favour in that land first, or refuses.
+//! A refused command is kept among the commands too, for the past to be lived again.
+//!
 //! Amounts are bounded here and nowhere else: [`Command::check`] says whether
 //! an amount makes sense, for a front end to refuse; `apply` cuts what is too
 //! large down to the maximum before logging it. A command with amount 0 is
@@ -15,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::Tradition;
 use crate::events::EventKind;
+use crate::gods::{God, price};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
 use crate::people::{MAX, Occupation};
@@ -93,7 +98,7 @@ impl Command {
     }
 
     /// The command with its amount cut down to the maximum.
-    fn bounded(self) -> Self {
+    pub(crate) fn bounded(self) -> Self {
         match self {
             Self::Drought { years } => Self::Drought {
                 years: years.min(MAX_DROUGHT_YEARS),
@@ -262,7 +267,8 @@ fn remember(list: &mut Vec<Recent>, item: Recent) {
     }
 }
 
-/// A command and when it was given. Seed plus commands is the whole history.
+/// A command of the player and when it was given, a refused one too. Seed plus
+/// commands is the whole history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggedCommand {
     pub tick: Tick,
@@ -379,15 +385,53 @@ fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
     });
 }
 
+/// What the player orders.
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
+    let event = act(world, God::You, command, &[]);
+    world.commands.push(LoggedCommand {
+        tick: world.tick,
+        command,
+        event,
+    });
+    event
+}
+
+/// A god uses a power, if there are no gods for nothing, else at its price. The
+/// only way to do so. Returns the `Command` or `RivalDeed`, or the `PowerRefused`
+/// if there is too little favour, and then nothing else happens. The rival needs
+/// causes, the player has none.
+pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[EventId]) -> EventId {
+    let command = command.bounded();
+    let (tick, price) = (world.tick, price(&command));
+    if let Some(gods) = &world.gods
+        && !gods.can_afford(god, &command)
+    {
+        let held = gods.of(god).held();
+        let refused = EventKind::PowerRefused {
+            god,
+            command,
+            price,
+            held,
+        };
+        return world.emit(refused, causes);
+    }
     let at = match command {
         Command::Strike { at } => fire::holder(world, at),
         _ => None,
     };
-    let kind = EventKind::Command(command);
-    let event = world.events.push(world.tick, kind, &[], &[], at, false);
-    let tick = world.tick;
+    let kind = match god {
+        God::You => EventKind::Command(command),
+        God::Rival => EventKind::RivalDeed(command),
+    };
+    let event = world.events.push(tick, kind, causes, &[], at, false);
+    if price > 0 {
+        let paid = EventKind::PowerPaid { god, favour: price };
+        world.emit_favour(paid, &[event], &[], None);
+        if let Some(gods) = &mut world.gods {
+            gods.of_mut(god).last_deed = Some((tick, event));
+        }
+    }
     match command {
         _ if command.amount() == 0 => {}
         Command::Drought { years } => hold(world, Regime::Drought, years, event),
@@ -430,11 +474,6 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
         Command::Heal { person } => heal(world, person, event),
         Command::Inspire { person, work } => inspire(world, person, work, event),
     }
-    world.commands.push(LoggedCommand {
-        tick: world.tick,
-        command,
-        event,
-    });
     event
 }
 

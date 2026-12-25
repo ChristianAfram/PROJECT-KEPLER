@@ -173,7 +173,18 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::HouseRebuilt => class(Tone::Built, Filter::People, Some(Group::Rebuilt)),
         K::StoreBurned { .. } => class(Tone::Fire, Filter::Food, None),
         K::Healed => class(Tone::Life, Filter::People, None),
-        K::Command(_) => class(Tone::Player, Filter::Player, None),
+        K::Command(_) | K::RivalDeed(_) | K::PowerRefused { .. } | K::GodForgotten { .. } => {
+            class(Tone::Player, Filter::Player, None)
+        }
+        K::Credited { .. } | K::VillageFaithTurned { .. } | K::FeastHeld { .. } => {
+            class(Tone::Life, Filter::People, None)
+        }
+        K::ShrineBegun { .. } | K::ShrineFinished { .. } => {
+            class(Tone::Built, Filter::People, None)
+        }
+        K::ShrineWorn { .. } | K::ShrineRuined { .. } => {
+            class(Tone::Hardship, Filter::People, None)
+        }
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
         K::SoilTurned { .. }
@@ -188,7 +199,14 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Retired
         | K::WayShown { .. }
         | K::FellIll
-        | K::Recovered => None,
+        | K::Recovered
+        | K::GodCame { .. }
+        | K::PowerPaid { .. }
+        | K::Prayed { .. }
+        | K::Thanked { .. }
+        | K::OfferingMade { .. }
+        | K::CameToBelieve { .. }
+        | K::LostFaith { .. } => None,
     }
 }
 
