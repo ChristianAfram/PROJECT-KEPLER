@@ -26,7 +26,6 @@ mod homes;
 pub mod log;
 pub mod look;
 mod numbers;
-pub mod planet;
 pub mod sky;
 mod ways;
 
@@ -763,7 +762,7 @@ fn next_number(numbered: &mut u32) -> u32 {
 }
 
 /// Hash of many settlements, in their order.
-pub fn hash_all(settlements: &[Counts]) -> StateHash {
+pub fn hash_all<'a>(settlements: impl IntoIterator<Item = &'a Counts>) -> StateHash {
     let mut all = blake3::Hasher::new();
     for counts in settlements {
         all.update(&counts.hash().0);

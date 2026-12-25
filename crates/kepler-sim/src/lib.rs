@@ -28,6 +28,7 @@ pub mod people;
 pub mod realm;
 pub mod road;
 pub mod save;
+pub mod settlements;
 pub mod sim;
 pub mod systems;
 pub mod valley;

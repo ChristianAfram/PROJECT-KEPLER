@@ -35,3 +35,4 @@ macro_rules! id {
 id!(PersonId, "p");
 id!(HouseholdId, "h");
 id!(EventId, "e");
+id!(SettlementId, "v");

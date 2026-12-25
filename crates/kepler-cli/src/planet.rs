@@ -2,8 +2,9 @@
 
 use std::time::Instant;
 
-use kepler_sim::coarse::{Counts, Hearths, hash_all};
-use kepler_sim::{Homeland, Sim};
+use kepler_sim::Homeland;
+use kepler_sim::coarse::{Counts, hash_all};
+use kepler_sim::settlements::{Life, Settlements, SiteId};
 
 use crate::{Report, cpu_model};
 
@@ -14,26 +15,25 @@ const LIMIT_KB: u64 = 2_000_000;
 
 pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
     let started = Instant::now();
-    let numbers: Vec<u64> = (0..u64::from(settlements)).collect();
-    let each = numbers.len().div_ceil(threads as usize);
-    let all: Vec<Counts> = std::thread::scope(|scope| {
-        let parts: Vec<_> = numbers
-            .chunks(each)
-            .map(|part| scope.spawn(move || live(part, years, seed)))
-            .collect();
-        let done = parts.into_iter().flat_map(|part| match part.join() {
-            Ok(settlements) => settlements,
-            Err(panic) => std::panic::resume_unwind(panic),
-        });
-        done.collect()
-    });
+    let lands = Homeland::ALL.iter().cycle();
+    let sites = (0..settlements).map(SiteId).zip(lands.copied());
+    let mut world = Settlements::found(seed, &sites.collect::<Vec<_>>());
+    // All of them stay within a year of each other.
+    for _ in 0..years {
+        world.advance_months(12, threads as usize);
+    }
     let wall = started.elapsed().as_secs_f64();
     let (peak_kb, cpu) = (peak_kb(), cpu_seconds());
 
     let work = f64::from(settlements) * years as f64;
     let limit = LIMIT_S * work / SETTLEMENT_YEARS;
-    let wrong: Vec<String> = all.iter().flat_map(Counts::audit).collect();
-    let residents: i64 = all.iter().map(Counts::heads).sum();
+    let counts = world.all().iter().filter_map(|s| match &s.life {
+        Life::Coarse(far) => Some(&far.counts),
+        Life::Full(_) => None,
+    });
+    let all: Vec<&Counts> = counts.collect();
+    let wrong: Vec<String> = all.iter().flat_map(|c| c.audit()).collect();
+    let residents: i64 = all.iter().map(|c| c.heads()).sum();
     let told: usize = all.iter().map(|c| c.log.entries().len()).sum();
     let passed = wall <= limit && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
     let text = format!(
@@ -61,28 +61,11 @@ pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
             wrong.join("; ")
         },
         cpu_model().unwrap_or_else(|| "unknown".into()),
-        hash_all(&all),
+        hash_all(all),
         if passed { "PASS" } else { "FAIL" },
         LIMIT_KB / 1000,
     );
     Report { text, passed }
-}
-
-/// These settlements side by side, a year at a time, as they would live on a planet.
-fn live(numbers: &[u64], years: i64, seed: u64) -> Vec<Counts> {
-    let lands = Homeland::ALL.len() as u64;
-    let found = |n: &u64| {
-        let land = Homeland::ALL[(n % lands) as usize];
-        Counts::of(Sim::found(land, seed + n / lands).world())
-    };
-    let mut settlements: Vec<Counts> = numbers.iter().map(found).collect();
-    let mut room = Hearths::default();
-    for _ in 0..years {
-        for counts in &mut settlements {
-            counts.step_months(12, &mut room);
-        }
-    }
-    settlements
 }
 
 /// The most memory this process ever held, where the system tells.

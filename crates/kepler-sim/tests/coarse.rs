@@ -5,10 +5,11 @@ use std::sync::Mutex;
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::coarse::look::Unwatched;
-use kepler_sim::coarse::planet::{Order, Planet, Settlement};
+use kepler_sim::ids::SettlementId;
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Person, Status};
+use kepler_sim::settlements::{Life, Order, Settlement, Settlements, SiteId};
 use kepler_sim::world::MonthRow;
 use kepler_sim::{Command, EventKind, Homeland, Sim, World, clock};
 
@@ -397,89 +398,113 @@ fn ordered_weather_outlasts_the_look() {
 
 // ---- looking is a command --------------------------------------------------
 
-/// Eight places for six years, with somebody who looks here and there.
-fn looked_at(threads: usize) -> Planet {
-    let drought = Command::Drought { years: 1 };
-    let grain = Command::GiftGrain { tons: 20 };
+/// The lands take turns.
+fn founded(seed: u64, how_many: u32) -> Settlements {
+    let lands = Homeland::ALL.iter().cycle();
+    let sites = (0..how_many).map(|n| SiteId(100 + n)).zip(lands.copied());
+    Settlements::found(seed, &sites.collect::<Vec<_>>())
+}
+
+/// Eight settlements for six years, with somebody who looks here and there.
+fn looked_at(threads: usize) -> Settlements {
+    let [first, third, last] = [0, 2, 7].map(SettlementId);
     let script = [
-        (5, Order::Look { place: 2 }),
-        (5, Order::Look { place: 7 }),
-        (
-            9,
-            Order::Give {
-                place: 2,
-                command: drought,
-            },
-        ),
-        (14, Order::LookAway { place: 2 }),
-        (20, Order::Look { place: 0 }),
-        (31, Order::Look { place: 2 }),
-        (
-            31,
-            Order::Give {
-                place: 2,
-                command: grain,
-            },
-        ),
-        (40, Order::LookAway { place: 0 }),
-        (52, Order::LookAway { place: 7 }),
-        (60, Order::Look { place: 7 }),
+        (5, Order::Look(third)),
+        (5, Order::Look(last)),
+        (9, Order::Give(third, Command::Drought { years: 1 })),
+        (14, Order::LookAway(third)),
+        (20, Order::Look(first)),
+        (31, Order::Look(third)),
+        (31, Order::Give(third, Command::GiftGrain { tons: 20 })),
+        (40, Order::LookAway(first)),
+        (52, Order::LookAway(last)),
+        (60, Order::Look(last)),
     ];
-    let mut planet = Planet::new(21, 8);
+    let mut settlements = founded(21, 8);
     let mut month = 0;
     for (at, order) in script {
         if at > month {
-            planet.advance_months(at - month, threads);
+            settlements.advance_months(at - month, threads);
         }
         month = at;
-        assert!(planet.apply(order), "{order:?}");
+        assert!(settlements.apply(order), "{order:?}");
     }
-    planet.advance_months(72 - month, threads);
-    planet
+    settlements.advance_months(72 - month, threads);
+    settlements
 }
 
 /// Gate E4: the same seed and commands, with looking among them, give the same hash
-/// twice, and with one thread or four.
+/// twice, and with any number of threads.
 #[test]
 fn e4_looking_is_a_command_and_the_same_for_every_run_and_thread() {
-    let planet = looked_at(1);
-    assert_eq!(planet.hash(), looked_at(1).hash(), "twice");
-    assert_eq!(planet.hash(), looked_at(4).hash(), "one thread and four");
-    assert_eq!(planet.tick(), 6 * clock::YEAR);
-    let watched = |s: &&Settlement| matches!(s, Settlement::Watched(_));
-    assert_eq!(planet.places().iter().filter(watched).count(), 2);
-    for settlement in planet.places() {
-        assert_eq!(settlement.audit(), Vec::<String>::new());
+    let seen = looked_at(1);
+    assert_eq!(seen.hash(), looked_at(1).hash(), "twice");
+    for threads in [2, 3, 4, 11] {
+        assert_eq!(seen.hash(), looked_at(threads).hash(), "{threads} threads");
+    }
+    assert_eq!(seen.tick(), 6 * clock::YEAR);
+    let full = |s: &&Settlement| matches!(s.life, Life::Full(_));
+    assert_eq!(seen.all().iter().filter(full).count(), 2);
+    for settlement in seen.all() {
+        assert_eq!(settlement.life.audit(), Vec::<String>::new());
     }
 
-    // The log of commands alone makes the same planet.
-    assert_eq!(planet.orders().len(), 10);
-    let again = Planet::replay(21, 8, planet.orders(), planet.tick(), 4);
-    assert_eq!(planet.hash(), again.hash(), "replayed");
+    // The log of commands alone makes the same world.
+    assert_eq!(seen.orders().len(), 10);
+    let again = founded(21, 8).replay(seen.orders(), seen.tick(), 4);
+    assert_eq!(seen.hash(), again.hash(), "replayed");
 
     // Whoever is not looked at lives as if nobody had looked anywhere.
-    let mut unseen = Planet::new(21, 8);
+    let mut unseen = founded(21, 8);
     unseen.advance_months(72, 2);
-    let same = |n: &usize| planet.places()[*n].hash() == unseen.places()[*n].hash();
+    let same = |n: &usize| seen.all()[*n].hash() == unseen.all()[*n].hash();
     let same: Vec<usize> = (0..8).filter(same).collect();
     assert_eq!(same, [1, 3, 4, 5, 6]);
 }
 
 #[test]
+fn a_settlement_keeps_its_id_its_place_and_its_founding() {
+    for (n, settlement) in looked_at(2).all().iter().enumerate() {
+        assert_eq!(settlement.id, SettlementId(n as u32));
+        assert_eq!(settlement.site, SiteId(100 + n as u32));
+        assert_eq!(settlement.mother, None);
+        match &settlement.life {
+            Life::Full(sim) => {
+                let event = sim.world().events.get(settlement.founding);
+                assert!(matches!(event, Some(e) if e.kind == EventKind::Founding));
+            }
+            Life::Coarse(far) => {
+                let entry = far.counts.log.get(settlement.founding);
+                assert!(matches!(entry, Some(e) if e.told == Told::Land));
+            }
+        }
+    }
+    // Neither the place nor the luck of one is that of another.
+    let twins = founded(21, 8);
+    let hashes = |n: usize| (twins.all()[n].hash(), twins.all()[n].life.hash());
+    assert_ne!(hashes(0).1, hashes(4).1);
+    let elsewhere = Settlements::found(21, &[(SiteId(7), Homeland::Valley)]);
+    let [there] = elsewhere.all() else {
+        panic!("one was founded");
+    };
+    assert_eq!(there.life.hash(), hashes(0).1);
+    assert_ne!(there.hash(), hashes(0).0);
+}
+
+#[test]
 fn an_order_without_effect_is_not_logged() {
-    let mut planet = Planet::new(22, 1);
-    let place = 0;
-    let command = Command::Rain { mm: 20 };
-    assert!(!planet.apply(Order::Give { place, command }));
-    assert!(!planet.apply(Order::LookAway { place }));
-    assert!(!planet.apply(Order::Look { place: 1 }));
-    assert!(planet.apply(Order::Look { place }));
-    assert!(!planet.apply(Order::Look { place }));
-    assert_eq!(planet.orders().len(), 1);
+    let mut settlements = founded(22, 1);
+    let id = SettlementId(0);
+    assert!(!settlements.apply(Order::Give(id, Command::Rain { mm: 20 })));
+    assert!(!settlements.apply(Order::LookAway(id)));
+    assert!(!settlements.apply(Order::Look(SettlementId(1))));
+    assert!(settlements.apply(Order::Look(id)));
+    assert!(!settlements.apply(Order::Look(id)));
+    assert_eq!(settlements.orders().len(), 1);
     // To look for a moment changes nothing: it is the world that was founded.
-    assert!(planet.apply(Order::LookAway { place }));
-    assert!(planet.apply(Order::Look { place }));
-    let Settlement::Watched(sim) = &planet.places()[0] else {
+    assert!(settlements.apply(Order::LookAway(id)));
+    assert!(settlements.apply(Order::Look(id)));
+    let Some(Life::Full(sim)) = settlements.get(id).map(|s| &s.life) else {
         panic!("somebody looks");
     };
     assert_eq!(sim.hash(), Sim::found(Homeland::Valley, 22).hash());
