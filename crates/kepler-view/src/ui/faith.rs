@@ -812,7 +812,7 @@ impl Plugin for FaithPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::ecs::system::RunSystemOnce;
@@ -905,6 +905,24 @@ mod tests {
 
     /// The bar as the program lays it out, in a window of so many logical pixels.
     fn laid_out(wide: u32, high: u32) -> App {
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        laid_out_of(wide, high, realm, |_| {})
+    }
+
+    /// The interface of a window of this size over `realm`, with what `more`
+    /// adds to it.
+    pub(in crate::ui) fn laid_out_of(
+        wide: u32,
+        high: u32,
+        realm: kepler_sim::Realm,
+        more: impl FnOnce(&mut App),
+    ) -> App {
         use bevy::input::InputPlugin;
         use bevy::picking::{backend::PointerHits, events::PointerState, hover::HoverMap};
         use bevy::window::{PrimaryWindow, WindowPlugin};
@@ -938,13 +956,7 @@ mod tests {
             PreStartup,
             (super::super::spawn_slots, super::super::look::load_type),
         );
-        let moment = crate::bridge::Moment {
-            years: 0,
-            date: [5, 1],
-            hour: 7,
-            rain: false,
-        };
-        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        more(&mut app);
         crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 0);
         let window = Window {
             resolution: (wide, high).into(),
@@ -967,7 +979,7 @@ mod tests {
     }
 
     /// Left, top, right and bottom.
-    fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
+    pub(in crate::ui) fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
         let scale = node.inverse_scale_factor;
         Rect::from_center_size(at.translation * scale, node.size * scale)
     }

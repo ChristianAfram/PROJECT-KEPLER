@@ -16,7 +16,7 @@
 //! kept and [`PAGE`] built at a time. While the player is scrolled down or
 //! reading a chain the list holds still and offers the newer entries instead.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -28,6 +28,7 @@ use kepler_sim::{Command, Event, EventId, EventKind, Far, World};
 
 use super::faith;
 use super::look::{self, Bare, Icon, Tip, icon, on_picture};
+use super::stories::{Fresh, Herald, Want, Wanted};
 use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::Leave;
@@ -70,6 +71,9 @@ const FILTERS: [(Filter, &str); 5] = [
     (Filter::Player, "Player"),
 ];
 
+/// The dot of a story, unlike any event's.
+const STORY: Color = Color::srgb(0.40, 0.87, 0.80);
+
 /// The colour of the dot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
@@ -84,6 +88,8 @@ enum Tone {
     Player,
     /// What people make of the gods.
     Faith,
+    /// A story of people that went on.
+    Story,
 }
 
 impl Tone {
@@ -98,6 +104,7 @@ impl Tone {
             Self::Fire => FIRE,
             Self::Player => theme::INK,
             Self::Faith => faith::FAITH,
+            Self::Story => STORY,
         }
     }
 }
@@ -285,6 +292,8 @@ struct Feed {
     /// While held, the newest row on screen.
     anchor: Option<EventId>,
     built: Option<Built>,
+    /// The rows that tell of a story, by their event.
+    stories: BTreeMap<EventId, Fresh>,
     /// Only the latest news, until the player wants more or opens a row.
     folded: bool,
 }
@@ -355,6 +364,32 @@ impl Feed {
                 .position(|row| row.class.tone != Tone::Player);
             self.rows.remove(oldest.unwrap_or(0));
         }
+    }
+
+    /// A row of its own for a story, at the newest event of the log that has
+    /// none.
+    fn tell(&mut self, world: &World, story: Fresh) {
+        let free = |id: &EventId| self.rows.binary_search_by_key(id, |r| r.first).is_err();
+        let newest = (0..world.events.len() as u32).rev().map(EventId);
+        let Some(event) = newest.filter(free).find_map(|id| world.events.get(id)) else {
+            return;
+        };
+        let at = self.rows.partition_point(|r| r.first < event.id);
+        let class = Class {
+            tone: Tone::Story,
+            topic: Filter::People,
+            group: None,
+        };
+        let row = Row {
+            first: event.id,
+            tick: event.tick,
+            class,
+            events: 1,
+            people: 0,
+            approximate: false,
+        };
+        self.rows.insert(at, row);
+        self.stories.insert(event.id, story);
     }
 
     /// Rows of the current filter, newest first.
@@ -795,10 +830,17 @@ fn open_row(
     rows: Query<&RowButton>,
     mut feed: ResMut<Feed>,
     mut selection: ResMut<Selection>,
+    wanted: Option<ResMut<Wanted>>,
 ) {
     let Ok(&RowButton(id)) = rows.get(click.entity) else {
         return;
     };
+    if let Some(story) = feed.stories.get(&id) {
+        if let Some(mut wanted) = wanted {
+            wanted.0.push(Want::Read(story.key));
+        }
+        return;
+    }
     *selection = if feed.turn(id) {
         Selection::Event(id)
     } else {
@@ -823,8 +865,15 @@ fn open_step(
     }
 }
 
-fn spawn_row(commands: &mut Commands, parent: Entity, world: &World, row: &Row) {
-    let Some(words) = row_text(world, row) else {
+fn spawn_row(
+    commands: &mut Commands,
+    parent: Entity,
+    world: &World,
+    row: &Row,
+    story: Option<&Fresh>,
+) {
+    let told = story.map(|s| format!("A story: {}", s.title));
+    let Some(words) = told.or_else(|| row_text(world, row)) else {
         return;
     };
     let id = row.first;
@@ -974,7 +1023,13 @@ fn spawn_why(commands: &mut Commands, parent: Entity, timeline: &Timeline, row: 
     }
 }
 
-fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built: &Built) {
+fn spawn_list(
+    commands: &mut Commands,
+    list: Entity,
+    timeline: &Timeline,
+    built: &Built,
+    stories: &BTreeMap<EventId, Fresh>,
+) {
     let world = timeline.world();
     if built.rows.is_empty() {
         spawn_note(commands, list, "Nothing of this kind lately.".into());
@@ -994,7 +1049,7 @@ fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built:
                 ChildOf(list),
             ));
         }
-        spawn_row(commands, list, world, row);
+        spawn_row(commands, list, world, row, stories.get(&row.first));
         if built.open == Some(row.first) {
             spawn_why(commands, list, timeline, row);
         }
@@ -1016,9 +1071,20 @@ fn leave(mut feed: ResMut<Feed>, mut lists: Query<&mut ScrollPosition, With<List
     let filter = feed.filter;
     feed.choose(filter);
     feed.rows.clear();
+    feed.stories.clear();
     feed.seen = 0;
     feed.built = None;
     scroll_to_top(&mut lists);
+}
+
+/// Put the stories that the year's end brought into the news.
+fn announce(timeline: Res<Timeline>, mut herald: ResMut<Herald>, mut feed: ResMut<Feed>) {
+    if herald.0.is_empty() {
+        return;
+    }
+    for story in herald.0.drain(..) {
+        feed.tell(timeline.world(), story);
+    }
 }
 
 fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
@@ -1086,7 +1152,7 @@ fn refresh(
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
-    spawn_list(&mut commands, list, &timeline, &view);
+    spawn_list(&mut commands, list, &timeline, &view, &feed.stories);
     feed.built = Some(view);
 }
 
@@ -1175,6 +1241,7 @@ impl Plugin for FeedPlugin {
             (
                 read.run_if(resource_changed::<Timeline>),
                 follow.run_if(resource_changed::<Selection>),
+                announce.run_if(resource_exists::<Herald>),
                 refresh,
                 (show_newer, mark_filter, light, fold),
             )
@@ -1574,5 +1641,29 @@ mod tests {
         assert!(of_faith > 0, "silence");
         let all = feed.rows.len();
         assert!(of_faith * 3 <= all, "{of_faith} of {all}");
+    }
+
+    #[test]
+    fn a_story_has_a_row_and_a_colour_of_its_own() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(YEAR);
+        let world = sim.world();
+        let mut feed = Feed::default();
+        feed.read(world.events.iter());
+        let rows = feed.rows.len();
+        let story = Fresh {
+            title: "Ada and Bo".into(),
+            key: EventId(0),
+        };
+        feed.tell(world, story.clone());
+        assert_eq!(feed.rows.len(), rows + 1);
+        let ascending = feed.rows.iter().map(|r| r.first).collect::<Vec<_>>();
+        assert!(ascending.windows(2).all(|w| w[0] < w[1]));
+        let row = feed
+            .rows
+            .iter()
+            .find(|r| feed.stories.contains_key(&r.first));
+        assert_eq!(row.expect("told").class.tone, Tone::Story);
+        assert_ne!(Tone::Story.color(), Tone::Faith.color());
     }
 }

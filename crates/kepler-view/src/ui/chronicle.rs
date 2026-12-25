@@ -42,6 +42,10 @@ const SETTLE_S: f64 = 8.0;
 const AIM: &str = "aim.";
 const READ: &str = "read";
 
+/// The keys of the chronicle, so that a page over it can hear them first.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Keyed;
+
 /// What a click or a key asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
@@ -1165,6 +1169,7 @@ impl Plugin for ChroniclePlugin {
                 (
                     (keys, shield)
                         .chain()
+                        .in_set(Keyed)
                         .after(super::watch_pointer)
                         .before(Phase::Input)
                         .run_if(playing),

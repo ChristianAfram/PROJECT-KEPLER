@@ -54,6 +54,7 @@ acts! {
     Land4 F4 None, "Go to the snow";
     Map KeyM None, "Map of the lands and roads";
     Chronicle KeyC None, "Chronicle and aims";
+    Stories KeyT None, "Stories of the people";
     Follow KeyG None, "Go along with who is selected";
     Bare KeyU None, "Hide or show the panels";
     Picture KeyP None, "Take a picture";

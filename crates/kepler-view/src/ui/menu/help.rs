@@ -38,7 +38,7 @@ fn group_of(act: Act) -> usize {
         | Village | Wide | Follow => 0,
         Pause | Speed1 | Speed2 | Speed3 | Speed4 => 1,
         Land1 | Land2 | Land3 | Land4 | Map => 2,
-        Chronicle | Bare | Picture | Save | Quality | Help => 3,
+        Chronicle | Stories | Bare | Picture | Save | Quality | Help => 3,
     }
 }
 

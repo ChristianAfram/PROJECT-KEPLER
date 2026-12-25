@@ -13,6 +13,7 @@ fn spawn(mut commands: Commands, rows: Query<Entity, With<ToolRow>>) {
     for (icon, words, act) in [
         (Icon::Book, "The chronicle", Act::Chronicle),
         (Icon::Map, "The map", Act::Map),
+        (Icon::List, "Stories", Act::Stories),
     ] {
         commands.spawn((
             icon_button(icon, 20.0),

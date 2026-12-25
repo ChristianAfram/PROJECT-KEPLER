@@ -25,6 +25,7 @@ pub mod look;
 pub mod map;
 pub mod menu;
 mod place;
+mod stories;
 pub mod time;
 mod tools;
 
@@ -300,6 +301,7 @@ impl Plugin for UiPlugin {
                 place::PlacePlugin,
                 tools::ToolsPlugin,
                 faith::FaithPlugin,
+                stories::StoriesPlugin,
             ));
     }
 }
