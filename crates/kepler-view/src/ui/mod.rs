@@ -37,6 +37,8 @@ pub enum Selection {
     Household(HouseholdId),
     /// Shows the event and its cause chain.
     Event(EventId),
+    /// Something the village built: its place in `Works::built`.
+    Work(u32),
 }
 
 /// True while the pointer is over a panel, so the world must ignore it.

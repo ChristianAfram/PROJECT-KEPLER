@@ -45,6 +45,8 @@ const ROOT_STEPS: usize = 2;
 
 const FOOD: Color = Color::srgb(0.85, 0.74, 0.40);
 const MOVING: Color = Color::srgb(0.72, 0.58, 0.88);
+const BUILT: Color = Color::srgb(0.45, 0.78, 0.76);
+const FIRE: Color = Color::srgb(1.0, 0.55, 0.18);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -72,6 +74,9 @@ enum Tone {
     Hardship,
     Life,
     Moving,
+    /// Ideas and works.
+    Built,
+    Fire,
     Player,
 }
 
@@ -83,6 +88,8 @@ impl Tone {
             Self::Hardship => theme::BAD,
             Self::Life => theme::GOOD,
             Self::Moving => MOVING,
+            Self::Built => BUILT,
+            Self::Fire => FIRE,
             Self::Player => theme::INK,
         }
     }
@@ -100,6 +107,8 @@ enum Group {
     Left(LeaveReason),
     Arrived,
     Returned,
+    Burned,
+    Rebuilt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,14 +161,16 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::SetOut { .. } | K::Settled { .. } | K::TurnedAway { .. } | K::SettlersCame { .. } => {
             class(Tone::Moving, Filter::People, None)
         }
-        K::WorkBegun { .. } | K::WorkFinished { .. } | K::WorkMended { .. } => {
-            class(Tone::Life, Filter::People, None)
-        }
-        K::WorkWorn { .. }
-        | K::WorkRuined { .. }
-        | K::LightningStruck { .. }
-        | K::HouseBurned
-        | K::StoreBurned { .. } => class(Tone::Hardship, Filter::People, None),
+        K::IdeaCame { .. }
+        | K::WorkBegun { .. }
+        | K::WorkFinished { .. }
+        | K::WorkMended { .. } => class(Tone::Built, Filter::People, None),
+        K::WorkWorn { .. } | K::WorkRuined { .. } => class(Tone::Hardship, Filter::People, None),
+        K::LightningStruck { .. } => class(Tone::Fire, Filter::Weather, None),
+        K::HouseBurned => class(Tone::Fire, Filter::People, Some(Group::Burned)),
+        K::HouseRebuilt => class(Tone::Built, Filter::People, Some(Group::Rebuilt)),
+        K::StoreBurned { .. } => class(Tone::Fire, Filter::Food, None),
+        K::Healed => class(Tone::Life, Filter::People, None),
         K::Command(_) => class(Tone::Player, Filter::Player, None),
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
@@ -175,10 +186,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Retired
         | K::WayShown { .. }
         | K::FellIll
-        | K::Recovered
-        | K::IdeaCame { .. }
-        | K::HouseRebuilt
-        | K::Healed => None,
+        | K::Recovered => None,
     }
 }
 
@@ -360,6 +368,8 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             format!("{events} households found that work no longer paid for their food")
         }
         Group::Born => format!("{events} children were born"),
+        Group::Burned => format!("{events} houses burned down"),
+        Group::Rebuilt => format!("{events} houses stood again"),
         Group::Married => format!("{events} couples married"),
         Group::TakenIn => format!("{} moved in with other households", people(heads)),
         Group::Died(reason) => match reason {
@@ -1077,7 +1087,7 @@ mod tests {
     use crate::bridge::world_at;
     use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
-    use kepler_sim::{Command, Sim};
+    use kepler_sim::{Command, Sim, WorkKind};
 
     fn fed(world: &World) -> Feed {
         let mut feed = Feed {
@@ -1324,6 +1334,45 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<Feed>().rows.len(), KEEP);
         }
+    }
+
+    #[test]
+    fn works_fires_and_healings_are_told_and_fires_of_a_day_share_a_row() {
+        let event = |n: u32, tick, kind| Event {
+            id: EventId(n),
+            tick,
+            kind,
+            causes: Vec::new(),
+            people: Vec::new(),
+            household: None,
+            approximate: false,
+        };
+        let (work, nth) = (WorkKind::Mill, 0);
+        let events = [
+            event(0, 0, EventKind::HouseBurned),
+            event(1, 1, EventKind::HouseBurned),
+            event(2, 2, EventKind::StoreBurned { grams: 5 }),
+            event(3, 3, EventKind::HouseBurned),
+            event(4, DAY, EventKind::IdeaCame { work }),
+            event(5, DAY, EventKind::WorkFinished { work, nth, days: 9 }),
+            event(6, DAY, EventKind::Healed),
+            event(7, DAY, EventKind::HouseRebuilt),
+        ];
+        let mut feed = Feed::default();
+        feed.read(events.iter());
+        let rows: Vec<_> = feed.rows.iter().map(|r| (r.events, r.class.tone)).collect();
+        assert_eq!(
+            rows,
+            [
+                (3, Tone::Fire),
+                (1, Tone::Fire),
+                (1, Tone::Built),
+                (1, Tone::Built),
+                (1, Tone::Life),
+                (1, Tone::Built),
+            ]
+        );
+        assert_eq!(group_text(Group::Burned, 3, 0, ""), "3 houses burned down");
     }
 
     #[test]

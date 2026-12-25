@@ -13,13 +13,22 @@ const ABOUT: &str = "Four villages live their own lives: people work, marry, mov
     rain or grain to see what follows. Everything that happens has causes, and you can ask \
     for them.";
 const MOUSE: [(&str, &str); 4] = [
-    ("Left click", "look into a person, a home or the village"),
+    (
+        "Left click",
+        "look into a person, a home, a work or the village",
+    ),
     ("Right drag", "turn the view"),
     ("Middle drag", "move over the land"),
     ("Wheel", "come closer, go further away"),
 ];
 const WHY: &str = "Click an event, in the list on the right or in what you have selected, \
     and its causes are shown one behind the other, back to where they began.";
+const POINTED: &str = "Some powers are pointed at one thing, by the buttons on its page. \
+    Lightning can strike a house, a work or the old store on the square: it asks once, and \
+    people always live. Anybody living here can be healed. A grown person can be given \
+    the idea of something to build, and whether the village follows is its own affair.";
+const BUILT: &str = "Villages build works when somebody has the idea and there is money and \
+    time. Click one to see what it is for, whose idea it was and why.";
 const GROUPS: [&str; 4] = ["Looking about", "Time", "The four lands", "The rest"];
 
 fn group_of(act: Act) -> usize {
@@ -65,6 +74,10 @@ pub(super) fn page(world: &mut World) {
     text(world, body, ABOUT, theme::BODY, theme::INK);
     heading(world, body, "Why did it happen?");
     text(world, body, WHY, theme::BODY, theme::INK);
+    heading(world, body, "What they build");
+    text(world, body, BUILT, theme::BODY, theme::INK);
+    heading(world, body, "Pointing at things");
+    text(world, body, POINTED, theme::BODY, theme::INK);
     heading(world, body, "Mouse");
     let mouse = add(world, body, column(2.0));
     for (what, does) in MOUSE {

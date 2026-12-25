@@ -13,11 +13,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
+use crate::customs::Tradition;
 use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
-use crate::systems::migration;
-use crate::works::WorkKind;
+use crate::people::{MAX, Occupation};
+use crate::systems::{fire, migration};
+use crate::works::{Idea, Stage, WorkKind};
 use crate::world::{Regime, World};
 
 pub const MAX_DROUGHT_YEARS: u32 = 100;
@@ -329,6 +331,54 @@ fn give_silver(world: &mut World, pounds: u32, event: EventId) {
     remember(&mut world.powers.silver, gift);
 }
 
+/// Full health, a full stomach and no illness. Every trouble that was open is
+/// closed, so that the next one is told afresh.
+fn heal(world: &mut World, id: PersonId, command: EventId) {
+    let Some(person) = world.people.get_mut(id.index()) else {
+        return;
+    };
+    if !person.is_resident() {
+        return;
+    }
+    person.health = MAX;
+    person.hunger = 0;
+    let (hungry, weak) = (person.hungry.take(), person.weak.take());
+    let healed = world.emit_person(EventKind::Healed, &[command], id);
+    let mut recovered = None;
+    if let Some(ill) = world.powers.illness(id).map(|i| i.event) {
+        recovered = Some(world.emit_person(EventKind::Recovered, &[healed, ill], id));
+        world.powers.ill.retain(|i| i.person != id);
+    }
+    let fed = hungry.map(|opened| world.emit_person(EventKind::HungerEnded, &[healed, opened], id));
+    if let Some(opened) = weak {
+        let ended = [Some(healed), fed, recovered, Some(opened)];
+        let causes: Vec<EventId> = ended.into_iter().flatten().collect();
+        world.emit_person(EventKind::Regained, &causes, id);
+    }
+}
+
+/// Give a grown resident the idea of a work, if the village can still have one.
+fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
+    let person = world.people.get(id.index());
+    let grown = person.is_some_and(|p| p.is_resident() && p.occupation != Occupation::Child);
+    let had = world
+        .works
+        .built
+        .iter()
+        .filter(|w| w.kind == work && w.stage != Stage::Ruined)
+        .count();
+    if !grown || had >= work.most() as usize || world.customs.tradition == Tradition::Fixed {
+        return;
+    }
+    let event = world.emit_person(EventKind::IdeaCame { work }, &[command], id);
+    world.works.idea = Some(Idea {
+        kind: work,
+        person: id,
+        since: world.tick,
+        event,
+    });
+}
+
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
     let event = world.emit(EventKind::Command(command), &[]);
@@ -371,8 +421,9 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
             };
             remember(&mut world.economy.gifts, gift);
         }
-        // Built on this foundation: see `docs/GATES.md`, milestone 4.
-        Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. } => {}
+        Command::Strike { at } => fire::strike(world, at, event),
+        Command::Heal { person } => heal(world, person, event),
+        Command::Inspire { person, work } => inspire(world, person, work, event),
     }
     world.commands.push(LoggedCommand {
         tick: world.tick,

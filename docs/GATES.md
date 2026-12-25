@@ -87,7 +87,9 @@ What L3 asks (written before the road was built). A realm is the four homelands 
     do open-stores 6 | do gift-money 50 | do settlers 4 | do fever 2    [--branch NAME]
     status [--branch NAME]
     events [--last 20] [--kind died|left|...] [--person p12] [--branch NAME]
+    do strike home:12|work:0|store | do heal p17 | do inspire p17 mill   aimed at one thing
     customs [--branch NAME]                                     every change of a custom
+    works [--branch NAME]                                       what was built, whose idea it was, and what became of it
     why <e123 | woods:e123 | death | migration | custom> [--full] [--branch NAME]
     road [--branch NAME]                                        what is under way between the lands
     branch <name> [--from main] [--at-year 10]
@@ -95,7 +97,7 @@ What L3 asks (written before the road was built). A realm is the four homelands 
     save <file> | load <file>
     bench [--years 100] [--seed 1] [--land valley|desert|woods|snow|all]
 
-In a world of all lands `--land woods` picks one: `do` needs it, and `status`, `events`, `customs`, `why` and `diff` take it.
+In a world of all lands `--land woods` picks one: `do` needs it, and `status`, `events`, `customs`, `works`, `why` and `diff` take it.
 
 All take `--file world.kepler`. Exit code 0 on success, 1 on a reported error.
 `why death` and `why migration` explain the latest such event that hunger or lack of work caused, `why custom` all customs in force.
