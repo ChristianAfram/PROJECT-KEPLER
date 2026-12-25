@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod planet;
 mod realm;
 
 use std::fmt::Write as _;
@@ -283,6 +284,18 @@ enum Action {
         #[arg(long, default_value = "valley")]
         land: Lands,
     },
+    /// Make up a planet from a seed: its main numbers, and a map of it. Changes no
+    /// world.
+    Planet {
+        #[arg(long)]
+        seed: u64,
+        /// Write a map to this file, as a PPM picture.
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print the numbers as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// What a world is founded of.
@@ -413,7 +426,8 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Why { .. }
         | Action::Road { .. }
         | Action::Diff { .. }
-        | Action::Bench { .. } => None,
+        | Action::Bench { .. }
+        | Action::Planet { .. } => None,
     };
     let text = match &cli.action {
         Action::New {
@@ -556,6 +570,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 Lands::All => realm::bench(*years, *seed),
             });
         }
+        Action::Planet { seed, map, json } => planet::show(*seed, map.as_deref(), *json)?,
     };
     Ok(Report { text, passed: true })
 }

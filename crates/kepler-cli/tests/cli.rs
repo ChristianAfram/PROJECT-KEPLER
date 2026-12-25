@@ -578,3 +578,34 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
     assert!(!ok(&dir, "status").contains("favour"));
     assert_eq!(ok(&dir, "faith"), "this world was founded without gods\n");
 }
+
+#[test]
+fn w1_a_planet_is_told_and_drawn() {
+    let dir = Dir::new("w1");
+    let told = ok(&dir, "planet --seed 3 --map planet.ppm");
+    for what in [
+        "land:",
+        "highest mountain:",
+        "longest river:",
+        "sites, desert:",
+        "first, snow:",
+        "hash:",
+    ] {
+        assert!(told.contains(what), "{told}");
+    }
+    let map = std::fs::read(dir.0.join("planet.ppm")).expect("a map");
+    let head = b"P6\n1800 900\n255\n";
+    assert!(map.starts_with(head));
+    assert_eq!(map.len(), head.len() + 1800 * 900 * 3);
+
+    let json = ok(&dir, "planet --seed 3 --json");
+    let hash = told
+        .lines()
+        .last()
+        .and_then(|l| l.split_whitespace().last());
+    assert!(json.contains(hash.expect("a hash")), "{json}");
+    assert_eq!(json.matches('{').count(), json.matches('}').count());
+    assert!(json.starts_with("{\"seed\":3,"), "{json}");
+    assert!(!dir.0.join("world.kepler").exists());
+    assert!(refused(&dir, "planet --seed 3 --map no/where.ppm").contains("cannot write"));
+}
