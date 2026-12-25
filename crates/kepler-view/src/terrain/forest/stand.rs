@@ -27,6 +27,15 @@ const LATE_M: f32 = 90.0;
 /// Entities brought per frame after the first fill, at least one cell.
 const PER_FRAME: usize = 400;
 
+/// The square of far pictures an entity draws.
+#[derive(Component)]
+pub(super) struct Tile(pub (i32, i32));
+
+/// The tile a plant's far picture is in.
+pub(super) fn tile_of(at: Vec3) -> (i32, i32) {
+    cell_of(at, TILE_M)
+}
+
 /// One plant ready to be drawn.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Plant {
@@ -100,6 +109,22 @@ impl Woods {
             filled: false,
             of: OfLand::default(),
         }
+    }
+
+    /// The cell a plant here is streamed with.
+    pub fn cell(at: Vec3) -> (i32, i32) {
+        cell_of(at, CELL_M)
+    }
+
+    /// Put `plants` in place of what grew in one cell; they are brought again
+    /// as the eye needs them.
+    pub fn regrow(&mut self, commands: &mut Commands, cell: (i32, i32), plants: Vec<Plant>) {
+        for lod in 0..LODS {
+            for entity in self.standing.remove(&(cell, lod)).into_iter().flatten() {
+                commands.entity(entity).despawn();
+            }
+        }
+        self.cells.insert(cell, plants);
     }
 
     /// How far a level of detail is seen, metres.
@@ -185,7 +210,7 @@ pub(super) fn pictures(
     plants: &[Plant],
     stock: &Stock,
     frames: &[Option<Picture>],
-) -> Vec<(Mesh, Aabb, Transform)> {
+) -> Vec<(Cell, Mesh, Aabb, Transform)> {
     sorted(plants, TILE_M)
         .into_iter()
         .filter_map(|(cell, plants)| {
@@ -207,7 +232,12 @@ pub(super) fn pictures(
             }
             (!tile.positions.is_empty()).then(|| {
                 let bounds = Aabb::from_min_max(low, high);
-                (tile.build(), bounds, Transform::from_translation(origin))
+                (
+                    cell,
+                    tile.build(),
+                    bounds,
+                    Transform::from_translation(origin),
+                )
             })
         })
         .collect()
@@ -215,13 +245,14 @@ pub(super) fn pictures(
 
 pub(super) fn spawn_pictures(
     commands: &mut Commands,
-    tiles: Vec<(Mesh, Aabb, Transform)>,
+    tiles: Vec<(Cell, Mesh, Aabb, Transform)>,
     meshes: &mut Assets<Mesh>,
     material: &Handle<Greenery>,
     of: OfLand,
 ) {
-    for (mesh, bounds, transform) in tiles {
+    for (cell, mesh, bounds, transform) in tiles {
         commands.spawn((
+            Tile(cell),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.clone()),
             transform,

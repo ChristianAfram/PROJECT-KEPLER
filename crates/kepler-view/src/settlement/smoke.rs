@@ -40,7 +40,7 @@ pub struct Wisp(usize);
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Airy {}
 
-type Smoke = ExtendedMaterial<StandardMaterial, Airy>;
+pub type Smoke = ExtendedMaterial<StandardMaterial, Airy>;
 
 impl MaterialExtension for Airy {
     fn specialize(
@@ -66,7 +66,7 @@ pub fn plugin(app: &mut App) {
 pub struct Ages(Vec<Handle<Smoke>>);
 
 /// Four ragged soft puffs, two by two, in the alpha of a white picture.
-fn puffs() -> Image {
+pub fn puffs() -> Image {
     let side = PUFF_PX * 2;
     let data = (0..side * side)
         .flat_map(|i| {
@@ -96,7 +96,7 @@ fn puffs() -> Image {
 }
 
 /// A unit square that shows one quarter of the picture.
-fn card(kind: usize) -> Mesh {
+pub fn card(kind: usize) -> Mesh {
     let cell = Vec2::new((kind % 2) as f32, (kind / 2) as f32) * 0.5;
     let mut mesh = Mesh::from(Rectangle::new(1.0, 1.0));
     let uv: Vec<[f32; 2]> = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
