@@ -145,7 +145,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | done: hashes without ties unchanged in 20 of 20 worlds, log +16 to +25 %. With ties ON two old gates are red: works W1 (snow 5 of 10, needs 8; woods exactly 8) and G6 coverage in the valley. Not merged; row 76 |
 | 71 | M5 chronicle tells of faith and the rival (`m5/chronicle`) | sonnet | medium | done, second pass in row 74 |
 | 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | running |
-| 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | running |
+| 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | done: 287 + 9 viewer tests; pictures of real play looked at and good; merges with `m5/faith`, which it contains |
 | 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | running; row 71 done, merges once `m5/faith` is green (four faith tests fail with the rival) |
 | 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | running |
 | 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones | opus | high | after `m5/faith` is merged |
+| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | running |
