@@ -77,7 +77,7 @@ struct Start {
     world: (String, u64),
     land: Homeland,
     view: Option<View>,
-    /// How long the log of each land was.
+    /// How far the log of each land has been read.
     events: [usize; 4],
 }
 
@@ -134,22 +134,25 @@ fn watch(
             events: lengths(),
         }),
     };
-    let given = |wanted: fn(&Command) -> bool| {
-        let lands = Homeland::ALL.into_iter().zip(start.events);
-        lands.into_iter().any(|(land, seen)| {
-            timeline.world_of(land).is_some_and(|w| {
-                let mut new = w.events.iter().skip(seen);
-                new.any(|e| matches!(&e.kind, EventKind::Command(c) if wanted(c)))
-            })
-        })
-    };
-    let changed = given(|_| true);
-    let pointed = given(|c| {
-        matches!(
-            c,
-            Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. }
-        )
-    });
+    // Only what was logged since the last look.
+    let (mut changed, mut pointed) = (false, false);
+    for (land, read) in Homeland::ALL.into_iter().zip(&mut start.events) {
+        let Some(world) = timeline.world_of(land) else {
+            continue;
+        };
+        // Going back in time shortens a log.
+        let new = world.events.iter().skip(*read);
+        for event in new {
+            if let EventKind::Command(command) = &event.kind {
+                changed = true;
+                pointed |= matches!(
+                    command,
+                    Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. }
+                );
+            }
+        }
+        *read = world.events.len();
+    }
     let mut done = before;
     for (at, hint) in ALL.into_iter().enumerate() {
         done[at] |= match hint {
@@ -319,6 +322,39 @@ mod tests {
         let shown = panels.iter(world).any(|n| n.display != Display::None);
         let mut texts = world.query_filtered::<&Text, With<HintText>>();
         shown.then(|| texts.iter(world).map(|t| t.0.clone()).collect())
+    }
+
+    fn read(app: &App) -> [usize; 4] {
+        let watched = app.world().resource::<Watched>();
+        watched.0.as_ref().expect("watching").events
+    }
+
+    fn logged(app: &App) -> [usize; 4] {
+        let timeline = app.world().resource::<Timeline>();
+        Homeland::ALL.map(|l| timeline.world_of(l).map_or(0, |w| w.events.len()))
+    }
+
+    #[test]
+    fn each_log_is_read_once_and_from_the_start_of_each_world() {
+        let mut app = app("read");
+        assert_eq!(read(&app), logged(&app));
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .skip(kepler_sim::clock::YEAR);
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::GiftGrain { tons: 5 });
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "0000100");
+        // Another world is read from where it stands.
+        app.world_mut().resource_mut::<Here>().name = "another".into();
+        app.world_mut().resource_mut::<Here>().notes.clear();
+        app.update();
+        assert_eq!(read(&app), logged(&app));
+        assert!(!app.world().resource::<Here>().notes.contains_key(NOTE));
     }
 
     fn starts(app: &mut App, with: &str) {
