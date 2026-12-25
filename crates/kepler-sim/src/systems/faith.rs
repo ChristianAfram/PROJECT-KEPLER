@@ -143,6 +143,9 @@ impl Voices {
 fn judge(world: &mut World, happening: &Happening) {
     let house = house_and_kin(world, happening);
     let everybody = happening.reach != Reach::House;
+    if house.is_empty() && !everybody {
+        return; // nobody is left to ask
+    }
     let Some(god) = who_did_it(world, happening, &house) else {
         return;
     };
@@ -339,39 +342,25 @@ fn house_and_kin(world: &World, happening: &Happening) -> BTreeMap<PersonId, i32
 /// What nothing renews fades, and children take after their parents.
 fn drift(world: &mut World) {
     let mut changes = Vec::new();
-    let Some(gods) = &world.gods else { return };
-    for (person, held) in &gods.faith {
-        let age = world.person(*person).age(world.tick);
-        if age < TALKS_AT {
-            continue;
-        }
-        let parents: Vec<&Beliefs> = if age < GROWN_AT {
-            let parents = [world.person(*person).mother, world.person(*person).father];
-            let here = parents.into_iter().flatten();
-            here.filter_map(|p| gods.faith.get(&p)).collect()
-        } else {
-            Vec::new()
-        };
+    for (person, held) in talkers(world) {
+        let teachers = teachers(world, person);
         for god in God::ALL {
             for (feeling, share) in FADES {
                 let has = held[god as usize].of(feeling);
-                let theirs = parents.iter().map(|b| &b[god as usize]);
-                let most = theirs.clone().max_by_key(|f| f.of(feeling));
-                let (by, why) = match most {
-                    None if has == 0 => continue,
-                    None => (-(has * share / MAX).max(1), None),
-                    Some(teacher) => {
-                        let sum: i32 = theirs.map(|f| f.of(feeling)).sum();
-                        let way = sum / parents.len() as i32 - has;
-                        let by = way * TAUGHT / MAX;
-                        // They pass on what made them hold it, if it was here.
-                        let why = teacher.why(feeling);
-                        let told = (why.land == world.homeland && by > 0).then_some(why.event);
-                        (if by == 0 { way.signum() } else { by }, told)
-                    }
+                let (by, why) = if teachers.is_empty() {
+                    (-(has * share / MAX).max(1), None)
+                } else {
+                    let theirs = teachers.iter().map(|(_, b)| b[god as usize].of(feeling));
+                    let way = theirs.sum::<i32>() / teachers.len() as i32 - has;
+                    let by = match way * TAUGHT / MAX {
+                        0 => way.signum(),
+                        by => by,
+                    };
+                    let why = (by > 0).then(|| passed_on(world, &teachers, god, feeling));
+                    (by, why)
                 };
                 changes.push(Change {
-                    person: *person,
+                    person,
                     god,
                     feeling,
                     by,
@@ -384,6 +373,39 @@ fn drift(world: &mut World) {
     for god in God::ALL {
         let causes = moved_most(world, god);
         world.tell_of_faith(god, &causes);
+    }
+}
+
+/// The parents of a child, if they live here, with what they hold.
+fn teachers(world: &World, person: PersonId) -> Vec<(PersonId, &Beliefs)> {
+    let child = world.person(person);
+    if child.age(world.tick) >= GROWN_AT {
+        return Vec::new();
+    }
+    let gods = world.gods.iter();
+    let parents = gods.flat_map(|g| {
+        let parents = [child.mother, child.father].into_iter().flatten();
+        parents.filter_map(|p| Some((p, g.faith.get(&p)?)))
+    });
+    parents.collect()
+}
+
+/// Why whoever of them holds most does so. If that was in another land, all there is
+/// to tell here is that they came.
+fn passed_on(
+    world: &World,
+    teachers: &[(PersonId, &Beliefs)],
+    god: God,
+    feeling: Feeling,
+) -> EventId {
+    let held = teachers.iter().map(|(p, b)| (*p, &b[god as usize]));
+    let most = held.max_by_key(|(_, f)| f.of(feeling));
+    let (teacher, faith) = most.expect("only asked of who has parents here");
+    let why = faith.why(feeling);
+    if why.land == world.homeland {
+        why.event
+    } else {
+        world.person(teacher).origin
     }
 }
 

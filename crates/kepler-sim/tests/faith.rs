@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use kepler_sim::clock::{DAY, MONTH, YEAR};
+use kepler_sim::commands::LoggedCommand;
 use kepler_sim::events::Far;
 use kepler_sim::gods::{BELIEVES, Beliefs, FIRST_FAVOUR, Feeling, God, Gods, did, price};
 use kepler_sim::ids::PersonId;
@@ -335,6 +336,10 @@ struct Lived {
     /// Believers in the player at the end.
     believers: usize,
     credited: Credits,
+    /// What the player ordered, and how long the log is after `years`.
+    ordered: Vec<LoggedCommand>,
+    years: i64,
+    events: usize,
 }
 
 #[derive(Default)]
@@ -401,6 +406,9 @@ fn live_through(player: Player, land: Homeland, seed: u64, years: i64) -> Lived 
         then,
         believers: gods(world).believers(God::You),
         credited: marked_as_it_is(world),
+        ordered: world.commands.clone(),
+        years,
+        events: world.events.len(),
     }
 }
 
@@ -436,21 +444,26 @@ fn changes_have_causes(world: &World, before: &Held) -> Held {
             let (is, was) = (&held[god as usize], &had[god as usize]);
             let (value, why) = (is.of(feeling), is.why(feeling));
             let up = value > was.of(feeling);
-            if value == was.of(feeling) {
-                assert_eq!(why, was.why(feeling), "{person}: a new reason for the same");
+            if value == was.of(feeling) && why == was.why(feeling) {
                 continue;
             }
-            let mut parents = [world.person(*person).mother, world.person(*person).father]
-                .into_iter()
-                .flatten()
-                .filter_map(|p| before.get(&p));
-            let told = parents.any(|p| p[god as usize].why(feeling) == why);
+            // Of what is news to their parents too they may hear on the same day.
+            let taught = |theirs: &Held| {
+                let parents = [world.person(*person).mother, world.person(*person).father];
+                parents.into_iter().flatten().any(|p| {
+                    let taught = theirs.get(&p).map(|b| b[god as usize].why(feeling));
+                    let abroad = |w: Far| w.land != world.homeland && is_coming(world, p, why);
+                    taught.is_some_and(|w| w == why || abroad(w))
+                })
+            };
+            let told = taught(before) || taught(now);
             let faded = !up && (why == was.why(feeling) || is_coming(world, *person, why));
             assert!(
                 told || faded || lived_through(world, *person, why),
-                "{}, {person}: {feeling:?} of {god} went from {} to {value} for {why}",
+                "{}, {person}: {feeling:?} of {god} went from {} to {value} for {why}, {:?}",
                 world.homeland,
                 was.of(feeling),
+                world.events.get(why.event),
             );
         }
     }
@@ -559,4 +572,31 @@ fn b4_who_does_nothing_is_forgotten_and_who_helps_is_not() {
     let absent = play(Player::Absent, FORGET);
     in_most_seeds("absent is forgotten", &absent, |r| r.believers == 0);
     in_most_seeds("kind is remembered", kind(), |r| r.believers > 0);
+}
+
+/// The same orders on the same days in a world without gods, to tell what faith adds
+/// to the log from what the player does to the village.
+#[test]
+fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
+    let runs: Vec<&Lived> = kind().iter().filter(|r| r.seed == 1).collect();
+    let without = |run: &Lived| {
+        let mut sim = Sim::found(run.land, run.seed);
+        for order in &run.ordered {
+            sim.advance(order.tick - sim.world().tick);
+            sim.apply(order.command);
+        }
+        sim.advance(run.years * YEAR - sim.world().tick);
+        sim.world().events.len()
+    };
+    let (mut with, mut plain) = (0, 0);
+    std::thread::scope(|s| {
+        let halves = runs.chunks(2);
+        let halves: Vec<_> = halves
+            .map(|runs| s.spawn(move || runs.iter().map(|r| without(r)).sum::<usize>()))
+            .collect();
+        plain = halves.into_iter().map(|h| h.join().expect("lived")).sum();
+        with = runs.iter().map(|r| r.events).sum();
+    });
+    println!("{with} events with faith, {plain} without");
+    assert!(with * 4 <= plain * 5, "{with} against {plain}");
 }
