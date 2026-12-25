@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 
 use super::log::Told;
 use super::numbers::{demography as d, migration as m, people as p};
-use super::{Counts, Gone, Home, Lived, Soul, food, trade_slot};
+use super::{Counts, Gone, Home, Lived, Soul, homes, trade_slot};
 use crate::clock::{DAY, MONTH, YEAR};
 use crate::customs::{CustomKind, Lesson};
 use crate::dice::Dice;
@@ -79,15 +79,15 @@ impl Counts {
         self.weddings(&mut dice, now);
         self.care(&mut dice, now);
         self.homes.retain(|h| !h.souls.is_empty());
-        self.recount();
+        self.recount(true);
         let mut dice = self.dice("coarse migration");
         let anyone_short = self.homes.iter().any(|h| h.short);
         self.leaving(&mut dice, now);
         self.homes.retain(|h| !h.souls.is_empty());
-        self.recount();
+        self.recount(false);
         if !anyone_short {
             self.arriving(&mut dice, now);
-            self.recount();
+            self.recount(false);
         }
         self.moves.close_month();
     }
@@ -621,7 +621,7 @@ impl Counts {
         {
             return;
         }
-        self.recount();
+        self.recount(false);
         let food = (self.horizon_days() + m::PROVISIONS_SPARE_DAYS) * self.need;
         if let Some(home) = self.homes.last_mut() {
             home.pantry += food;
@@ -782,8 +782,8 @@ impl Home {
         party.purse = self.purse * going / heads;
         self.pantry -= party.pantry;
         self.purse -= party.purse;
-        self.wages = [0; super::MARKET_DAYS as usize];
         party.settled = false;
+        (self.moved, party.moved) = (true, true);
         party
     }
 
@@ -792,6 +792,7 @@ impl Home {
         self.pantry += party.pantry;
         self.purse += party.purse;
         self.settled = false;
+        self.moved = true;
     }
 
     fn fresh_family(&self) -> u8 {
@@ -819,12 +820,13 @@ impl Home {
 
     /// What follows from who lives here now.
     pub(super) fn recount(&mut self, now: i32) {
+        self.moved = false;
         self.need = self.souls.iter().map(|s| daily_need(s.age(now))).sum();
         self.workers = self.souls.iter().filter(|s| s.trade.works()).count() as u8;
         // A year older, a little less can be hoped for.
         for soul in &mut self.souls {
             if self.settled {
-                soul.health = soul.health.min(food::ceiling(soul.age(now)) as i16);
+                soul.health = soul.health.min(homes::ceiling(soul.age(now)) as i16);
             }
         }
         self.count_hands();

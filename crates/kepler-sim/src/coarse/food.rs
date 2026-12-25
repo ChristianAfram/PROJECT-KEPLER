@@ -1,31 +1,29 @@
 //! Fields, livings, the store, its price, and what each home gets of it.
 //!
 //! Crops and stocks live by the day, because a week of drought in June is not a week
-//! of it in May. The market is held every `MARKET_DAYS`: wages are paid, homes buy and
-//! eat for that long at one price. `systems::agriculture`, `livings`, `economy` and
-//! `people` say why every rule is as it is.
+//! of it in May. The market is held every day too: a home that earns nearly enough
+//! goes hungry on some days and not on others, and a market every five days killed
+//! other numbers. `systems::agriculture`, `livings` and `economy` say why every rule
+//! is as it is.
 
 use serde::{Deserialize, Serialize};
 
 use super::log::Told;
 use super::numbers::{agriculture as a, economy as e, people as p};
-use super::{Counts, Home, Lived, MARKET_DAYS, Soul, trade_slot};
+use super::{Counts, Lived, trade_slot};
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
-use crate::homeland::{Breeds, Drinks, Living, Way};
+use crate::homeland::{Breeds, Caravans, Drinks, Living, Way};
 use crate::ids::EventId;
-use crate::people::{MAX, Occupation, daily_need};
+use crate::people::{Occupation, daily_need};
 use crate::systems::economy::SPARE_DAYS;
 use crate::systems::livings::full_stock;
-use crate::systems::people::HUNGRY_AT;
 use crate::works::{Gains, Sites};
 use crate::world::{BASE_PRICE, FieldStage, Regime, RiverBand, StoreBand};
 
 const ALL_YEAR: (u8, u8) = (1, 12);
 /// Growth and feed are kept as whole numbers of this part.
 const PART: f64 = 1e9;
-/// Pay is reckoned in this part of a penny.
-const PENNY: i64 = 1_000_000;
 const M2_PER_HA: f64 = 10_000.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -193,7 +191,7 @@ impl Counts {
             minutes[slot] = self.hands[slot] * own / 1000;
             self.site_minutes += self.hands[slot] * built / 1000;
         }
-        self.hours[(day % MARKET_DAYS) as usize] = hours;
+        self.hours = hours;
         minutes
     }
 
@@ -281,7 +279,7 @@ impl Counts {
         let needed = (self.needed_ha() - done).max(0.0);
         let horizon = self.horizon_days();
         let to_eat = (horizon + SPARE_DAYS) * self.people_need();
-        let held = self.market.store_g + self.expected(gains, horizon);
+        let held = self.market.store_g + self.ahead(gains).food(horizon);
         let spare = held - self.seed_reserve(gains) - to_eat;
         left.min(needed + spare.max(0) as f64 / a::SEED_G_PER_HA)
             .max(0.0)
@@ -672,52 +670,49 @@ impl Counts {
         (purse * 1000 / caravans.price).min(caravans.load_g)
     }
 
-    /// Caravans that call within `days`.
-    fn visits(&self, days: i64) -> i64 {
-        let Some(caravans) = &self.homeland.profile().caravans else {
-            return 0;
+    /// What `systems::livings::expected` and the caravans of the months to come are
+    /// asked for over and over, reckoned once.
+    fn ahead(&self, gains: &Gains) -> Ahead {
+        let profile = self.homeland.profile();
+        let mut ahead = Ahead {
+            into_month: (self.tick / DAY).rem_euclid(30),
+            visit_g: self.affordable(),
+            pace: self.market.pace,
+            months: [Coming::default(); FORESIGHT_MONTHS],
+            stocks: Vec::new(),
         };
-        let month = self.tick / MONTH;
-        let last = (self.tick + days * DAY) / MONTH;
-        let open = |m: &i64| {
-            let of_year = (m.rem_euclid(12) + 1) as u8;
-            (caravans.months.0..=caravans.months.1).contains(&of_year)
-        };
-        (month + 1..=last).filter(open).count() as i64
-    }
-
-    /// `systems::livings::expected`.
-    fn expected_stocks(&self, gains: &Gains, days: i64) -> i64 {
-        let livings = self.homeland.profile().livings;
-        if livings.iter().all(|l| l.months != ALL_YEAR) {
-            return 0;
-        }
-        let years = days as f64 / 360.0;
-        let mut spare = 0.0;
-        for (living, stock) in livings.iter().zip(&self.stocks) {
-            if let Way::Breeds(breeds) = &living.way
-                && living.months == ALL_YEAR
-            {
+        let steady = profile.livings.iter().zip(&self.stocks);
+        for (living, stock) in steady.filter(|(l, _)| l.months == ALL_YEAR) {
+            if let Way::Breeds(breeds) = &living.way {
                 let spared = self.left_alone(breeds)[1] * self.carried(living, gains);
                 let grams = stock.grams as f64;
-                let grown = grams * (breeds.births - breeds.deaths) * years;
-                spare += (grams + grown - spared).max(0.0);
+                let growth = grams * (breeds.births - breeds.deaths);
+                ahead.stocks.push((grams, growth, spared));
             }
         }
-        let today = self.tick.rem_euclid(YEAR) / DAY;
-        let (mut day, end) = (today, today + days);
-        let mut grams = 0;
-        while day < end {
-            let next = ((day / 30 + 1) * 30).min(end);
-            let month = (day / 30).rem_euclid(12) as usize;
-            grams += self.market.by_month[month] * (next - day) / 30;
-            day = next;
+        if ahead.stocks.is_empty() && profile.caravans.is_none() {
+            return ahead;
         }
-        (grams * self.market.pace / 1000).min(spare as i64)
-    }
-
-    fn expected(&self, gains: &Gains, days: i64) -> i64 {
-        self.expected_stocks(gains, days) + self.visits(days) * self.affordable()
+        let this = (self.tick / MONTH).rem_euclid(12) as usize;
+        let (mut grams, mut visits) = (0, 0);
+        for (n, month) in ahead.months.iter_mut().enumerate() {
+            let of_year = (this + n) % 12;
+            let calls = |c: &Caravans| (c.months.0..=c.months.1).contains(&(of_year as u8 + 1));
+            // One comes at the end of the month before, which is the first of this.
+            visits += i64::from(n > 0 && profile.caravans.as_ref().is_some_and(calls));
+            let in_full = self.market.by_month[of_year];
+            *month = Coming {
+                grams,
+                visits,
+                in_full,
+            };
+            grams += if n == 0 {
+                in_full * (30 - ahead.into_month) / 30
+            } else {
+                in_full
+            };
+        }
+        ahead
     }
 
     /// `systems::livings::herd_haul`.
@@ -759,8 +754,9 @@ impl Counts {
     /// `systems::economy::lasting_days`.
     fn lasting_days(&self, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
         let held = self.edible(gains);
+        let ahead = self.ahead(gains);
         let outlook = |day: i64, haul: i64| {
-            let food = held + haul + self.expected(gains, day);
+            let food = held + haul + ahead.food(day);
             let over = food - day * need;
             if over < 0 {
                 food * horizon / (day * need)
@@ -782,9 +778,8 @@ impl Counts {
     fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
         let held = self.edible(gains);
         let spare = self.customs.spare_days();
-        let gap = |day: i64, haul: i64| {
-            (day + spare) * need - held - haul - self.expected_stocks(gains, day)
-        };
+        let ahead = self.ahead(gains);
+        let gap = |day: i64, haul: i64| (day + spare) * need - held - haul - ahead.stocks_give(day);
         let to_haul = self.checkpoints(horizon).map(|day| gap(day, 0)).max();
         let beyond = self
             .herd_haul(gains, horizon)
@@ -794,20 +789,15 @@ impl Counts {
 
     // ---- market ------------------------------------------------------------
 
-    /// Wages of the days since the last market, then food for as many to come.
     pub(super) fn hold_market(&mut self, gains: &Gains) {
-        let days = MARKET_DAYS;
-        self.pay_wages(gains, days);
+        self.pay_wages(gains);
         let need = self.people_need().max(daily_need(18));
-        for _ in 0..days {
-            let m = &mut self.market;
-            let spoiled = m.store_g * gains.spoiling / (1000 * e::SPOIL_DIVISOR);
-            m.store_g -= spoiled;
-            self.food.spoiled += spoiled;
-        }
+        let spoiled = self.market.store_g * gains.spoiling / (1000 * e::SPOIL_DIVISOR);
+        self.market.store_g -= spoiled;
+        self.food.spoiled += spoiled;
         let excess = self.edible(gains) - self.customs.sell_above_days() * need;
         if excess > 0 {
-            let sold = excess * e::EXPORT_PERCENT * days / 100;
+            let sold = excess * e::EXPORT_PERCENT / 100;
             let pence = sold * self.market.price / 2 / 1000;
             self.market.store_g -= sold;
             self.food.sold += sold;
@@ -823,11 +813,10 @@ impl Counts {
         let (lasting, covered) = self.lasting_days(gains, need, horizon);
         self.market.covered = covered;
         self.market.days_of_food = lasting;
-        self.move_price(lasting, horizon, days);
+        self.move_price(lasting, horizon);
         self.turn_band(need, lasting, horizon);
         let ration = self.ration(need, lasting, horizon);
-        self.feed_homes(ration, days);
-        self.count_hands();
+        self.feed_homes(ration);
     }
 
     fn visits_today(&self) -> bool {
@@ -854,50 +843,7 @@ impl Counts {
         self.live_through(Lived::TradersCame, self.market.band_event);
     }
 
-    /// The common store pays every day for what was done for it that day, by the hour;
-    /// what crafters make is sold beyond the map.
-    fn pay_wages(&mut self, gains: &Gains, days: i64) {
-        let hours = std::mem::take(&mut self.hours);
-        let mut pay = [[[0; 2]; 6]; MARKET_DAYS as usize];
-        let (mut pool, mut sum) = (self.market.treasury, [[0; 2]; 6]);
-        for (day, hours) in hours.iter().enumerate() {
-            let worked = |s: usize| self.hands[s] * hours[s][0];
-            let total: i64 = (0..6).map(worked).sum();
-            let paid = if total > 0 {
-                pool / e::PAYOUT_DIVISOR
-            } else {
-                0
-            };
-            pool -= paid;
-            for slot in 0..6 {
-                let share = i128::from(paid) * i128::from(hours[slot][0]) * i128::from(PENNY);
-                let share = share.checked_div(i128::from(total)).unwrap_or(0);
-                sum[slot][0] += i64::try_from(share).unwrap_or(0);
-                if slot >= 4 {
-                    let craft = hours[slot][1] * e::CRAFT_PENCE_PER_100_MIN * gains.craft;
-                    sum[slot][1] += craft * (PENNY / 1000) / 100_000;
-                }
-            }
-            pay[day] = sum;
-        }
-        let stay = (1.0 - 1.0 / e::INCOME_DAYS as f64).powi(days as i32);
-        for home in &mut self.homes {
-            home.wages = pay.map(|day| home.earned(&day).iter().sum());
-            let [wages, sales] = home.earned(&sum);
-            self.market.treasury -= wages;
-            self.money.earned += sales;
-            home.purse += wages + sales;
-            // Thousandths of a penny a day.
-            let daily = (wages + sales) * 1000 / days;
-            home.income = if home.income == 0 {
-                daily
-            } else {
-                daily + ((home.income - daily) as f64 * stay).round() as i64
-            };
-        }
-    }
-
-    fn move_price(&mut self, lasting: i64, horizon: i64, days: i64) {
+    fn move_price(&mut self, lasting: i64, horizon: i64) {
         let wanted = horizon + SPARE_DAYS;
         let surplus = lasting - horizon;
         let target = if lasting < wanted {
@@ -909,12 +855,10 @@ impl Counts {
             BASE_PRICE
                 - (BASE_PRICE - e::PRICE_MIN) * depth / (e::GLUT_FULL_DAYS - e::GLUT_FROM_DAYS)
         };
-        for _ in 0..days {
-            let price = self.market.price;
-            let step = (price * e::PRICE_STEP_PERCENT / 100).max(1);
-            self.market.price += (target - price).clamp(-step, step);
-            self.tell_price();
-        }
+        let price = self.market.price;
+        let step = (price * e::PRICE_STEP_PERCENT / 100).max(1);
+        self.market.price += (target - price).clamp(-step, step);
+        self.tell_price();
     }
 
     fn tell_price(&mut self) {
@@ -983,56 +927,50 @@ impl Counts {
         };
         planned.min(self.market.store_g.min(need) * 1000 / need)
     }
-
-    fn feed_homes(&mut self, ration: i64, days: i64) {
-        let relief = self.customs.relief();
-        let ample = self.market.band == StoreBand::Ample;
-        let day = Table {
-            price: self.market.price,
-            ration,
-            ample,
-            relief: if ample {
-                [e::RELIEF_KEPT, relief.ample]
-            } else {
-                [relief.workerless, relief.scarce]
-            },
-            now: self.months(),
-        };
-        let mut homes = std::mem::take(&mut self.homes);
-        let mut went_short = false;
-        for home in &mut homes {
-            let was_short = home.short;
-            if home.at_ease(&day, days) {
-                home.live(&day, days, self);
-            } else {
-                // From hand to mouth it matters on which day the wages come.
-                let wages = std::mem::take(&mut home.wages);
-                let last = wages.len() - 1;
-                home.purse -= wages[last] - wages[0];
-                for nth in 0..=last {
-                    if nth > 0 {
-                        home.purse += wages[nth] - wages[nth - 1];
-                    }
-                    home.live(&day, 1, self);
-                }
-            }
-            went_short |= home.short && !was_short;
-        }
-        self.homes = homes;
-        if went_short {
-            self.live_through(Lived::WentShort, self.market.band_event);
-        }
-    }
 }
 
-/// What every home finds at one market.
-struct Table {
-    price: i64,
-    ration: i64,
-    ample: bool,
-    /// Share of their need the poor are given, without and with somebody who works.
-    relief: [i64; 2],
-    now: i32,
+/// Two harvests and the way there.
+const FORESIGHT_MONTHS: usize = 38;
+
+/// What comes in between hauls.
+struct Ahead {
+    /// Days of this month that are gone.
+    into_month: i64,
+    visit_g: i64,
+    pace: i64,
+    months: [Coming; FORESIGHT_MONTHS],
+    /// Of each stock taken all year round: grams, growth a year, and what is spared.
+    stocks: Vec<(f64, f64, f64)>,
+}
+
+/// Until the beginning of a month: grams, and caravans that called. Then what such a
+/// month brings.
+#[derive(Clone, Copy, Default)]
+struct Coming {
+    grams: i64,
+    visits: i64,
+    in_full: i64,
+}
+
+impl Ahead {
+    fn food(&self, days: i64) -> i64 {
+        let month = ((self.into_month + days) / 30) as usize;
+        self.stocks_give(days) + self.months[month].visits * self.visit_g
+    }
+
+    fn stocks_give(&self, days: i64) -> i64 {
+        if self.stocks.is_empty() {
+            return 0;
+        }
+        let years = days as f64 / 360.0;
+        let left = |(grams, growth, spared): &(f64, f64, f64)| grams + growth * years - spared;
+        let spare: f64 = self.stocks.iter().map(|s| left(s).max(0.0)).sum();
+        let end = self.into_month + days;
+        let last = &self.months[(end / 30) as usize];
+        let since = if end < 30 { days } else { end % 30 };
+        let grams = last.grams + last.in_full * since / 30;
+        (grams * self.pace / 1000).min(spare as i64)
+    }
 }
 
 /// Growth once works have saved a part of what drought or a chill would cost.
@@ -1046,177 +984,4 @@ pub(super) fn is_low(band: RiverBand) -> bool {
 
 pub(super) fn is_cold(regime: Regime) -> bool {
     regime == Regime::Cold
-}
-
-// ---- hunger ----------------------------------------------------------------
-
-/// The `part`th third of a daily amount.
-const fn third(daily: i64, part: i64) -> i64 {
-    daily * (part + 1) / 3 - daily * part / 3
-}
-
-pub(super) fn ceiling(age: i32) -> i32 {
-    let lost = (age - p::AGEING_AGE).max(0) * p::CEILING_LOSS_PER_YEAR;
-    (MAX - lost).max(p::CEILING_FLOOR)
-}
-
-impl Home {
-    /// Pence from the common store and from what was sold, at `pay` for each hand.
-    fn earned(&self, pay: &[[i64; 2]; 6]) -> [i64; 2] {
-        let of = |from: usize| {
-            let slots = self.hands.iter().zip(pay);
-            slots.map(|(h, p)| i64::from(*h) * p[from]).sum::<i64>() / PENNY
-        };
-        [of(0), of(1)]
-    }
-
-    /// Whether these days are all alike here, so that they can be reckoned at once.
-    fn at_ease(&self, day: &Table, days: i64) -> bool {
-        let all = days * self.need * day.price / 1000;
-        self.settled && !self.short && day.ration >= 1000 && self.purse >= 2 * all
-    }
-
-    /// Shop, eat and be judged for `days` alike.
-    fn live(&mut self, day: &Table, days: i64, village: &mut Counts) {
-        let need = self.need.max(1);
-        let all = need * days;
-        let price = day.price;
-        let mut want = ((e::PANTRY_DAYS + days - 1) * need - self.pantry).max(0);
-        if day.ration < 1000 {
-            want = want.min(all * day.ration / 1000);
-        }
-        let market = &mut village.market;
-        let means = self.purse * 1000 / price;
-        let bought = want.min(means).min(market.store_g);
-        let paid = ((bought * price + 999) / 1000).min(self.purse);
-        self.purse -= paid;
-        market.treasury += paid;
-        market.store_g -= bought;
-        let mut held = self.pantry + bought;
-        if means < want {
-            let share = day.relief[usize::from(self.works())].min(day.ration);
-            let given = (all * share / 1000 - held).clamp(0, market.store_g);
-            market.store_g -= given;
-            held += given;
-        }
-        let ate = held.min(all);
-        self.pantry = held - ate;
-        village.food.eaten += ate;
-
-        let keep = e::SAVINGS_DAYS * need * price / 1000;
-        for _ in 0..days {
-            let goods = (self.purse - keep).max(0) * e::GOODS_PERCENT / 100;
-            self.purse -= goods;
-            village.money.spent += goods;
-        }
-        self.judge_food(held * 1000 / all, held >= e::STOCKED_DAYS * need, day, days);
-        self.judge_work(need * price, days);
-        if ate < all || !self.settled {
-            self.feel(ate / days, days, day.now);
-        }
-    }
-
-    fn judge_food(&mut self, obtained: i64, stocked: bool, day: &Table, days: i64) {
-        if obtained < e::SHORT_BELOW {
-            self.short_days += days as i32;
-        } else if !self.short || obtained >= e::FED_FROM {
-            self.short_days = 0;
-        }
-        if !self.short {
-            self.short = self.short_days >= e::SHORT_AFTER_DAYS;
-        } else if obtained >= e::FED_FROM && (day.ample || stocked) {
-            self.short = false;
-        }
-    }
-
-    /// `cost` of a day's food, thousandths of a penny as the income is.
-    fn judge_work(&mut self, cost: i64, days: i64) {
-        if !self.works() {
-            (self.idle_days, self.workless) = (0, false);
-            return;
-        }
-        if self.income < cost {
-            self.idle_days += days as i32;
-        } else {
-            self.idle_days = 0;
-        }
-        if self.idle_days >= e::WORK_SCARCE_AFTER_DAYS {
-            self.workless = true;
-        } else if self.income * 100 >= cost * e::WORK_RETURNED_PERCENT {
-            self.workless = false;
-        }
-    }
-
-    /// Live `days` on `got` grams a day, as `systems::people` serves it: the same share
-    /// for all up to what does no lasting harm, then the children first.
-    fn feel(&mut self, got: i64, days: i64, now: i32) {
-        let is_child = |s: &Soul| s.age(now) < 14;
-        let of = |s: &Soul| daily_need(s.age(now));
-        let child_need: i64 = self.souls.iter().filter(|s| is_child(s)).map(of).sum();
-        let need = self.need.max(1);
-        let got = got.min(need);
-        let base = need * p::SUBSISTENCE_PERMILLE / 1000;
-        let child_got = if got <= base {
-            got * child_need / need
-        } else {
-            (child_need * p::SUBSISTENCE_PERMILLE / 1000 + got - base).min(child_need)
-        };
-        let missed = |need: i64, got: i64| {
-            if need == 0 {
-                0
-            } else {
-                ((need - got) * 1000 + need - 1) / need
-            }
-        };
-        let child_missed = missed(child_need, child_got);
-        let adult_missed = missed(need - child_need, got - child_got);
-        let mut settled = true;
-        for soul in &mut self.souls {
-            let age = soul.age(now);
-            let missed = if age < 14 { child_missed } else { adult_missed };
-            let ceiling = ceiling(age);
-            let (mut hunger, mut health) = (i32::from(soul.hunger), i32::from(soul.health));
-            for meal in 0..3 * days {
-                hunger = next_hunger(hunger, missed, meal % 3);
-                health = next_health(health, hunger, ceiling, meal % 3);
-            }
-            (soul.hunger, soul.health) = (hunger as i16, health as i16);
-            if hunger >= HUNGRY_AT {
-                soul.hungry = true;
-            } else if hunger < p::FED_BELOW {
-                soul.hungry = false;
-            }
-            if health <= p::WEAK_AT {
-                soul.weak = true;
-            } else if health > p::REGAINED_AT {
-                soul.weak = false;
-            }
-            settled &= hunger == 0 && health >= ceiling;
-        }
-        self.settled = settled;
-        self.count_hands();
-    }
-}
-
-fn next_hunger(hunger: i32, missed_permille: i64, meal: i64) -> i32 {
-    let target = (p::HUNGER_TARGET_SPAN * missed_permille / 1000).min(i64::from(MAX)) as i32;
-    if hunger < target {
-        let rise = (third(p::HUNGER_PER_DAY, meal) * missed_permille + 999) / 1000;
-        (hunger + rise as i32).min(target)
-    } else {
-        hunger - ((hunger - target) * p::HUNGER_RELIEF_PERMILLE + 999) / 1000
-    }
-}
-
-fn next_health(health: i32, hunger: i32, ceiling: i32, meal: i64) -> i32 {
-    let health = health - i32::from(health > ceiling && meal == 0);
-    if hunger > p::HARMFUL_HUNGER {
-        let span = MAX - p::HARMFUL_HUNGER;
-        let loss = ((hunger - p::HARMFUL_HUNGER) * p::HEALTH_LOSS_PER_MEAL + span / 2) / span;
-        (health - loss).max(0)
-    } else if hunger < p::RECOVERY_HUNGER && health < ceiling {
-        (health + third(p::HEALTH_GAIN_PER_DAY, meal) as i32).min(ceiling)
-    } else {
-        health
-    }
 }

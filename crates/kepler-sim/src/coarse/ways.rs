@@ -10,7 +10,7 @@ use super::numbers::customs::{Rule, rule};
 use super::numbers::works::{self as w, Lived, reasons};
 use super::numbers::{customs as c, fire as f};
 use super::sky::{Day, warmth};
-use super::{Counts, MARKET_DAYS, food};
+use super::{Counts, food};
 use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::dice::Dice;
@@ -206,7 +206,7 @@ impl Counts {
         self.market.band == StoreBand::Empty || short * w::MANY_SHORT > self.homes.len()
     }
 
-    /// What was done at the building sites since the last market.
+    /// What was done at the building sites today.
     pub(super) fn build(&mut self) {
         let mut labour = std::mem::take(&mut self.site_minutes);
         while labour > 0
@@ -255,22 +255,20 @@ impl Counts {
 
     fn keep_up(&mut self, index: usize, pressed: bool, labour: &mut i64) {
         let work = self.works.built[index];
-        let days = MARKET_DAYS;
         let mut condition = work.condition;
-        // Days in the span on which it loses a point.
         let day = self.tick / DAY + index as i64;
-        let points = |every: i64| (day / every - (day - days) / every) as i32;
+        let points = |every: i64| i32::from(day % every == 0);
         let older = self.works.built[..index].iter().filter(|w| w.stands());
         let too_many = older.count() as i64 >= self.heads() / w::PEOPLE_PER_WORK as i64;
         match work.stage {
             Stage::Ruined => return,
             _ if condition <= 0 => {}
-            Stage::Building if pressed => condition -= w::SITE_DECAY * days as i32,
-            Stage::Building => condition = (condition + w::SITE_DECAY * days as i32).min(WHOLE),
+            Stage::Building if pressed => condition -= w::SITE_DECAY,
+            Stage::Building => condition = (condition + w::SITE_DECAY).min(WHOLE),
             Stage::Standing if pressed || too_many => condition -= points(work.kind.lasts()),
             Stage::Standing => {
                 condition -= points(w::WEAR_DAYS);
-                let most = (WHOLE - condition).min(w::MENDED_A_DAY * days as i32);
+                let most = (WHOLE - condition).min(w::MENDED_A_DAY);
                 let done = i64::from(most)
                     .min(*labour / w::MEND_MINUTES)
                     .min(self.market.treasury / w::MEND_PENCE)

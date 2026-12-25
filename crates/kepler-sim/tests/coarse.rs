@@ -1,7 +1,7 @@
 //! The coarse model of a settlement against its own laws and against the full one.
 
+use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
-use kepler_sim::coarse::{Counts, MARKET_DAYS};
 use kepler_sim::{Homeland, Sim, clock};
 
 const YEARS: i64 = 60;
@@ -23,7 +23,6 @@ fn food_money_water_and_people_balance_every_month() {
             assert_eq!(counts.tick, YEARS * clock::YEAR);
         }
     }
-    assert_eq!(clock::MONTH % (MARKET_DAYS * clock::DAY), 0);
 }
 
 #[test]

@@ -112,8 +112,11 @@ pub(super) fn warmth(climate: &Climate, regime: Regime) -> f64 {
 
 /// The regime of the month that begins at `start`, if it turns.
 pub(super) fn turn(climate: &Climate, seed: u64, start: Tick, held: Regime) -> Option<Regime> {
+    if start % MONTH != 0 {
+        return None;
+    }
     let mut dice = Dice::new(seed, "weather-regime", start + HOUR);
-    if start % MONTH != 0 || dice.chance(w::REGIME_STAY) {
+    if dice.chance(w::REGIME_STAY) {
         return None;
     }
     let mut left = dice.unit();

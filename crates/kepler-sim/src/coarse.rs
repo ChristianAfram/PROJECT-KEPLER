@@ -4,8 +4,8 @@
 //! month of birth, sex and trade, and what it owns; the store, the treasury, soil,
 //! water, crops, herds, customs and works. [`Counts::step`] lets a month pass by the
 //! rules and numbers of the full systems. What makes it cheap is what it leaves out:
-//! nobody has a name, a place or an hour of the day, the market is held every five
-//! days, and the history ([`log`]) counts heads.
+//! nobody has a name, a place or an hour of the day, and the history ([`log`]) counts
+//! heads.
 //!
 //! Homes are kept apart because hunger is a matter of who can pay: while the store is
 //! low the poor get half of what they need, and it is they who die and leave. A mean
@@ -19,6 +19,7 @@
 
 mod folk;
 pub mod food;
+mod homes;
 pub mod log;
 mod numbers;
 pub mod sky;
@@ -41,9 +42,6 @@ use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 use log::{Log, Told};
 pub use numbers::works::Lived;
 use sky::{Day, Sky, Waters};
-
-/// Days from one market to the next. A month is a whole number of them.
-pub const MARKET_DAYS: i64 = 5;
 
 /// Those who work, first the four who fill the common store.
 const TRADES: [Occupation; 6] = [
@@ -105,9 +103,7 @@ pub struct Home {
     /// Grams, pence.
     pub pantry: i64,
     pub purse: i64,
-    /// What the days since the last market brought, summed up day by day.
-    wages: [i64; MARKET_DAYS as usize],
-    /// Running mean, thousandths of a penny a day.
+    /// Running mean, pence a day.
     pub income: i64,
     pub short_days: i32,
     pub idle_days: i32,
@@ -115,6 +111,8 @@ pub struct Home {
     pub workless: bool,
     /// Whether nobody here is hungry or has health to regain.
     settled: bool,
+    /// Whether somebody came or went since it was last counted.
+    moved: bool,
     // What follows from who lives here:
     need: i64,
     workers: u8,
@@ -229,9 +227,9 @@ pub struct Counts {
     origin: EventId,
     flooded: bool,
 
-    /// Since the last market, by day and trade: thousandths of hours worked for the
-    /// common store and at one's own craft.
-    hours: [[[i64; 2]; 6]; MARKET_DAYS as usize],
+    /// By trade, what each worked today for the common store and at their own craft,
+    /// thousandths of hours.
+    hours: [[i64; 2]; 6],
     /// Minutes of work at the building sites.
     site_minutes: i64,
     // What follows from the homes:
@@ -366,7 +364,7 @@ impl Counts {
             log,
             origin,
             flooded: false,
-            hours: [[[0; 2]; 6]; MARKET_DAYS as usize],
+            hours: [[0; 2]; 6],
             site_minutes: 0,
             need: 0,
             hands: [0; 6],
@@ -380,7 +378,7 @@ impl Counts {
                     souls,
                     pantry: world.food.balance(Food::Pantry(household.id)),
                     purse,
-                    income: household.income * 1000,
+                    income: household.income,
                     short_days: household.short_days,
                     idle_days: household.idle_days,
                     short: household.short.is_some(),
@@ -396,7 +394,7 @@ impl Counts {
             }
         }
         counts.away.sort_by_key(|g| g.since);
-        counts.recount();
+        counts.recount(true);
         counts.census.opening = counts.heads();
         counts.census.opening_away = counts.heads_away();
         counts.food.opening = counts.food_here();
@@ -497,11 +495,9 @@ impl Counts {
         let mut gains = self.gains();
         loop {
             self.day(&gains);
-            if self.tick % (MARKET_DAYS * DAY) == 0 {
-                self.hold_market(&gains);
-                self.build();
-                gains = self.gains();
-            }
+            self.hold_market(&gains);
+            self.build();
+            gains = self.gains();
             if self.tick % MONTH == 0 {
                 break;
             }
@@ -604,11 +600,14 @@ impl Counts {
         Dice::new(self.luck, &format!("{stream} {}", self.homeland), self.tick)
     }
 
-    /// What follows from who lives in which home.
-    fn recount(&mut self) {
+    /// What follows from who lives in which home: for `everybody` once a month, when
+    /// all are older, and else for those where somebody came or went.
+    fn recount(&mut self, everybody: bool) {
         let now = self.months();
         for home in &mut self.homes {
-            home.recount(now);
+            if everybody || home.moved {
+                home.recount(now);
+            }
         }
         self.need = self.homes.iter().map(|h| h.need).sum();
         self.of_trade = [0; 6];
@@ -628,6 +627,15 @@ impl Counts {
             }
         }
     }
+}
+
+/// Hash of many settlements, in their order.
+pub fn hash_all(settlements: &[Counts]) -> StateHash {
+    let mut all = blake3::Hasher::new();
+    for counts in settlements {
+        all.update(&counts.hash().0);
+    }
+    StateHash(*all.finalize().as_bytes())
 }
 
 // ---- taking over a full world -------------------------------------------------

@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod planet;
 mod realm;
 
 use std::fmt::Write as _;
@@ -242,7 +243,7 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5.
+    /// Time a fresh world against gate G5, or many far settlements against gate E1.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -251,6 +252,13 @@ enum Action {
         /// The homeland, or all of them.
         #[arg(long, default_value = "valley")]
         land: Lands,
+        /// Time so many settlements of the coarse model, in all lands by turns, the
+        /// first of `--seed`.
+        #[arg(long, conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        settlements: Option<u32>,
+        /// Threads to run them on. The result is the same on any number.
+        #[arg(long, default_value_t = 4, requires = "settlements", value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
     },
 }
 
@@ -510,10 +518,17 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             saved.write(file).map_err(|e| explain(e, file))?;
             format!("loaded {} into {}\n", from.display(), file.display())
         }
-        Action::Bench { years, seed, land } => {
-            return Ok(match land {
-                Lands::One(land) => bench(*years, *seed, *land),
-                Lands::All => realm::bench(*years, *seed),
+        Action::Bench {
+            years,
+            seed,
+            land,
+            settlements,
+            threads,
+        } => {
+            return Ok(match (settlements, land) {
+                (Some(settlements), _) => planet::bench(*settlements, *years, *seed, *threads),
+                (None, Lands::One(land)) => bench(*years, *seed, *land),
+                (None, Lands::All) => realm::bench(*years, *seed),
             });
         }
     };
