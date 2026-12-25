@@ -147,8 +147,10 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | done: E2b met (worst line: valley hunger +8.7 % of 10), E3 and E4 pass, E2 as written still not met (B4), 2.18 ms a settlement and year |
 | 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | done: 287 + 9 viewer tests; pictures of real play looked at and good; merges with `m5/faith`, which it contains |
 | 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | done: one voice, worst land 1.32 times the entries (limit 1.35); merges once `m5/faith` is green |
-| 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | running |
+| 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
 | 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones | opus | high | after `m5/faith` is merged |
 | 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | running |
 | 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | running |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
+| 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | running |
+| 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | running |

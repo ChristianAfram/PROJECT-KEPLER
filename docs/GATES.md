@@ -164,6 +164,6 @@ Written before the works were built. "Grown" means a world with living customs a
 | W2 Villages found villages | 10 seeds, 1,000 years from the first villages: at least 300 settlements in 8 of 10. Each has a founding event with its cause, and its founders, food and money leave the books of the mother village. | same, `w2` |
 | W3 Fast enough with everything on | 1,000 settlements, 1,000 years with founding, trade and roads: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --world --years 1000` |
 | W4 Any village can be entered | Any settlement opens in full in at most 2 s, and closes again; gates E3 and E4 hold in the whole world. | `cargo test -p kepler-sim --test planet w4` |
-| W5 Towns grow for a reason | Year 1,000, 8 of 10 seeds: the largest settlement has 10 times the people of the middle one, and the largest tenth lies at rivers, coasts or crossroads twice as often as all of them. | same, `w5` |
+| W5 Towns grow for a reason | Year 1,000, 8 of 10 seeds: the largest settlement has 10 times the people of the middle one, and the largest tenth is well placed (a great river, a harbour, or three ways that meet) twice as often as all of them. | same, `w5` |
 | W6 Roads carry life | 10 seeds: in years of hunger, villages with a road to a full neighbour lose fewer people than those without; every load is on both books. | same, `w6` |
 | W7 Shown | From the world to a street without a loading screen, every settlement on the map, each with its page. The look and 60 fps are `needs-human`. | `cargo test -p kepler-view world` |
