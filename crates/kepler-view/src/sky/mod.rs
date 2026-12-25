@@ -18,6 +18,7 @@
 //!   where it never snows, what falls in frost is drawn as rain.
 
 mod air;
+mod lightning;
 mod noise;
 mod rain;
 pub mod sun;
@@ -45,6 +46,7 @@ use crate::scans::biome::Biome;
 use crate::screen::Screen;
 use crate::space;
 use air::Air;
+use lightning::Flash;
 use sun::{Look, elevation_deg, smooth};
 
 /// A little contrast, as a photograph has over the flat AgX curve.
@@ -281,6 +283,7 @@ fn air(
     timeline: Res<Timeline>,
     screen: Option<Res<Screen>>,
     mood: Res<Mood>,
+    flash: Res<Flash>,
     rig: Res<Rig>,
     mut river: Local<Visited<Option<f32>>>,
     camera: Single<(&Camera, &Transform, &Projection, &mut Air), With<MainCamera>>,
@@ -302,6 +305,9 @@ fn air(
     let rain = rain::share(mood.rain_um_h);
     let sheet = smooth(SHEET.0, SHEET.1, mood.cloud);
     let (sunlit, above, below) = cloud_light(towards_sun, &look, sheet, rain);
+    // Lightning lights the clouds from within.
+    let lit = Vec3::new(1.4, 1.55, 2.0) * flash.0;
+    let (above, below) = (above + lit, below + 1.5 * lit);
     let haze = haze_density(mood.cloud, mood.rain_um_h) * (1.0 + 0.25 * look.golden * (1.0 - grey));
     let land = Biome::of(timeline.world().homeland).air;
     let haze = (haze * land.haze).min(HAZE_MOST * land.haze.max(1.0).sqrt() / rig.distance());
@@ -392,6 +398,7 @@ pub struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
+        lightning::register(app);
         app.add_plugins(air::AirPlugin)
             .init_resource::<Mood>()
             .add_systems(Leave, forget::<Mood>)
