@@ -34,10 +34,11 @@ use crate::keys::Act;
 use crate::moving::{Leave, Travel};
 use crate::screen::{Bare, Leading};
 use crate::space;
-use pages::{Block, Index, PAGE, Page, Series, Tone};
+use pages::{Block, Index, PAGE, Page, Section, Series, Tone};
 use pick::Following;
 use work::Deed;
 
+mod bonds;
 mod creed;
 mod pages;
 mod pick;
@@ -88,6 +89,7 @@ struct Key {
     events: usize,
     limit: usize,
     asked: Option<Deed>,
+    unfolded: [bool; 2],
 }
 
 #[derive(Resource, Default)]
@@ -97,6 +99,8 @@ struct Shown {
     limit: usize,
     /// The button whose question is open on the page.
     asked: Option<Deed>,
+    /// Which sections that start shut have been opened, by `Section`.
+    unfolded: [bool; 2],
     key: Option<Key>,
     page: Option<Page>,
 }
@@ -581,6 +585,18 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             let line = commands.spawn((row(), ChildOf(list))).id();
             spawn_cancel(commands, line);
         }
+        Block::FoldEnd => {}
+        Block::Fold(section, title) => {
+            let section: Section = *section;
+            commands.spawn((
+                button(title.as_str()),
+                observe(move |_: On<Activate>, mut shown: ResMut<Shown>| {
+                    let open = &mut shown.unfolded[section as usize];
+                    *open = !*open;
+                }),
+                ChildOf(list),
+            ));
+        }
         Block::More => {
             commands.spawn((
                 button("Show older"),
@@ -664,6 +680,24 @@ fn take_back(
     }
 }
 
+/// Drop what a shut section holds, and say which are open.
+fn fold(blocks: &mut Vec<Block>, unfolded: [bool; 2]) {
+    let mut shut = false;
+    blocks.retain_mut(|block| match block {
+        Block::Fold(section, title) => {
+            let open = unfolded[*section as usize];
+            shut = !open;
+            *title = format!("{title}  {}", if open { "(hide)" } else { "(show)" });
+            true
+        }
+        Block::FoldEnd => {
+            shut = false;
+            false
+        }
+        _ => !shut,
+    });
+}
+
 fn refresh(
     mut commands: Commands,
     timeline: Res<Timeline>,
@@ -688,6 +722,7 @@ fn refresh(
         events: world.events.len(),
         limit: shown.limit,
         asked: shown.asked,
+        unfolded: shown.unfolded,
     };
     if shown.key == Some(key) {
         return;
@@ -718,6 +753,9 @@ fn refresh(
             // What it asked about is gone, and the question with it.
             _ => shown.asked = None,
         }
+    }
+    if let Some(page) = &mut page {
+        fold(&mut page.blocks, shown.unfolded);
     }
     if page == shown.page {
         return;
@@ -977,6 +1015,21 @@ mod tests {
         assert_eq!(scroll(&mut app), 80.0);
         select(&mut app, Selection::Person(PersonId(0)));
         assert_eq!(scroll(&mut app), 0.0);
+    }
+
+    #[test]
+    fn a_shut_section_opens_on_request() {
+        let mut blocks = vec![
+            Block::Fold(Section::Family, "Family".into()),
+            Block::Note("a child".into()),
+            Block::FoldEnd,
+            Block::Note("after".into()),
+        ];
+        let mut open = blocks.clone();
+        fold(&mut blocks, [false, false]);
+        fold(&mut open, [true, false]);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(open.len(), 3);
     }
 
     #[test]
