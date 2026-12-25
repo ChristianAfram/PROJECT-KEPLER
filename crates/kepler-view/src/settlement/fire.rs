@@ -96,12 +96,15 @@ pub fn charred(mut house: House, shape: Shape, ways: &Ways, land: Homeland) -> H
     house
 }
 
-/// What a thunderbolt or a fire has hit today, of the events of one day.
+/// The works and the store that burn today, of the events of one day. A house
+/// that lightning hit may not have caught: only `Works::burnt` says which did.
 pub fn struck<'a>(events: impl Iterator<Item = &'a Event>, today: Tick) -> Vec<Mark> {
     events
         .filter(|e| e.tick.div_euclid(DAY) == today)
         .filter_map(|e| match e.kind {
-            EventKind::LightningStruck { mark } => Some(mark),
+            EventKind::LightningStruck {
+                mark: mark @ Mark::Work(_),
+            } => Some(mark),
             EventKind::StoreBurned { .. } => Some(Mark::Store),
             _ => None,
         })
@@ -125,14 +128,9 @@ pub fn blazes(
     struck: &[Mark],
     caught: impl Iterator<Item = u32>,
 ) -> Vec<Blaze> {
-    let mut marks: Vec<Mark> = struck.to_vec();
-    for plot in caught {
-        if !marks.contains(&Mark::Home(plot)) {
-            marks.push(Mark::Home(plot));
-        }
-    }
-    marks
-        .into_iter()
+    let struck = struck.iter().copied();
+    struck
+        .chain(caught.map(Mark::Home))
         .filter_map(|mark| match mark {
             Mark::Home(plot) => {
                 let home = *valley.homes.get(plot as usize)?;
@@ -456,22 +454,24 @@ mod tests {
                     mark: Mark::Home(3),
                 },
             ),
+            event(
+                DAY + 5,
+                EventKind::LightningStruck {
+                    mark: Mark::Work(1),
+                },
+            ),
             event(DAY + 6, EventKind::StoreBurned { grams: 5 }),
         ];
-        assert_eq!(struck(events.iter(), 1), [Mark::Home(3), Mark::Store]);
+        // The house did not catch, and nothing pretends that it did.
+        assert_eq!(struck(events.iter(), 1), [Mark::Work(1), Mark::Store]);
         assert!(struck(events.iter(), 2).is_empty());
 
         let valley = Valley::generate(7);
         let works = everything();
-        let here = blazes(
-            &valley,
-            &works,
-            &[Mark::Home(3), Mark::Work(0)],
-            [3, 5].into_iter(),
-        );
-        assert_eq!(here.len(), 3, "one fire a house");
+        let here = blazes(&valley, &works, &[Mark::Work(0)], [3, 5].into_iter());
+        assert_eq!(here.len(), 3, "a work and two houses");
         let site = valley.site(works.built[0].kind, 0);
-        assert!(here[1].at.distance(space::ground(&valley, site)) < 6.0);
+        assert!(here[0].at.distance(space::ground(&valley, site)) < 6.0);
 
         let works = Works {
             burnt: vec![Burnt {
