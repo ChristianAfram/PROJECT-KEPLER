@@ -242,17 +242,32 @@ fn selected_place(
 #[derive(Component)]
 pub struct Ring;
 
+/// A shrine is looked at from close by: its ring is a fine line.
+#[derive(Resource)]
+pub struct RingMeshes {
+    broad: Handle<Mesh>,
+    fine: Handle<Mesh>,
+}
+
 pub fn spawn_ring(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let mut torus = |minor_radius| {
+        meshes.add(Torus {
+            minor_radius,
+            major_radius: 1.0,
+        })
+    };
+    let (broad, fine) = (torus(0.09), torus(0.022));
+    commands.insert_resource(RingMeshes {
+        broad: broad.clone(),
+        fine,
+    });
     commands.spawn((
         Ring,
-        Mesh3d(meshes.add(Torus {
-            minor_radius: 0.09,
-            major_radius: 1.0,
-        })),
+        Mesh3d(broad),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: theme::ACTIVE,
             unlit: true,
@@ -268,9 +283,17 @@ pub fn place_ring(
     timeline: Res<Timeline>,
     rig: Res<Rig>,
     people: Query<(&PersonMark, &Transform), Without<Ring>>,
-    mut ring: Single<(&mut Transform, &mut Visibility), With<Ring>>,
+    meshes: Res<RingMeshes>,
+    mut ring: Single<(&mut Transform, &mut Visibility, &mut Mesh3d), With<Ring>>,
 ) {
-    let (transform, visibility) = &mut *ring;
+    let (transform, visibility, mesh) = &mut *ring;
+    let wanted = match *selection {
+        Selection::Shrine(_) => &meshes.fine,
+        _ => &meshes.broad,
+    };
+    if mesh.0 != *wanted {
+        mesh.0 = wanted.clone();
+    }
     let Some((at, radius)) = selected_place(*selection, &timeline, &people) else {
         visibility.set_if_neq(Visibility::Hidden);
         return;

@@ -75,6 +75,11 @@ fn count(n: i64, one: &str, many: &str) -> String {
 
 /// The sentence of an event as the player reads it.
 pub fn told(world: &World, event: &Event) -> String {
+    raised(&clause(world, event))
+}
+
+/// The same, to stand in the middle of another sentence.
+fn clause(world: &World, event: &Event) -> String {
     let subject = || who(world, event).trim_end_matches(',').to_string();
     match &event.kind {
         EventKind::Credited {
@@ -90,7 +95,7 @@ pub fn told(world: &World, event: &Event) -> String {
             };
             // Only ever something earlier, so this comes to an end.
             let earlier = world.events.get(*what).filter(|e| e.id < event.id);
-            let what = earlier.map_or("something".into(), |e| told(world, e));
+            let what = earlier.map_or("something".into(), |e| clause(world, e));
             format!(
                 "{} {rightly} {did} {} for this: {what}",
                 who(world, event),
@@ -443,11 +448,11 @@ fn lost(worlds: &[&World]) -> Lost {
             n - 1
         ),
     };
-    let mut why = format!("{}.", raised(&told(world, event)));
+    let mut why = format!("{}.", told(world, event));
     if matches!(event.kind, EventKind::LostFaith { .. })
         && let Some(cause) = event.causes.first().and_then(|c| world.events.get(*c))
     {
-        why = format!("{why} It came after this: {}.", told(world, cause));
+        why = format!("{why} It came after this: {}.", clause(world, cause));
     }
     Lost {
         who,
