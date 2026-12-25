@@ -131,7 +131,7 @@ impl Worn {
         }
         let works = std::mem::take(&mut self.works);
         let paths = works.paths.iter().map(|p| (p, 1.0, LANE));
-        let ditches = works.ditches.iter().map(|p| (p, 1.9, YARD));
+        let ditches = works.ditches.iter().map(|p| (p, 0.9, YARD));
         for (line, half, channel) in paths.chain(ditches) {
             for pair in line.windows(2) {
                 let (a, b) = (pair[0], pair[1]);

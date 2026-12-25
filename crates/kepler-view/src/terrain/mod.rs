@@ -22,7 +22,7 @@ mod fields;
 mod forest;
 mod grass;
 mod ground;
-mod river;
+pub(crate) mod river;
 
 pub struct TerrainPlugin;
 

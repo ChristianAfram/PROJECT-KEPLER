@@ -31,6 +31,8 @@ const CARVED: Surf = Surf::new(Scan::Planks, 1.4, [2.6, 1.1, 0.7]);
 const SHINGLE: Surf = Surf::new(Scan::Shingles, 2.1, [0.52, 0.47, 0.43]);
 const SLATE: Surf = Surf::new(Scan::Shingles, 2.1, [0.3, 0.3, 0.33]);
 const TILE: Surf = Surf::new(Scan::Tiles, 1.7, [0.62, 0.85, 1.1]);
+/// The hall's roof is seen from far: larger tiles and less busy.
+const HALL_TILE: Surf = Surf::new(Scan::Tiles, 3.2, [0.6, 0.83, 1.08]);
 const PALM_WOOD: Surf = Surf::new(Scan::Planks, 1.4, [2.6, 2.1, 1.5]);
 const FROND: Surf = Surf::new(Scan::Reed, 1.3, [1.0, 1.1, 0.75]);
 const HAY: Surf = Surf::new(Scan::Thatch, 0.9, [3.2, 2.7, 1.4]);
@@ -546,7 +548,8 @@ fn cover_of(kind: WorkKind, land: Homeland) -> (Cover, Surf) {
         return (Cover::Shingle, SHINGLE);
     }
     match kind {
-        WorkKind::Storehouse | WorkKind::Hall => (Cover::Tile, TILE),
+        WorkKind::Storehouse => (Cover::Tile, TILE),
+        WorkKind::Hall => (Cover::Tile, HALL_TILE),
         WorkKind::Smithy => (Cover::Shingle, SLATE),
         WorkKind::Mill => (Cover::Shingle, SHINGLE),
         _ => (Cover::Thatch, thatch_surf(kind as usize)),

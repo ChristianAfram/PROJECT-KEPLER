@@ -18,6 +18,8 @@ struct Stream {
     speed: f32,
     rain: f32,
     snow: f32,
+    // 1 for the river; next to nothing for a ditch, whose edge is dug straight.
+    bays: f32,
     earth: vec3<f32>,
     gravel: vec3<f32>,
     lip: vec3<f32>,
@@ -86,12 +88,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Metres from the water's edge, negative in it; the edge has bays and spits.
     let at = in.world_position.xz;
     let fray = waves(at * 0.6).z;
-    let beyond = (across - 1.0) * half + 2.4 * waves(at * 0.13).z + 0.8 * fray;
+    let beyond = (across - 1.0) * half + stream.bays * (2.4 * waves(at * 0.13).z + 0.8 * fray);
     let into = max(1.0 + beyond / half, 0.0);
     let bed = waves(flow * vec2(0.05, 0.13)).z;
     let depth = max(in.uv_b.y * (1.0 - into * into) * (1.0 + 0.9 * bed), 0.0);
     // Quick where it is shallow over stones.
-    let riffle = smoothstep(0.7, 0.25, depth) * smoothstep(0.02, 0.2, depth);
+    let riffle = smoothstep(0.7, 0.25, depth) * smoothstep(0.02, 0.2, depth) * step(0.5, stream.bays);
 
     // Three sizes of ripples, each gone before it is smaller than a pixel.
     let big = waves(flow * vec2(0.22, 0.4) - vec2(t * 0.20, 0.0)).xy * 0.05;
@@ -162,7 +164,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let shore = 1.0 - smoothstep(SHORE_ENDS_M.x, SHORE_ENDS_M.y, beyond + 2.2 * fray);
     // Never as far as the rim of the ribbon.
-    let alpha = max(water, shore) * smoothstep(9.0, 7.0, (across - 1.0) * half);
+    // A ditch has banks of its own: only the water is drawn.
+    let alpha = select(
+        smoothstep(0.1, -0.02, beyond),
+        max(water, shore) * smoothstep(9.0, 7.0, (across - 1.0) * half),
+        stream.bays > 0.5,
+    );
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4(apply_pbr_lighting(pbr).rgb, 1.0));

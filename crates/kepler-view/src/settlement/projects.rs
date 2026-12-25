@@ -30,6 +30,7 @@ use crate::bridge::{Phase, Timeline};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::scans::{Built, Scan, Scans};
 use crate::space;
+use crate::terrain::river::{self, Water};
 
 /// Where a full-detail work gives way to its simple shape, metres.
 const FAR_M: (f32, f32) = (260.0, 295.0);
@@ -37,7 +38,7 @@ const EDGE_END_M: (f32, f32) = (600.0, 680.0);
 /// The wheel's middle above the ground and behind the mill, and its radius.
 const AXLE_M: f32 = 1.85;
 const WHEEL_M: f32 = 2.3;
-const LEAT_HALF_M: f32 = 0.75;
+const LEAT_HALF_M: f32 = 0.7;
 /// The river at this level or lower turns no wheel, millimetres.
 const STILL_MM: i32 = 200;
 
@@ -114,11 +115,7 @@ pub fn site_transform(valley: &Valley, kind: WorkKind, nth: u32) -> Transform {
     };
     match kind {
         WorkKind::Mill => turned(Vec2::from(at) - water::river_point(valley, at)),
-        WorkKind::Channel => {
-            let line = water::route(valley);
-            let ahead = line.get(2).copied().unwrap_or(at.into());
-            turned((ahead - Vec2::from(at)).normalize_or(Vec2::Y))
-        }
+        WorkKind::Channel => turned(Vec2::from(at) - water::river_point(valley, at)),
         WorkKind::Clearing => Transform::from_translation(space::ground(valley, at)),
         _ => {
             let half = buildings::plan(kind, valley.homeland)
@@ -234,6 +231,10 @@ pub fn marks(valley: &Valley, works: &Works, built: usize) -> Marks {
                 continue;
             }
             WorkKind::Channel if look != Look::Site(0) => out.ditches.push(water::route(valley)),
+            WorkKind::Mill if !matches!(look, Look::Site(0) | Look::Ruined) => {
+                let frame = site_transform(valley, work.kind, work.nth);
+                out.ditches.push(water::race(valley, &frame));
+            }
             _ => {}
         }
         let frame = site_transform(valley, work.kind, work.nth);
@@ -481,13 +482,16 @@ pub(super) struct Forge {
 struct Looks {
     built: Handle<Built>,
     glass: Handle<StandardMaterial>,
-    water: Handle<StandardMaterial>,
+    water: Handle<Water>,
     embers: Handle<StandardMaterial>,
 }
 
 fn setup(
     mut commands: Commands,
+    timeline: Res<Timeline>,
+    server: Res<AssetServer>,
     scans: Res<Scans>,
+    mut waters: ResMut<Assets<Water>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.insert_resource(Looks {
@@ -498,12 +502,7 @@ fn setup(
             reflectance: 0.6,
             ..default()
         }),
-        water: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.09, 0.13, 0.12),
-            perceptual_roughness: 0.08,
-            reflectance: 0.55,
-            ..default()
-        }),
+        water: waters.add(river::led(&server, timeline.world().homeland)),
         embers: materials.add(StandardMaterial {
             base_color: Color::BLACK,
             emissive: LinearRgba::rgb(9.0, 2.2, 0.25),
@@ -559,7 +558,7 @@ fn dress(
     }
     let finished = matches!(look, Look::Whole | Look::Worn);
     let mut earth = Shell::default();
-    let mut wet = Shell::default();
+    let mut wet = water::Flow::default();
     if kind == WorkKind::Channel {
         let line = water::route(valley);
         let (dug, flows) = match look {
@@ -568,8 +567,8 @@ fn dress(
             _ => (1.0, true),
         };
         let ditch = water::Ditch {
-            half: 0.85,
-            bank: 0.45,
+            half: 0.65,
+            bank: 0.32,
             dug,
             broken: look == Look::Ruined,
         };
@@ -641,27 +640,17 @@ fn mill_water(
     look: Look,
 ) {
     let land = valley.homeland;
-    let Some(bay) = buildings::plan(WorkKind::Mill, land).first().copied() else {
+    let (Some(bay), Some(z)) = (
+        buildings::plan(WorkKind::Mill, land).first().copied(),
+        water::wheel_z(land),
+    ) else {
         return;
     };
-    let z = bay.at.y - bay.half.y - 1.35;
     let local = |x: f32, z: f32| {
         let at = frame.transform_point(Vec3::new(x, 0.0, z));
         Vec2::from(space::to_valley(valley, at))
     };
-    // Out into the river at both ends, past the edge of the water.
-    let reach = plan::distance(
-        local(0.0, z).to_array(),
-        water::river_point(valley, local(0.0, z).to_array()).to_array(),
-    ) - 16.0;
-    let line = [
-        local(-14.0, z - reach),
-        local(-12.0, z - 7.0),
-        local(-7.0, z),
-        local(7.0, z),
-        local(12.0, z - 7.0),
-        local(14.0, z - reach),
-    ];
+    let line = water::race(valley, frame);
     let (dug, wet) = match look {
         Look::Site(step) => (f32::from(step) / 3.0, false),
         Look::Ruined => (1.0, false),
@@ -669,11 +658,11 @@ fn mill_water(
     };
     let ditch = water::Ditch {
         half: LEAT_HALF_M,
-        bank: 0.3,
+        bank: 0.26,
         dug,
         broken: look == Look::Ruined,
     };
-    let (mut earth, mut flow) = (Shell::default(), Shell::default());
+    let (mut earth, mut flow) = (Shell::default(), water::Flow::default());
     water::ditch(&mut earth, &mut flow, valley, frame, &line, &ditch, wet);
     commands.spawn((
         Mesh3d(meshes.add(earth.mesh())),
@@ -1176,6 +1165,38 @@ pub(crate) mod tests {
                 .map(|f| end.distance(plan::nearest_in(f, end.to_array()).into()))
                 .fold(f32::MAX, f32::min);
             assert!(near < 1.0, "{land}: ends {near} m short");
+        }
+    }
+
+    #[test]
+    fn a_ditch_goes_round_houses_and_the_square_in_soft_bends() {
+        for land in Homeland::ALL {
+            for seed in [1, 7, 23] {
+                let valley = Valley::generate_in(land, seed);
+                let route = water::route(&valley);
+                let clear = |at: [f32; 2], room: f32| {
+                    route
+                        .windows(2)
+                        .all(|s| plan::off_segment(at, s[0].into(), s[1].into()) >= room)
+                };
+                for &home in &valley.homes {
+                    assert!(clear(home, 9.0), "{land} {seed}: through a house");
+                }
+                assert!(
+                    clear(valley.square, plan::SQUARE_R),
+                    "{land} {seed}: over the square"
+                );
+                let sharpest = route
+                    .windows(3)
+                    .filter(|w| w[0].distance(w[1]) > 0.5 && w[1].distance(w[2]) > 0.5)
+                    .map(|w| (w[1] - w[0]).angle_to(w[2] - w[1]).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    sharpest.to_degrees() < 40.0,
+                    "{land} {seed}: a kink of {}",
+                    sharpest.to_degrees()
+                );
+            }
         }
     }
 
