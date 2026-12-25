@@ -140,6 +140,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | T1 to T4 pass, T5 1.3x met in total; log of one world at +32.4 % of 33 %. Same agent now joins it with gods (row 70) |
 | 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
-| 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | running |
+| 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | merged into `kepler/m5`; read by the orchestrator; B5 not measured yet, belongs to row 67 |
 | 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | running |
 | 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | running |
+| 71 | M5 chronicle tells of faith and the rival (`m5/chronicle`) | sonnet | medium | running |
