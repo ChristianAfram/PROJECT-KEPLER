@@ -57,7 +57,7 @@ const FOR_A_PRAYER: i64 = 100;
 /// From this much favour on it need not wait for a prayer to be generous.
 const RICH: i64 = 400;
 /// It frightens only when it holds so many times the price.
-const PLENTY: i64 = 3;
+const PLENTY: i64 = 2;
 /// A village with fewer people than this can do with more.
 const SMALL: usize = 250;
 /// Fewest people a village has that it frightens, and that it sends a fever to.
@@ -188,7 +188,7 @@ impl Character {
             kindness: dice.range(150.0, 850.0) as u32,
             eagerness: 1.0 / dice.range(8.0, 90.0),
             reserve: dice.range(0.0, 240.0) as i64,
-            openhanded: dice.range(200.0, 600.0) as i64,
+            openhanded: dice.range(400.0, 900.0) as i64,
             likes: std::array::from_fn(|_| {
                 let like = dice.below(4) as u64 + 1;
                 like * like

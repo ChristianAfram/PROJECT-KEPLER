@@ -4,15 +4,18 @@
 //! wrong. A prayer cites what it is about, so that a god can know what to do, and one
 //! that nobody hears costs trust. The two gods have their own days for prayer, half a
 //! month apart, so that people can tell who has answered. Who fears a god more than
-//! they trust it does not pray, but puts food out for it.
+//! they trust it does not pray, but puts food out for it. In the evening of such a day
+//! they go to its shrine. The more a god holds unspent, the less they give it.
+
+use std::collections::BTreeMap;
 
 use crate::clock::{DAY, MONTH, Tick, is_due};
 use crate::events::{Event, EventKind};
 use crate::gods::{BELIEVES, Change, Feeling, God, Verdict};
 use crate::homeland::Drinks;
-use crate::ids::{EventId, HouseholdId};
+use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
-use crate::people::MAX;
+use crate::people::{MAX, Place};
 use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
 use super::{moved_most, talkers};
@@ -31,11 +34,14 @@ const THANKS: i64 = 4;
 const HELP: i32 = 750;
 /// An act of worship worth less is not told, and moves nothing.
 const LEAST: i64 = 3;
+/// A god that holds this much unspent gets half of what people would give one that
+/// has nothing: what it does not use, nobody gives it gladly.
+const SATED: i64 = 600;
 /// Trust from which people try a prayer, if they are no believers yet: a god who has
 /// lost them can still be asked, and so has something to win them back with.
 const HOPES: i32 = 100;
 /// Share of their trust that a prayer nobody heard costs who prayed, permille.
-const UNHEARD: i32 = 80;
+const UNHEARD: i32 = 50;
 /// One hungry villager in so many is the affair of all.
 const HUNGRY_PART: usize = 10;
 
@@ -91,6 +97,44 @@ fn worth(held: i64, rate: i64) -> i64 {
     rate * (held * 10).isqrt() / 100
 }
 
+/// What is left of so much favour for a god that holds some already.
+fn welcome(world: &World, god: God, favour: i64) -> i64 {
+    let held = world.gods.as_ref().map_or(0, |g| g.of(god).held());
+    favour * SATED / (SATED + held)
+}
+
+/// Who goes to a god this evening and where, by what the day began with: all who
+/// trust it on the day of a prayer or of thanks, and a house with its offering. To
+/// its shrine if one stands, or else to the square.
+pub(in crate::systems) fn goers(world: &World, today: Tick) -> BTreeMap<PersonId, Place> {
+    let mut goers = BTreeMap::new();
+    let Some(gods) = &world.gods else {
+        return goers;
+    };
+    let place = |god: God, first: Feeling| {
+        let stands = |f: &Feeling| gods.shrine(god, *f).filter(|(_, s)| s.stands());
+        let shrine = stands(&first).or_else(|| Feeling::ALL.iter().find_map(stands));
+        shrine.map_or(Place::Square, |(index, _)| Place::Shrine(index as u32))
+    };
+    let news = world.events.iter().rev();
+    for event in news.take_while(|e| e.tick >= today) {
+        match event.kind {
+            EventKind::Prayed { god, .. } | EventKind::Thanked { god, .. } => {
+                let there = place(god, Feeling::Trust);
+                let all = talkers(world);
+                let trusting = all.filter(|(_, held)| held[god as usize].trust >= HOPES);
+                goers.extend(trusting.map(|(person, _)| (person, there)));
+            }
+            EventKind::OfferingMade { god, .. } => {
+                let there = place(god, Feeling::Fear);
+                goers.extend(event.people.iter().map(|p| (*p, there)));
+            }
+            _ => {}
+        }
+    }
+    goers
+}
+
 fn pray(world: &mut World, god: God, season: bool) {
     let trouble = trouble(world);
     if let Some(trouble) = trouble {
@@ -104,6 +148,7 @@ fn pray(world: &mut World, god: God, season: bool) {
     if trouble.is_some() {
         favour += worth(trust, PLEA);
     }
+    let favour = welcome(world, god, favour);
     if favour < LEAST {
         return;
     }
@@ -190,6 +235,7 @@ pub(super) fn give_thanks(world: &mut World, god: God, hard: i32, credited: Even
     }
     let (heads, trust) = faithful(world, god);
     let favour = worth(trust, THANKS) * i64::from(hard) / i64::from(MAX);
+    let favour = welcome(world, god, favour);
     if favour >= LEAST {
         let kind = EventKind::Thanked { god, heads, favour };
         world.emit_favour(kind, &[credited], &[], None);
@@ -224,7 +270,8 @@ fn offer(world: &mut World, god: God, waited: Tick) {
         return;
     };
     let grams = GIVES_DAYS * world.household_need(home);
-    let for_kilogram = (worth(fear, OFFERING) * 1000 / grams.max(1)).max(1);
+    let favour = welcome(world, god, worth(fear, OFFERING));
+    let for_kilogram = (favour * 1000 / grams.max(1)).max(1);
     world.offer_food(home, god, grams, for_kilogram, &[why]);
 }
 

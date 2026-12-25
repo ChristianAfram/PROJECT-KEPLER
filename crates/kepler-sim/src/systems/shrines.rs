@@ -11,8 +11,9 @@
 //!   not take. A site that hunger keeps empty, or that nobody cares about, is given
 //!   up.
 //! - Visits. A shrine is visited while some still hold its feeling for its god.
-//!   One to which nobody comes wears and falls to ruin. `approximate`: no single
-//!   walk to a shrine is simulated, and nothing tells of one mended.
+//!   One to which nobody comes wears and falls to ruin. `approximate`: that
+//!   some still hold it is enough, whoever went there (`people`), and nothing tells
+//!   of one mended.
 //! - Feasts. For a god with some thanks behind it, on the day of a good harvest or
 //!   of thanks, at most once a year and
 //!   god, on food from the common store, never while food is short.
@@ -123,8 +124,14 @@ fn once(causes: impl IntoIterator<Item = EventId>) -> Vec<EventId> {
     all
 }
 
-/// The events that made most of the devout feel as they do, those this land knows.
-fn behind(world: &World, god: God, feeling: Feeling) -> Vec<EventId> {
+/// The events that made most of those who hold so much feel as they do, those this
+/// land knows.
+fn behind(
+    world: &World,
+    god: God,
+    feeling: Feeling,
+    so_much: impl Fn(i32) -> bool,
+) -> Vec<EventId> {
     let Some(gods) = &world.gods else {
         return Vec::new();
     };
@@ -132,7 +139,7 @@ fn behind(world: &World, god: God, feeling: Feeling) -> Vec<EventId> {
     for beliefs in gods.faith.values() {
         let faith = &beliefs[god as usize];
         let why = faith.why(feeling);
-        if faith.of(feeling) < DEVOUT || why.land != world.homeland {
+        if !so_much(faith.of(feeling)) || why.land != world.homeland {
             continue;
         }
         match told.iter_mut().find(|t| t.1 == why.event) {
@@ -177,7 +184,9 @@ fn begin(world: &mut World) {
     let old = gods.shrine(god, built_of).map(|(i, s)| (i, s.event));
     let index = old.map_or(gods.shrines.len(), |o| o.0);
     let mood = gods.of(god).told.2;
-    let causes = behind(world, god, built_of).into_iter().chain([mood]);
+    let causes = behind(world, god, built_of, |f| f >= DEVOUT)
+        .into_iter()
+        .chain([mood]);
     let causes = once(causes.chain(old.map(|o| o.1)));
     let toil = world.homeland.profile().building.toil_percent;
     let of_new = if old.is_some() { RUIN_PERCENT } else { 100 };
@@ -220,8 +229,6 @@ fn tend(world: &mut World, index: usize) {
         return;
     }
     let (god, built_of) = (shrine.god, shrine.built_of);
-    let standing = gods.of(god);
-    let (loss, mood) = (standing.last_loss, standing.told.2);
     let faithful = holding(gods, god, built_of, BELIEVES);
     let visited = faithful > 0 && faithful * 100 >= world.residents.len() * VISITED_PERCENT;
     if visited {
@@ -237,6 +244,8 @@ fn tend(world: &mut World, index: usize) {
         god,
         built_of,
     };
+    // What last changed the feeling of those who no longer come.
+    let lapsed = |w: &World| behind(w, god, built_of, |f| f < BELIEVES).into_iter();
     let mut told = None;
     if shrine.stage == Stage::Building {
         let stuck = !visited || pressed(world) || now - shrine.begun > GIVEN_UP;
@@ -250,7 +259,9 @@ fn tend(world: &mut World, index: usize) {
         world.works.labour = 0;
         if shrine.condition <= 0 {
             let hunger = pressed(world).then_some(world.economy.store_event);
-            let causes = hunger.into_iter().chain([loss, shrine.begun_by]);
+            let lapsed = (!visited).then(|| lapsed(world)).into_iter().flatten();
+            // Neither, and it has just taken too long.
+            let causes = hunger.into_iter().chain(lapsed).chain([shrine.begun_by]);
             told = Some((ruined, once(causes), Stage::Ruined));
         } else if shrine.done >= shrine.wanted {
             shrine.done = shrine.wanted;
@@ -275,15 +286,16 @@ fn tend(world: &mut World, index: usize) {
     } else if now - shrine.last_visit > UNTENDED {
         shrine.condition -= 1;
         if shrine.condition <= 0 {
-            let causes = [shrine.event, loss];
-            told = Some((ruined, once(causes), Stage::Ruined));
+            let causes = once([shrine.event].into_iter().chain(lapsed(world)));
+            told = Some((ruined, causes, Stage::Ruined));
         } else if !worn && shrine.condition < SOUND {
             let kind = EventKind::ShrineWorn {
                 shrine: number,
                 god,
                 built_of,
             };
-            told = Some((kind, once([loss, mood, shrine.event]), Stage::Standing));
+            let causes = once(lapsed(world).chain([shrine.event]));
+            told = Some((kind, causes, Stage::Standing));
         }
     }
     shrine.condition = shrine.condition.max(0);
@@ -379,7 +391,7 @@ mod tests {
     use crate::customs::Tradition;
     use crate::gods::WithGods;
     use crate::homeland::Homeland;
-    use crate::people::MAX;
+    use crate::people::{MAX, Place};
     use crate::sim::Sim;
     use crate::valley::Valley;
 
@@ -453,6 +465,15 @@ mod tests {
         let finished = first(&w, 0, |k| matches!(k, EventKind::ShrineFinished { .. }));
         assert_eq!(finished.causes, [begun.id]);
         let (begun, finished) = (begun.id, finished.id);
+        let prayer = EventKind::Prayed {
+            god: God::You,
+            heads: 9,
+            favour: 9,
+        };
+        w.emit_favour(prayer, &[why], &[], None);
+        let goers = crate::systems::faith::goers(&w, w.tick);
+        assert!(goers.len() * 2 > w.residents.len());
+        assert!(goers.values().all(|p| *p == Place::Shrine(0)));
         live(&mut w, 4 * 360, &[], why);
         let worn = first(&w, 0, |k| matches!(k, EventKind::ShrineWorn { .. })).id;
         let ruined = first(&w, 0, |k| matches!(k, EventKind::ShrineRuined { .. })).id;

@@ -20,6 +20,8 @@
 mod seen;
 mod worship;
 
+pub(super) use worship::goers;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Tick, YEAR, is_due};
@@ -53,7 +55,7 @@ const AFRAID: i32 = 420;
 const FORSAKEN: i32 = 350;
 const CALMED: i32 = 200;
 /// Share of the trust in the other god that such a kindness wins over.
-const WON_OVER: i32 = 100;
+const WON_OVER: i32 = 60;
 /// Fewest of the village that hold out against what all others say, percent.
 const HOLD_OUT: usize = 20;
 /// People get used to being given to, never to being struck: after so many kindnesses
@@ -151,6 +153,9 @@ impl Voices {
 
 /// Those a happening touched ask which god did it, and hold it to that one.
 fn judge(world: &mut World, happening: &Happening) {
+    if talkers(world).next().is_none() {
+        return; // nobody here who could say anything
+    }
     let house = house_and_kin(world, happening);
     let everybody = happening.reach != Reach::House;
     if house.is_empty() && !everybody {
@@ -554,6 +559,7 @@ mod tests {
     use crate::gods::WithGods;
     use crate::homeland::Homeland;
     use crate::ledger::Food;
+    use crate::people::{Activity, Place};
     use crate::sim::Sim;
 
     const FOUNDING: EventId = EventId(0);
@@ -609,6 +615,41 @@ mod tests {
         }
         // With nothing to go by, either.
         assert!(named.iter().all(|n| *n > 10), "{named:?}");
+    }
+
+    #[test]
+    fn where_nobody_can_speak_nobody_gives_thanks() {
+        let mut world = world(Homeland::Valley, 1);
+        for held in world.residents.clone() {
+            world.people[held.index()].born = world.tick - YEAR;
+        }
+        act(&mut world, God::You, Command::GiftGrain { tons: 9 }, &[]);
+        let from = world.events.len() as u32 - 2;
+        for happening in seen::since(&world, from) {
+            judge(&mut world, &happening);
+        }
+        assert_eq!(credited(&world), []);
+    }
+
+    #[test]
+    fn who_goes_to_a_god_is_there_on_the_evening_of_its_day() {
+        let mut world = world(Homeland::Valley, 2);
+        all_hold(&mut world, (800, 0), (0, 0));
+        world.forget_god(God::Rival);
+        world.advance(3 * DAY);
+        let asked = world.events.iter().next_back().expect("a prayer").clone();
+        assert!(matches!(asked.kind, EventKind::Prayed { .. }));
+        let mut there = 0;
+        for _ in 0..24 {
+            world.advance(crate::clock::HOUR);
+            let people = world.residents.iter().map(|p| world.person(*p));
+            for person in people.filter(|p| p.activity == Activity::Praying) {
+                assert!(world.gods.as_ref().expect("gods").faith[&person.id][0].trust > 0);
+                assert!(matches!(person.place, Place::Square | Place::Home));
+                there += 1;
+            }
+        }
+        assert!(there * 2 > world.residents.len(), "{there}");
     }
 
     #[test]
@@ -702,6 +743,25 @@ mod tests {
         assert!(held[0].trust < 600);
         assert_eq!(held[0].trust_why.event, asked.id);
         assert!(gods.of(God::You).held() > 0);
+    }
+
+    #[test]
+    fn either_god_is_forgotten_after_a_year_without_a_believer() {
+        for god in God::ALL {
+            let mut world = world(Homeland::Desert, 1);
+            let mut days = 0;
+            while world.gods.as_ref().expect("gods").of(god).lost.is_none() {
+                all_hold(&mut world, (0, 0), (0, 0));
+                world.advance(DAY);
+                days += 1;
+                assert!(days <= 2 * 360, "{god}");
+            }
+            let standing = world.gods.as_ref().expect("gods").of(god).clone();
+            let lost = standing.lost.expect("lost");
+            let lost = world.events.get(lost).expect("logged");
+            assert_eq!(lost.kind, EventKind::GodForgotten { god });
+            assert_eq!(lost.tick - standing.last_believed, YEAR);
+        }
     }
 
     #[test]
