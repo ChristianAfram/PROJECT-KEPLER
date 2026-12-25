@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 4 are done (version 1.1). Now two tracks of `docs/PLAN.md`: version 1.2 Faith (`kepler/m5`, gates B1 to B7) and the test of the planet engine (`kepler/engine`, gates E1 to E4).
-**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. The human publishes `v1.1.0` (B3).
+**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). Merge PR #9 when its check is green, without waiting for it.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -135,3 +135,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 60 | M4 independent review, simulation half | opus | medium | 14 findings, 1 must fix (worlds of 1.0 could not go back in time): fixed by the orchestrator, tests added |
 | 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
 | 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
+| 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | running |
+| 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | running |
+| 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | running |
+| 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | running |

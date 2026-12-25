@@ -144,3 +144,13 @@ Written before the works were built. "Grown" means a world with living customs a
 | E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `cargo test -p kepler-sim --test coarse e2` |
 | E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | same, `e3` |
 | E4 Looking is logged | Same seed and commands, with looking among them, give the same hash twice and with one thread or four. | same, `e4` |
+
+## Milestone 6: blood (written before it was built)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| T1 Ties have causes | Every tie (friendship, love, grudge, feud) cites what the two lived through; walking back ends in weather, a command or the founding. No tie to somebody who never shared the village. | `cargo test -p kepler-sim --test ties t1` |
+| T2 They matter | Against the same world without ties, over 40 runs: who marries, who shares food and whose idea is followed each differ in at least 20 % of cases, the way the tie should move them. | same, `t2` |
+| T3 They are inherited | In at least 20 of 40 runs of 100 years a feud outlives both people who began it, and at least half of all feuds end, each with its cause. | same, `t3` |
+| T4 Stories | Every land and seed gives at least 10 stories in 100 years: 4 or more linked events about the same people or houses, over at least 2 years, each with a turn. No two of a world are of the same events. | same, `t4` |
+| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace` |
