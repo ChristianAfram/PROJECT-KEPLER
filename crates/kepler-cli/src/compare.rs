@@ -54,6 +54,7 @@ pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
     );
     let mut passed = true;
     for (n, land) in lands.into_iter().enumerate() {
+        let land = land.to_string();
         for (m, measure) in MEASURES.into_iter().enumerate() {
             let of = |model: usize| {
                 let runs = done.iter().skip(n).step_by(lands.len());
