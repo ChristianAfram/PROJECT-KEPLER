@@ -11,5 +11,5 @@ of paid minutes) was settled the same day: the human made the repository public.
 land). Residents and births agree within 10 %; hunger deaths in the valley are 12 % off, and spreads in desert and snow up
 to 76 %. Tried: the counted model twice corrected, then the full model run against itself with other luck, seven times: it
 misses the same gate in 42 of 42 pairs. So ten seeds cannot decide it. The gate is kept, not loosened. E2b asks the same
-limits of 200 seeds. E2b passed on 26 December 2026 in all
-twelve lines (worst: valley hunger deaths +8.7 %), so building goes on. Needed from the human: nothing.
+limits of 200 seeds and passed the same day in all twelve lines (worst: valley hunger deaths +8.7 %), so building goes on.
+Needed from the human: nothing.
