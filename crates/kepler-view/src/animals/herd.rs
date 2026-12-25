@@ -3,6 +3,7 @@
 //! the same picture, the frame rate changes nothing and everything stands still
 //! when time does.
 
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
@@ -14,6 +15,7 @@ use kepler_sim::valley::{Cover, Field, GRID, SIZE_M, Valley};
 
 use super::model::Species;
 use crate::settlement::plan::{self, Shape, Square};
+use crate::terrain;
 
 /// Food on the hoof that one drawn reindeer stands for, grams.
 pub const REINDEER_G: f64 = 2.0e6;
@@ -32,6 +34,10 @@ const STORE_KEEP_M: f32 = 16.0;
 /// Room left round the places where works stand or could.
 const SITE_KEEP_M: f32 = 18.0;
 const FIELD_KEEP_M: f32 = 3.0;
+/// Room for a body beside a tree or shrub.
+const BODY_M: f32 = 1.2;
+/// Side of the squares the trees are sorted into.
+const GROVE_M: f32 = 24.0;
 
 /// Hours between which the animals rest.
 const NIGHT: (f32, f32) = (20.5, 5.0);
@@ -61,6 +67,12 @@ pub struct Ground<'a> {
     pub valley: &'a Valley,
     store: [[f32; 2]; 2],
     fields: Vec<&'a Field>,
+    /// Trees, palms and shrubs with their girth, by square.
+    groves: HashMap<(i32, i32), Vec<([f32; 2], f32)>>,
+}
+
+fn grove(p: [f32; 2]) -> (i32, i32) {
+    ((p[0] / GROVE_M) as i32, (p[1] / GROVE_M) as i32)
 }
 
 fn in_field(field: &Field, p: [f32; 2], margin: f32) -> bool {
@@ -72,8 +84,13 @@ fn in_field(field: &Field, p: [f32; 2], margin: f32) -> bool {
 impl<'a> Ground<'a> {
     pub fn new(valley: &'a Valley) -> Self {
         let square = Square::new(valley);
+        let mut groves: HashMap<_, Vec<_>> = HashMap::new();
+        for (at, girth) in terrain::standing(valley) {
+            groves.entry(grove(at)).or_default().push((at, girth));
+        }
         Self {
             valley,
+            groves,
             store: [square.barn, square.silo],
             fields: valley.fields.iter().chain(&valley.clearings).collect(),
         }
@@ -83,6 +100,19 @@ impl<'a> Ground<'a> {
         let line = self.valley.river.windows(2);
         line.into_iter()
             .any(|w| plan::off_segment(p, w[0], w[1]) < RIVER_KEEP_M)
+    }
+
+    /// Whether anything that grows comes within `room` metres of a point.
+    pub fn in_growth(&self, p: [f32; 2], room: f32) -> bool {
+        // The widest crown is well under a square across.
+        let reach = ((room + GROVE_M / 2.0) / GROVE_M).ceil() as i32;
+        let (i, j) = grove(p);
+        (i - reach..=i + reach).any(|x| {
+            (j - reach..=j + reach).any(|y| {
+                let here = self.groves.get(&(x, y));
+                here.is_some_and(|g| g.iter().any(|(o, r)| plan::distance(*o, p) < r + room))
+            })
+        })
     }
 
     /// Fields are kept whether they are sown or not: the herds stay on pasture.
@@ -134,7 +164,8 @@ impl<'a> Ground<'a> {
     /// The whole disc is open ground.
     fn open(&self, centre: [f32; 2], radius: f32) -> bool {
         let rings = (radius / 3.5).ceil() as usize;
-        self.pasture(centre)
+        !self.in_growth(centre, radius + BODY_M)
+            && self.pasture(centre)
             && (1..=rings).all(|ring| {
                 let r = radius * ring as f32 / rings as f32;
                 let points = (TAU * r / 3.5).ceil() as usize;
@@ -676,6 +707,20 @@ fn yard(ground: &Ground, plot: usize, size: u8) -> Option<Yard> {
         side,
         half,
     };
+    let worksite = valley
+        .sites
+        .iter()
+        .any(|s| plan::distance(*s, yard.centre) < SITE_KEEP_M + half.x);
+    // Hens and dogs are small: they pass close by a trunk.
+    let grown = [-1.0f32, -0.5, 0.0, 0.5, 1.0].into_iter().any(|x| {
+        [-1.0f32, 0.0, 1.0].into_iter().any(|y| {
+            let p = (centre + side * (x * half.x) + front * (y * half.y)).to_array();
+            ground.in_growth(p, 0.6)
+        })
+    });
+    if worksite || grown {
+        return None;
+    }
     let clear = [-1.0f32, 0.0, 1.0].into_iter().all(|x| {
         [-1.0f32, 1.0].into_iter().all(|y| {
             let p = (centre + side * (x * half.x) + front * (y * half.y)).to_array();

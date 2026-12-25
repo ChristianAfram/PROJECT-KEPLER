@@ -520,6 +520,39 @@ fn plant(valley: &Valley) -> Vec<Tree> {
     (flora::of(valley.homeland).plant)(&Site::of(valley))
 }
 
+/// What is up to this high can be in an animal's way, metres.
+const HEAD_HIGH_M: f32 = 2.4;
+
+/// How far from its foot a plant of this size reaches at the height of an animal.
+fn girth(skeleton: &Skeleton, size: f32) -> f32 {
+    let limbs = skeleton.limbs.iter().flat_map(|l| l.path.iter());
+    let cards = skeleton.cards.iter().flat_map(|c| {
+        let tip = c.foot + c.along - Vec3::Y * c.droop;
+        [(c.foot, 0.0), (tip, 0.0)]
+    });
+    limbs
+        .copied()
+        .chain(cards)
+        .filter(|(at, _)| at.y * size < HEAD_HIGH_M)
+        .map(|(at, thick)| (at.xz().length() + thick) * size)
+        .fold(0.0, f32::max)
+}
+
+/// Where everything a land grows stands, in valley metres, and how much room it
+/// takes up down among the animals.
+pub fn standing(valley: &Valley) -> Vec<([f32; 2], f32)> {
+    let mut grown: BTreeMap<u32, Skeleton> = BTreeMap::new();
+    plant(valley)
+        .iter()
+        .map(|t| {
+            let skeleton = grown
+                .entry(t.variant as u32)
+                .or_insert_with(|| tree::grow(t.variant));
+            (t.at, girth(skeleton, t.size * stand::width(t)))
+        })
+        .collect()
+}
+
 /// The band of distances in which a grown level of detail shows. Beyond the last
 /// the pictures take over.
 fn range(changes: &[(f32, f32); LODS], lod: usize) -> VisibilityRange {
