@@ -197,7 +197,8 @@ fn chosen(here: &Here, aim: Aim) -> Option<Tick> {
 /// The world was taken back to `now`: nothing can have been read or chosen later.
 pub(crate) fn forget_after(notes: &mut Lines, now: Tick) {
     for (key, value) in notes.iter_mut() {
-        let dated = key == READ || key.starts_with(AIM);
+        let told = key == super::faith::TOLD_LOST;
+        let dated = told || key == READ || key.starts_with(AIM);
         if dated && value.parse::<Tick>().is_ok_and(|at| at > now) {
             *value = now.to_string();
         }
