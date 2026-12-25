@@ -1259,4 +1259,54 @@ mod tests {
         assert!(seed_days > 30, "{seed_days}");
         assert!((i64::from(days - w.economy.days_of_food) - seed_days).abs() <= 10);
     }
+
+    /// Two homes with a full pantry and an empty store: who lost theirs to a fire
+    /// goes short because of it, and nobody else does.
+    #[test]
+    fn a_burnt_pantry_is_named_when_they_go_short() {
+        let mut world = Sim::new(3).world().clone();
+        let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+        for &home in &homes {
+            let full = PANTRY_DAYS * world.household_need(home);
+            let held = world.food.balance(Food::Pantry(home));
+            let missing = (full - held).max(0);
+            world
+                .food
+                .transfer(Food::Granary, Food::Pantry(home), missing);
+        }
+        world.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        world.tick += DAY;
+        Economy::run(&mut world);
+
+        let mark = |home: HouseholdId, w: &World| {
+            commands::Mark::Home(w.household(home).plot.expect("lives somewhere"))
+        };
+        for &home in &homes {
+            let at = mark(home, &world);
+            crate::systems::fire::strike(&mut world, at, FOUNDING);
+            if !world.works.burnt.is_empty() {
+                break;
+            }
+        }
+        let fire = world.works.burnt[0].event;
+        let burnt_out = world.events.get(fire).and_then(|e| e.household);
+        for _ in 0..SHORT_AFTER_DAYS {
+            world.tick += DAY;
+            Economy::run(&mut world);
+        }
+        let mut short: Vec<_> = world
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::HouseholdShort { .. }))
+            .collect();
+        short.retain(|e| e.household == burnt_out || e.causes.contains(&fire));
+        assert_eq!(short.len(), 1, "only they are short because of it");
+        assert_eq!(short[0].household, burnt_out);
+        assert!(short[0].causes.contains(&fire));
+
+        // A fire longer ago than that explains nothing.
+        let home = burnt_out.expect("somebody's house");
+        world.tick += DAY;
+        assert_eq!(burnt_pantry(&world, home), None);
+    }
 }

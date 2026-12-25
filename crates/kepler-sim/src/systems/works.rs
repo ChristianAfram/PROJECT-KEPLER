@@ -8,26 +8,29 @@
 //! - Upkeep. Every work wears a little each day. Making that good costs labour and
 //!   a little money. While the store is empty or many homes are short of food
 //!   nobody sees to it, nor ever to more works than the people left can keep up,
-//!   the oldest first; what is neglected wears fast. `WorkWorn` below `SOUND` and `WorkRuined` at nothing cite the open
-//!   shortage, those who are gone, or the lightning that struck it. `WorkMended`
-//!   once it is well above that again cites what ended the neglect, then the wear.
+//!   the oldest first; what is neglected wears fast. `WorkWorn` below `SOUND` and
+//!   `WorkRuined` at nothing cite the open shortage, those who are gone, or the
+//!   lightning that struck it. `WorkMended` once it is well above that again cites
+//!   what ended the neglect, then the wear.
 //! - Giving up. A building site that hunger keeps empty for long falls to ruin
 //!   too, and makes room for another idea.
-//! - Ideas. Once settled in, once a month, the village looks back on twelve years: what customs learn
-//!   from (`Lesson`) and besides dry seasons, hard winters, dead children, fevers,
-//!   homes short of food, traders, and years in which all the land was sown, each
-//!   once a year. What was lived through since the last idea of its
-//!   kind speaks for a work; when that is as much as this homeland needs for it,
-//!   the work with most of what it needs becomes the idea of somebody it touches:
-//!   one of the people in those events or their closest kin, else one of a trade
-//!   that would use it. `IdeaCame` cites the events. One idea at a time, and not
-//!   more than one in some years; an idea the player whispered takes its place.
+//! - Ideas. Once a month, after the years of settling in, the village looks back
+//!   on twelve years: what customs learn from (`Lesson`) and besides dry seasons,
+//!   hard winters, dead children, fevers, homes short of food, traders, and years
+//!   in which all the land was sown, each once a year. What was lived through since
+//!   the last idea of its kind speaks for a work; when that is as much as this
+//!   homeland needs for it, the work with most of what it needs becomes the idea of
+//!   somebody it touches: one of the people in those events or their closest kin,
+//!   else one of a trade that would use it. `IdeaCame` cites the events. One idea
+//!   at a time, and not more than one in some years; an idea the player whispered
+//!   takes its place at any time.
 //! - Beginning. With nobody pressed by hunger, people enough to keep up one work
-//!   more, nothing else being built, and a treasury that
-//!   holds several times the price, the village takes the idea up. The price for
-//!   stone and iron goes `Treasury -> Hinterland`. `WorkBegun` cites the idea and,
-//!   if that had to wait, what filled the store since. A ruin of the kind is built
-//!   up again, for less. An idea that waited too long is forgotten.
+//!   more, nothing else being built, and a treasury that holds several times the
+//!   price (`waits_for`), the village takes the idea up. The price for stone and
+//!   iron goes `Treasury -> Hinterland`. `WorkBegun` is about whose idea it was and
+//!   cites the idea and, if that had to wait, what filled the store since. A ruin
+//!   of the kind is built up again, for less. An idea that waited too long is
+//!   forgotten.
 //!
 //! No rule asks for the homeland: its numbers are in `homeland::Building`. What a
 //! work is worth is in `works::Gains`.
