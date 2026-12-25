@@ -5,6 +5,7 @@
 //! on the same days as there. `approximate`: it never leaps from house to house, and
 //! nobody freezes for want of a house.
 
+use super::homes::Night;
 use super::log::Told;
 use super::numbers::customs::{Rule, rule};
 use super::numbers::works::{self as w, Lived, reasons};
@@ -474,14 +475,11 @@ impl Counts {
         if !dice.chance(chance) || self.homes[n].souls.is_empty() {
             return;
         }
-        let home = &mut self.homes[n];
-        self.food.burnt += hearths.burn(n);
-        for soul in &mut home.souls {
-            let health = i32::from(soul.health);
-            let least = health.min(super::numbers::demography::FRAIL_HEALTH);
-            soul.health = (health - f::NIGHT_TOLL).max(least) as i16;
-        }
-        home.settled = false;
+        let night = Night {
+            toll: f::NIGHT_TOLL as i16,
+            spared: super::numbers::demography::FRAIL_HEALTH as i16,
+        };
+        self.food.burnt += hearths.burn(n, &self.homes[n], self.months(), night);
         let event = self.tell(Told::HouseBurned, &[cause]);
         self.works.burnt.push(Burnt {
             plot: n as u32,

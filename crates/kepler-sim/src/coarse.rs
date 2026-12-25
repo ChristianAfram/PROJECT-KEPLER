@@ -607,6 +607,9 @@ impl Counts {
         let mut gains = self.gains();
         loop {
             self.day(&gains, hearths);
+            if self.tick % MONTH == 0 {
+                hearths.grow_older(&self.homes, self.months());
+            }
             self.hold_market(&gains, hearths);
             self.build(hearths);
             gains = self.gains();
