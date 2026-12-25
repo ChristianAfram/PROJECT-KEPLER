@@ -300,6 +300,44 @@ impl Shell {
         self.index.extend(other.index.iter().map(|i| i + first));
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Keep the triangles whose middle passes.
+    pub fn keep(&mut self, stays: impl Fn(Vec3) -> bool) {
+        let at = &self.at;
+        let (triangles, _) = self.index.as_chunks::<3>();
+        let middle =
+            |t: &[u32; 3]| t.iter().map(|&i| Vec3::from(at[i as usize])).sum::<Vec3>() / 3.0;
+        let kept: Vec<u32> = triangles
+            .iter()
+            .filter(|t| stays(middle(t)))
+            .flatten()
+            .copied()
+            .collect();
+        self.index = kept;
+    }
+
+    /// Multiply the colour of every vertex by what `by` says for its place.
+    pub fn stain(&mut self, by: impl Fn(Vec3) -> Vec3) {
+        for (at, colour) in self.at.iter().zip(&mut self.colour) {
+            let t = by(Vec3::from(*at));
+            for k in 0..3 {
+                colour[k] *= t[k];
+            }
+        }
+    }
+
+    /// The box round every corner that a triangle uses.
+    #[cfg(test)]
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let points = self.index.iter().map(|&i| Vec3::from(self.at[i as usize]));
+        points.fold((Vec3::MAX, Vec3::MIN), |(low, high), p| {
+            (low.min(p), high.max(p))
+        })
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> usize {
         self.index.len() / 3

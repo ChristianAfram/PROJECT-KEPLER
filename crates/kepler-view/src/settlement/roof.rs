@@ -101,13 +101,21 @@ impl Roof {
 
     /// Weathering of the covering at a place: patches, streaks and moss.
     fn tint(&self, x: f32, d: f32, front: f32) -> Vec3 {
+        // On a great roof the patches are as large as it is, not as a tile.
+        let broad = self.great();
+        let (scale, streak) = if broad { (0.35, 0.0) } else { (1.0, 0.10) };
         let patch = 1.0
-            + 0.16 * noise(x * 0.7 + self.seed, d * 0.7 + front * 9.0)
-            + 0.10 * noise(x * 3.1, d * 0.45);
+            + 0.16 * noise(x * 0.7 * scale + self.seed, d * 0.7 * scale + front * 9.0)
+            + streak * noise(x * 3.1, d * 0.45);
         let mut tint = Vec3::splat(patch);
         // Moss gathers low down and on the back, more on a house nobody mends.
-        let damp = noise(x * 0.9 + 31.0 * front, d * 0.9 + self.seed);
-        let threshold = if self.ruin { -0.15 } else { 0.72 - 0.06 * d };
+        let damp = noise(x * 0.9 * scale + 31.0 * front, d * 0.9 * scale + self.seed);
+        let from_ridge = if broad { 0.02 } else { 0.06 };
+        let threshold = if self.ruin {
+            -0.15
+        } else {
+            0.72 - from_ridge * d
+        };
         let moss = ((damp - threshold) * 2.5).clamp(0.0, 1.0);
         // Red clay needs more green than straw does to read as mossed.
         let hue = if self.cover == Cover::Tile {
@@ -117,6 +125,11 @@ impl Roof {
         };
         tint *= Vec3::ONE.lerp(hue, moss);
         tint
+    }
+
+    /// Longer than any cottage's.
+    fn great(&self) -> bool {
+        self.half_x > 6.5
     }
 
     pub fn build(&self, shell: &mut Shell) {
@@ -246,7 +259,8 @@ impl Roof {
                 // Every piece of a course has slipped its own little way.
                 let slip = |c: usize| 0.045 * (hash(c as i32 + k as i32 * 97, 5) - 0.5);
                 let (l0, l1) = (low + slip(i), low + slip(i + 1));
-                let own = 0.86 + 0.28 * hash((i + 131 * k) as i32, s.front as i32);
+                let spread = if self.great() { 0.1 } else { 0.28 };
+                let own = 1.0 + spread * (hash((i + 131 * k) as i32, s.front as i32) - 0.5);
                 let corner = |x: f32, d: f32, h: f32| {
                     let tint = self.tint(x, d, s.front) * own;
                     (self.point(s, x, d, h), self.surf.mul(tint))

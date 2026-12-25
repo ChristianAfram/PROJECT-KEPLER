@@ -8,6 +8,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use kepler_sim::Homeland;
 use kepler_sim::valley::Valley;
 use kepler_sim::world::RiverBand;
 
@@ -29,10 +30,14 @@ const NEAR_M: f32 = 6_000.0;
 /// How far the ribbon reaches over the land on either side: room for the shore.
 const SHORE_M: f32 = 9.0;
 
-type Water = ExtendedMaterial<StandardMaterial, Running>;
+pub(crate) type Water = ExtendedMaterial<StandardMaterial, Running>;
+
+/// The mesh of the river itself, as against water led off it.
+#[derive(Component)]
+struct River;
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
-struct Running {
+pub(crate) struct Running {
     #[uniform(100)]
     stream: Stream,
     #[texture(101, dimension = "2d_array")]
@@ -53,6 +58,9 @@ struct Stream {
     rain: f32,
     /// Snow lying on the shore, 0..=1.
     snow: f32,
+    /// How far the edge strays into bays and spits and the water breaks over
+    /// shallows: 1 for the river, next to nothing for a ditch.
+    bays: f32,
     /// The land's shore: bare earth, stones and the edge of what grows.
     earth: Vec3,
     gravel: Vec3,
@@ -76,6 +84,7 @@ impl Stream {
             speed: 0.7 + 1.6 * high,
             rain: smooth(0.0, 1_500.0, rain_um_h as f32),
             snow: f32::from(snow) / 8.0,
+            bays: 1.0,
             earth: Vec3::from(shore.earth),
             gravel: Vec3::from(shore.gravel),
             lip: Vec3::from(shore.lip),
@@ -219,6 +228,35 @@ fn stream(timeline: &Timeline, snow: &Snow) -> Stream {
     )
 }
 
+/// Water in a ditch or a mill race of this land: the river's, shallow, slow
+/// and brown-green.
+pub(crate) fn led(server: &AssetServer, land: Homeland) -> Water {
+    let shore = Biome::of(land).shore;
+    let stream = Stream {
+        deep: Vec3::new(0.045, 0.062, 0.028),
+        murk: 3.0,
+        speed: 0.45,
+        bays: 0.06,
+        ..Stream::new(&shore, NORMAL_MM as i32, RiverBand::Normal, 0, 0)
+    };
+    water(server, stream)
+}
+
+fn water(server: &AssetServer, stream: Stream) -> Water {
+    Water {
+        base: StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        },
+        extension: Running {
+            stream,
+            // Already loading with their sampler, see `scans`.
+            colour: server.load("textures/ground_colour.ktx2"),
+            normal: server.load("textures/ground_normal.ktx2"),
+        },
+    }
+}
+
 fn spawn(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
@@ -230,18 +268,8 @@ fn spawn(
     let valley = timeline.valley();
     commands.spawn((
         Mesh3d(meshes.add(water_mesh(valley, level(&timeline)))),
-        MeshMaterial3d(waters.add(Water {
-            base: StandardMaterial {
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            },
-            extension: Running {
-                stream: stream(&timeline, &snow),
-                // Already loading with their sampler, see `scans`.
-                colour: server.load("textures/ground_colour.ktx2"),
-                normal: server.load("textures/ground_normal.ktx2"),
-            },
-        })),
+        MeshMaterial3d(waters.add(water(&server, stream(&timeline, &snow)))),
+        River,
         NotShadowCaster,
         OfLand::of(&timeline),
     ));
@@ -251,7 +279,7 @@ fn follow(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
     mut shown: Local<Visited<Option<i32>>>,
-    river: Single<(&Mesh3d, &MeshMaterial3d<Water>)>,
+    river: Single<(&Mesh3d, &MeshMaterial3d<Water>), With<River>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
 ) {
@@ -263,6 +291,22 @@ fn follow(
         && let Some(mut water) = waters.get_mut(&water.0)
     {
         water.extension.stream = now;
+    }
+    // Rain and snow fall on led water too.
+    let led: Vec<_> = waters
+        .iter()
+        .filter(|(_, w)| w.extension.stream.bays < 0.5)
+        .filter(|(_, w)| {
+            let s = w.extension.stream;
+            (s.rain, s.snow) != (now.rain, now.snow)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in led {
+        if let Some(mut water) = waters.get_mut(id) {
+            water.extension.stream.rain = now.rain;
+            water.extension.stream.snow = now.snow;
+        }
     }
     let level = level(&timeline);
     if shown.of(&timeline).replace(level) != Some(level)

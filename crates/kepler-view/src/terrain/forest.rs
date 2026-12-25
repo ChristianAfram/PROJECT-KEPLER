@@ -5,6 +5,7 @@
 //! bushes and young trees; hedgerows run along fields, orchards and old oaks
 //! stand between the houses. Where a plant stands is decoration.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::camera::visibility::VisibilityRange;
@@ -18,6 +19,8 @@ use crate::moving::{ArriveSet, OfLand, on_arrival};
 use crate::road::track as road;
 use crate::scans::Scans;
 use crate::settlement::plan;
+use crate::settlement::projects::{self, Felled, ReadVillage, Village};
+use crate::space;
 use crate::worn;
 
 mod abroad;
@@ -28,7 +31,7 @@ mod stand;
 mod tree;
 
 use material::Greenery;
-use stand::Woods;
+use stand::{Plant, Tile, Woods};
 use tree::{LODS, Skeleton, Variant};
 
 const MOST_TREES: usize = 12_000;
@@ -549,10 +552,13 @@ pub(super) fn spawn(
     scans.await_image(&leaves);
     let material = materials.add(material::material(leaves, images.add(pictures)));
     commands.insert_resource(Planted(material.clone()));
-    let trees: Vec<_> = plant(valley)
+    let all: Vec<_> = plant(valley)
         .iter()
         .map(|tree| stand::placed(valley, tree))
         .collect();
+    let felled = projects::felled(valley, &timeline.world().works);
+    let gone: Vec<bool> = all.iter().map(|p| is_felled(valley, &felled, p)).collect();
+    let trees = left(&all, &gone);
     let tiles = stand::pictures(&trees, &stock, &frames);
     let of = OfLand::of(&timeline);
     stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material, of);
@@ -564,6 +570,93 @@ pub(super) fn spawn(
         trees.len(),
         started.elapsed().as_secs_f32()
     );
+    commands.insert_resource(Grown {
+        all,
+        gone,
+        felled,
+        stock,
+        frames,
+        material,
+    });
+}
+
+/// Every plant the land grows, and which the village has cut down.
+#[derive(Resource)]
+struct Grown {
+    all: Vec<Plant>,
+    gone: Vec<bool>,
+    felled: Vec<Felled>,
+    stock: Stock,
+    frames: Vec<Option<impostor::Picture>>,
+    material: Handle<Greenery>,
+}
+
+fn is_felled(valley: &Valley, felled: &[Felled], plant: &Plant) -> bool {
+    let at = space::to_valley(valley, plant.transform.translation);
+    felled.iter().any(|f| f.holds(at))
+}
+
+fn left(all: &[Plant], gone: &[bool]) -> Vec<Plant> {
+    let standing = all.iter().zip(gone).filter(|(_, gone)| !**gone);
+    standing.map(|(p, _)| *p).collect()
+}
+
+/// Cut the trees where the village has built or cleared, and let them stand
+/// again where it has not yet. Only the cells and tiles touched are remade.
+fn fell(
+    timeline: Res<Timeline>,
+    village: Res<Village>,
+    mut grown: ResMut<Grown>,
+    mut woods: ResMut<Woods>,
+    tiles: Query<(Entity, &Tile)>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let valley = timeline.valley();
+    let felled = projects::felled(valley, &village.works);
+    if felled == grown.felled {
+        return;
+    }
+    let gone: Vec<bool> = grown
+        .all
+        .iter()
+        .map(|p| is_felled(valley, &felled, p))
+        .collect();
+    let changed = || {
+        let pairs = grown.all.iter().zip(gone.iter().zip(&grown.gone));
+        pairs.filter(|(_, (now, was))| now != was).map(|(p, _)| p)
+    };
+    let cells: BTreeSet<_> = changed()
+        .map(|p| Woods::cell(p.transform.translation))
+        .collect();
+    let squares: BTreeSet<_> = changed()
+        .map(|p| stand::tile_of(p.transform.translation))
+        .collect();
+    let trees = left(&grown.all, &gone);
+    let mut within: BTreeMap<_, Vec<Plant>> = cells.iter().map(|c| (*c, Vec::new())).collect();
+    for plant in &trees {
+        if let Some(cell) = within.get_mut(&Woods::cell(plant.transform.translation)) {
+            cell.push(*plant);
+        }
+    }
+    for (cell, plants) in within {
+        woods.regrow(&mut commands, cell, plants);
+    }
+    for (entity, tile) in &tiles {
+        if squares.contains(&tile.0) {
+            commands.entity(entity).despawn();
+        }
+    }
+    let again: Vec<_> = trees
+        .iter()
+        .filter(|p| squares.contains(&stand::tile_of(p.transform.translation)))
+        .copied()
+        .collect();
+    let remade = stand::pictures(&again, &grown.stock, &grown.frames);
+    let of = OfLand::of(&timeline);
+    stand::spawn_pictures(&mut commands, remade, &mut meshes, &grown.material, of);
+    grown.gone = gone;
+    grown.felled = felled;
 }
 
 pub(super) fn follow(
@@ -590,7 +683,14 @@ pub(super) fn follow(
 pub(super) fn plugin(app: &mut App) {
     on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(material::plugin)
+        .init_resource::<Village>()
         .add_systems(Update, follow.in_set(Phase::Show))
+        .add_systems(
+            Update,
+            fell.run_if(resource_changed::<Village>)
+                .after(ReadVillage)
+                .in_set(Phase::Show),
+        )
         // After the camera has been placed.
         .add_systems(
             PostUpdate,

@@ -99,7 +99,7 @@ impl Unit {
 
 /// The thick grass roof of a gable `w` wide and `d` deep about the origin, its
 /// ridge along z. A neglected one has fallen in.
-fn turf_roof(s: &mut Shell, w: f32, d: f32, eave: f32, ruin: bool, seed: f32) {
+pub(super) fn turf_roof(s: &mut Shell, w: f32, d: f32, eave: f32, ruin: bool, seed: f32) {
     let half = w * 0.5;
     let rise = half * PITCH.to_radians().tan();
     let high = eave + rise;
@@ -215,7 +215,7 @@ fn turf_roof(s: &mut Shell, w: f32, d: f32, eave: f32, ruin: bool, seed: f32) {
 
 /// A bank of stone and sods against a wall from `a` to `b`, sloping down
 /// outwards from `high`.
-fn bank(s: &mut Shell, a: Vec3, b: Vec3, high: f32, seed: f32) {
+pub(super) fn bank(s: &mut Shell, a: Vec3, b: Vec3, high: f32, seed: f32) {
     let along = b - a;
     let long = along.length();
     let out = Vec3::Y.cross(along / long).normalize_or(Vec3::X) * -1.0;
@@ -373,7 +373,7 @@ fn door(body: &mut Shell, w: &Wall, u: f32, wide: f32, high: f32, paint: Surf, r
 }
 
 /// A rough stone: a box with every corner knocked about.
-fn rock(s: &mut Shell, at: Vec3, size: Vec3, turn: Quat, surf: Surf, seed: i32) {
+pub(super) fn rock(s: &mut Shell, at: Vec3, size: Vec3, turn: Quat, surf: Surf, seed: i32) {
     let c: [Vec3; 8] = std::array::from_fn(|i| {
         let side = |bit: usize| if i & bit == 0 { -0.5 } else { 0.5 };
         let own = |n: i32| 0.55 + 0.75 * hash(seed * 11 + i as i32, n);

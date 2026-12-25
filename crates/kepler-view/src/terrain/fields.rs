@@ -6,6 +6,9 @@
 //! Its colours, and the earth banks of irrigated plots, are the land's row of
 //! `scans/biome.rs`.
 //!
+//! A clearing the village has made is one more field, after the old ones; while
+//! it is half made, half of it is turned earth.
+//!
 //! The surface is drawn by `fields.wesl`. Near the camera stalks stand on it, in
 //! small shared patches; far off it is the surface alone.
 
@@ -30,6 +33,7 @@ use crate::camera::MainCamera;
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
 use crate::scans::biome::{self, Biome};
 use crate::scans::{self, Land, Scans};
+use crate::settlement::projects::{self, ReadVillage, Village};
 use crate::space;
 
 /// Width of one strip between furrows, metres.
@@ -411,9 +415,28 @@ pub(super) struct Kit {
 pub(super) struct Plot {
     field: Field,
     order: usize,
-    /// What its mesh and sheaves show now.
-    shown: Option<Season>,
+    /// Turned earth on which nothing is sown yet.
+    bare: bool,
+    /// What its mesh and sheaves show now, and among how many fields.
+    shown: Option<(Season, usize)>,
 }
+
+impl Plot {
+    fn season(&self, season: Season) -> Season {
+        if self.bare {
+            Season {
+                sown: 0.0,
+                ..season
+            }
+        } else {
+            season
+        }
+    }
+}
+
+/// A field that was not there when the land was made: which clearing.
+#[derive(Component)]
+pub(super) struct Cleared(u32);
 
 /// A stook of the field with this order.
 #[derive(Component)]
@@ -479,10 +502,57 @@ pub(super) fn spawn(
             Plot {
                 field,
                 order,
+                bare: false,
                 shown: None,
             },
             Mesh3d(meshes.add(Builder::default().build())),
             MeshMaterial3d(soil.clone()),
+            OfLand::of(&timeline),
+        ));
+    }
+}
+
+/// Add the fields the village has cleared, and take away those it has lost
+/// again.
+pub(super) fn clear(
+    timeline: Res<Timeline>,
+    village: Res<Village>,
+    kit: Res<Kit>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cleared: Query<(Entity, &Cleared, &Plot)>,
+    stooks: Query<(Entity, &Stook)>,
+) {
+    let valley = timeline.valley();
+    let mut wanted: BTreeMap<u32, (Field, bool)> = village
+        .works
+        .built
+        .iter()
+        .filter_map(|w| projects::field_of(valley, w).map(|f| (w.nth, f)))
+        .collect();
+    for (entity, clearing, plot) in &cleared {
+        if wanted.get(&clearing.0) == Some(&(plot.field, plot.bare)) {
+            wanted.remove(&clearing.0);
+            continue;
+        }
+        commands.entity(entity).despawn();
+        for (entity, stook) in &stooks {
+            if stook.0 == plot.order {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+    for (nth, (field, bare)) in wanted {
+        commands.spawn((
+            Plot {
+                field,
+                order: valley.fields.len() + nth as usize,
+                bare,
+                shown: None,
+            },
+            Cleared(nth),
+            Mesh3d(meshes.add(Builder::default().build())),
+            MeshMaterial3d(kit.soil.clone()),
             OfLand::of(&timeline),
         ));
     }
@@ -513,7 +583,7 @@ pub(super) fn follow(
     // A few per frame, as with the ground; the first time all at once.
     let mut left = PER_FRAME;
     for (mut plot, handle) in &mut plots {
-        if plot.shown == Some(season) {
+        if plot.shown == Some((season, count)) {
             continue;
         }
         if plot.shown.is_some() {
@@ -522,8 +592,9 @@ pub(super) fn follow(
             }
             left -= 1;
         }
-        plot.shown = Some(season);
+        plot.shown = Some((season, count));
         let (field, order) = (plot.field, plot.order);
+        let season = plot.season(season);
         if let Some(mut old) = meshes.get_mut(&handle.0) {
             *old = surface(valley, &field, order, count, season);
         }
@@ -565,6 +636,7 @@ pub(super) struct Planted {
 /// Keep stalks standing on the ground before the camera.
 pub(super) fn sow_near(
     timeline: Res<Timeline>,
+    village: Res<Village>,
     kit: Res<Kit>,
     camera: Query<&Transform, With<MainCamera>>,
     plots: Query<&Plot>,
@@ -580,7 +652,7 @@ pub(super) fn sow_near(
     let centre = before(camera);
     let last = last.of(&timeline);
     let moved = last.at.is_none_or(|at| at.distance(centre) > PATCH_M * 1.5);
-    let changed = last.season != Some(season);
+    let changed = last.season != Some(season) || village.is_changed();
     if !moved && !changed {
         return;
     }
@@ -607,6 +679,7 @@ pub(super) fn sow_near(
             continue;
         }
         let turn = Vec2::from_angle(field.angle);
+        let season = plot.season(season);
         for (n, patch) in patches(field, season, plot.order, count).iter().enumerate() {
             let p = Vec2::from(field.centre) + turn.rotate(patch.local);
             if p.distance(near) > PATCH_REACH_M {
@@ -684,7 +757,19 @@ pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "fields.wesl");
     on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Soil>::default())
-        .add_systems(Update, (follow, sow_near, weather).in_set(Phase::Show));
+        .init_resource::<Village>()
+        .add_systems(
+            Update,
+            (
+                clear.run_if(resource_changed::<Village>),
+                follow,
+                sow_near,
+                weather,
+            )
+                .chain()
+                .after(ReadVillage)
+                .in_set(Phase::Show),
+        );
 }
 
 #[cfg(test)]
