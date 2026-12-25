@@ -15,6 +15,7 @@
 //! in a buffer, numbered by the entity's `MeshTag`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::mesh::MeshTag;
@@ -34,7 +35,7 @@ use crate::space;
 mod herd;
 mod model;
 
-use herd::{Animal, Plan, Pose, chance};
+use herd::{Animal, Ground, Growth, Plan, Pose, chance};
 use model::{BONES, Species, VARIANTS};
 
 /// Camera distance within which an animal has its fine shape, metres.
@@ -94,6 +95,8 @@ struct Kind {
 #[derive(Resource, Default)]
 struct Menagerie {
     plan: Plan,
+    /// Planted once a visit, for the herds and then for every change of yards.
+    growth: Arc<Growth>,
     kinds: BTreeMap<Species, Kind>,
     rows: Handle<ShaderBuffer>,
     /// What was last sent to the card.
@@ -103,7 +106,7 @@ struct Menagerie {
 }
 
 /// One animal on screen.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, PartialEq)]
 struct Creature {
     animal: Animal,
     /// Its place among those of its species.
@@ -290,7 +293,8 @@ fn arrive(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let valley = timeline.valley();
-    let plan = herd::lay_out(valley);
+    let growth = Arc::new(Growth::of(valley));
+    let plan = herd::lay_out(&Ground::on(valley, growth.clone()));
     let rows = buffers.add(ShaderBuffer::new(
         vec![Row::default(); ROWS],
         RenderAssetUsages::default(),
@@ -322,6 +326,7 @@ fn arrive(
         .collect();
     let menagerie = Menagerie {
         plan,
+        growth,
         kinds,
         rows,
         sent: Vec::new(),
@@ -346,7 +351,7 @@ fn yards(
     mut commands: Commands,
     timeline: Res<Timeline>,
     mut menagerie: ResMut<Menagerie>,
-    standing: Query<(Entity, &Creature)>,
+    mut standing: Query<(Entity, &mut Creature)>,
 ) {
     let mut houses: Vec<(u32, u8)> = timeline
         .world()
@@ -363,20 +368,33 @@ fn yards(
         return;
     }
     menagerie.houses = houses;
-    for (entity, creature) in &standing {
-        if creature.yard {
-            commands.entity(entity).despawn();
+    let ground = Ground::on(timeline.valley(), menagerie.growth.clone());
+    let mut ranks = BTreeMap::new();
+    let mut wanted: BTreeMap<u64, Creature> = herd::yards(&ground, &menagerie.houses)
+        .into_iter()
+        .map(|animal| {
+            let rank = ranks.entry(animal.species).or_insert(0usize);
+            let creature = Creature {
+                animal,
+                rank: *rank,
+                yard: true,
+            };
+            *rank += 1;
+            (animal.id, creature)
+        })
+        .collect();
+    for (entity, mut creature) in &mut standing {
+        if !creature.yard {
+            continue;
+        }
+        match wanted.remove(&creature.animal.id) {
+            Some(now) => {
+                creature.set_if_neq(now);
+            }
+            None => commands.entity(entity).despawn(),
         }
     }
-    let mut ranks = BTreeMap::new();
-    for animal in herd::yards(timeline.valley(), &menagerie.houses) {
-        let rank = ranks.entry(animal.species).or_insert(0usize);
-        let creature = Creature {
-            animal,
-            rank: *rank,
-            yard: true,
-        };
-        *rank += 1;
+    for creature in wanted.into_values() {
         spawn(&mut commands, &menagerie, &timeline, creature);
     }
 }

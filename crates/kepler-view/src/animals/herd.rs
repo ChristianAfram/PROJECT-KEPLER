@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use kepler_sim::World;
@@ -15,6 +16,7 @@ use kepler_sim::valley::{Cover, Field, GRID, SIZE_M, Valley};
 
 use super::model::Species;
 use crate::settlement::plan::{self, Shape, Square};
+use crate::settlement::projects;
 use crate::terrain;
 
 /// Food on the hoof that one drawn reindeer stands for, grams.
@@ -34,6 +36,8 @@ const STORE_KEEP_M: f32 = 16.0;
 /// Room left round the places where works stand or could.
 const SITE_KEEP_M: f32 = 18.0;
 const FIELD_KEEP_M: f32 = 3.0;
+/// From the middle of the water channel, dug or yet to be.
+const CHANNEL_KEEP_M: f32 = 3.0;
 /// Room for a body beside a tree or shrub.
 const BODY_M: f32 = 1.2;
 /// Side of the squares the trees are sorted into.
@@ -62,13 +66,34 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What grows in a valley and where its channel runs. Planting it takes long,
+/// and it depends on the valley only.
+#[derive(Default)]
+pub struct Growth {
+    /// Trees, palms and shrubs with their girth, by square.
+    groves: HashMap<(i32, i32), Vec<([f32; 2], f32)>>,
+    channel: Vec<Vec2>,
+}
+
+impl Growth {
+    pub fn of(valley: &Valley) -> Self {
+        let mut groves: HashMap<_, Vec<_>> = HashMap::new();
+        for (at, girth) in terrain::standing(valley) {
+            groves.entry(grove(at)).or_default().push((at, girth));
+        }
+        Self {
+            groves,
+            channel: projects::channel(valley),
+        }
+    }
+}
+
 /// The land as an animal sees it.
 pub struct Ground<'a> {
     pub valley: &'a Valley,
     store: [[f32; 2]; 2],
     fields: Vec<&'a Field>,
-    /// Trees, palms and shrubs with their girth, by square.
-    groves: HashMap<(i32, i32), Vec<([f32; 2], f32)>>,
+    growth: Arc<Growth>,
 }
 
 fn grove(p: [f32; 2]) -> (i32, i32) {
@@ -83,14 +108,14 @@ fn in_field(field: &Field, p: [f32; 2], margin: f32) -> bool {
 
 impl<'a> Ground<'a> {
     pub fn new(valley: &'a Valley) -> Self {
+        Self::on(valley, Arc::new(Growth::of(valley)))
+    }
+
+    pub fn on(valley: &'a Valley, growth: Arc<Growth>) -> Self {
         let square = Square::new(valley);
-        let mut groves: HashMap<_, Vec<_>> = HashMap::new();
-        for (at, girth) in terrain::standing(valley) {
-            groves.entry(grove(at)).or_default().push((at, girth));
-        }
         Self {
             valley,
-            groves,
+            growth,
             store: [square.barn, square.silo],
             fields: valley.fields.iter().chain(&valley.clearings).collect(),
         }
@@ -109,7 +134,7 @@ impl<'a> Ground<'a> {
         let (i, j) = grove(p);
         (i - reach..=i + reach).any(|x| {
             (j - reach..=j + reach).any(|y| {
-                let here = self.groves.get(&(x, y));
+                let here = self.growth.groves.get(&(x, y));
                 here.is_some_and(|g| g.iter().any(|(o, r)| plan::distance(*o, p) < r + room))
             })
         })
@@ -128,12 +153,20 @@ impl<'a> Ground<'a> {
             || near(&self.valley.sites, SITE_KEEP_M)
     }
 
+    /// Whether the channel comes within `room` metres of a point.
+    fn in_channel(&self, p: [f32; 2], room: f32) -> bool {
+        let line = self.growth.channel.windows(2);
+        line.into_iter()
+            .any(|w| plan::off_segment(p, w[0].into(), w[1].into()) < CHANNEL_KEEP_M + room)
+    }
+
     /// Open ground where stock may stand.
     pub fn pasture(&self, p: [f32; 2]) -> bool {
         plan::distance(p, self.valley.square) > plan::SQUARE_R + 6.0
             && !self.built(p)
             && !self.in_field(p)
             && !self.in_water(p)
+            && !self.in_channel(p, 0.0)
             && self.forest(p) < 0.75
             && self.rock(p) < 0.5
     }
@@ -165,6 +198,7 @@ impl<'a> Ground<'a> {
     fn open(&self, centre: [f32; 2], radius: f32) -> bool {
         let rings = (radius / 3.5).ceil() as usize;
         !self.in_growth(centre, radius + BODY_M)
+            && !self.in_channel(centre, radius)
             && self.pasture(centre)
             && (1..=rings).all(|ring| {
                 let r = radius * ring as f32 / rings as f32;
@@ -192,7 +226,7 @@ pub struct Herd {
 }
 
 /// What a yard animal keeps to: a patch before its house.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Yard {
     pub centre: [f32; 2],
     /// Unit vector along the front of the house, and half the patch along and
@@ -201,7 +235,7 @@ pub struct Yard {
     pub half: Vec2,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Home {
     Herd {
         herd: usize,
@@ -215,7 +249,7 @@ pub enum Home {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Animal {
     pub species: Species,
     /// Stable: all its chances come from it.
@@ -642,8 +676,8 @@ fn rounds(ground: &Ground, seed: u64, salt: u64, home: [f32; 2], radius: f32) ->
 }
 
 /// Lay out the herds and flocks of a land. Yards come with [`yards`].
-pub fn lay_out(valley: &Valley) -> Plan {
-    let ground = Ground::new(valley);
+pub fn lay_out(ground: &Ground) -> Plan {
+    let valley = ground.valley;
     let seed = valley.seed;
     let mut plan_ = Plan::default();
     let mut taken: Vec<([f32; 2], f32)> = Vec::new();
@@ -653,12 +687,12 @@ pub fn lay_out(valley: &Valley) -> Plan {
         let first = plan_.herds.len();
         for n in 0..kind.herds {
             let salt = 100 + (first + n) as u64;
-            let Some(home) = pasture(&ground, seed, salt, radius, kind.species, &taken) else {
+            let Some(home) = pasture(ground, seed, salt, radius, kind.species, &taken) else {
                 continue;
             };
             taken.push((home, radius));
             plan_.herds.push(Herd {
-                spots: rounds(&ground, seed, salt, home, radius),
+                spots: rounds(ground, seed, salt, home, radius),
             });
         }
         // Dealt round the herds, so that a smaller number thins them all.
@@ -725,6 +759,7 @@ fn yard(ground: &Ground, plot: usize, size: u8) -> Option<Yard> {
         [-1.0f32, 1.0].into_iter().all(|y| {
             let p = (centre + side * (x * half.x) + front * (y * half.y)).to_array();
             !ground.in_water(p)
+                && !ground.in_channel(p, 0.0)
                 && !ground.in_field(p)
                 && valley.workshops.iter().all(|w| plan::distance(*w, p) > 7.0)
                 && valley
@@ -738,8 +773,8 @@ fn yard(ground: &Ground, plot: usize, size: u8) -> Option<Yard> {
 }
 
 /// Hens and dogs of the houses lived in, `(plot, people)` in plot order.
-pub fn yards(valley: &Valley, houses: &[(u32, u8)]) -> Vec<Animal> {
-    let ground = Ground::new(valley);
+pub fn yards(ground: &Ground, houses: &[(u32, u8)]) -> Vec<Animal> {
+    let valley = ground.valley;
     let seed = valley.seed;
     let hens_here = matches!(
         valley.homeland,
@@ -754,7 +789,7 @@ pub fn yards(valley: &Valley, houses: &[(u32, u8)]) -> Vec<Animal> {
         if !keeps && !has_dog {
             continue;
         }
-        let Some(patch) = yard(&ground, plot as usize, size) else {
+        let Some(patch) = yard(ground, plot as usize, size) else {
             continue;
         };
         let count = if keeps {
