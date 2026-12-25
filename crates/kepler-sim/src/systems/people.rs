@@ -26,6 +26,9 @@
 //!   work can spare them go to the Site instead (`works::Crew`), in the same hours
 //!   but not in heavy rain. Their minutes go to `works.labour` and are paid from
 //!   the treasury like all work for the village, not as craft.
+//! - On the day of a prayer, of thanks or of an offering, whoever takes part spends
+//!   the last hour before sleep at the shrine of that god, or on the square while
+//!   it has none; in heavy rain at home.
 //! - An hour of work is 60 minutes x health/1000. Those who fill the common store
 //!   add it to `household.farm_minutes` and to what their work goes into,
 //!   `agriculture.labour_minutes` or `livings.minutes`; the others to
@@ -53,6 +56,8 @@
 //!   that came since; `Regained` the `HungerEnded` (or else the `HouseholdFed`);
 //!   both then their opening. After a fever `Regained` cites the `Recovered` too.
 
+use std::collections::BTreeMap;
+
 use crate::clock::{DAY, Date, HOUR, Tick};
 use crate::customs::{CustomKind, Form};
 use crate::events::EventKind;
@@ -60,7 +65,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::{Activity, MAX, Occupation, Person, Place, daily_need};
 use crate::systems::works::{self, Crew};
-use crate::systems::{System, economy, livings};
+use crate::systems::{System, economy, faith, livings};
 use crate::world::{FieldStage, World};
 
 /// Local hours at which the three meals are eaten.
@@ -71,6 +76,8 @@ const BEDTIME_HOUR: i64 = 21;
 const WAKE_HOUR: i64 = 5;
 /// Every this many days, the last one is a day of rest.
 const DAYS_PER_WEEK: i64 = 7;
+/// Local hour, after all work, that people spend with a god on its days.
+const PRAYER_HOUR: i64 = 20;
 /// By custom: hours of rest in the heat, the hour at which work ends in the frost,
 /// and the days of the feast.
 const MIDDAY_HOURS: std::ops::Range<i64> = 13..15;
@@ -152,6 +159,8 @@ struct Hour {
     crew: Crew,
     /// What custom makes of this hour besides.
     rest: Rest,
+    /// Who goes to a god in this hour, and where.
+    goers: BTreeMap<PersonId, Place>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,8 +191,16 @@ impl Hour {
         let start = world.tick - HOUR;
         let date = Date::at(start);
         let day = start.div_euclid(DAY);
+        let clock = i64::from(date.hour);
+        // A household may run an hour late.
+        let goers = if (PRAYER_HOUR..=PRAYER_HOUR + 1).contains(&clock) {
+            faith::goers(world, day * DAY)
+        } else {
+            BTreeMap::new()
+        };
         Self {
-            clock: i64::from(date.hour),
+            clock,
+            goers,
             day,
             midnight: day * DAY,
             winter: matches!(date.month, 11 | 12 | 1 | 2),
@@ -433,6 +450,15 @@ fn spend_hour(world: &mut World, home: HouseholdId, local: i64, hour: &Hour) {
         );
         person.place = place;
         person.activity = activity;
+        let idle = local == PRAYER_HOUR && activity != Activity::Working;
+        if idle
+            && person.weak.is_none()
+            && world.powers.illness(*id).is_none()
+            && let Some(there) = hour.goers.get(id)
+        {
+            person.activity = Activity::Praying;
+            person.place = if hour.downpour { Place::Home } else { *there };
+        }
         if activity == Activity::Working {
             let minutes = MINUTES_PER_HOUR * i64::from(person.health) / i64::from(MAX);
             match person.occupation {
