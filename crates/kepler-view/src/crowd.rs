@@ -20,7 +20,9 @@
 //! runs up to an hour behind. Exact spots and footpaths are decoration, and so
 //! is how fast legs move: an hour of the sim passes in a minute.
 
-use std::collections::BTreeMap;
+mod company;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::f32::consts::TAU;
 
@@ -783,10 +785,26 @@ fn follow(
         needs.gathered = shrines::gathering(world, valley, sanctuaries);
     }
 
+    let mut goals = BTreeMap::new();
+    let mut free = BTreeSet::new();
     for &id in &world.residents {
         let person = world.person(id);
         let home = home_of(world, valley, person);
         let goal = spot(valley, &needs, person, home, hour);
+        let idle = matches!(
+            person.activity,
+            Activity::Socialising | Activity::Playing | Activity::Resting
+        );
+        if idle && !goal.indoors && !needs.gathered.contains_key(&id) {
+            free.insert(id);
+        }
+        goals.insert(id, goal);
+    }
+    company::keep(world, &free, &mut goals);
+
+    for &id in &world.residents {
+        let person = world.person(id);
+        let goal = goals[&id];
         let age = person.age(tick);
         let who = timeline.identity(id).id.0;
         let (dress, size) = (

@@ -40,6 +40,7 @@ use work::Deed;
 
 mod bonds;
 mod creed;
+mod lines;
 mod pages;
 mod pick;
 mod work;
@@ -843,7 +844,7 @@ impl Plugin for InspectorPlugin {
         // panel can be driven without either.
         .add_systems(
             Startup,
-            pick::spawn_ring.run_if(resource_exists::<Assets<StandardMaterial>>),
+            (pick::spawn_ring, lines::prepare).run_if(resource_exists::<Assets<StandardMaterial>>),
         )
         .add_systems(
             Update,
@@ -855,6 +856,7 @@ impl Plugin for InspectorPlugin {
             (
                 (track, refresh, chrome, light, price_buttons).chain(),
                 (pick::follow, pick::place_ring).run_if(resource_exists::<Rig>),
+                lines::draw.run_if(resource_exists::<lines::Looks>),
             )
                 .in_set(Phase::Show),
         );
