@@ -137,5 +137,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
 | 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | running |
 | 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | running |
-| 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | running |
+| 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | running |
+| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
+| 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | running |
+| 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | running |
