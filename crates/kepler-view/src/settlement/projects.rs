@@ -136,6 +136,11 @@ pub struct Yard {
 }
 
 impl Yard {
+    /// The ground round `half` of `frame`.
+    pub(super) fn round(frame: Transform, half: Vec2) -> Self {
+        Self { frame, half }
+    }
+
     /// A place along the front and sides, `t` in 0..1, and the way to the
     /// building from it, east and north.
     pub fn spot(&self, valley: &Valley, t: f32) -> ([f32; 2], [f32; 2]) {

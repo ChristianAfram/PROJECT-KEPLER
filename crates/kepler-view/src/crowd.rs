@@ -778,6 +778,8 @@ fn follow(
     let started = started.of(&timeline);
     let mut needs = Needs::of(valley, &village);
     if let Some(sanctuaries) = &sanctuaries {
+        let shrine = shrines::building_site(valley, &village.works, sanctuaries);
+        needs.task = shrine.or(needs.task);
         needs.gathered = shrines::gathering(world, valley, sanctuaries);
     }
 

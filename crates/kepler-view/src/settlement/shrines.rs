@@ -15,12 +15,12 @@ use kepler_sim::clock::DAY;
 use kepler_sim::gods::{Feeling, God, Shrine};
 use kepler_sim::people::{Activity, Place};
 use kepler_sim::valley::Valley;
-use kepler_sim::works::{SOUND, Stage};
+use kepler_sim::works::{SOUND, Stage, Works};
 use kepler_sim::{EventId, EventKind, PersonId, World};
 
 use super::mesh::{Shell, Surf};
 use super::plan;
-use super::projects::{Marks, ReadVillage};
+use super::projects::{Marks, ReadVillage, Task, Yard};
 use super::shrine::{self, Heart, Shape};
 use super::{Kit, dark};
 use crate::bridge::{Phase, Timeline, hour_passed};
@@ -140,6 +140,23 @@ pub fn frame(valley: &Valley, god: God, built_of: Feeling) -> Transform {
     let mut frame = plan::facing_square(valley, at, Vec2::splat(2.0));
     frame.rotate_y(PI);
     frame
+}
+
+/// Round what is being built of a shrine, where its builders stand.
+const BUILDERS_M: f32 = 4.6;
+
+/// Where the crew works if a shrine is what is being built: as in the sim, a
+/// burnt house and a work under way come first, mending does not.
+pub fn building_site(valley: &Valley, works: &Works, sanctuaries: &Sanctuaries) -> Option<Task> {
+    if !works.burnt.is_empty() || works.under_way().is_some() {
+        return None;
+    }
+    let rising = |s: &&Stand| matches!(s.shape, Shape::Rising(_));
+    let stand = sanctuaries.shrines.iter().find(rising)?;
+    let at = valley.shrine(stand.god, stand.built_of);
+    let half = Vec2::splat(BUILDERS_M);
+    let frame = plan::facing_square(valley, at, half);
+    Some(Task::Build(Yard::round(frame, half)))
 }
 
 /// Bare trodden ground about every shrine and a path to its front.
@@ -595,6 +612,27 @@ mod tests {
             assert!(Vec2::from(*facing).normalize().dot(way) > 0.99);
             assert!(seen.iter().all(|o| o.distance(spot) > 0.5), "{spot}");
             seen.push(spot);
+        }
+    }
+
+    #[test]
+    fn the_builders_work_at_the_shrine_that_rises() {
+        let (_, valley) = world();
+        let mut all = Sanctuaries {
+            shrines: vec![stand(God::You, Feeling::Trust, Shape::Standing)],
+            ..default()
+        };
+        let works = Works::default();
+        assert!(building_site(&valley, &works, &all).is_none());
+        all.shrines[0].shape = Shape::Rising(200);
+        let Some(Task::Build(yard)) = building_site(&valley, &works, &all) else {
+            panic!("no site");
+        };
+        let middle = Vec2::from(valley.shrine(God::You, Feeling::Trust));
+        for k in 0..9 {
+            let (at, _) = yard.spot(&valley, k as f32 / 8.0);
+            let away = Vec2::from(at).distance(middle);
+            assert!((3.0..8.0).contains(&away), "{away}");
         }
     }
 
