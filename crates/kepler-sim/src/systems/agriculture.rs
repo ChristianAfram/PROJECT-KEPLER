@@ -450,7 +450,12 @@ fn finish_harvest(world: &mut World) {
         let kind = world.events.get(*c).map(|e| &e.kind);
         matches!(
             kind,
-            Some(EventKind::Died { .. } | EventKind::Left { .. } | EventKind::Command(_))
+            Some(
+                EventKind::Died { .. }
+                    | EventKind::Left { .. }
+                    | EventKind::Command(_)
+                    | EventKind::RivalDeed(_)
+            )
         )
     });
     causes.extend(fields.last_sowing);

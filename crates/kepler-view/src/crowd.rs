@@ -382,7 +382,8 @@ fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i
                 }
             }
         }
-        Place::Square => {
+        // No shrine is drawn yet; the square is the nearest thing.
+        Place::Square | Place::Shrine(_) => {
             // Little knots of people around the well, new ones every hour.
             let knot = (jitter(id, hour, 7) * 14.0) as u32;
             let centre = polar(

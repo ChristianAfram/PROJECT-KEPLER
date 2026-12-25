@@ -30,6 +30,9 @@ pub enum Slot {
 pub trait Account: Copy + std::fmt::Debug + 'static {
     /// Every account that is not kept per household, in slot order.
     const FIXED: &'static [Self];
+    /// How many at the end of them a book gets only when they are first used, so that
+    /// the books of worlds that have no use for them are what they always were.
+    const LATER: usize;
     fn slot(self) -> Slot;
     fn role(self) -> Role;
 }
@@ -37,7 +40,7 @@ pub trait Account: Copy + std::fmt::Debug + 'static {
 macro_rules! accounts {
     ($(#[$doc:meta])* $name:ident {
         $($(#[$vdoc:meta])* $variant:ident: $role:ident),+ $(,)?
-    } $(per_household $hh:ident)?) => {
+    } $(per_household $hh:ident)? $(later $later:literal)?) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $name {
@@ -48,6 +51,7 @@ macro_rules! accounts {
 
         impl Account for $name {
             const FIXED: &'static [Self] = &[$(Self::$variant),+];
+            const LATER: usize = 0 $(+ $later)?;
 
             fn slot(self) -> Slot {
                 match self {
@@ -103,7 +107,9 @@ accounts! {
         Road: External,
         /// Lost in a fire.
         Burnt: Sink,
-    } per_household Pantry
+        /// Given to a god: burned, poured out or left at a shrine.
+        Offered: Sink,
+    } per_household Pantry later 1
 }
 
 accounts! {
@@ -146,6 +152,21 @@ accounts! {
 }
 
 accounts! {
+    /// What people's belief is worth to one god in one land.
+    Favour {
+        /// What the god came with.
+        Founding: Source,
+        Prayer: Source,
+        Thanks: Source,
+        Offering: Source,
+        /// What powers cost, see [`crate::gods::price`].
+        Powers: Sink,
+        /// To be spent.
+        Held: Stock,
+    }
+}
+
+accounts! {
     /// Food on the road between lands, grams.
     RoadFood {
         /// All lands together, as the other side of their `Food::Road`.
@@ -177,7 +198,7 @@ pub struct Book<A> {
 impl<A: Account> Default for Book<A> {
     fn default() -> Self {
         Self {
-            fixed: vec![0; A::FIXED.len()],
+            fixed: vec![0; A::FIXED.len() - A::LATER],
             households: Vec::new(),
             _account: std::marker::PhantomData,
         }
@@ -187,7 +208,7 @@ impl<A: Account> Default for Book<A> {
 impl<A: Account> Book<A> {
     pub fn balance(&self, account: A) -> i64 {
         match account.slot() {
-            Slot::Fixed(i) => self.fixed[i],
+            Slot::Fixed(i) => self.fixed.get(i).copied().unwrap_or(0),
             Slot::Household(h) => self.households.get(h.index()).copied().unwrap_or(0),
         }
     }
@@ -215,15 +236,16 @@ impl<A: Account> Book<A> {
     /// Give a book from an older save the accounts added since, all of them new
     /// and empty. Accounts are only ever added at the end.
     pub(crate) fn add_new_accounts(&mut self) {
-        if self.fixed.len() < A::FIXED.len() {
-            self.fixed.resize(A::FIXED.len(), 0);
+        let every = A::FIXED.len() - A::LATER;
+        if self.fixed.len() < every {
+            self.fixed.resize(every, 0);
         }
     }
 
     /// For loading: every account is there, and no stock is below
     /// nothing. `transfer` keeps it so.
     pub(crate) fn is_possible(&self) -> bool {
-        self.fixed.len() == A::FIXED.len()
+        (A::FIXED.len() - A::LATER..=A::FIXED.len()).contains(&self.fixed.len())
             && self.households.iter().all(|held| *held >= 0)
             && A::FIXED
                 .iter()
@@ -240,7 +262,12 @@ impl<A: Account> Book<A> {
 
     fn cell(&mut self, account: A) -> &mut i64 {
         match account.slot() {
-            Slot::Fixed(i) => &mut self.fixed[i],
+            Slot::Fixed(i) => {
+                if self.fixed.len() <= i {
+                    self.fixed.resize(i + 1, 0);
+                }
+                &mut self.fixed[i]
+            }
             Slot::Household(h) => {
                 if self.households.len() <= h.index() {
                     self.households.resize(h.index() + 1, 0);
@@ -317,6 +344,17 @@ mod tests {
         assert_eq!(book.in_stock(), 60);
         assert_eq!(book.volume(Food::Harvest), 100);
         assert_eq!(book.error(), 0);
+    }
+
+    #[test]
+    fn a_later_account_is_there_once_it_is_used() {
+        let mut book = Book::<Food>::default();
+        let before = book.clone();
+        assert_eq!(book.balance(Food::Offered), 0);
+        assert_eq!(book, before);
+        book.transfer(Food::Harvest, Food::Offered, 7);
+        assert_eq!((book.balance(Food::Offered), book.error()), (7, 0));
+        assert!(before.is_possible() && book.is_possible());
     }
 
     #[test]

@@ -22,6 +22,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use kepler_sim::clock::{DAY, Date, Tick, YEAR};
 use kepler_sim::customs::{Custom, CustomKind, Tradition};
 use kepler_sim::events::{DeathReason, FoodSource};
+use kepler_sim::gods::{God, Gods};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
 use kepler_sim::save::{
@@ -29,7 +30,8 @@ use kepler_sim::save::{
 };
 use kepler_sim::works::{SOUND, Stage};
 use kepler_sim::{
-    Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, World, narrate,
+    Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, WithGods, World,
+    narrate,
 };
 
 /// `--branch` value that means every branch.
@@ -47,7 +49,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 57] = [
+const KINDS: [&str; 74] = [
     "founding",
     "command",
     "weather-turned",
@@ -105,6 +107,23 @@ const KINDS: [&str; 57] = [
     "house-rebuilt",
     "store-burned",
     "healed",
+    "god-came",
+    "power-paid",
+    "power-refused",
+    "rival-deed",
+    "prayed",
+    "thanked",
+    "offering-made",
+    "credited",
+    "came-to-believe",
+    "lost-faith",
+    "village-faith-turned",
+    "shrine-begun",
+    "shrine-finished",
+    "shrine-worn",
+    "shrine-ruined",
+    "feast-held",
+    "god-forgotten",
 ];
 
 #[derive(Parser)]
@@ -136,6 +155,10 @@ enum Action {
         /// Whether people change their customs: living or fixed.
         #[arg(long, default_value_t)]
         customs: Tradition,
+        /// Whether powers cost favour that belief brings, and a rival god wants it
+        /// too: on or off.
+        #[arg(long, default_value_t)]
+        gods: WithGods,
         /// Overwrite an existing file.
         #[arg(long)]
         force: bool,
@@ -183,6 +206,14 @@ enum Action {
     },
     /// What stands, is being built or lies in ruins, and whose idea it was.
     Works {
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// The gods: their favour, who believes in them and their shrines.
+    Faith {
         /// One land of a world of all lands.
         #[arg(long)]
         land: Option<Homeland>,
@@ -377,6 +408,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         Action::Status { .. }
         | Action::Customs { .. }
         | Action::Works { .. }
+        | Action::Faith { .. }
         | Action::Events { .. }
         | Action::Why { .. }
         | Action::Road { .. }
@@ -389,6 +421,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             land,
             roads,
             customs,
+            gods,
             force,
         } => {
             if !force && file.exists() {
@@ -399,9 +432,9 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             }
             match (land, roads) {
                 (Lands::All, roads) => {
-                    realm::found(file, *seed, *customs, roads.unwrap_or_default())?
+                    realm::found(file, *seed, *customs, roads.unwrap_or_default(), *gods)?
                 }
-                (Lands::One(land), None) => found(file, *seed, *land, *customs)?,
+                (Lands::One(land), None) => found(file, *seed, *land, *customs, *gods)?,
                 (Lands::One(_), Some(_)) => {
                     return Err("one land has no roads; pass --land all".into());
                 }
@@ -432,6 +465,13 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             match head.pick(*land)? {
                 Asked::Land(world) => works(world),
                 Asked::Realm(realm) => realm::works(realm),
+            }
+        }
+        Action::Faith { land, branch } => {
+            let head = Head::read(file, branch)?;
+            match head.pick(*land)? {
+                Asked::Land(world) => faith(world),
+                Asked::Realm(realm) => realm::faith(realm),
             }
         }
         Action::Status { land, branch } => {
@@ -646,8 +686,14 @@ fn is_of(world: &World, land: Option<Homeland>) -> Result<(), String> {
 
 // ---- new, run, do, branch --------------------------------------------------
 
-fn found(file: &Path, seed: u64, land: Homeland, customs: Tradition) -> Result<String, String> {
-    let sim = Sim::found_with(land, seed, customs);
+fn found(
+    file: &Path,
+    seed: u64,
+    land: Homeland,
+    customs: Tradition,
+    gods: WithGods,
+) -> Result<String, String> {
+    let sim = Sim::found_among(land, seed, customs, gods);
     let (people, households, hash) = (
         sim.world().residents.len(),
         sim.world().households.len(),
@@ -1049,7 +1095,17 @@ fn status(w: &World) -> String {
             format!("{} ({})", custom.form.practice(), since(custom)),
         )
     });
-    lines.splice(after_customs..after_customs, held);
+    let gods = w.gods.iter().flat_map(|gods| {
+        let told = |f: &dyn Fn(God) -> String| {
+            let each = God::ALL.map(|god| format!("{god} {}", f(god)));
+            each.join(", ")
+        };
+        [
+            ("favour", told(&|god| gods.of(god).held().to_string())),
+            ("believers", told(&|god| gods.believers(god).to_string())),
+        ]
+    });
+    lines.splice(after_customs..after_customs, held.into_iter().chain(gods));
     let after_fields = lines.iter().position(|l| l.0 == "granary").unwrap_or(0);
     lines.splice(after_fields..after_fields, livings(w));
     lines
@@ -1141,6 +1197,50 @@ fn works(w: &World) -> String {
     }
 }
 
+/// Each god with what it has here.
+fn faith(w: &World) -> String {
+    let Some(gods) = &w.gods else {
+        return "this world was founded without gods\n".into();
+    };
+    God::ALL.map(|god| god_told(w, gods, god)).concat()
+}
+
+fn god_told(w: &World, gods: &Gods, god: God) -> String {
+    let standing = gods.of(god);
+    let (trust, fear) = gods.mean(god);
+    let mut out = format!(
+        "{god}: {} favour, {} of {} people believe, trust {:.1} %, fear {:.1} %\n",
+        standing.held(),
+        gods.believers(god),
+        w.residents.len(),
+        f64::from(trust) / 10.0,
+        f64::from(fear) / 10.0
+    );
+    if let Some(event) = standing.lost {
+        let _ = writeln!(out, "  lost: {}", narrate::line(w, event));
+    }
+    let shrines = gods.shrines.iter().enumerate();
+    let mut shrines = shrines.filter(|(_, s)| s.god == god).peekable();
+    if shrines.peek().is_none() {
+        out += "  no shrine\n";
+    }
+    for (index, shrine) in shrines {
+        let state = match shrine.stage {
+            Stage::Building => format!("being built, {} % done", shrine.progress() / 10),
+            Stage::Standing => format!("standing, {} % sound", shrine.condition / 10),
+            Stage::Ruined => "in ruins".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "  shrine:{index}  of {}: {state} since {}, last visited {}",
+            shrine.built_of.name(),
+            Date::at(shrine.since),
+            Date::at(shrine.last_visit)
+        );
+    }
+    out
+}
+
 /// What lives or stands on the land besides the fields, and what it gave.
 fn livings(w: &World) -> Vec<(&'static str, String)> {
     let rows = w.homeland.profile().livings.iter().zip(&w.livings.stocks);
@@ -1221,6 +1321,23 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::HouseRebuilt => 54,
         EventKind::StoreBurned { .. } => 55,
         EventKind::Healed => 56,
+        EventKind::GodCame { .. } => 57,
+        EventKind::PowerPaid { .. } => 58,
+        EventKind::PowerRefused { .. } => 59,
+        EventKind::RivalDeed(_) => 60,
+        EventKind::Prayed { .. } => 61,
+        EventKind::Thanked { .. } => 62,
+        EventKind::OfferingMade { .. } => 63,
+        EventKind::Credited { .. } => 64,
+        EventKind::CameToBelieve { .. } => 65,
+        EventKind::LostFaith { .. } => 66,
+        EventKind::VillageFaithTurned { .. } => 67,
+        EventKind::ShrineBegun { .. } => 68,
+        EventKind::ShrineFinished { .. } => 69,
+        EventKind::ShrineWorn { .. } => 70,
+        EventKind::ShrineRuined { .. } => 71,
+        EventKind::FeastHeld { .. } => 72,
+        EventKind::GodForgotten { .. } => 73,
     };
     KINDS[index]
 }
