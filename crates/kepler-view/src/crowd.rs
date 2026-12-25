@@ -1176,6 +1176,15 @@ mod tests {
             })
             .count();
         assert!((5..15).contains(&at_anvil), "{at_anvil}");
+        // Upkeep keeps them round the work that is mended.
+        let mut worn = everything();
+        worn.built[2].condition -= 1;
+        let mended = valley.site(worn.built[2].kind, worn.built[2].nth);
+        let needs = Needs::of(valley, &village(worn));
+        at_work.place = Place::Site;
+        let stands = spot(valley, &needs, &at_work, valley.square, 100);
+        assert!(distance(stands.at, mended) < 16.0, "{:?}", stands.at);
+        assert!(stands.work.is_some());
         // With nothing to build the place is a workshop, as before.
         at_work.place = Place::Site;
         let idle = spot(valley, &Needs::default(), &at_work, valley.square, 100);
