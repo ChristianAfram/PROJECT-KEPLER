@@ -139,7 +139,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | first part done: 2.13 ms a settlement and year (limit 2.4), 706 MB; E1 to be run on an idle machine; E2 not met as written (B4), E2b added |
 | 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | T1 to T4 pass, T5 1.3x met in total; log of one world at +32.4 % of 33 %. Same agent now joins it with gods (row 70) |
-| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
+| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | done: B1 to B5 green in the agent's run (rival ahead in 17 of 40), six review points fixed; the log limit is met only against an easier baseline, see `BLOCKERS.md` B5; merging into `kepler/m5` |
 | 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | merged into `kepler/m5`; read by the orchestrator; B5 not measured yet, belongs to row 67 |
 | 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | merged into `kepler/m5`; 295 viewer tests pass; pictures looked at, five things to polish (row 73) |
 | 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | done: hashes without ties unchanged in 20 of 20 worlds, log +16 to +25 %. With ties ON two old gates are red: works W1 (snow 5 of 10, needs 8; woods exactly 8) and G6 coverage in the valley. Not merged; row 76 |
@@ -148,7 +148,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | done: 287 + 9 viewer tests; pictures of real play looked at and good; merges with `m5/faith`, which it contains |
 | 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | done: one voice, worst land 1.32 times the entries (limit 1.35); merges once `m5/faith` is green |
 | 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
-| 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones | opus | high | after `m5/faith` is merged |
+| 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones; a rival that does more than give grain; the first log comparison (B5 in `BLOCKERS.md`) | opus | high | after `m5/faith` is merged |
 | 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass on lines and story previews running |
 | 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | running |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
