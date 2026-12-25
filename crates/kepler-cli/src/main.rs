@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod compare;
 mod planet;
 mod realm;
 
@@ -275,7 +276,8 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5, or many far settlements against gate E1.
+    /// Time a fresh world against gate G5, or many far settlements against gate E1, or
+    /// hold the coarse model against the full one.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -286,10 +288,15 @@ enum Action {
         land: Lands,
         /// Time so many settlements of the coarse model, in all lands by turns, the
         /// first of `--seed`.
-        #[arg(long, conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        #[arg(long, group = "many", conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
         settlements: Option<u32>,
-        /// Threads to run them on. The result is the same on any number.
-        #[arg(long, default_value_t = 4, requires = "settlements", value_parser = clap::value_parser!(u32).range(1..=256))]
+        /// Hold the coarse model against the full one over so many seeds of every land,
+        /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
+        #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
+        compare: Option<u32>,
+        /// Threads for `--settlements` and `--compare`. The result is the same on any
+        /// number.
+        #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
 }
@@ -564,8 +571,12 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             seed,
             land,
             settlements,
+            compare,
             threads,
         } => {
+            if let Some(seeds) = compare {
+                return Ok(compare::bench(*seeds, *years, *threads));
+            }
             return Ok(match (settlements, land) {
                 (Some(settlements), _) => planet::bench(*settlements, *years, *seed, *threads),
                 (None, Lands::One(land)) => bench(*years, *seed, *land),

@@ -578,3 +578,22 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
     assert!(!ok(&dir, "status").contains("favour"));
     assert_eq!(ok(&dir, "faith"), "this world was founded without gods\n");
 }
+
+/// Whoever runs a gate by this command must see a miss in the exit code too.
+#[test]
+fn a_comparison_fails_openly_when_it_is_not_met() {
+    let dir = Dir::new("compare");
+    let out = cli(&dir, "bench --compare 2 --years 2 --threads 2");
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    for land in Homeland::ALL {
+        let of_land = text.lines().filter(|l| l.starts_with(&land.to_string()));
+        assert_eq!(of_land.count(), 3, "{text}");
+    }
+    let verdict = text.lines().last().expect("a verdict");
+    let missed = text.lines().filter(|l| l.ends_with("NOT MET")).count();
+    assert_eq!(verdict.starts_with("NOT MET"), missed > 0, "{text}");
+    assert_eq!(out.status.success(), missed == 0, "{text}");
+    // One land or one seed says nothing about the gate.
+    assert!(!cli(&dir, "bench --compare 2 --land snow").status.success());
+    assert!(!cli(&dir, "bench --compare 1").status.success());
+}
