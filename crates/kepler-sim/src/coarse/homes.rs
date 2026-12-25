@@ -279,19 +279,19 @@ impl Counts {
     /// The common store pays every day for what was done for it, by the hour; what
     /// crafters make is sold beyond the map.
     pub(super) fn pay_wages(&mut self, gains: &Gains, hearths: &mut Hearths) {
-        let hours = &self.hours;
-        let worked = hours.iter().zip(self.hands);
+        let worked = self.hours.iter().zip(self.hands);
         let total_hours: i64 = worked.map(|(hours, hands)| hands * hours[0]).sum();
         let pool = self.market.treasury / e::PAYOUT_DIVISOR;
-        let pay = hours.map(|[common, own]| {
+        let (mut wages_for, mut sales_for) = ([0.0; 6], [0.0; 6]);
+        for (slot, [common, own]) in self.hours.into_iter().enumerate() {
             let share = i128::from(pool) * i128::from(common) * i128::from(PENNY);
             let share = share.checked_div(i128::from(total_hours)).unwrap_or(0);
             let craft = own * e::CRAFT_PENCE_PER_100_MIN * gains.craft;
-            [share as i64, craft * (PENNY / 1000) / 100_000].map(per_minute)
-        });
-        let wages_for = pay.map(|[wage, _]| wage);
+            wages_for[slot] = per_minute(share as i64);
+            sales_for[slot] = per_minute(craft * (PENNY / 1000) / 100_000);
+        }
         // Only crafters and woodcutters sell.
-        let sales_for = [pay[4][1], pay[5][1]];
+        let sales_for = [sales_for[4], sales_for[5]];
         let (mut wages, mut sales) = (Row::default(), Row::default());
         for block in &mut hearths.blocks {
             block.earn(&wages_for, &sales_for, &mut wages, &mut sales);
@@ -327,41 +327,41 @@ impl Counts {
         let plenty = self.market.store_g >= (e::PANTRY_DAYS + 1) * self.need;
         let now = self.months();
         let (seats, tables) = (&mut hearths.seats, hearths.tables.chunks_mut(ABREAST));
+        let mut dine = |b: usize, n: usize, block: &mut Block, tables: &mut [Table]| {
+            let table = &mut tables[n];
+            if !table.laid {
+                *table = Table::lay(seats, &self.homes[b * ABREAST + n], now);
+            }
+            let at_table = &mut seats[table.seats()];
+            if let Some(hands) = block.eat(n, table.child_need, at_table) {
+                for (slot, sum) in self.hands.iter_mut().enumerate() {
+                    *sum += (hands[slot] - block.hands[slot][n]) as i64;
+                }
+                block.set_hands(n, hands);
+            }
+        };
         for (b, (block, tables)) in hearths.blocks.iter_mut().zip(tables).enumerate() {
             block.judge_work(price);
             if plenty && ration < 1000 {
                 block.live_all(&market, store, &mut sums);
-            } else {
-                let left = if plenty {
-                    block.fill_up(price, &mut sums)
-                } else {
-                    [1.0; ABREAST]
-                };
-                if left == Row::default() {
-                    continue;
+                for n in 0..ABREAST {
+                    if block.uneasy[n] != 0.0 {
+                        dine(b, n, block, tables);
+                    }
                 }
-                block.uneasy = Row::default();
-                for n in (0..ABREAST).filter(|n| left[*n] != 0.0) {
-                    store -= block.live(n, &market, store, &mut sums);
-                }
-            }
-            if block.uneasy == Row::default() {
                 continue;
             }
-            let uneasy = block.uneasy;
-            for n in (0..ABREAST).filter(|n| uneasy[*n] != 0.0) {
-                let table = &mut tables[n];
-                if !table.laid {
-                    *table = Table::lay(seats, &self.homes[b * ABREAST + n], now);
+            let mut left = [1.0; ABREAST];
+            if plenty && block.fill_up(price, &mut sums, &mut left) == 0.0 {
+                continue;
+            }
+            for (n, left) in left.iter().enumerate() {
+                if *left != 0.0 {
+                    store -= block.live(n, &market, store, &mut sums);
+                    if block.uneasy[n] != 0.0 {
+                        dine(b, n, block, tables);
+                    }
                 }
-                let at_table = &mut seats[table.seats()];
-                let Some(hands) = block.eat(n, table.child_need, at_table) else {
-                    continue;
-                };
-                for (sum, (now, row)) in self.hands.iter_mut().zip(hands.iter().zip(&block.hands)) {
-                    *sum += (now - row[n]) as i64;
-                }
-                block.set_hands(n, hands);
             }
         }
         self.market.store_g -= total(&sums.taken);
@@ -448,9 +448,8 @@ impl Block {
         }
     }
 
-    /// The day of those who are steady and can pay. Returns who is left.
-    fn fill_up(&mut self, price: f64, sums: &mut Sums) -> Row {
-        let mut left = Row::default();
+    /// The day of those who are steady and can pay. Returns how many are `left`.
+    fn fill_up(&mut self, price: f64, sums: &mut Sums, left: &mut Row) -> f64 {
         for n in 0..ABREAST {
             let need = self.need[n];
             let worth = need * price;
@@ -465,7 +464,7 @@ impl Block {
             sums.spent[n] += can * goods;
             left[n] = 1.0 - can;
         }
-        left
+        left.iter().sum()
     }
 
     /// A day of all of them, when there is enough for everybody.
@@ -680,9 +679,10 @@ impl Meals {
         }
         const RISE: [i32; 3] = thirds(p::HUNGER_PER_DAY);
         let missed = Part::of(need).up((need - got) * 1000.0) as i32;
+        let rise = |meal: usize| (RISE[meal] * missed + 999) / 1000;
         Self {
             target: (p::HUNGER_TARGET_SPAN as i32 * missed / 1000).min(MAX),
-            rise: RISE.map(|rise| (rise * missed + 999) / 1000),
+            rise: [rise(0), rise(1), rise(2)],
         }
     }
 
@@ -718,12 +718,18 @@ impl Seat {
         let was = (self.health, self.weak);
         let mut health = i32::from(self.health);
         let after = meals.hunger_after(hunger);
-        if hunger.max(meals.target) < p::RECOVERY_HUNGER {
-            // No meal leaves them hungrier than that, so each does them good.
+        // Every meal leaves them somewhere between the hunger they had and the target.
+        let (least, most) = (hunger.min(meals.target), hunger.max(meals.target));
+        if most < p::RECOVERY_HUNGER || least >= p::RECOVERY_HUNGER && most <= p::HARMFUL_HUNGER {
+            let gain = if most < p::RECOVERY_HUNGER {
+                p::HEALTH_GAIN_PER_DAY as i32
+            } else {
+                0
+            };
             health = if health > ceiling {
                 health - 1
             } else {
-                (health + p::HEALTH_GAIN_PER_DAY as i32).min(ceiling)
+                (health + gain).min(ceiling)
             };
         } else {
             let mut hunger = hunger;

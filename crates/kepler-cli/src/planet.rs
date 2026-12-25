@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use kepler_sim::coarse::{Counts, hash_all};
+use kepler_sim::coarse::{Counts, Hearths, hash_all};
 use kepler_sim::{Homeland, Sim};
 
 use crate::{Report, cpu_model};
@@ -76,9 +76,10 @@ fn live(numbers: &[u64], years: i64, seed: u64) -> Vec<Counts> {
         Counts::of(Sim::found(land, seed + n / lands).world())
     };
     let mut settlements: Vec<Counts> = numbers.iter().map(found).collect();
+    let mut room = Hearths::default();
     for _ in 0..years {
         for counts in &mut settlements {
-            counts.step_years(1);
+            counts.step_months(12, &mut room);
         }
     }
     settlements
