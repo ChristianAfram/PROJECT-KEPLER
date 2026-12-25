@@ -7,10 +7,13 @@ use std::sync::{Mutex, OnceLock};
 use kepler_sim::clock::{MONTH, Tick, YEAR};
 use kepler_sim::customs::Tradition;
 use kepler_sim::events::FeudEnd;
-use kepler_sim::save::{Archive, TRUNK};
+use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, life_of, stories, ties_of};
 use kepler_sim::ties::{Tie, TieKind, Ties};
-use kepler_sim::{Bonds, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, World};
+use kepler_sim::{
+    Bonds, Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, WithGods,
+    World,
+};
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
 const YEARS: i64 = 100;
@@ -451,16 +454,44 @@ fn without_ties_the_world_is_as_it_was() {
 }
 
 #[test]
-fn ties_survive_saving_and_branching() {
-    let mut sim = Sim::found(Homeland::Woods, 3).with_ties(Bonds::On);
-    sim.advance_years(12);
-    let bytes = Archive::new(sim.clone()).to_bytes();
-    let loaded = Archive::from_bytes(&bytes).expect("loaded");
-    let mut again = loaded.sim(TRUNK).expect("the trunk");
-    assert_eq!(again.hash(), sim.hash());
-    again.advance_years(3);
-    sim.advance_years(3);
-    assert_eq!(again.hash(), sim.hash());
+fn ties_survive_saving_with_and_without_gods() {
+    for gods in [WithGods::Off, WithGods::On] {
+        let founded = Sim::found_among(Homeland::Woods, 3, Tradition::Living, gods);
+        let mut sim = founded.with_ties(Bonds::On);
+        let mut twin = sim.clone();
+        sim.advance_years(12);
+        twin.advance_years(12);
+        assert_eq!(sim.hash(), twin.hash());
+        let bytes = Archive::new(sim.clone()).to_bytes();
+        let mut loaded = Archive::from_bytes(&bytes).expect("loaded");
+        let mut again = loaded.sim(TRUNK).expect("the trunk");
+        assert_eq!(again, sim);
+        // The past is lived again with ties and gods as they were chosen.
+        let past = loaded.branch(TRUNK, "past", Some(5 * YEAR));
+        past.expect("the same past");
+        again.advance_years(3);
+        sim.advance_years(3);
+        assert_eq!(again.hash(), sim.hash());
+        assert_eq!(sim.world().audit(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_realm_with_ties_and_gods_is_the_same_on_threads_and_through_a_save() {
+    let founded = Realm::found_among(5, Tradition::Living, Roads::Open, WithGods::On);
+    let founded = founded.with_ties(Bonds::On);
+    let (mut one, mut two) = (founded.clone(), founded);
+    one.advance_on(1, 9 * YEAR);
+    two.advance_on(2, 9 * YEAR);
+    assert_eq!(one.hash(), two.hash());
+    let bytes = RealmArchive::new(two).to_bytes();
+    let loaded = RealmArchive::from_bytes(&bytes).expect("loaded");
+    let mut two = loaded.sim(TRUNK).expect("the trunk");
+    assert!(one == two);
+    one.advance_years(1);
+    two.advance_years(1);
+    assert_eq!(one.hash(), two.hash());
+    assert_eq!(one.audit(), Vec::<String>::new());
 }
 
 #[test]
@@ -475,17 +506,58 @@ fn people_bring_their_nature_over_the_roads() {
     }
 }
 
-/// `new --seed 4 --land woods`, `run --days 6` by the version before ties.
+/// `new --seed 3 --land woods`, `run --days 40`, `do gift-grain 5`, `run --days 25`
+/// by version 1.1.
 #[test]
 fn a_save_from_before_ties_has_none() {
     let old = include_bytes!("data/woods.v7");
     let archive = Archive::from_bytes(old).expect("an older save loads");
     let mut loaded = archive.sim(TRUNK).expect("the trunk");
-    let mut then = Sim::found(Homeland::Woods, 4);
-    then.advance_days(6);
+    let mut then = Sim::found(Homeland::Woods, 3);
+    then.advance_days(40);
+    then.apply(Command::GiftGrain { tons: 5 });
+    then.advance_days(25);
     assert_eq!(loaded.hash(), then.hash());
     loaded.advance_years(1);
     then.advance_years(1);
     assert_eq!(loaded.hash(), then.hash());
     assert!(loaded.world().ties.is_none());
+}
+
+/// `new --seed 3 --land woods --gods on`, `run --days 40`, `do gift-grain 5`,
+/// `run --days 25` by the build that wrote version 8.
+#[test]
+fn a_save_with_gods_from_before_ties_keeps_its_gods() {
+    let old = include_bytes!("data/woods.v8");
+    assert_eq!(old[8..12], 8_u32.to_le_bytes());
+    let archive = Archive::from_bytes(old).expect("an older save loads");
+    let loaded = archive.sim(TRUNK).expect("the trunk");
+    // What that build said of it.
+    assert_eq!(loaded.hash().to_string(), "0ddfa742e763db73");
+    let mut then = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
+    then.advance_days(40);
+    then.apply(Command::GiftGrain { tons: 5 });
+    then.advance_days(25);
+    assert_eq!(loaded, then);
+    assert!(loaded.world().gods.is_some() && loaded.world().ties.is_none());
+    let again = Archive::from_bytes(&archive.to_bytes()).expect("a newer save");
+    assert_eq!(again, archive);
+}
+
+/// `new --seed 4 --land all --gods on`, `run --days 780` by the same build. A family
+/// is on the road, and what they believe with them.
+#[test]
+fn a_realm_with_gods_from_before_ties_keeps_the_faith_of_travellers() {
+    let old = include_bytes!("data/realm.v8");
+    assert_eq!(old[8..12], 8_u32.to_le_bytes());
+    let archive = RealmArchive::from_bytes(old).expect("an older save loads");
+    let loaded = archive.sim(TRUNK).expect("the trunk");
+    assert_eq!(loaded.hash().to_string(), "2b5d604c7c344cce");
+    let mut travellers = loaded.road().people();
+    assert!(travellers.any(|t| loaded.beliefs_on_road(t.who).is_some()));
+    let mut then = Realm::found_among(4, Tradition::Living, Roads::Open, WithGods::On);
+    then.advance_days(780);
+    assert!(loaded == then);
+    let again = RealmArchive::from_bytes(&archive.to_bytes()).expect("a newer save");
+    assert!(again == archive);
 }

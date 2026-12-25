@@ -19,6 +19,7 @@ use crate::customs::CustomKind;
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, Far, FoodSource, LeaveReason, StockBand,
 };
+use crate::gods::God;
 use crate::homeland::Homeland;
 use crate::ids::{EventId, PersonId};
 use crate::narrate::describe;
@@ -365,7 +366,10 @@ impl Reading {
         while let Some(event) = world.events.get(EventId(self.events as u32)) {
             // A month is closed once all the systems have run, and a command given
             // at that very moment comes after it, with all it brings.
-            let ordered = matches!(event.kind, EventKind::Command(_));
+            let ordered = matches!(
+                event.kind,
+                EventKind::Command(_) | EventKind::PowerRefused { god: God::You, .. }
+            );
             while let Some(row) = world.months.get(self.months) {
                 if row.tick > event.tick || (row.tick == event.tick && !ordered) {
                     break;

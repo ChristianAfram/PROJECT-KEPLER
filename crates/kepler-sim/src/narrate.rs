@@ -16,6 +16,7 @@ use crate::customs::{Form, Lesson};
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, StockBand,
 };
+use crate::gods::{Feeling, God, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Occupation;
 use crate::stories;
@@ -53,7 +54,8 @@ fn place(world: &World) -> &'static str {
 fn sentence(world: &World, event: &Event) -> String {
     match &event.kind {
         EventKind::Founding => format!("a village was founded in {}", place(world)),
-        EventKind::Command(command) => command_sentence(world, event, *command),
+        EventKind::Command(command) => command_sentence(world, event, God::You, *command),
+        EventKind::RivalDeed(command) => command_sentence(world, event, God::Rival, *command),
 
         EventKind::WeatherTurned { regime } => match regime {
             Regime::Drought if event.causes.len() > 1 => {
@@ -362,6 +364,95 @@ fn sentence(world: &World, event: &Event) -> String {
         }
         EventKind::Healed => format!("{} was healed by no hand anybody saw", who(world, event)),
 
+        EventKind::GodCame { god, favour } => {
+            format!("{} came with the founders and {favour} favour", god.title())
+        }
+        EventKind::PowerPaid { god, favour } => format!("it cost {} {favour} favour", god.title()),
+        EventKind::PowerRefused {
+            god,
+            command,
+            price,
+            held,
+        } => format!(
+            "{} had only {held} of the {price} favour that it takes for {}",
+            god.title(),
+            power(world, event, *command)
+        ),
+        EventKind::Prayed { god, heads, favour } => format!(
+            "{} prayed to {}, which is worth {favour} favour",
+            people(*heads),
+            god.title()
+        ),
+        EventKind::Thanked { god, heads, favour } => format!(
+            "{} gave thanks to {}, which is worth {favour} favour",
+            people(*heads),
+            god.title()
+        ),
+        EventKind::OfferingMade { god, grams, favour } => format!(
+            "{} offered {} kg of food to {}, which is worth {favour} favour",
+            house(world, event),
+            grams / 1000,
+            god.title()
+        ),
+        EventKind::Credited {
+            what,
+            god,
+            verdict,
+            right,
+        } => credited(world, event, *what, *god, *verdict, *right),
+        EventKind::CameToBelieve { god, feeling } => format!(
+            "{} came to believe in {} out of {}",
+            who(world, event),
+            god.title(),
+            feeling.name()
+        ),
+        EventKind::LostFaith { god } => {
+            format!("{} turned away from {}", who(world, event), god.title())
+        }
+        EventKind::VillageFaithTurned {
+            god,
+            trust,
+            fear,
+            believers,
+        } => format!(
+            "the village now trusts {} at {} and fears it at {}, with {}",
+            god.title(),
+            percent(*trust),
+            percent(*fear),
+            plural(i64::from(*believers), "believer", "believers")
+        ),
+        EventKind::ShrineBegun { god, built_of, .. } => {
+            format!("the village began {}", shrine("a", *god, *built_of))
+        }
+        EventKind::ShrineFinished {
+            god,
+            built_of,
+            days,
+            ..
+        } => format!(
+            "{} was finished after {}",
+            shrine("the", *god, *built_of),
+            days_of(i64::from(*days))
+        ),
+        EventKind::ShrineWorn { god, built_of, .. } => {
+            format!("{} fell into disrepair", shrine("the", *god, *built_of))
+        }
+        EventKind::ShrineRuined { god, built_of, .. } => {
+            format!("{} fell to ruin", shrine("the", *god, *built_of))
+        }
+        EventKind::FeastHeld {
+            god, heads, grams, ..
+        } => format!(
+            "{} feasted for {} on {} kg of food",
+            people(*heads),
+            god.title(),
+            grams / 1000
+        ),
+        EventKind::GodForgotten { god } => format!(
+            "nobody had believed in {} for a year, and it was forgotten",
+            god.title()
+        ),
+
         EventKind::FoodShared { .. }
         | EventKind::FoodRefused
         | EventKind::Sheltered
@@ -373,6 +464,42 @@ fn sentence(world: &World, event: &Event) -> String {
         | EventKind::FeudEnded { .. }
         | EventKind::IdeaPassedOver { .. } => stories::between(world, event),
     }
+}
+
+fn people(heads: i32) -> String {
+    plural(i64::from(heads), "person", "people")
+}
+
+fn shrine(article: &str, god: God, built_of: Feeling) -> String {
+    format!("{article} shrine of {} to {}", built_of.name(), god.title())
+}
+
+/// "Ada Holm, 34, wrongly blamed the player for this: the granary is empty".
+fn credited(
+    world: &World,
+    event: &Event,
+    what: EventId,
+    god: God,
+    verdict: Verdict,
+    right: bool,
+) -> String {
+    let by = match event.people.len() {
+        0 => "the village".to_string(),
+        1 => who(world, event),
+        n => {
+            let others = plural(n as i64 - 1, "other", "others");
+            format!("{} and {others}", who(world, event))
+        }
+    };
+    let rightly = if right { "rightly" } else { "wrongly" };
+    let did = match verdict {
+        Verdict::Thanks => "thanked",
+        Verdict::Blame => "blamed",
+    };
+    // Only ever something earlier, so this comes to an end.
+    let earlier = world.events.get(what).filter(|e| e.id < event.id);
+    let what = earlier.map_or("something".into(), |e| sentence(world, e));
+    format!("{by} {rightly} {did} {} for this: {what}", god.title())
 }
 
 /// "a mill", "an ..." is not needed for any of them.
@@ -508,57 +635,72 @@ fn off_the_usual(days_late: i32) -> String {
     }
 }
 
-fn command_sentence(world: &World, event: &Event, command: Command) -> String {
-    match command {
-        Command::Drought { years } => {
-            format!(
-                "the player ordered {} of drought",
-                plural(i64::from(years), "year", "years")
-            )
-        }
-        Command::Rain { mm } => format!("the player sent {mm} mm of rain"),
-        Command::GiftGrain { tons } => format!("the player gave {tons} t of grain"),
-        Command::Cold { years } => {
-            format!(
-                "the player ordered {} of cold",
-                plural(i64::from(years), "year", "years")
-            )
-        }
-        Command::Fair { years } => {
-            let years = plural(i64::from(years), "year", "years");
-            format!("the player gave {years} of fair weather")
-        }
+fn command_sentence(world: &World, event: &Event, by: God, command: Command) -> String {
+    let did = match command {
+        Command::Drought { .. } | Command::Cold { .. } => "ordered",
+        Command::Rain { .. } | Command::Settlers { .. } => "sent",
+        Command::GiftGrain { .. } | Command::GiftMoney { .. } | Command::Fair { .. } => "gave",
         Command::OpenStores { months } => {
             let months = plural(i64::from(months), "month", "months");
-            format!("the player opened the stores to the poor for {months}")
+            return format!("{} opened the stores to the poor for {months}", by.title());
+        }
+        Command::Fever { severity: 0 } => {
+            return format!("{} sent a fever that came to nothing", by.title());
+        }
+        Command::Fever { .. } => "sent",
+        Command::Strike { at } => {
+            let what = marked(world, event, at);
+            return format!("{} struck {what} with lightning", by.title());
+        }
+        Command::Heal { person } => {
+            return format!("{} healed {}", by.title(), named(world, person));
+        }
+        Command::Inspire { person, work } => {
+            let (whom, what) = (named(world, person), one_work(work));
+            return format!("{} gave {whom} the idea of {what}", by.title());
+        }
+    };
+    format!("{} {did} {}", by.title(), power(world, event, command))
+}
+
+/// A power as a thing: "20 t of grain", "lightning on the store on the square".
+fn power(world: &World, event: &Event, command: Command) -> String {
+    let years = |n: u32| plural(i64::from(n), "year", "years");
+    match command {
+        Command::Drought { years: n } => format!("{} of drought", years(n)),
+        Command::Rain { mm } => format!("{mm} mm of rain"),
+        Command::GiftGrain { tons } => format!("{tons} t of grain"),
+        Command::Cold { years: n } => format!("{} of cold", years(n)),
+        Command::Fair { years: n } => format!("{} of fair weather", years(n)),
+        Command::OpenStores { months } => {
+            let months = plural(i64::from(months), "month", "months");
+            format!("{months} of open stores")
         }
         Command::GiftMoney { pounds } => {
             let pounds = plural(i64::from(pounds), "pound", "pounds");
-            format!("the player gave {pounds} of silver, shared by all households")
+            format!("{pounds} of silver, shared by all households")
         }
         Command::Settlers { households } => {
             let households = plural(i64::from(households), "household", "households");
-            format!("the player sent {households} of settlers")
+            format!("{households} of settlers")
         }
         Command::Fever { severity } => {
             let how = match severity {
-                0 => return "the player sent a fever that came to nothing".to_string(),
-                1 => "mild",
+                0 | 1 => "mild",
                 2 => "hard",
                 _ => "deadly",
             };
-            format!("the player sent a {how} fever")
+            format!("a {how} fever")
         }
-        Command::Strike { at } => {
-            let what = marked(world, event, at);
-            format!("the player struck {what} with lightning")
+        Command::Strike { at } => format!("lightning on {}", marked(world, event, at)),
+        Command::Heal { person } => format!("the healing of {}", named(world, person)),
+        Command::Inspire { person, work } => {
+            format!(
+                "the idea of {} for {}",
+                one_work(work),
+                named(world, person)
+            )
         }
-        Command::Heal { person } => format!("the player healed {}", named(world, person)),
-        Command::Inspire { person, work } => format!(
-            "the player gave {} the idea of {}",
-            named(world, person),
-            one_work(work)
-        ),
     }
 }
 
@@ -878,6 +1020,81 @@ mod tests {
                 reason: ArriveReason::Work,
             },
         ];
+        for god in God::ALL {
+            let (favour, shrine, built_of) = (160, 0, Feeling::Fear);
+            let command = Command::GiftGrain { tons: 20 };
+            kinds.extend([
+                EventKind::RivalDeed(command),
+                EventKind::GodCame { god, favour },
+                EventKind::PowerPaid { god, favour },
+                EventKind::PowerRefused {
+                    god,
+                    command,
+                    price: 160,
+                    held: 12,
+                },
+                EventKind::Prayed {
+                    god,
+                    heads: 1,
+                    favour,
+                },
+                EventKind::Thanked {
+                    god,
+                    heads: 30,
+                    favour,
+                },
+                EventKind::OfferingMade {
+                    god,
+                    grams: 3_000,
+                    favour,
+                },
+                EventKind::Credited {
+                    what: EventId(0),
+                    god,
+                    verdict: Verdict::Blame,
+                    right: false,
+                },
+                EventKind::CameToBelieve {
+                    god,
+                    feeling: Feeling::Trust,
+                },
+                EventKind::LostFaith { god },
+                EventKind::VillageFaithTurned {
+                    god,
+                    trust: 412,
+                    fear: 90,
+                    believers: 77,
+                },
+                EventKind::ShrineBegun {
+                    shrine,
+                    god,
+                    built_of,
+                },
+                EventKind::ShrineFinished {
+                    shrine,
+                    god,
+                    built_of,
+                    days: 80,
+                },
+                EventKind::ShrineWorn {
+                    shrine,
+                    god,
+                    built_of,
+                },
+                EventKind::ShrineRuined {
+                    shrine,
+                    god,
+                    built_of,
+                },
+                EventKind::FeastHeld {
+                    god,
+                    heads: 180,
+                    grams: 90_000,
+                    shrine: Some(shrine),
+                },
+                EventKind::GodForgotten { god },
+            ]);
+        }
         for source in FoodSource::ALL {
             kinds.push(EventKind::FoodWon {
                 source,

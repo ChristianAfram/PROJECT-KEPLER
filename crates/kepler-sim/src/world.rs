@@ -10,6 +10,7 @@ use crate::commands::{HeldWeather, LoggedCommand, Powers, Recent};
 use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
+use crate::gods::{God, Gods};
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
@@ -334,6 +335,8 @@ pub struct World {
     pub events: EventLog,
     pub powers: Powers,
     pub works: Works,
+    /// `None` in a world founded without gods, where powers are free.
+    pub gods: Option<Gods>,
     /// `None` in a world whose people mean nothing to each other.
     pub ties: Option<Ties>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
@@ -511,6 +514,10 @@ impl World {
             ),
         );
         let mut bytes = postcard::to_stdvec(&state).expect("state serialises");
+        // Without gods it is the hash that version 1.1 gave.
+        if let Some(gods) = &self.gods {
+            bytes = postcard::to_extend(gods, bytes).expect("gods serialise");
+        }
         // A world without them has the hash it had before there were any.
         if let Some(ties) = &self.ties {
             bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
@@ -567,6 +574,22 @@ impl World {
                 check(
                     home.is_resident() == p.is_resident(),
                     format!("{} is not where {} is", p.id, home.id),
+                );
+            }
+        }
+        if let Some(gods) = &self.gods {
+            check(
+                gods.faith.keys().eq(&self.residents),
+                "the faithful are not those who live here".into(),
+            );
+            for god in God::ALL {
+                let moved = self.events.iter().filter_map(|e| e.kind.favour());
+                let logged: i64 = moved.filter(|(of, _)| *of == god).map(|(_, n)| n).sum();
+                let of_god = gods.of(god);
+                let (held, error) = (of_god.held(), of_god.favour.error());
+                check(
+                    held == logged && error == 0,
+                    format!("favour of {god} is {held}, the log says {logged}, off by {error}"),
                 );
             }
         }
@@ -643,6 +666,7 @@ impl World {
         self.enrol(child);
         let event = self.emit_person(EventKind::Born, causes, id);
         self.people[id.index()].origin = event;
+        self.raise_in_faith(id, event);
         self.note_mouths_come(1, event);
         self.census.births += 1;
         self.tally.births += 1;
@@ -675,6 +699,7 @@ impl World {
         self.people[person.index()].hungry = None;
         self.people[person.index()].weak = None;
         self.powers.ill.retain(|i| i.person != person);
+        self.part_with(person, event);
         self.residents.retain(|p| *p != person);
         self.census.deaths += 1;
         self.leave_house(person);
@@ -760,7 +785,7 @@ impl World {
         };
         let event = self.emit_household(EventKind::Left { reason }, causes, home);
         if !self.on_a_road {
-            self.go_beyond(home);
+            self.go_beyond(home, event);
         }
         let members = self.household(home).members.clone();
         self.note_mouths_gone(members.len(), event);
@@ -896,6 +921,7 @@ impl World {
         self.residents.sort_unstable();
         self.households[home.index()].status = HouseholdStatus::Resident;
         let event = self.emit_household(kind, causes, home);
+        self.greet_in_faith(home, event);
         self.note_mouths_come(members.len(), event);
         // Enough for the road and the first days.
         let food = 7 * self.household_need(home);
@@ -1236,6 +1262,7 @@ impl World {
             events,
             powers: Powers::default(),
             works: Works::default(),
+            gods: None,
             ties: None,
             on_a_road: false,
         };

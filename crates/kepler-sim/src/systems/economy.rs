@@ -730,10 +730,8 @@ pub(crate) fn main_supply(world: &World) -> EventId {
     let haul = weighed_hauls(world)[0];
     let lately = world.events.iter().rev();
     let lately = lately.take_while(|e| world.tick - e.tick < GIFT_FEEDS);
-    let gifts = lately.filter_map(|e| match e.kind {
-        EventKind::Command(Command::GiftGrain { tons }) => {
-            Some((i64::from(tons) * 1_000_000, e.id))
-        }
+    let gifts = lately.filter_map(|e| match e.kind.deed() {
+        Some((_, Command::GiftGrain { tons })) => Some((i64::from(tons) * 1_000_000, e.id)),
         _ => None,
     });
     let (_, event) = gifts.fold(haul, |a, b| if b.0 > a.0 { b } else { a });

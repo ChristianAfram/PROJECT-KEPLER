@@ -6,10 +6,13 @@ use std::time::Instant;
 
 use kepler_sim::clock::{DAY, Date, Tick, YEAR};
 use kepler_sim::customs::{CustomKind, Tradition};
+use kepler_sim::gods::God;
 use kepler_sim::ledger::Food;
 use kepler_sim::road::Load;
 use kepler_sim::save::{RealmArchive, SaveError};
-use kepler_sim::{Bonds, Command, EventId, EventKind, Far, Homeland, Realm, Roads, World, narrate};
+use kepler_sim::{
+    Bonds, Command, EventId, EventKind, Far, Homeland, Realm, Roads, WithGods, World, narrate,
+};
 
 use crate::{
     Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, followed, kind_name, sample,
@@ -37,9 +40,10 @@ pub fn found(
     seed: u64,
     customs: Tradition,
     roads: Roads,
+    gods: WithGods,
     ties: Bonds,
 ) -> Result<String, String> {
-    let realm = Realm::found(seed, customs, roads).with_ties(ties);
+    let realm = Realm::found_among(seed, customs, roads, gods).with_ties(ties);
     let mut out = format!(
         "founded {} with seed {seed}, {customs} customs and roads {roads}\n",
         file.display()
@@ -180,6 +184,13 @@ pub fn status(realm: &Realm) -> String {
             w.economy.store_band,
             w.economy.price
         );
+        if let Some(gods) = &w.gods {
+            let each = God::ALL.map(|god| {
+                let (favour, heads) = (gods.of(god).held(), gods.believers(god));
+                format!("{god} {favour} favour and {heads} believers")
+            });
+            let _ = writeln!(out, "{:<15} {}", "", each.join(", "));
+        }
     }
     let _ = writeln!(out, "ledger audit:   {audit}");
     let _ = writeln!(out, "state hash:     {}", realm.hash());
@@ -284,6 +295,14 @@ pub fn stories(realm: &Realm, first: usize) -> String {
                 crate::told_stories(w, first)
             )
         })
+        .collect()
+}
+
+/// The gods in every land, each under its name.
+pub fn faith(realm: &Realm) -> String {
+    let lands = realm.lands().iter();
+    lands
+        .map(|w| format!("homeland: {}\n{}", w.homeland, crate::faith(w)))
         .collect()
 }
 

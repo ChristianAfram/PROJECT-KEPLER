@@ -494,7 +494,7 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
             // The ill still hold their land: only who is gone leaves it to others.
             let gone = |e: &&EventId| {
                 let kind = world.events.get(**e).map(|e| &e.kind);
-                !matches!(kind, Some(EventKind::Command(_)))
+                !kind.is_some_and(|k| k.deed().is_some())
             };
             let lost: Vec<EventId> = fields.labour_lost.iter().filter(gone).copied().collect();
             if lost.is_empty() {

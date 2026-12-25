@@ -267,6 +267,7 @@ fn doing(world: &World, activity: Activity, place: Place) -> String {
         Activity::Resting => "resting",
         Activity::Playing => "playing",
         Activity::Socialising => "talking",
+        Activity::Praying => "praying",
     };
     let wherever = match place {
         Place::Home => "at home",
@@ -277,6 +278,7 @@ fn doing(world: &World, activity: Activity, place: Place) -> String {
         Place::Shore => "at the river",
         Place::Pasture => "with the herds",
         Place::Site => "at the building site",
+        Place::Shrine(_) => "at the shrine",
     };
     format!("{what} {wherever}")
 }
@@ -922,6 +924,7 @@ fn event_page(world: &World, realm: Option<&Realm>, index: &Index, event: &Event
         let words = match event.kind {
             EventKind::Founding => "Nothing came before: this is where the story starts.",
             EventKind::Command(_) => "You did this.",
+            EventKind::PowerRefused { .. } => "You asked for this.",
             _ => "Nothing anybody did caused this: it came from outside.",
         };
         blocks.push(Block::Note(words.into()));

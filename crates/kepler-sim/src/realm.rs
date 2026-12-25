@@ -15,6 +15,8 @@
 //! 4. Each land with more food than its customs keep sends at most one caravan a
 //!    day, to where it gains most.
 //! 5. At month ends word of the dead reaches their widows and widowers elsewhere.
+//! 6. A god in whom nobody has believed for a year, in any land, is forgotten in all.
+//!    With roads closed each land forgets by itself.
 //!
 //! So the lands may live through a day on threads, and nothing depends on it.
 //! With roads closed there is no exchange, and each land lives as it would alone.
@@ -32,6 +34,7 @@ use crate::commands::{self, Command};
 use crate::customs::Tradition;
 use crate::dice::Dice;
 use crate::events::{Event, EventKind, Far};
+use crate::gods::{Beliefs, God, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, RoadFood, RoadMoney};
@@ -102,13 +105,25 @@ pub struct Realm {
     pub(crate) lands: Vec<World>,
     pub(crate) road: Road,
     pub(crate) registers: Registers,
+    /// What those on the road believe, everybody's until they arrive somewhere.
+    /// Empty without gods.
+    pub(crate) beliefs: BTreeMap<Identity, Beliefs>,
 }
 
 impl Realm {
     pub fn found(seed: u64, tradition: Tradition, roads: Roads) -> Self {
+        Self::found_among(seed, tradition, roads, WithGods::Off)
+    }
+
+    /// The same, with or without gods who live on what people believe.
+    pub fn found_among(seed: u64, tradition: Tradition, roads: Roads, gods: WithGods) -> Self {
         let lands = Homeland::ALL.map(|land| {
             let seed = land_seed(seed, land);
-            World::found(seed, &Valley::generate_in(land, seed), tradition)
+            let mut world = World::found(seed, &Valley::generate_in(land, seed), tradition);
+            if gods == WithGods::On {
+                world.gods_come();
+            }
+            world
         });
         let mut realm = Self {
             seed,
@@ -118,6 +133,7 @@ impl Realm {
                 ..Road::default()
             },
             registers: Registers::default(),
+            beliefs: BTreeMap::new(),
         };
         realm.wake();
         realm
@@ -158,8 +174,21 @@ impl Realm {
     pub fn hash(&self) -> StateHash {
         let lands: Vec<[u8; 32]> = self.lands.iter().map(|w| w.hash().0).collect();
         let state = (self.seed, lands, &self.road, &self.registers);
-        let bytes = postcard::to_stdvec(&state).expect("state serialises");
+        let mut bytes = postcard::to_stdvec(&state).expect("state serialises");
+        if self.has_gods() {
+            bytes = postcard::to_extend(&self.beliefs, bytes).expect("beliefs serialise");
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
+    }
+
+    pub fn has_gods(&self) -> bool {
+        self.lands[0].gods.is_some()
+    }
+
+    /// What somebody on the road believes. Whoever lives in a land is listed in its
+    /// [`Gods::faith`].
+    pub fn beliefs_on_road(&self, who: Identity) -> Option<&Beliefs> {
+        self.beliefs.get(&who)
     }
 
     /// Who stands behind a number of one land's register.
@@ -274,7 +303,7 @@ impl Realm {
         let mut chain = vec![(at, self.causes(at).into_iter())];
         while let Some((here, untried)) = chain.last_mut() {
             let kind = &self.event(*here)?.kind;
-            if is_end(kind) && self.causes(*here).is_empty() {
+            if kind.ends_chain(is_end, !self.causes(*here).is_empty()) {
                 return Some(chain.into_iter().map(|(e, _)| e).collect());
             }
             match untried.next() {
@@ -331,6 +360,10 @@ impl Realm {
                     wrong.push(format!("{who} is in {} and elsewhere", world.homeland));
                 }
             }
+        }
+        let travellers: BTreeSet<Identity> = self.road.people().map(|t| t.who).collect();
+        if self.has_gods() && !self.beliefs.keys().eq(&travellers) {
+            wrong.push("the faithful on the road are not those who travel".into());
         }
         for traveller in self.road.people() {
             let on_road = matches!(self.find(traveller.who), Some(Found::OnRoad(..)));
@@ -440,6 +473,20 @@ impl Realm {
         if is_due(now, MONTH) {
             self.word_of_the_dead();
         }
+        self.forget_gods();
+    }
+
+    fn forget_gods(&mut self) {
+        let now = self.tick();
+        for god in God::ALL {
+            let forgotten = |g: &Gods| g.of(god).is_forgotten(now) && g.believers(god) == 0;
+            let mut lands = self.lands.iter();
+            if lands.all(|w| w.gods.as_ref().is_some_and(forgotten))
+                && !self.beliefs.values().any(|b| b[god as usize].believes())
+            {
+                self.lands.iter_mut().for_each(|w| w.forget_god(god));
+            }
+        }
     }
 
     fn eat(&mut self, now: Tick) {
@@ -495,6 +542,9 @@ impl Realm {
                     self.settle(&journey);
                 } else {
                     let (home, _) = self.register(&journey, None);
+                    for t in journey.people() {
+                        self.beliefs.remove(&t.who);
+                    }
                     self.lands[journey.to as usize].travellers_go_beyond(home, &journey);
                 }
             }
@@ -526,6 +576,12 @@ impl Realm {
         let plot = self.lands[to].free_plot();
         let (home, _) = self.register(journey, plot);
         let settled = self.lands[to].settle_travellers(home, journey);
+        for t in journey.people() {
+            let (held, id) = (self.beliefs.remove(&t.who), self.number(to, t.who));
+            if let (Some(gods), Some(held), Some(id)) = (&mut self.lands[to].gods, held, id) {
+                gods.faith.insert(id, held);
+            }
+        }
         self.show_ways(journey, settled);
     }
 
@@ -644,7 +700,7 @@ impl Realm {
                 Some((to, days)) if self.dice(land, "choice", left.0).chance(GO_TO_NEIGHBOURS) => {
                     self.take_the_road(land, home, left, to, days);
                 }
-                _ => self.lands[land as usize].go_beyond(home),
+                _ => self.lands[land as usize].go_beyond(home, left),
             }
         }
         for home in migration::driven_out(self.land(land)) {
@@ -718,6 +774,11 @@ impl Realm {
         let surname = world.household(home).surname.clone();
         let customs = world.customs.held;
         let (event, people, food, money) = world.set_out(home, left, to, days, drawn_by);
+        for person in &people {
+            if let Some(held) = self.lands[land as usize].part_with(person.id, event) {
+                self.beliefs.insert(self.identity(land, person.id), held);
+            }
+        }
         let people: Vec<Traveller> = people
             .into_iter()
             .map(|person| {
