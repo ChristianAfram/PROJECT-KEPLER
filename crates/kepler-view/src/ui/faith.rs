@@ -205,16 +205,29 @@ pub fn held(world: &World) -> Option<i64> {
     world.gods.as_ref().map(|gods| gods.of(God::You).held())
 }
 
-/// Favour that is missing for a command; `None` if it can be had.
+/// Whether nobody believes in you any more, in any land: your powers are gone.
+pub fn gone(world: &World) -> bool {
+    let you = world.gods.as_ref().map(|gods| gods.of(God::You));
+    you.is_some_and(|you| you.lost.is_some())
+}
+
+/// What is said where the powers were.
+pub const GONE: &str = "Nobody believes in you any more: your powers are gone.";
+
+/// Favour that is missing for a command; `None` if it can be had. Nothing can
+/// be had by a god who is forgotten.
 pub fn short(world: &World, command: &Command) -> Option<i64> {
     let held = held(world)?;
     let price = price(command);
-    (price > held).then(|| price - held)
+    (gone(world) || price > held).then(|| (price - held).max(0))
 }
 
 /// What a power costs and whether that can be paid, and if so in which tone.
 pub fn cost_line(world: &World, command: &Command) -> Option<(String, bool)> {
     let held = held(world)?;
+    if gone(world) {
+        return Some((GONE.into(), true));
+    }
     let price = price(command);
     Some(match short(world, command) {
         None => (format!("Costs {price} favour. You have {held}."), false),

@@ -257,6 +257,9 @@ fn priced(world: &World, page: &mut Page) {
                     })
                     .collect();
                 (!costs.is_empty()).then(|| {
+                    if faith::gone(world) {
+                        return (faith::GONE.to_string(), true);
+                    }
                     let listed: Vec<String> = costs
                         .iter()
                         .map(|(words, price, _)| format!("{words} costs {price} favour"))
