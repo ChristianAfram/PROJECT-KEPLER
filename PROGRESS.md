@@ -149,7 +149,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | done: one voice, worst land 1.32 times the entries (limit 1.35); merges once `m5/faith` is green |
 | 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
 | 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones | opus | high | after `m5/faith` is merged |
-| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | running |
+| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass on lines and story previews running |
 | 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | running |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
 | 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | running |

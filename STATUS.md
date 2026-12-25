@@ -15,6 +15,7 @@
 | Shrines and feasts | approximate | Built by the village's own labour, feasts eaten from its store. No walk to a shrine is simulated: it counts as visited while enough people hold the feeling. A mended shrine is not logged |
 | Who stands praying at a shrine, who gathers at a feast, which shrine shows the offerings | approximate | Chosen by the viewer after a logged prayer, thanks or offering; the simulation is to place them |
 | Ties, feuds and stories | real | On `m6/ties`, off by default: two old gates are red with ties on. "Side by side" means the same trade and age, not the same spot; a feud has no violence; ties stay in the land somebody leaves |
+| Friends and foes seen together | approximate | Decoration driven by real ties: the viewer stands idle friends together and keeps feuding houses apart; the sim places nobody beside anybody. How it looks on a real GPU is `needs-human` |
 | Counted settlements (the planet engine) | approximate | On `kepler/engine`. Totals by home instead of days of single people; true to the full model over 200 seeds a land (E2b), not over ten (E2, see `BLOCKERS.md` B4). With gods or roads they cannot be counted yet |
 | Weather, soil and river | real | Regimes, hourly rain and temperature. Water moves between a few lumped buckets for the whole valley: `approximate` |
 | Homelands: valley, desert, woods, snow | real | Same systems, other numbers. One per world, or all four joined by roads (`--land all`). The numbers are chosen to balance, not measured from real places |
