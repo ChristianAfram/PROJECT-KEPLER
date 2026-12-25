@@ -1232,6 +1232,16 @@ mod tests {
         (finish(app), folder)
     }
 
+    /// The way back keeps the world as it is first, and writes that behind the
+    /// scenes: only then is the folder done with.
+    fn gone_back(mut app: App, folder: &std::path::Path) {
+        let mut worlds = app.world_mut().resource_mut::<Worlds>();
+        assert!(worlds.is_opening());
+        worlds.wait_until_opened();
+        assert_eq!(worlds.list().len(), 2, "the world as it was is kept");
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
     /// Press a key for one frame.
     fn press(app: &mut App, key: KeyCode) {
         let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -1414,9 +1424,8 @@ mod tests {
         click(&mut app, |w| matches!(w, Want::Ask(..)));
         let newest = of_realm(&realm()).pop().expect("entries");
         click(&mut app, |w| w == Want::GoBack(day_before(newest.tick)));
-        assert!(app.world().resource::<Worlds>().is_opening());
         assert!(!open(&app));
-        std::fs::remove_dir_all(&folder).expect("removed");
+        gone_back(app, &folder);
     }
 
     #[test]
@@ -1556,8 +1565,7 @@ mod tests {
         assert_eq!(app.world().resource::<Book>().cursor, Some(3));
         press(&mut app, KeyCode::Backspace);
         press(&mut app, KeyCode::Backspace);
-        assert!(app.world().resource::<Worlds>().is_opening());
-        std::fs::remove_dir_all(&folder).expect("removed");
+        gone_back(app, &folder);
     }
 
     #[test]

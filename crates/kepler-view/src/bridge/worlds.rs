@@ -253,6 +253,14 @@ impl Worlds {
         self.opening.is_some() || self.ready.is_some()
     }
 
+    /// Let what is being opened come to its end, on disk as well.
+    #[cfg(test)]
+    pub fn wait_until_opened(&mut self) {
+        if let Some(opening) = self.opening.take() {
+            assert!(block_on(opening.task).is_ok(), "{}", opening.words);
+        }
+    }
+
     pub fn is_saving(&self) -> bool {
         self.saving.is_some()
     }
