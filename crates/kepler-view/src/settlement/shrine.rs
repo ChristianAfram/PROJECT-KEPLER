@@ -438,6 +438,15 @@ impl Builder {
                 let gap = 1.1;
                 self.ring(1.62, gap, Vec3::new(0.46, 0.34, 0.34), ROCK, 0, 240);
                 self.carved(1.55, DRESSED.shade(1.2));
+                if self.has(940) && self.whole {
+                    // A cloth somebody has tied round it.
+                    self.parts.body.lathe(
+                        Vec3::Y * 0.9,
+                        &[(0.0, 0.0), (0.29, 0.0), (0.285, 0.2), (0.0, 0.2)],
+                        9,
+                        cloth(CLOTHS[if self.worn { 0 } else { 1 }]),
+                    );
+                }
                 self.roofed(1.12, 2.3, 1.25, OAK.shade(1.3), THATCH);
                 if self.has(880) {
                     // Garlands swung between the posts, front and sides.
@@ -785,6 +794,18 @@ impl Builder {
             let out = round(1.0, turn, 0.0);
             let surf = bark.shade(0.85 + 0.3 * self.rand(k, 92));
             self.parts.body.beam(foot, head, wide, 0.24, out, surf);
+            if !front {
+                // Dark within, so that the mouth reads as a hollow.
+                let inward = out * -0.13;
+                self.parts.body.beam(
+                    foot + inward,
+                    head.lerp(foot, 0.08) + inward,
+                    wide * 0.85,
+                    0.04,
+                    out,
+                    HEARTWOOD.shade(0.3),
+                );
+            }
             if lifts == 3 && !self.worn {
                 // A splinter, longer and sharper for fear.
                 let spike = if fear { 0.9 } else { 0.3 } * self.rand(k, 93);
@@ -1061,7 +1082,7 @@ impl Builder {
                 self.flowers(round(1.72, turn, -0.03), 0.14, k);
             }
             for x in [-0.95, 0.95] {
-                self.lamp(Vec3::new(x, 0.0, -1.2));
+                self.lamp(Vec3::new(x * 1.5, 0.0, -1.1));
             }
         }
     }
@@ -1309,11 +1330,11 @@ impl Builder {
                     for side in [-1.0, 1.0] {
                         let a = Vec3::new(side * 1.45, 1.75, -0.7);
                         let b = Vec3::new(side * 2.65, 1.75, 0.15);
-                        for k in 0..4 {
+                        for (k, tint) in CLOTHS.into_iter().enumerate() {
                             let p = a.lerp(b, k as f32 / 4.0);
                             let q = a.lerp(b, (k + 1) as f32 / 4.0);
                             let low = Vec3::Y * 0.8;
-                            far.leaf([p, p - low, q - low, q], cloth(CLOTHS[k]));
+                            far.leaf([p, p - low, q - low, q], cloth(tint));
                         }
                     }
                 }
