@@ -141,9 +141,9 @@ Written before the works were built. "Grown" means a world with living customs a
 | Gate | Passes when | Command |
 |---|---|---|
 | E1 Fast | 1,000 settlements, 1,000 years: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --settlements 1000 --years 1000` |
-| E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `cargo test -p kepler-sim --test coarse e2` |
+| E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `kepler-cli bench --compare 10 --years 100` (fails today, see B4) |
 | E2b True over many lives | Added 25 December 2026 beside E2, same limits: 200 seeds a land instead of 10. The full model against itself with other luck misses E2 in 42 of 42 pairs, so ten seeds measure luck. E2 stays as it is and stays reported. | `kepler-cli bench --compare 200 --years 100` |
-| E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | same, `e3` |
+| E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | `cargo test -p kepler-sim --test coarse e3` |
 | E4 Looking is logged | Same seed and commands, with looking among them, give the same hash twice and with one thread or four. | same, `e4` |
 
 ## Milestone 6: blood (written before it was built)
