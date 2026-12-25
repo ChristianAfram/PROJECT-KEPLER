@@ -25,11 +25,15 @@ impl Counts {
             let share = i128::from(pool) * i128::from(common) * i128::from(PENNY);
             let share = share.checked_div(i128::from(total)).unwrap_or(0);
             let craft = own * e::CRAFT_PENCE_PER_100_MIN * gains.craft;
-            [share as i64, craft * (PENNY / 1000) / 100_000]
+            [share as i64, craft * (PENNY / 1000) / 100_000].map(per_minute)
         });
+        let wages_for = pay.map(|[wage, _]| wage);
+        // Only crafters and woodcutters sell.
+        let sales_for = [pay[4][1], pay[5][1]];
         let (mut wages, mut sales) = (0, 0);
         for home in &mut self.homes {
-            let [wage, sale] = home.earned(&pay);
+            let wage = earned(&home.hands, &wages_for);
+            let sale = earned(&home.hands[4..], &sales_for);
             wages += wage;
             sales += sale;
             home.purse += wage + sale;
@@ -82,6 +86,19 @@ impl Counts {
     }
 }
 
+/// Four thousand pence a minute are more than any store can pay.
+fn per_minute(pay: i64) -> u32 {
+    u32::try_from(pay).unwrap_or(u32::MAX)
+}
+
+/// Pence for the minutes of each trade. Six products of two numbers of 32 bits fit
+/// by far, so the sum needs no check, and unchecked it is done several at a time.
+fn earned(minutes: &[u32], pay: &[u32]) -> i64 {
+    let each = minutes.iter().zip(pay);
+    let each = each.map(|(minutes, pay)| u64::from(*minutes) * u64::from(*pay));
+    (each.fold(0, u64::wrapping_add) / PENNY as u64) as i64
+}
+
 /// What every home finds on the market of the day, and what they all took and gave.
 struct Table {
     store_g: i64,
@@ -111,15 +128,6 @@ pub(super) fn ceiling(age: i32) -> i32 {
 }
 
 impl Home {
-    /// Pence from the common store and from what was sold, at `pay` for each hand.
-    fn earned(&self, pay: &[[i64; 2]; 6]) -> [i64; 2] {
-        let of = |slot: usize, from: usize| i64::from(self.hands[slot]) * pay[slot][from];
-        let wages = (0..6).map(|slot| of(slot, 0)).sum::<i64>();
-        // Only crafters and woodcutters sell.
-        let sales = of(4, 1) + of(5, 1);
-        [wages / PENNY, sales / PENNY]
-    }
-
     /// Shop, eat and be judged for a day.
     fn live(&mut self, table: &mut Table) {
         let need = self.need;
@@ -174,7 +182,7 @@ impl Home {
             let before = self.hands;
             self.feel(ate, table.now);
             for slot in 0..before.len() {
-                table.hands[slot] += i64::from(self.hands[slot] - before[slot]);
+                table.hands[slot] += i64::from(self.hands[slot]) - i64::from(before[slot]);
             }
         }
     }

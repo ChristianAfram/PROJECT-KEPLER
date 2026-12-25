@@ -481,6 +481,9 @@ impl Counts {
         let (mut hungry, mut workless) = (0, 0);
         for h in 0..self.homes.len() {
             let home = &self.homes[h];
+            if !home.short && !home.workless {
+                continue;
+            }
             let fit: Vec<usize> = (0..home.souls.len())
                 .filter(|n| !home.souls[*n].weak)
                 .collect();
@@ -836,7 +839,8 @@ impl Home {
         self.hands = [0; 6];
         for soul in self.souls.iter().filter(|s| !s.weak) {
             if let Some(slot) = trade_slot(soul.trade) {
-                self.hands[slot] += p::MINUTES_PER_HOUR as i32 * i32::from(soul.health) / MAX;
+                let minutes = p::MINUTES_PER_HOUR as i32 * i32::from(soul.health) / MAX;
+                self.hands[slot] += minutes.unsigned_abs();
             }
         }
     }

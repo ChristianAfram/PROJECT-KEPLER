@@ -117,7 +117,7 @@ pub struct Home {
     need: i64,
     workers: u8,
     /// Minutes of work an hour, by trade.
-    hands: [i32; 6],
+    hands: [u32; 6],
 }
 
 /// People who left and may come back.

@@ -223,8 +223,11 @@ impl Counts {
             return;
         }
         let pressed = self.pressed();
+        let cared_for = self.heads() / w::PEOPLE_PER_WORK as i64;
         for index in 0..self.works.built.len() {
-            self.keep_up(index, pressed, &mut labour);
+            let older = self.works.built[..index].iter().filter(|w| w.stands());
+            let too_many = older.count() as i64 >= cared_for;
+            self.keep_up(index, pressed || too_many, pressed, &mut labour);
         }
         let Some(work) = self
             .works
@@ -253,19 +256,18 @@ impl Counts {
         }
     }
 
-    fn keep_up(&mut self, index: usize, pressed: bool, labour: &mut i64) {
+    /// `neglected` is a work that stands and that nobody has the time for.
+    fn keep_up(&mut self, index: usize, neglected: bool, pressed: bool, labour: &mut i64) {
         let work = self.works.built[index];
         let mut condition = work.condition;
         let day = self.tick / DAY + index as i64;
         let points = |every: i64| i32::from(day % every == 0);
-        let older = self.works.built[..index].iter().filter(|w| w.stands());
-        let too_many = older.count() as i64 >= self.heads() / w::PEOPLE_PER_WORK as i64;
         match work.stage {
             Stage::Ruined => return,
             _ if condition <= 0 => {}
             Stage::Building if pressed => condition -= w::SITE_DECAY,
             Stage::Building => condition = (condition + w::SITE_DECAY).min(WHOLE),
-            Stage::Standing if pressed || too_many => condition -= points(work.kind.lasts()),
+            Stage::Standing if neglected => condition -= points(work.kind.lasts()),
             Stage::Standing => {
                 condition -= points(w::WEAR_DAYS);
                 let most = (WHOLE - condition).min(w::MENDED_A_DAY);

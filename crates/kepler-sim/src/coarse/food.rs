@@ -279,7 +279,7 @@ impl Counts {
         let needed = (self.needed_ha() - done).max(0.0);
         let horizon = self.horizon_days();
         let to_eat = (horizon + SPARE_DAYS) * self.people_need();
-        let held = self.market.store_g + self.ahead(gains).food(horizon);
+        let held = self.market.store_g + self.ahead(gains, horizon).food(horizon);
         let spare = held - self.seed_reserve(gains) - to_eat;
         left.min(needed + spare.max(0) as f64 / a::SEED_G_PER_HA)
             .max(0.0)
@@ -671,8 +671,8 @@ impl Counts {
     }
 
     /// What `systems::livings::expected` and the caravans of the months to come are
-    /// asked for over and over, reckoned once.
-    fn ahead(&self, gains: &Gains) -> Ahead {
+    /// asked for over and over, reckoned once, for so many days.
+    fn ahead(&self, gains: &Gains, days: i64) -> Ahead {
         let profile = self.homeland.profile();
         let mut ahead = Ahead {
             into_month: (self.tick / DAY).rem_euclid(30),
@@ -695,7 +695,8 @@ impl Counts {
         }
         let this = (self.tick / MONTH).rem_euclid(12) as usize;
         let (mut grams, mut visits) = (0, 0);
-        for (n, month) in ahead.months.iter_mut().enumerate() {
+        let last = ((ahead.into_month + days) / 30) as usize;
+        for (n, month) in ahead.months[..=last].iter_mut().enumerate() {
             let of_year = (this + n) % 12;
             let calls = |c: &Caravans| (c.months.0..=c.months.1).contains(&(of_year as u8 + 1));
             // One comes at the end of the month before, which is the first of this.
@@ -754,7 +755,8 @@ impl Counts {
     /// `systems::economy::lasting_days`.
     fn lasting_days(&self, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
         let held = self.edible(gains);
-        let ahead = self.ahead(gains);
+        let next = self.herd_haul(gains, horizon);
+        let ahead = self.ahead(gains, furthest(horizon, next));
         let outlook = |day: i64, haul: i64| {
             let food = held + haul + ahead.food(day);
             let over = food - day * need;
@@ -767,7 +769,7 @@ impl Counts {
         let to_haul = self.checkpoints(horizon).map(|d| outlook(d, 0)).min();
         let to_haul = to_haul.unwrap_or(0);
         let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
-        let Some(haul) = self.herd_haul(gains, horizon) else {
+        let Some(haul) = next else {
             return (to_haul, covered(to_haul));
         };
         let after = outlook(horizon + YEAR / DAY, haul);
@@ -778,12 +780,11 @@ impl Counts {
     fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
         let held = self.edible(gains);
         let spare = self.customs.spare_days();
-        let ahead = self.ahead(gains);
+        let next = self.herd_haul(gains, horizon);
+        let ahead = self.ahead(gains, furthest(horizon, next));
         let gap = |day: i64, haul: i64| (day + spare) * need - held - haul - ahead.stocks_give(day);
         let to_haul = self.checkpoints(horizon).map(|day| gap(day, 0)).max();
-        let beyond = self
-            .herd_haul(gains, horizon)
-            .map(|h| gap(horizon + YEAR / DAY, h));
+        let beyond = next.map(|h| gap(horizon + YEAR / DAY, h));
         to_haul.max(beyond).unwrap_or(0)
     }
 
@@ -971,6 +972,11 @@ impl Ahead {
         let grams = last.grams + last.in_full * since / 30;
         (grams * self.pace / 1000).min(spare as i64)
     }
+}
+
+/// The last day that is looked at: a year on where the herds are the next haul.
+fn furthest(horizon: i64, herd_haul: Option<i64>) -> i64 {
+    horizon + herd_haul.map_or(0, |_| YEAR / DAY)
 }
 
 /// Growth once works have saved a part of what drought or a chill would cost.
