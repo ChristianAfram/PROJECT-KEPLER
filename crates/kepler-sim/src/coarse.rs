@@ -604,15 +604,16 @@ impl Counts {
 
     fn month(&mut self, hearths: &mut Hearths) {
         hearths.load(&self.homes);
-        let mut gains = self.gains();
+        hearths.worth(&self.works);
         loop {
+            let gains = hearths.gains;
             self.day(&gains, hearths);
             if self.tick % MONTH == 0 {
                 hearths.grow_older(&self.homes, self.months());
             }
             self.hold_market(&gains, hearths);
             self.build(hearths);
-            gains = self.gains();
+            hearths.worth(&self.works);
             if self.tick % MONTH == 0 {
                 break;
             }

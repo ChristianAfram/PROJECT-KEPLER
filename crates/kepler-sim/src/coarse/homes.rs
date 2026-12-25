@@ -12,7 +12,7 @@ use super::numbers::{economy as e, people as p};
 use super::{Counts, Home, Lived, Soul, trade_slot};
 use crate::people::{MAX, daily_need};
 use crate::systems::people::HUNGRY_AT;
-use crate::works::Gains;
+use crate::works::{Gains, Work, Works};
 use crate::world::StoreBand;
 
 /// Pay is reckoned in this part of a penny.
@@ -58,7 +58,7 @@ struct Block {
 
 /// Room for the homes of one settlement while it lives a month. Whoever steps many
 /// settlements uses the same room for all.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Hearths {
     blocks: Vec<Block>,
     /// By home, who sits at its table, once somebody there goes hungry or has to get
@@ -68,6 +68,9 @@ pub struct Hearths {
     pub(super) heads: i64,
     /// Homes that are short of food.
     pub(super) short: usize,
+    /// What the works are worth, and of each how much use is left, which it follows from.
+    pub(super) gains: Gains,
+    left: Vec<i64>,
 }
 
 /// A night in which a house burns: health it takes from everybody who has more than is
@@ -160,8 +163,34 @@ fn total(row: &Row) -> i64 {
     row.iter().sum::<f64>() as i64
 }
 
+impl Default for Hearths {
+    fn default() -> Self {
+        Self {
+            blocks: Vec::new(),
+            tables: Vec::new(),
+            seats: Vec::new(),
+            heads: 0,
+            short: 0,
+            gains: Gains::NONE,
+            left: Vec::new(),
+        }
+    }
+}
+
 impl Hearths {
+    /// To be asked again whenever the works may have changed.
+    pub(super) fn worth(&mut self, works: &Works) {
+        let left = || works.built.iter().map(Work::use_left);
+        if !left().eq(self.left.iter().copied()) {
+            self.left.clear();
+            self.left.extend(left());
+            self.gains = works.gains();
+        }
+    }
+
     pub(super) fn load(&mut self, homes: &[Home]) {
+        self.left.clear();
+        self.gains = Gains::NONE;
         self.blocks.clear();
         self.seats.clear();
         self.tables.clear();

@@ -696,7 +696,8 @@ impl Counts {
             visit_g: self.affordable(),
             pace: self.market.pace,
             months: [Coming::default(); FORESIGHT_MONTHS],
-            stocks: Vec::new(),
+            stocks: [(0.0, 0.0, 0.0); MOST_LIVINGS],
+            bred: 0,
         };
         let steady = profile.livings.iter().zip(&self.stocks);
         for (living, stock) in steady.filter(|(l, _)| l.months == ALL_YEAR) {
@@ -704,10 +705,11 @@ impl Counts {
                 let spared = self.left_alone(breeds)[1] * self.carried(living, gains);
                 let grams = stock.grams as f64;
                 let growth = grams * (breeds.births - breeds.deaths);
-                ahead.stocks.push((grams, growth, spared));
+                ahead.stocks[ahead.bred] = (grams, growth, spared);
+                ahead.bred += 1;
             }
         }
-        if ahead.stocks.is_empty() && profile.caravans.is_none() {
+        if ahead.bred == 0 && profile.caravans.is_none() {
             return ahead;
         }
         let this = (self.tick / MONTH).rem_euclid(12) as usize;
@@ -774,22 +776,31 @@ impl Counts {
         let held = self.edible(gains);
         let next = self.herd_haul(gains, horizon);
         let ahead = self.ahead(gains, furthest(horizon, next));
+        // Days that the food of `day` lasts, or, if it is enough, what is over.
         let outlook = |day: i64, haul: i64| {
             let food = held + haul + ahead.food(day);
             let over = food - day * need;
             if over < 0 {
-                food * horizon / (day * need)
+                Err(food * horizon / (day * need))
             } else {
-                horizon + over / need
+                Ok(over)
             }
         };
-        let to_haul = self.checkpoints(horizon).map(|d| outlook(d, 0)).min();
-        let to_haul = to_haul.unwrap_or(0);
+        let days = |seen: Result<i64, i64>| seen.map_or_else(|d| d, |over| horizon + over / need);
+        let (mut lacking, mut least_over) = (None, i64::MAX);
+        for day in self.checkpoints(horizon) {
+            match outlook(day, 0) {
+                Ok(over) => least_over = least_over.min(over),
+                Err(days) => lacking = Some(lacking.map_or(days, |d: i64| d.min(days))),
+            }
+        }
+        // Days that lack something are always fewer than the horizon has.
+        let to_haul = days(lacking.map_or(Ok(least_over), Err));
         let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
         let Some(haul) = next else {
             return (to_haul, covered(to_haul));
         };
-        let after = outlook(horizon + YEAR / DAY, haul);
+        let after = days(outlook(horizon + YEAR / DAY, haul));
         let foreseen = after.max((horizon + SPARE_DAYS) * e::FORESIGHT_PERCENT / 100);
         (to_haul.min(foreseen), covered(to_haul.min(after)))
     }
@@ -953,6 +964,8 @@ impl Counts {
 
 /// Two harvests and the way there.
 const FORESIGHT_MONTHS: usize = 38;
+/// No land lives on more kinds of game, fish and herds than that.
+const MOST_LIVINGS: usize = 4;
 
 /// What comes in between hauls.
 struct Ahead {
@@ -962,7 +975,8 @@ struct Ahead {
     pace: i64,
     months: [Coming; FORESIGHT_MONTHS],
     /// Of each stock taken all year round: grams, growth a year, and what is spared.
-    stocks: Vec<(f64, f64, f64)>,
+    stocks: [(f64, f64, f64); MOST_LIVINGS],
+    bred: usize,
 }
 
 /// Until the beginning of a month: grams, and caravans that called. Then what such a
@@ -981,12 +995,15 @@ impl Ahead {
     }
 
     fn stocks_give(&self, days: i64) -> i64 {
-        if self.stocks.is_empty() {
+        if self.bred == 0 {
             return 0;
         }
         let years = days as f64 / 360.0;
         let left = |(grams, growth, spared): &(f64, f64, f64)| grams + growth * years - spared;
-        let spare: f64 = self.stocks.iter().map(|s| left(s).max(0.0)).sum();
+        let spare: f64 = self.stocks[..self.bred]
+            .iter()
+            .map(|s| left(s).max(0.0))
+            .sum();
         let end = self.into_month + days;
         let last = &self.months[(end / 30) as usize];
         let since = if end < 30 { days } else { end % 30 };

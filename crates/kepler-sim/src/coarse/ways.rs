@@ -17,7 +17,7 @@ use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::dice::Dice;
 use crate::homeland::Drinks;
 use crate::ids::EventId;
-use crate::works::{Burnt, Cost, Gains, Idea, SOUND, Stage, WHOLE, Work, WorkKind};
+use crate::works::{Burnt, Cost, Idea, SOUND, Stage, WHOLE, Work, WorkKind};
 use crate::world::{Regime, SoilBand, StoreBand};
 
 /// How long what was lived through is remembered: `systems::customs::MEMORY`.
@@ -225,10 +225,10 @@ impl Counts {
         }
         let pressed = self.pressed(hearths.short);
         let cared_for = hearths.heads / w::PEOPLE_PER_WORK as i64;
+        let mut older = 0;
         for index in 0..self.works.built.len() {
-            let older = self.works.built[..index].iter().filter(|w| w.stands());
-            let too_many = older.count() as i64 >= cared_for;
-            self.keep_up(index, pressed || too_many, pressed, &mut labour);
+            self.keep_up(index, pressed || older >= cared_for, pressed, &mut labour);
+            older += i64::from(self.works.built[index].stands());
         }
         let Some(work) = self
             .works
@@ -500,9 +500,5 @@ impl Counts {
             // What follows is told when it is next looked after.
             work.condition = (work.condition - lost).max(0);
         }
-    }
-
-    pub(super) fn gains(&self) -> Gains {
-        self.works.gains()
     }
 }
