@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kepler_sim::Homeland;
-use kepler_sim::planet::sites::{APART_KM, GOOD};
+use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
 use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Sphere, Wet, ground};
@@ -322,10 +322,15 @@ fn neighbours_know_each_other_and_the_cells_cover_the_planet_once() {
 #[test]
 fn sites_stand_apart_on_dry_land_and_say_why() {
     let p = planet();
-    let sites = p.sites();
+    let sites = p.all_sites();
+    assert!(p.sites().iter().all(|s| s.score() >= GOOD && !s.is_poor()));
+    let poor = p.poor_sites();
+    assert!(poor.iter().all(|s| s.score() < GOOD && s.is_poor()));
+    assert_eq!(p.sites().len() + poor.len(), sites.len());
+    assert!(poor.len() > 2_000, "{} poorer places", poor.len());
     let mut by_cell = vec![Vec::new(); p.sphere.len()];
     for (k, s) in sites.iter().enumerate() {
-        assert!(s.score() >= GOOD);
+        assert!(s.score() >= POOR);
         assert_eq!(s.score(), s.reasons.0.iter().sum::<i32>());
         assert!(!s.reasons.for_it().is_empty());
         assert_eq!(p.sphere.cell_at(s.place), s.cell);
@@ -333,6 +338,10 @@ fn sites_stand_apart_on_dry_land_and_say_why() {
         assert_eq!(p.site(s.id), Some(s));
         assert!(k == 0 || sites[k - 1].score() >= s.score());
         by_cell[s.cell.index()].push(s);
+    }
+    for c in p.sphere.cells() {
+        assert_eq!(p.sites_in(c).count(), by_cell[c.index()].len());
+        assert!(p.sites_in(c).all(|s| s.cell == c));
     }
     for s in sites {
         let ring = p.sphere.neighbours(s.cell).iter().chain([&s.cell]);
@@ -445,4 +454,45 @@ fn a_ground_is_cut_from_the_planet_and_its_rivers_run_down() {
         with_sea += usize::from(g.shore);
     }
     assert!(with_river > 10 && with_sea > 3, "{with_river} {with_sea}");
+}
+
+#[test]
+fn every_site_knows_the_climate_of_its_place_by_its_own_seasons() {
+    let p = planet();
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut north, mut south) = (0, 0);
+    for s in p.sites() {
+        let here = &s.climate;
+        assert_eq!(here.southern, p.is_southern(s.place));
+        let lat = lat_lon(s.place).0.abs();
+        if lat > 25.0 {
+            assert!(here.warmth_c[1] > here.warmth_c[3], "{}: {here:?}", s.id);
+            *(if here.southern {
+                &mut south
+            } else {
+                &mut north
+            }) += 1;
+        }
+        let usual = &s.homeland.profile().climate;
+        assert!((here.mean_c - usual.mean_c - here.off.warmer_c).abs() < 1e-9);
+        assert!((here.normal_year_um / usual.normal_year_um - here.off.rain).abs() < 1e-9);
+        assert!((here.season_rain.iter().sum::<f64>() - 4.0).abs() < 1e-9);
+        // A year of the cell itself, but for its height and its neighbours' share.
+        let cell = p.mean_warmth(s.cell);
+        assert!(
+            (here.mean_c - cell).abs() < 12.0,
+            "{}: {cell} {here:?}",
+            s.id
+        );
+        assert_eq!(
+            here.winter.is_some(),
+            here.year_swing_c * 0.985 > here.mean_c
+        );
+        assert!(
+            seen.insert(here.mean_c.to_bits()),
+            "{} is like another",
+            s.id
+        );
+    }
+    assert!(north > 500 && south > 500, "{north} {south}");
 }

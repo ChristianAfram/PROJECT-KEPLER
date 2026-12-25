@@ -369,6 +369,16 @@ impl Planet {
     }
 }
 
+/// Water of the largest river whose bank is so near to a point, cubic metres a
+/// second; 0 without one.
+pub(super) fn river_beside(p: Dir, reaches: &[&Reach], metres: f64) -> f64 {
+    let near = reaches.iter().filter(|r| {
+        let most = metres + width_m(r.m3_s) / 2.0;
+        nearest_on(&r.way, p, most).is_some()
+    });
+    near.map(|r| r.m3_s).fold(0.0, f64::max)
+}
+
 /// Straight distance on the unit sphere.
 fn chord(a: Dir, b: Dir) -> f64 {
     let off = sub(a, b);

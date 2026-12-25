@@ -13,6 +13,7 @@ pub mod crust;
 mod grain;
 pub mod ground;
 pub mod life;
+pub mod local;
 pub mod sites;
 pub mod sphere;
 pub mod surface;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 pub use ground::{Course, Ground};
 pub use life::Plants;
+pub use local::{Deviation, LocalClimate};
 pub use sites::{Reason, Reasons, Site, SiteId};
 pub use sphere::{CellId, Dir, RADIUS_KM, Sphere};
 pub use surface::{Spot, Wet};
@@ -76,7 +78,7 @@ pub struct Planet {
     /// `None` under water.
     pub homeland: Vec<Option<Homeland>>,
     surface: surface::Surface,
-    sites: Vec<Site>,
+    sites: sites::Sites,
 }
 
 impl Planet {
@@ -116,7 +118,7 @@ impl Planet {
             wood: life.wood,
             homeland: life.homeland,
             surface,
-            sites: Vec::new(),
+            sites: sites::Sites::default(),
         };
         planet.sites = sites::find(&planet);
         planet
@@ -228,7 +230,7 @@ impl Planet {
         for lake in &self.lakes {
             numbers(lake.level);
         }
-        for site in &self.sites {
+        for site in self.all_sites() {
             numbers(f64::from(site.id.0));
             numbers(f64::from(site.score()));
             site.place.into_iter().for_each(&mut numbers);
