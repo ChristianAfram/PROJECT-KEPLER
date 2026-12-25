@@ -8,7 +8,7 @@ use kepler_sim::Homeland;
 use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
-use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Sphere, Wet, ground};
+use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
 
 const SEEDS: u64 = 20;
 const MOST_SECONDS: f64 = 10.0;
@@ -32,6 +32,8 @@ struct Facts {
     /// By the same belts: how much colder it is above 3,000 m than below 500 m.
     colder_high: Vec<f64>,
     good: [usize; 4],
+    /// Share of the good sites that lie at a great river or a harbour.
+    well_placed: f64,
     first: usize,
     first_on_one_land: bool,
 }
@@ -102,6 +104,10 @@ fn look(seed: u64) -> Facts {
                 .collect()
         },
         good: Homeland::ALL.map(|h| p.sites().iter().filter(|s| s.homeland == h).count()),
+        well_placed: {
+            let well = |s: &&Site| Flow::of(s.river_m3_s) == Flow::GreatRiver || p.is_harbour(s);
+            p.sites().iter().filter(well).count() as f64 / p.sites().len() as f64
+        },
         first: first.iter().flatten().count(),
         first_on_one_land: first.is_some_and(|f| {
             let land = |k: usize| p.continent[f[k].cell.index()];
@@ -293,6 +299,15 @@ fn w1_the_same_seed_gives_the_same_planet_on_one_thread_and_on_more() {
         assert_eq!(together, [alone, alone]);
     }
     assert_ne!(Planet::new(1).hash(), Planet::new(2).hash());
+}
+
+/// For gate W5: towns can only be told to grow at good places if few places are.
+#[test]
+fn few_sites_lie_at_a_great_river_or_a_harbour() {
+    for f in facts() {
+        let share = f.well_placed;
+        assert!((0.05..0.35).contains(&share), "seed {}: {share:.2}", f.seed);
+    }
 }
 
 // ---- what the gate rests on ------------------------------------------------

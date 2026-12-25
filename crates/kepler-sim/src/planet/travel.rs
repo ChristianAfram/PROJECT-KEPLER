@@ -79,7 +79,23 @@ fn ford(flow: Flow) -> f64 {
     }
 }
 
+/// Less than a hundredth of a second, another for any two neighbours. On open
+/// land many ways are equally long; with this all who search find the same one,
+/// from either end.
+pub(super) fn nudge(a: CellId, b: CellId) -> f64 {
+    let both = u64::from(a.0.min(b.0)) << 32 | u64::from(a.0.max(b.0));
+    let mut x = both.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    1e-7 * ((x >> 32) as f64 / f64::from(u32::MAX))
+}
+
 impl Planet {
+    /// What a search reckons from middle to middle.
+    fn middle_days(&self, a: CellId, b: CellId) -> f64 {
+        self.step_days(a, b, self.sphere.distance_km(a, b)) + nudge(a, b)
+    }
+
     /// Days from a cell to its neighbour; infinite over water.
     fn step_days(&self, a: CellId, b: CellId, km: f64) -> f64 {
         let step = self.step(a, b, km);
@@ -141,7 +157,7 @@ impl Planet {
             }
             for m in self.sphere.neighbours(c) {
                 let j = m.index();
-                let next = now + self.step_days(c, *m, self.sphere.distance_km(c, *m));
+                let next = now + self.middle_days(c, *m);
                 if next < days[j] {
                     days[j] = next;
                     back[j] = c.0;
@@ -243,8 +259,7 @@ impl Planet {
                 }
             };
             for m in self.sphere.neighbours(c) {
-                let km = self.sphere.distance_km(c, *m);
-                reach(*m, now + self.step_days(c, *m, km), false);
+                reach(*m, now + self.middle_days(c, *m), false);
             }
             if boats.harbours.contains(&c) {
                 voyage.sail(self, c, boats);
@@ -356,7 +371,7 @@ impl Voyage {
                 let open = planet.sea[j] && planet.mean_warmth(*m) > FROZEN_C;
                 // From land to land goes nobody by boat.
                 let port = c != from && boats.harbours.contains(m);
-                let next = now + planet.sphere.distance_km(c, *m) / SAIL_KM;
+                let next = now + planet.sphere.distance_km(c, *m) / SAIL_KM + nudge(c, *m);
                 if (open || port) && next < self.days[j] && next + LOAD <= boats.most_days {
                     self.days[j] = next;
                     self.back[j] = c.0;

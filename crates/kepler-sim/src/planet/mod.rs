@@ -19,6 +19,7 @@ pub mod sphere;
 pub mod surface;
 pub mod travel;
 pub mod water;
+pub mod ways;
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub use sphere::{CellId, Dir, RADIUS_KM, Sphere};
 pub use surface::{Spot, Wet};
 pub use travel::{Boats, Journey};
 pub use water::{Flow, Lake};
+pub use ways::Ways;
 
 use crate::homeland::Homeland;
 use crate::world::StateHash;
