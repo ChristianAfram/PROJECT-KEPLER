@@ -3,8 +3,9 @@
 Always loaded. Keep under 90 lines. Vision: `docs/VISION.md` (read sections on demand). Swarm and model routing: `docs/SWARM.md`. Live state: `PROGRESS.md`.
 
 ## What we are building right now
-KEPLER 1.1: four lands whose villages build, burn and grow over the centuries (ADR 0005), on top of 1.0 (ADR 0004).
-Not a planet. Not Earth. Not UE5.
+A planet of gods, one playable version at a time (ADR 0006): `docs/PLAN.md` says what comes in which order and what is cut.
+Now version 1.2, Faith, on `kepler/m5`, and the test of the planet engine on `kepler/engine`. 1.1 (ADR 0005) is done.
+Not Earth. Not UE5.
 
 ## Locked decisions (change only via an ADR the human approves)
 - Sim core: pure Rust crate `kepler-sim`. Zero engine, rendering or windowing dependencies.

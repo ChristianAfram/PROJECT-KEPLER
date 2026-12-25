@@ -119,3 +119,28 @@ Written before the works were built. "Grown" means a world with living customs a
 | S1 Seen | Every kind of work in every land is drawn being built, standing and ruined, on its site, and nothing grows through it. | `cargo test -p kepler-view`, pictures looked at |
 | S2 Told | A work's page says what it is for, whose idea it was, why, and how far it is. Clicking it opens the page. The powers can be used from the page of a person, house or work. | `cargo test -p kepler-view` |
 | S3 Alive | Sheep, cattle, goats, reindeer, hens, dogs and birds where the land has them, at no more than 1 ms a frame of processor time for 200 of them. | `cargo test -p kepler-view`, pictures looked at |
+
+## Milestone 5: faith (written before it was built)
+
+"Kind", "cruel" and "absent" are three scripted players: the first helps in need, the second strikes, the third does nothing.
+
+| Gate | Passes when | Command |
+|---|---|---|
+| B1 Power is earned | Favour is a ledger: at every day end it equals what logged acts brought minus what powers cost, exactly. A power without favour is refused and logged. | `cargo test -p kepler-sim --test faith b1` |
+| B2 Belief has causes | Every change of trust or fear cites something the person lived through or was told. Over 40 runs at least 20 % of what people credit to a god is right and at least 20 % is wrong, and each is marked as such. | same, `b2` |
+| B3 Choices show | Every land, seeds 1..=10, 50 years: kind leaves more trust than fear, cruel more fear than trust, in 8 of 10 seeds; what stands and which customs hold differ between the two in 8 of 10. | same, `b3` |
+| B4 It can be lost | Absent has no believer left within 60 years in 8 of 10 seeds; kind still has some after 100 years in 8 of 10. | same, `b4` |
+| B5 The rival is fair | It uses the same commands at the same prices and knows nothing that a player cannot see. Against kind it ends with more believers in 30 to 70 % of 40 runs. | same, `b5` |
+| B6 Seen and told | Prayer, shrines and feasts are drawn where the sim has them. A person's page says what they believe and which event made them. | `cargo test -p kepler-view`, pictures looked at |
+| B7 The old gates hold | G, L, P, W and F gates pass, and a world founded without gods has the hash it had in 1.1. | `cargo test --workspace` |
+
+`needs-human` H3: twenty minutes of play. Would you start a second world?
+
+## The planet engine (a test, on its own branch)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| E1 Fast | 1,000 settlements, 1,000 years: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --settlements 1000 --years 1000` |
+| E2 True enough | Every land, seeds 1..=10, 100 years, coarse against full: mean residents, births and hunger deaths within 10 %, their spread over the seeds within 25 %. | `cargo test -p kepler-sim --test coarse e2` |
+| E3 Nobody lost or invented | 100 times: full, a month, coarse, a year, full again. People, food and money add up exactly; whoever was seen has the same name, parents and past. | same, `e3` |
+| E4 Looking is logged | Same seed and commands, with looking among them, give the same hash twice and with one thread or four. | same, `e4` |
