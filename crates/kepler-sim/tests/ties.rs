@@ -189,6 +189,19 @@ fn t1_ties_have_causes() {
         looked_at += run.looked_at;
         let world = run.world();
         for e in world.events.iter() {
+            // What brought two people close is no reason that both of them left.
+            if matches!(e.kind, EventKind::Left { .. }) {
+                let mut causes = e.causes.iter().filter_map(|c| world.events.get(*c));
+                let built = causes.any(|c| matches!(c.kind, EventKind::WorkFinished { .. }));
+                assert!(
+                    !built,
+                    "{}: {} {:?} of {:?}",
+                    run.at(),
+                    e.id,
+                    e.kind,
+                    e.causes
+                );
+            }
             if !matches!(
                 e.kind,
                 EventKind::Befriended

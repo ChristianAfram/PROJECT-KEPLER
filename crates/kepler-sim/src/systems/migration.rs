@@ -17,7 +17,8 @@
 //!   travellers always include an adult who is neither, and children are never left
 //!   without an adult.
 //! - Where people have ties, a household that has cause to leave goes in the same
-//!   month as people it is close to (`go_along`), and cites their `Left` too.
+//!   month as people it is close to (`go_along`), and cites their `Left` too, and
+//!   what named the tie.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
@@ -52,7 +53,7 @@ use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
 use crate::systems::economy::{horizon_days, livelihood_causes, main_haul};
 use crate::systems::livings::room_for_hands;
-use crate::ties;
+use crate::ties::{self, TieKind};
 use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand, World};
 
 /// Years of age.
@@ -116,7 +117,7 @@ impl System for Migration {
                 leave_idle(world, home, &mut dice);
             }
         }
-        go_along(world, before);
+        go_along(world, before, mouths);
         if !anyone_short {
             arrive(world, &mut dice);
         }
@@ -224,14 +225,18 @@ fn hunger_chance(world: &World, home: HouseholdId, mouths: i64) -> f64 {
     pressure * hopelessness(world, mouths)
 }
 
+/// Money for more than a month of food.
+fn has_savings(world: &World, home: HouseholdId) -> bool {
+    let month = 30 * world.household_need(home) * world.economy.price / 1000;
+    world.money.balance(Money::Purse(home)) > month
+}
+
 fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
     let household = world.household(home);
     let Some(workless) = household.workless else {
         return;
     };
-    let savings = world.money.balance(Money::Purse(home));
-    let month = 30 * world.household_need(home) * world.economy.price / 1000;
-    if household.idle_days < IDLE_AFTER_DAYS || savings > month {
+    if household.idle_days < IDLE_AFTER_DAYS || has_savings(world, home) {
         return;
     }
     let lone: Vec<PersonId> = household
@@ -259,9 +264,10 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
 }
 
 /// Households that go because people they are close to went this month (since event
-/// number `before`). Only those who have cause to leave themselves: they are short of
-/// food, or their work has not paid for long. One follows each that left.
-fn go_along(world: &mut World, before: usize) {
+/// number `before`). Only those who might have left by themselves: they are short of
+/// food and the store will not last, or their work has not paid for long and their
+/// savings are gone. One follows each that left.
+fn go_along(world: &mut World, before: usize, mouths: i64) {
     if world.ties.is_none() {
         return;
     }
@@ -270,8 +276,12 @@ fn go_along(world: &mut World, before: usize) {
     let left: Vec<(EventId, Vec<PersonId>)> = left.map(|e| (e.id, e.people.clone())).collect();
     for (event, gone) in left {
         let homes = world.resident_households().filter_map(|h| {
-            let hungry = h.short.filter(|_| h.short_days >= HUNGER_AFTER_DAYS);
-            let idle = h.workless.filter(|_| h.idle_days >= IDLE_AFTER_DAYS);
+            let hungry = h.short.filter(|_| {
+                h.short_days >= HUNGER_AFTER_DAYS && hunger_chance(world, h.id, mouths) > 0.0
+            });
+            let idle = h
+                .workless
+                .filter(|_| h.idle_days >= IDLE_AFTER_DAYS && !has_savings(world, h.id));
             let trouble = hungry.or(idle)?;
             let reason = match hungry {
                 Some(_) => LeaveReason::Hunger,
@@ -279,12 +289,11 @@ fn go_along(world: &mut World, before: usize) {
             };
             let tie = ties::follows(world, h, &gone)?;
             let travellers = able(world, h.id);
-            may_travel(world, h.id, &travellers).then_some((
-                tie,
-                reason,
-                vec![trouble, event, tie.why],
-                travellers,
-            ))
+            // What made them close without a name, such as a house built together, is
+            // no reason to go.
+            let named = (tie.kind != TieKind::Known).then_some(tie.why);
+            let causes: Vec<EventId> = [trouble, event].into_iter().chain(named).collect();
+            may_travel(world, h.id, &travellers).then_some((tie, reason, causes, travellers))
         });
         let closest = homes.max_by_key(|(tie, ..)| (tie.warmth, std::cmp::Reverse(tie.from)));
         if let Some((_, reason, causes, travellers)) = closest {
