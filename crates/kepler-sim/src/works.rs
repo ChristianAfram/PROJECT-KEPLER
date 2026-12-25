@@ -121,16 +121,15 @@ impl WorkKind {
         let none = Gains::NONE;
         match self {
             Self::Storehouse => Gains {
-                spoiling: 350,
+                spoiling: 600,
                 ..none
             },
             Self::Channel => Gains {
-                drought_loss: 500,
-                harvest: 1_050,
+                drought_loss: 600,
                 ..none
             },
             Self::Mill => Gains {
-                harvest: 1_100,
+                harvest: 1_060,
                 craft: 1_100,
                 ..none
             },
@@ -140,19 +139,18 @@ impl WorkKind {
                 ..none
             },
             Self::Clearing => Gains {
-                land: 1_250,
+                land: 1_180,
                 ..none
             },
             Self::Healer => Gains { risk: 550, ..none },
             Self::Barn => Gains {
-                herd_loss: 400,
-                hay: 1_600,
-                harvest: 1_080,
+                herd_loss: 300,
+                hay: 1_800,
                 spoiling: 850,
                 ..none
             },
             Self::Hall => Gains {
-                craft: 1_300,
+                craft: 1_200,
                 caravans: 2,
                 ..none
             },

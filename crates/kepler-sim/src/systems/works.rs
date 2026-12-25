@@ -13,7 +13,7 @@
 //!   once it is well above that again cites what ended the neglect, then the wear.
 //! - Giving up. A building site that hunger keeps empty for long falls to ruin
 //!   too, and makes room for another idea.
-//! - Ideas. Once a month the village looks back on twelve years: what customs learn
+//! - Ideas. Once settled in, once a month, the village looks back on twelve years: what customs learn
 //!   from (`Lesson`) and besides dry seasons, hard winters, dead children, fevers,
 //!   homes short of food, traders, and years in which all the land was sown, each
 //!   once a year. What was lived through since the last idea of its
@@ -47,10 +47,13 @@ use crate::systems::economy::main_haul;
 use crate::works::{Cost, Idea, SOUND, Sites, Stage, WHOLE, Wait, Work, WorkKind};
 use crate::world::{FieldStage, Regime, RiverBand, SoilBand, StoreBand, World};
 
-/// How far back people look for reasons, and the least time between two ideas of
-/// the village's own.
+/// How far back people look for reasons.
 const MEMORY: Tick = 12 * YEAR;
-const BETWEEN_IDEAS: Tick = 5 * YEAR;
+/// The first years after the founding go into settling in, and nobody thinks of
+/// more than that by themselves.
+const SETTLING: Tick = 10 * YEAR;
+/// Least time between two ideas of the village's own.
+const BETWEEN_IDEAS: Tick = 7 * YEAR;
 /// How long an idea waits for better times before it is forgotten.
 const PATIENCE: Tick = 5 * YEAR;
 /// An idea that waited this long had something in its way.
@@ -487,8 +490,11 @@ fn think(world: &mut World) {
     if works.idea.is_some() || works.sites() == Sites::Building || !works.burnt.is_empty() {
         return;
     }
-    let back = look_back(world);
     let now = world.tick;
+    if now < SETTLING {
+        return;
+    }
+    let back = look_back(world);
     let latest = back.thought_of.iter().copied().max().unwrap_or(-1);
     if latest >= 0 && now - latest < BETWEEN_IDEAS {
         return;
@@ -695,6 +701,7 @@ fn begin(world: &mut World) {
 mod tests {
     use super::*;
     use crate::clock::HOUR;
+    use crate::commands::Command;
     use crate::homeland::Homeland;
     use crate::ledger::Food;
     use crate::people::{Activity, Place};
@@ -765,6 +772,8 @@ mod tests {
     enum Measure {
         Spoiled,
         Harvested,
+        /// The same, in three years of drought from now on.
+        HarvestedInDrought,
         /// Food brought in for each hour of those who bring it.
         FoodAnHour,
         SownHa,
@@ -776,7 +785,7 @@ mod tests {
 
     const YEARS_AFTER: i64 = 20;
     /// Harvest with a sound mill, permille.
-    const MILLED: i64 = 1_100;
+    const MILLED: i64 = 1_060;
 
     fn measure(world: World, what: Measure) -> f64 {
         let start = world.events.len();
@@ -784,7 +793,13 @@ mod tests {
         let mut sim = Sim::from_world(world);
         let mut sum = 0.0;
         let mut hours = 0.0;
-        for _ in 0..YEARS_AFTER * YEAR / DAY {
+        let years = if let Measure::HarvestedInDrought = what {
+            sim.apply(Command::Drought { years: 3 });
+            3
+        } else {
+            YEARS_AFTER
+        };
+        for _ in 0..years * YEAR / DAY {
             sim.advance(DAY / 2);
             let w = sim.world();
             let feeding = |p: &&PersonId| {
@@ -812,7 +827,7 @@ mod tests {
         for e in events {
             sum += match (what, &e.kind) {
                 (
-                    Measure::Harvested | Measure::FoodAnHour,
+                    Measure::Harvested | Measure::HarvestedInDrought | Measure::FoodAnHour,
                     EventKind::HarvestDone { grams, .. },
                 )
                 | (Measure::FoodAnHour, EventKind::FoodWon { grams, .. }) => *grams as f64,
@@ -860,7 +875,7 @@ mod tests {
         use Homeland::{Desert, Snow, Valley};
         let expected = [
             (Valley, WorkKind::Storehouse, Measure::Spoiled, -1),
-            (Desert, WorkKind::Channel, Measure::Harvested, 1),
+            (Desert, WorkKind::Channel, Measure::HarvestedInDrought, 1),
             (Valley, WorkKind::Mill, Measure::Harvested, 1),
             // Where hands are what is short; in the woods the game is.
             (Snow, WorkKind::Smithy, Measure::FoodAnHour, 1),

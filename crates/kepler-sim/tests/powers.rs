@@ -657,8 +657,9 @@ fn a_whispered_idea_is_the_next_work_begun() {
 #[test]
 fn a_village_too_poor_for_a_whispered_idea_does_not_begin() {
     let poor = for_seeds(|seed| {
-        let mut sim = Sim::new(seed);
-        sim.advance_years(2);
+        // The founders' silver is spent there by now.
+        let mut sim = Sim::found(Homeland::Snow, seed);
+        sim.advance_years(4);
         let person = somebody_grown(sim.world());
         let work = WorkKind::Hall;
         let command = sim.apply(Command::Inspire { person, work });
