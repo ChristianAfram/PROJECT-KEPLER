@@ -288,6 +288,8 @@ pub fn mix(ears: &Ears) -> Mix {
     let still = ears.speed == 0 || ears.screen == Screen::Paused;
     let hush = match ears.screen {
         Screen::Title => 0.5,
+        // Nothing of a village is heard from orbit.
+        Screen::Planet => 0.0,
         _ if still => 0.15,
         _ if ears.speed > RACING => 0.6,
         _ => 1.0,

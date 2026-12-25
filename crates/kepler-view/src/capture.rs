@@ -43,6 +43,7 @@ fn capture(
     tour: Res<Tour>,
     moving: Option<Res<Moving>>,
     mut travel: Option<ResMut<Travel>>,
+    globe: Option<Res<crate::globe::Settled>>,
     mut run: Local<Run>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
@@ -50,7 +51,8 @@ fn capture(
     let Some(last) = plan.frames else { return };
     let veiled = moving
         .zip(travel.as_ref())
-        .is_some_and(|(m, t)| !m.settled(t));
+        .is_some_and(|(m, t)| !m.settled(t))
+        || globe.is_some_and(|g| !g.0);
     if run.asked || veiled {
         return;
     }

@@ -12,6 +12,7 @@ use kepler_view::bridge::worlds::install_file;
 use kepler_view::bridge::{Moment, install, install_realm, realm_among, world_among};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
+use kepler_view::globe::Start;
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::screen::Screen;
 use kepler_view::settings;
@@ -25,6 +26,16 @@ struct Args {
     /// Play the world in this file, of the viewer or of the command line.
     #[arg(long, conflicts_with_all = ["seed", "alone", "years"])]
     world: Option<PathBuf>,
+    /// Look at the planet of the world's seed from orbit.
+    #[arg(long, conflicts_with = "title")]
+    planet: bool,
+    /// Where the eye starts over the planet: latitude, longitude, height in
+    /// kilometres, and if wished the heading and the tilt in degrees.
+    #[arg(long, requires = "planet", value_parser = orbit, allow_hyphen_values = true)]
+    over: Option<Orbit>,
+    /// Choose a place on the planet from the start, 0 for the first.
+    #[arg(long, requires = "planet")]
+    place: Option<usize>,
     /// Bring up the title whatever else is asked for.
     #[arg(long)]
     title: bool,
@@ -130,6 +141,25 @@ fn pair(text: &str) -> Result<[f32; 2], String> {
     Ok([number(east)?, number(north)?])
 }
 
+type Orbit = (f64, f64, f64, Option<f64>, Option<f64>);
+
+fn orbit(text: &str) -> Result<Orbit, String> {
+    let numbers = text
+        .split(',')
+        .map(|t| t.trim().parse::<f64>().map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    match numbers[..] {
+        [lat, lon, height, ref rest @ ..] if rest.len() <= 2 => Ok((
+            lat,
+            lon,
+            height,
+            rest.first().copied(),
+            rest.get(1).copied(),
+        )),
+        _ => Err("latitude,longitude,height and if wished heading,tilt".into()),
+    }
+}
+
 /// Without a console a crash would go unseen: keep what it said.
 fn keep_crashes() {
     let usual = std::panic::take_hook();
@@ -216,7 +246,13 @@ fn main() -> AppExit {
     settings::install(&mut app, unattended);
     if title {
         app.insert_resource(Screen::Title);
+    } else if args.planet {
+        app.insert_resource(Screen::Planet);
     }
+    app.insert_resource(Start {
+        view: args.over,
+        place: args.place,
+    });
     let kept = app.world().get_resource::<settings::Settings>();
     let kept = kept.and_then(|settings| settings.quality);
     app.insert_resource(Setting::new(quality.map_or(kept, Choice::fixed)));
