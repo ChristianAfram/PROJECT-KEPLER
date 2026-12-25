@@ -24,6 +24,7 @@ pub mod ledger;
 pub mod names;
 pub mod narrate;
 pub mod people;
+pub mod planet;
 pub mod realm;
 pub mod road;
 pub mod save;

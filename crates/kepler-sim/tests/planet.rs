@@ -1,0 +1,448 @@
+//! Gate W1: a land that makes sense. The limits are those of `docs/GATES.md`;
+//! where it gives no number, the one used is a constant here.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use kepler_sim::Homeland;
+use kepler_sim::planet::sites::{APART_KM, GOOD};
+use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
+use kepler_sim::planet::travel::{DOWN, UP};
+use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Sphere, Wet, ground};
+
+const SEEDS: u64 = 20;
+const MOST_SECONDS: f64 = 10.0;
+/// Before a range falls at least so many times the rain that falls behind it, and
+/// in so many of all places where wind crosses one it is wetter before it.
+const WETTER: f64 = 1.5;
+const MOSTLY: f64 = 0.75;
+
+/// What one seed gave, so that no planet has to be made for every test.
+struct Facts {
+    seed: u64,
+    seconds: f64,
+    land: f64,
+    rivers: usize,
+    /// River cells whose water does not run down to a sea or lake.
+    astray: Vec<CellId>,
+    /// Places where wind crosses a range: rain before it, rain behind it.
+    crossings: Vec<(f64, f64)>,
+    /// Mean warmth at sea by ten degrees of latitude, from the equator.
+    sea_warmth: Vec<f64>,
+    /// By the same belts: how much colder it is above 3,000 m than below 500 m.
+    colder_high: Vec<f64>,
+    good: [usize; 4],
+    first: usize,
+    first_on_one_land: bool,
+}
+
+fn facts() -> &'static [Facts] {
+    static FACTS: OnceLock<Vec<Facts>> = OnceLock::new();
+    FACTS.get_or_init(|| {
+        let half = |odd: u64| move || (1..=SEEDS).filter(|s| s % 2 == odd).map(look).collect();
+        let mut all: Vec<Facts> = std::thread::scope(|s| {
+            let other = s.spawn(half(0));
+            let mut mine: Vec<Facts> = half(1)();
+            mine.extend(other.join().expect("planets are made"));
+            mine
+        });
+        all.sort_by_key(|f| f.seed);
+        for f in &all {
+            let (wet, dry) = rain_of(&f.crossings);
+            println!(
+                "seed {}: {:.1} s, land {:.1} %, {} river cells, {} crossings {:.1} times wetter \
+                 before, in {:.0} %; warmth {:.1} to {:.1}; good sites {:?}",
+                f.seed,
+                f.seconds,
+                f.land * 100.0,
+                f.rivers,
+                f.crossings.len(),
+                wet / dry,
+                share_wetter(&f.crossings) * 100.0,
+                f.sea_warmth[0],
+                f.sea_warmth.last().copied().unwrap_or(f64::NAN),
+                f.good,
+            );
+        }
+        all
+    })
+}
+
+fn look(seed: u64) -> Facts {
+    let clock = Instant::now();
+    let p = Planet::new(seed);
+    let seconds = clock.elapsed().as_secs_f64();
+    let rivers = p
+        .sphere
+        .cells()
+        .filter(|c| p.is_land(*c) && p.flow_at(*c).is_river());
+    let rivers: Vec<CellId> = rivers.collect();
+    let first = p.first_sites();
+    Facts {
+        seed,
+        seconds,
+        land: p.land_share(),
+        astray: rivers
+            .iter()
+            .copied()
+            .filter(|c| !runs_down(&p, *c))
+            .collect(),
+        rivers: rivers.len(),
+        crossings: crossings(&p),
+        sea_warmth: belts(&p, |c| p.sea[c.index()])
+            .into_iter()
+            .flatten()
+            .collect(),
+        colder_high: {
+            let low = belts(&p, |c| p.is_land(c) && p.height[c.index()] < 500.0);
+            let high = belts(&p, |c| p.is_land(c) && p.height[c.index()] > 3_000.0);
+            low.into_iter()
+                .zip(high)
+                .filter_map(|(l, h)| Some(l? - h?))
+                .collect()
+        },
+        good: Homeland::ALL.map(|h| p.sites().iter().filter(|s| s.homeland == h).count()),
+        first: first.iter().flatten().count(),
+        first_on_one_land: first.is_some_and(|f| {
+            let land = |k: usize| p.continent[f[k].cell.index()];
+            (1..4).all(|k| land(k) == land(0))
+        }),
+    }
+}
+
+/// Follows the water: every step lower than the last, to the sea or a lake.
+fn runs_down(p: &Planet, from: CellId) -> bool {
+    let mut at = from;
+    loop {
+        let Some(to) = p.drain[at.index()] else {
+            return false;
+        };
+        if p.level(to) >= p.level(at) {
+            return false;
+        }
+        if p.sea[to.index()] || p.lake[to.index()].is_some() {
+            return true;
+        }
+        if !p.sphere.neighbours(at).contains(&to) || p.flow[to.index()] < p.flow[at.index()] {
+            return false;
+        }
+        at = to;
+    }
+}
+
+/// The four cells before and the four behind `c` on the way of the wind.
+fn along_the_wind(p: &Planet, c: CellId, season: usize) -> [Vec<CellId>; 2] {
+    [-1.0, 1.0].map(|way| {
+        let mut at = c;
+        let mut cells = Vec::new();
+        for _ in 0..4 {
+            let wind = scale(p.wind[at.index()][season], way);
+            let here = p.sphere.centre(at);
+            let ahead = |m: &CellId| dot(unit(sub(p.sphere.centre(*m), here)), wind);
+            let ring = p.sphere.neighbours(at).iter();
+            at = *ring
+                .max_by(|a, b| ahead(a).total_cmp(&ahead(b)))
+                .expect("a neighbour");
+            cells.push(at);
+        }
+        cells
+    })
+}
+
+fn crossings(p: &Planet) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    for c in p.sphere.cells().filter(|c| p.height[c.index()] > 1_500.0) {
+        for season in 0..4 {
+            let sides = along_the_wind(p, c, season);
+            let falls = |side: &[CellId]| {
+                p.height[side[3].index()].max(0.0) < p.height[c.index()] - 1_000.0
+                    && side
+                        .iter()
+                        .all(|m| p.height[m.index()] < p.height[c.index()])
+            };
+            if sides.iter().all(|s| falls(s)) {
+                let rain = |side: &[CellId]| -> f64 {
+                    side.iter().map(|m| p.rain[m.index()][season]).sum::<f64>() / 4.0
+                };
+                found.push((rain(&sides[0]), rain(&sides[1])));
+            }
+        }
+    }
+    found
+}
+
+fn rain_of(crossings: &[(f64, f64)]) -> (f64, f64) {
+    crossings
+        .iter()
+        .fold((0.0, 0.0), |s, c| (s.0 + c.0, s.1 + c.1))
+}
+
+fn share_wetter(crossings: &[(f64, f64)]) -> f64 {
+    let wetter = crossings.iter().filter(|(before, behind)| before > behind);
+    wetter.count() as f64 / crossings.len() as f64
+}
+
+/// Mean warmth by ten degrees of latitude, both halves of the planet together.
+/// `None` where fewer than five cells count.
+fn belts(p: &Planet, counts: impl Fn(CellId) -> bool) -> Vec<Option<f64>> {
+    let mut belts = [(0.0, 0u32); 9];
+    for c in p.sphere.cells().filter(|c| counts(*c)) {
+        let belt = (lat_lon(p.sphere.centre(c)).0.abs() / 10.0) as usize;
+        belts[belt.min(8)].0 += p.mean_warmth(c);
+        belts[belt.min(8)].1 += 1;
+    }
+    belts
+        .map(|(sum, n)| (n >= 5).then(|| sum / f64::from(n)))
+        .to_vec()
+}
+
+#[test]
+fn w1_every_planet_is_made_in_ten_seconds() {
+    for f in facts() {
+        assert!(
+            f.seconds <= MOST_SECONDS,
+            "seed {}: {:.1} s",
+            f.seed,
+            f.seconds
+        );
+    }
+}
+
+#[test]
+fn w1_a_quarter_to_almost_half_is_land() {
+    for f in facts() {
+        assert!(
+            (0.25..=0.45).contains(&f.land),
+            "seed {}: {}",
+            f.seed,
+            f.land
+        );
+    }
+}
+
+#[test]
+fn w1_every_river_runs_downhill_to_a_sea_or_lake() {
+    for f in facts() {
+        assert!(f.rivers > 500, "seed {}: {} river cells", f.seed, f.rivers);
+        assert!(f.astray.is_empty(), "seed {}: {:?}", f.seed, f.astray);
+    }
+}
+
+#[test]
+fn w1_it_is_wet_before_the_mountains_and_dry_behind_them() {
+    for f in facts() {
+        assert!(
+            f.crossings.len() >= 50,
+            "seed {}: {}",
+            f.seed,
+            f.crossings.len()
+        );
+        let (before, behind) = rain_of(&f.crossings);
+        assert!(
+            before >= WETTER * behind,
+            "seed {}: {before} {behind}",
+            f.seed
+        );
+        let share = share_wetter(&f.crossings);
+        assert!(share >= MOSTLY, "seed {}: {share}", f.seed);
+    }
+}
+
+#[test]
+fn w1_it_is_warm_at_the_equator_and_cold_at_the_poles_and_on_heights() {
+    for f in facts() {
+        assert!(
+            f.sea_warmth[0] > 20.0,
+            "seed {}: {:?}",
+            f.seed,
+            f.sea_warmth
+        );
+        let falls = f.sea_warmth.windows(2).all(|w| w[1] < w[0]);
+        assert!(falls, "seed {}: {:?}", f.seed, f.sea_warmth);
+        let pole = f.sea_warmth.last().copied();
+        assert!(pole < Some(-10.0), "seed {}: {:?}", f.seed, f.sea_warmth);
+        assert!(!f.colder_high.is_empty(), "seed {}", f.seed);
+        let cold = f.colder_high.iter().all(|by| *by > 10.0);
+        assert!(cold, "seed {}: {:?}", f.seed, f.colder_high);
+    }
+}
+
+#[test]
+fn w1_every_people_finds_a_hundred_good_sites() {
+    for f in facts() {
+        assert!(
+            f.good.iter().all(|n| *n >= 100),
+            "seed {}: {:?}",
+            f.seed,
+            f.good
+        );
+        assert_eq!(f.first, 4, "seed {}", f.seed);
+        assert!(f.first_on_one_land, "seed {}", f.seed);
+    }
+}
+
+#[test]
+fn w1_the_same_seed_gives_the_same_planet_on_one_thread_and_on_more() {
+    let sphere = Arc::new(Sphere::new());
+    for seed in [1, 2] {
+        let alone = Planet::new(seed).hash();
+        let together = std::thread::scope(|s| {
+            let both = [0, 1].map(|_| s.spawn(|| Planet::on(sphere.clone(), seed).hash()));
+            both.map(|t| t.join().expect("a planet"))
+        });
+        assert_eq!(together, [alone, alone]);
+    }
+    assert_ne!(Planet::new(1).hash(), Planet::new(2).hash());
+}
+
+// ---- what the gate rests on ------------------------------------------------
+
+fn planet() -> &'static Planet {
+    static PLANET: OnceLock<Planet> = OnceLock::new();
+    PLANET.get_or_init(|| Planet::new(7))
+}
+
+#[test]
+fn neighbours_know_each_other_and_the_cells_cover_the_planet_once() {
+    let s = &planet().sphere;
+    let mut whole = 0.0;
+    for c in s.cells() {
+        whole += s.area_km2(c);
+        let ring = s.neighbours(c);
+        assert!(ring.len() == 5 || ring.len() == 6);
+        for n in ring {
+            assert!(*n != c && s.neighbours(*n).contains(&c), "{c} and {n}");
+            assert!((15.0..22.0).contains(&s.distance_km(c, *n)), "{c} and {n}");
+        }
+    }
+    let sphere = 4.0 * std::f64::consts::PI * RADIUS_KM * RADIUS_KM;
+    assert!((whole / sphere - 1.0).abs() < 1e-9, "{whole}");
+}
+
+#[test]
+fn sites_stand_apart_on_dry_land_and_say_why() {
+    let p = planet();
+    let sites = p.sites();
+    let mut by_cell = vec![Vec::new(); p.sphere.len()];
+    for (k, s) in sites.iter().enumerate() {
+        assert!(s.score() >= GOOD);
+        assert_eq!(s.score(), s.reasons.0.iter().sum::<i32>());
+        assert!(!s.reasons.for_it().is_empty());
+        assert_eq!(p.sphere.cell_at(s.place), s.cell);
+        assert_eq!(p.homeland[s.cell.index()], Some(s.homeland));
+        assert_eq!(p.site(s.id), Some(s));
+        assert!(k == 0 || sites[k - 1].score() >= s.score());
+        by_cell[s.cell.index()].push(s);
+    }
+    for s in sites {
+        let ring = p.sphere.neighbours(s.cell).iter().chain([&s.cell]);
+        for o in ring.flat_map(|c| &by_cell[c.index()]) {
+            assert!(o.id == s.id || distance_km(o.place, s.place) >= APART_KM);
+        }
+    }
+    let first = p.first_sites().expect("four sites");
+    assert_eq!(first.map(|s| s.homeland), Homeland::ALL);
+    assert!(first.iter().all(|s| !p.is_southern(s.place)));
+}
+
+#[test]
+fn a_way_is_as_long_there_and_back_but_for_the_climb() {
+    let p = planet();
+    let first = p.first_sites().expect("four sites");
+    let mut ways = 0;
+    let places = first.iter().chain(p.sites().iter().step_by(400));
+    for to in places.skip(1) {
+        let (Some(there), Some(back)) = (
+            p.travel(first[0].place, to.place),
+            p.travel(to.place, first[0].place),
+        ) else {
+            assert_ne!(
+                p.continent[to.cell.index()],
+                p.continent[first[0].cell.index()]
+            );
+            continue;
+        };
+        ways += 1;
+        let climb = (p.height[to.cell.index()] - p.height[first[0].cell.index()]) / 1_000.0;
+        let explained = (UP - DOWN) * climb;
+        assert!(
+            (there.days - back.days - explained).abs() < 1e-6,
+            "{there:?} {back:?}"
+        );
+        assert!((there.km - back.km).abs() < 1e-6);
+        assert!(there.km >= distance_km(first[0].place, to.place) - 1e-6);
+        assert!(there.days > there.km / 24.0 - 1e-9);
+        for pair in there.cells.windows(2) {
+            assert!(p.sphere.neighbours(pair[0]).contains(&pair[1]));
+            assert!(p.is_land(pair[0]) && p.is_land(pair[1]));
+        }
+    }
+    assert!(ways >= 5, "{ways}");
+    let near = p.within(first[0].cell, 3.0);
+    assert_eq!(near[0], (first[0].cell, 0.0));
+    let days = p.days_from(first[0].cell);
+    assert_eq!(near.len(), days.iter().filter(|d| **d <= 3.0).count());
+}
+
+fn moved(from: Dir, east_m: f64, north_m: f64) -> Dir {
+    let (east, north) = compass(from);
+    let metre = 1.0 / RADIUS_KM / 1_000.0;
+    let off = add(scale(east, east_m * metre), scale(north, north_m * metre));
+    unit(add(from, off))
+}
+
+#[test]
+fn the_ground_meets_its_cell_and_the_land_around_it() {
+    let p = planet();
+    // At every centre the surface is the cell's own height.
+    for c in p.sphere.cells().filter(|c| p.is_land(*c)) {
+        let (told, spot) = (p.height[c.index()], p.relief(p.sphere.centre(c)));
+        assert!(
+            (spot.height - told.max(0.5)).abs() < 0.01,
+            "{c}: {told} {spot:?}"
+        );
+    }
+    // No step where one cell ends and the next begins.
+    for c in p.sphere.cells().filter(|c| p.is_land(*c)).step_by(60) {
+        for m in p.sphere.neighbours(c) {
+            let border = unit(add(p.sphere.centre(c), p.sphere.centre(*m)));
+            for k in -3..3 {
+                let at = |x: i32| p.spot(moved(border, f64::from(x), 0.0));
+                let (a, b) = (at(k), at(k + 1));
+                let step = (a.height - b.height).abs();
+                assert!(step < 2.0 || a.wet != b.wet, "{c} to {m}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ground_is_cut_from_the_planet_and_its_rivers_run_down() {
+    let p = planet();
+    let (mut with_river, mut with_sea) = (0, 0);
+    for site in p.sites().iter().step_by(97) {
+        let g = p.ground(site);
+        assert_eq!(g.heights.len(), ground::GRID * ground::GRID);
+        let middle = ground::SIZE_M / 2.0;
+        let here = p.spot(site.place);
+        assert_eq!(here.wet, Wet::Dry, "{} stands in water", site.id);
+        assert!((g.height(middle, middle) - here.height).abs() < 0.01);
+        let [x, y] = g.slope(middle, middle);
+        assert!(x.hypot(y) < 0.45, "{}: {x} {y}", site.id);
+        let edge = p.spot(moved(site.place, middle, middle));
+        assert!((g.height(2.0 * middle, 2.0 * middle) - edge.height).abs() < 0.5);
+        // The next ground to the east shows the same land where they overlap.
+        let next = p.ground_at(moved(site.place, 1_000.0, 0.0));
+        let (a, b) = (
+            g.height(middle + 1_000.0, middle),
+            next.height(middle, middle),
+        );
+        assert!((a - b).abs() < 0.5, "{}: {a} {b}", site.id);
+        for course in &g.courses {
+            assert!(course.way.windows(2).all(|w| w[1][2] <= w[0][2] + 1e-9));
+            with_river += usize::from(course.flow >= Flow::Stream);
+        }
+        with_sea += usize::from(g.shore);
+    }
+    assert!(with_river > 10 && with_sea > 3, "{with_river} {with_sea}");
+}
