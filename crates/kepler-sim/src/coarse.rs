@@ -44,6 +44,7 @@ use crate::people::{HouseholdStatus, Occupation, Sex};
 use crate::works::{WorkKind, Works};
 use crate::world::{Land, StateHash, World};
 use food::{Fields, FoodBook, Market, MoneyBook, Stock};
+pub use homes::Hearths;
 use log::{Log, Told};
 pub use numbers::works::Lived;
 use sky::{Day, Sky, Waters};
@@ -587,23 +588,33 @@ impl Counts {
     // ---- time --------------------------------------------------------------
 
     pub fn step_years(&mut self, years: i64) {
-        for _ in 0..12 * years {
-            self.step();
+        self.step_months(12 * years, &mut Hearths::default());
+    }
+
+    pub fn step_months(&mut self, months: i64, room: &mut Hearths) {
+        for _ in 0..months {
+            self.month(room);
         }
     }
 
     /// Live to the end of the month.
     pub fn step(&mut self) {
+        self.month(&mut Hearths::default());
+    }
+
+    fn month(&mut self, hearths: &mut Hearths) {
+        hearths.load(&self.homes);
         let mut gains = self.gains();
         loop {
-            self.day(&gains);
-            self.hold_market(&gains);
-            self.build();
+            self.day(&gains, hearths);
+            self.hold_market(&gains, hearths);
+            self.build(hearths);
             gains = self.gains();
             if self.tick % MONTH == 0 {
                 break;
             }
         }
+        hearths.stow(&mut self.homes);
         self.month_of_people();
         self.month_of_works();
         self.month_of_customs();
@@ -617,7 +628,7 @@ impl Counts {
         next_number(&mut self.numbered)
     }
 
-    fn day(&mut self, gains: &crate::works::Gains) {
+    fn day(&mut self, gains: &crate::works::Gains, hearths: &mut Hearths) {
         let profile = self.homeland.profile();
         let climate = &profile.climate;
         let start = self.tick;
@@ -653,13 +664,16 @@ impl Counts {
         let (soil, river) = self.waters.turn();
         self.notice_ground(soil, river);
 
-        let mut minutes = self.work(day.downpour(numbers::people::HEAVY_RAIN_UM_H));
+        let mut minutes = self.work(
+            day.downpour(numbers::people::HEAVY_RAIN_UM_H),
+            hearths.short,
+        );
         for slot in &mut minutes[1..4] {
             *slot = *slot * gains.toil / 1000;
         }
         minutes[0] = self.till(minutes[0], gains);
         self.gather(&mut minutes, gains);
-        self.storm(&day);
+        self.storm(&day, hearths);
     }
 
     fn close_year(&mut self) {

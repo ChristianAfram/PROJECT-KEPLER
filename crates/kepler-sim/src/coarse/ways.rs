@@ -10,7 +10,7 @@ use super::numbers::customs::{Rule, rule};
 use super::numbers::works::{self as w, Lived, reasons};
 use super::numbers::{customs as c, fire as f};
 use super::sky::{Day, warmth};
-use super::{Counts, food};
+use super::{Counts, Hearths, food};
 use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::dice::Dice;
@@ -198,16 +198,16 @@ impl Counts {
 
     // ---- works -------------------------------------------------------------
 
-    pub(super) fn pressed(&self) -> bool {
+    /// `short` are the homes that lack food.
+    pub(super) fn pressed(&self, short: usize) -> bool {
         if self.market.band == StoreBand::Ample {
             return false;
         }
-        let short = self.homes.iter().filter(|h| h.short).count();
         self.market.band == StoreBand::Empty || short * w::MANY_SHORT > self.homes.len()
     }
 
     /// What was done at the building sites today.
-    pub(super) fn build(&mut self) {
+    pub(super) fn build(&mut self, hearths: &Hearths) {
         let mut labour = std::mem::take(&mut self.site_minutes);
         while labour > 0
             && let Some(burnt) = self.works.burnt.first_mut()
@@ -222,8 +222,8 @@ impl Counts {
         if !self.builds() || self.works.built.is_empty() {
             return;
         }
-        let pressed = self.pressed();
-        let cared_for = self.heads() / w::PEOPLE_PER_WORK as i64;
+        let pressed = self.pressed(hearths.short);
+        let cared_for = hearths.heads / w::PEOPLE_PER_WORK as i64;
         for index in 0..self.works.built.len() {
             let older = self.works.built[..index].iter().filter(|w| w.stands());
             let too_many = older.count() as i64 >= cared_for;
@@ -393,7 +393,7 @@ impl Counts {
         let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
         if !self.works.burnt.is_empty()
             || self.works.under_way().is_some()
-            || self.pressed()
+            || self.pressed(self.homes.iter().filter(|h| h.short).count())
             || self.heads() < wanted as i64
             || self.market.treasury < w::PURSES * pence
         {
@@ -430,7 +430,7 @@ impl Counts {
     // ---- fire --------------------------------------------------------------
 
     /// A stroke out of a storm, on the days on which `systems::fire` has one.
-    pub(super) fn storm(&mut self, day: &Day) {
+    pub(super) fn storm(&mut self, day: &Day, hearths: &mut Hearths) {
         let heavy = self.homeland.profile().climate.heavy_rain_um;
         let month = Date::at(self.tick - DAY).month;
         if day.rain_um <= heavy || !f::WARM_MONTHS.contains(&month) || !self.builds() {
@@ -445,7 +445,7 @@ impl Counts {
         let mut standing = self.works.built.iter().filter(|w| w.stage != Stage::Ruined);
         let cause = self.sky.regime_event;
         if roll < f::ON_HOUSES && !self.homes.is_empty() {
-            self.burn_house(day, &mut dice, cause);
+            self.burn_house(day, &mut dice, cause, hearths);
         } else if (f::ON_HOUSES..f::ON_HOUSES + f::ON_WORKS).contains(&roll)
             && standing.next().is_some()
         {
@@ -460,7 +460,7 @@ impl Counts {
         }
     }
 
-    fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId) {
+    fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId, hearths: &mut Hearths) {
         let mut chance = match (self.sky.regime, self.waters.soil_band) {
             (Regime::Drought, _) => f::IN_DROUGHT,
             (_, SoilBand::Parched | SoilBand::Dry) | (Regime::Dry, _) => f::IN_DRY_SPELL,
@@ -475,7 +475,7 @@ impl Counts {
             return;
         }
         let home = &mut self.homes[n];
-        self.food.burnt += std::mem::take(&mut home.pantry);
+        self.food.burnt += hearths.burn(n);
         for soul in &mut home.souls {
             let health = i32::from(soul.health);
             let least = health.min(super::numbers::demography::FRAIL_HEALTH);

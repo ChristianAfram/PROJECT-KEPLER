@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::log::Told;
 use super::numbers::{agriculture as a, economy as e, people as p};
-use super::{Counts, Lived, trade_slot};
+use super::{Counts, Hearths, Lived, trade_slot};
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::homeland::{Breeds, Caravans, Drinks, Living, Way};
@@ -162,7 +162,7 @@ impl Counts {
 
     /// Note the hours worked on the day that ended, and return the minutes the
     /// people of each trade brought to their own work.
-    pub(super) fn work(&mut self, downpour: u32) -> [i64; 6] {
+    pub(super) fn work(&mut self, downpour: u32, short: usize) -> [i64; 6] {
         let start = self.tick - DAY;
         let date = Date::at(start);
         let day = start / DAY;
@@ -170,7 +170,7 @@ impl Counts {
         let at_work = self.working_hours(date);
         let (all, dry) = (at_work.count_ones(), (at_work & !downpour).count_ones());
         let mut hours = [[0; 2]; 6];
-        let (one_in, crew) = self.crew(date.month);
+        let (one_in, crew) = self.crew(date.month, short);
         let mut minutes = [0; 6];
         let busy = matches!(
             self.fields.stage,
@@ -201,13 +201,13 @@ impl Counts {
 
     /// `systems::works::crew`: one in how many goes to the building site, and of
     /// which trades.
-    fn crew(&self, month: u8) -> (i64, [bool; 6]) {
+    fn crew(&self, month: u8, short: usize) -> (i64, [bool; 6]) {
         let one_in = match self.works.sites() {
             Sites::Homes | Sites::Building => 4,
             Sites::Upkeep => 12,
             Sites::Quiet => 0,
         };
-        if one_in == 0 || (self.works.burnt.is_empty() && self.pressed()) {
+        if one_in == 0 || (self.works.burnt.is_empty() && self.pressed(short)) {
             return (0, [false; 6]);
         }
         let livings = self.homeland.profile().livings;
@@ -807,8 +807,8 @@ impl Counts {
 
     // ---- market ------------------------------------------------------------
 
-    pub(super) fn hold_market(&mut self, gains: &Gains) {
-        self.pay_wages(gains);
+    pub(super) fn hold_market(&mut self, gains: &Gains, hearths: &mut Hearths) {
+        self.pay_wages(gains, hearths);
         let need = self.people_need().max(daily_need(18));
         let spoiled = self.market.store_g * gains.spoiling / (1000 * e::SPOIL_DIVISOR);
         self.market.store_g -= spoiled;
@@ -832,9 +832,9 @@ impl Counts {
         self.market.covered = covered;
         self.market.days_of_food = lasting;
         self.move_price(lasting, horizon);
-        self.turn_band(need, lasting, horizon);
+        self.turn_band(need, lasting, horizon, hearths.heads);
         let ration = self.ration(need, lasting, horizon);
-        self.feed_homes(ration);
+        self.feed_homes(ration, hearths);
     }
 
     fn visits_today(&self) -> bool {
@@ -904,7 +904,7 @@ impl Counts {
         }
     }
 
-    fn turn_band(&mut self, need: i64, lasting: i64, horizon: i64) {
+    fn turn_band(&mut self, need: i64, lasting: i64, horizon: i64, heads: i64) {
         let old = self.market.band;
         let band = match old {
             _ if self.market.store_g < need => StoreBand::Empty,
@@ -924,11 +924,10 @@ impl Counts {
             StoreBand::Ample => (Told::StoreFilled { days }, Lesson::Refilled),
         };
         let grown = self.moves.net();
-        let crowd = (grown > 0
-            && grown * 100 >= e::MOUTHS_PERCENT * self.heads()
-            && band != StoreBand::Ample)
-            .then(|| self.moves.latest_arrival(self.tick))
-            .flatten();
+        let crowd =
+            (grown > 0 && grown * 100 >= e::MOUTHS_PERCENT * heads && band != StoreBand::Ample)
+                .then(|| self.moves.latest_arrival(self.tick))
+                .flatten();
         because.extend(crowd);
         if band == StoreBand::Low && self.sky.regime.hinders_growth() {
             because.insert(0, self.sky.regime_event);

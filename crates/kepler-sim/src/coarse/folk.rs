@@ -84,11 +84,11 @@ impl Counts {
         self.recount(true);
         let mut dice = self.dice("coarse migration");
         let anyone_short = self.homes.iter().any(|h| h.short);
-        self.leaving(&mut dice, now);
-        self.forget_empty_homes();
-        self.recount(false);
-        if !anyone_short {
-            self.arriving(&mut dice, now);
+        if self.leaving(&mut dice, now) {
+            self.forget_empty_homes();
+            self.recount(false);
+        }
+        if !anyone_short && self.arriving(&mut dice, now) {
             self.recount(false);
         }
         self.moves.close_month();
@@ -519,7 +519,8 @@ impl Counts {
 
     // ---- leaving -----------------------------------------------------------
 
-    fn leaving(&mut self, dice: &mut Dice, now: i32) {
+    /// Returns whether anybody left.
+    fn leaving(&mut self, dice: &mut Dice, now: i32) -> bool {
         let mouths = self.need;
         let (mut hungry, mut workless) = (0, 0);
         for h in 0..self.homes.len() {
@@ -569,6 +570,7 @@ impl Counts {
                 self.learn(lesson, event);
             }
         }
+        hungry + workless > 0
     }
 
     fn hunger_chance(&self, home: &Home, mouths: i64) -> f64 {
@@ -623,13 +625,13 @@ impl Counts {
 
     // ---- arriving ----------------------------------------------------------
 
-    fn arriving(&mut self, dice: &mut Dice, now: i32) {
+    /// Returns whether anybody came.
+    fn arriving(&mut self, dice: &mut Dice, now: i32) -> bool {
         if self.homes.is_empty() {
-            self.resettle(dice, now);
-            return;
+            return self.resettle(dice, now);
         }
         if self.market.band != StoreBand::Ample {
-            return;
+            return false;
         }
         let today = self.tick.rem_euclid(YEAR) / DAY;
         let expected = self.homeland.profile().haul.expected;
@@ -638,14 +640,14 @@ impl Counts {
         let plenty = if draws { m::ARRIVE_FOR_PLENTY } else { 0.0 };
         let pull = plenty + m::ARRIVE_FOR_WORK * self.idle_land();
         if !dice.chance(pull * self.customs.welcome_percent() as f64 / 100.0) {
-            return;
+            return false;
         }
         let reason = if dice.chance(plenty / pull) {
             ArriveReason::Plenty
         } else {
             ArriveReason::Work
         };
-        self.welcome(reason, dice, now);
+        self.welcome(reason, dice, now)
     }
 
     fn idle_land(&self) -> f64 {
@@ -660,7 +662,7 @@ impl Counts {
     }
 
     /// Nobody is left: whoever comes brings food until past the harvest, and seed.
-    fn resettle(&mut self, dice: &mut Dice, now: i32) {
+    fn resettle(&mut self, dice: &mut Dice, now: i32) -> bool {
         let watered = match self.homeland.profile().crop.drinks {
             Drinks::Soil => self.waters.soil_band == SoilBand::Good,
             Drinks::River => self.waters.river_band != RiverBand::Low,
@@ -670,7 +672,7 @@ impl Counts {
             || !dice.chance(m::ARRIVE_FOR_WORK)
             || !self.welcome(ArriveReason::Work, dice, now)
         {
-            return;
+            return false;
         }
         self.recount(false);
         let food = (self.horizon_days() + m::PROVISIONS_SPARE_DAYS) * self.need;
@@ -678,6 +680,7 @@ impl Counts {
             home.pantry += food;
             self.food.carried_in += food;
         }
+        true
     }
 
     fn welcome(&mut self, reason: ArriveReason, dice: &mut Dice, now: i32) -> bool {
@@ -907,12 +910,14 @@ impl Home {
     /// What follows from who lives here now.
     pub(super) fn recount(&mut self, now: i32) {
         self.moved = false;
-        self.need = self.souls.iter().map(|s| daily_need(s.age(now))).sum();
-        self.workers = self.souls.iter().filter(|s| s.trade.works()).count() as u8;
-        // A year older, a little less can be hoped for.
+        (self.need, self.workers) = (0, 0);
         for soul in &mut self.souls {
-            if self.settled {
-                soul.health = soul.health.min(homes::ceiling(soul.age(now)) as i16);
+            let age = soul.age(now);
+            self.need += daily_need(age);
+            self.workers += u8::from(soul.trade.works());
+            // A year older, a little less can be hoped for.
+            if self.settled && age > p::AGEING_AGE {
+                soul.health = soul.health.min(homes::ceiling(age) as i16);
             }
         }
         self.count_hands();
