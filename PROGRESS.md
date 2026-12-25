@@ -136,7 +136,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 61 | M4 independent review, viewer half | opus | medium | 14 findings, none blocks, 7 should be fixed |
 | 62 | M4 viewer: fixes for row 61 (`m4/polish2`) | sonnet | medium | merged: 13 findings; a change of homes takes 0.5 ms, was up to 896 |
 | 63 | M5 foundation: gods, favour, events, save 8, system stubs (`kepler/m5`) | opus | high | done: 268 sim and CLI tests green, worlds without gods keep the hash of 1.1; the chronicle does not tell of faith yet |
-| 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | running |
+| 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | first part done: 2.13 ms a settlement and year (limit 2.4), 706 MB; E1 to be run on an idle machine; E2 not met as written (B4), E2b added |
 | 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | T1 to T4 pass, T5 1.3x met in total; log of one world at +32.4 % of 33 %. Same agent now joins it with gods (row 70) |
 | 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
@@ -144,3 +144,4 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | running |
 | 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | running |
 | 71 | M5 chronicle tells of faith and the rival (`m5/chronicle`) | sonnet | medium | running |
+| 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | running |
