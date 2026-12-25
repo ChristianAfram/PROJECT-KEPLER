@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 4 are done (version 1.1). Now two tracks of `docs/PLAN.md`: version 1.2 Faith (`kepler/m5`, gates B1 to B7) and the test of the planet engine (`kepler/engine`, gates E1 to E4).
-**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). Merge PR #9 when its check is green, without waiting for it.
+**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). PR #9 (1.1) is merged.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
