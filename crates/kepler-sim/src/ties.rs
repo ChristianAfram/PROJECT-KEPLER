@@ -68,6 +68,7 @@ pub enum TieKind {
     Kin,
     /// They know each other, and nothing more has come of it.
     Known,
+    /// The one they call a friend, of all they are close to.
     Friend,
     Love,
     Grudge,

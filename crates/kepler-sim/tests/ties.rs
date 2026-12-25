@@ -26,6 +26,8 @@ const THREADS: usize = 2;
 const MOVED_PERCENT: usize = 20;
 const RUNS_THAT_INHERIT: usize = 20;
 const STORIES: usize = 10;
+/// Well under the third that is allowed.
+const LOG_PERCENT: usize = 25;
 
 struct Century {
     land: Homeland,
@@ -399,6 +401,35 @@ fn is_linked(world: &World, story: &Story, id: EventId) -> bool {
     let causes = |e: EventId| &world.events.get(e).expect("logged").causes;
     let mut others = story.events.iter();
     others.any(|e| causes(*e).contains(&id) || causes(id).contains(e))
+}
+
+/// The log may grow by a third. How often the village goes hungry moves it by as
+/// much from run to run, so what is counted is what ties themselves write.
+#[test]
+fn t5_ties_leave_room_in_the_log() {
+    let mut most = (0, String::new());
+    for run in centuries() {
+        let log = &run.world().events;
+        let of_ties = |e: &&Event| {
+            matches!(
+                e.kind,
+                EventKind::FoodShared { .. }
+                    | EventKind::FoodRefused
+                    | EventKind::Sheltered
+                    | EventKind::Befriended
+                    | EventKind::FellInLove { .. }
+                    | EventKind::FellOut
+                    | EventKind::FeudBegan { .. }
+                    | EventKind::FeudTakenUp { .. }
+                    | EventKind::FeudEnded { .. }
+                    | EventKind::IdeaPassedOver { .. }
+            )
+        };
+        let theirs = log.iter().filter(of_ties).count();
+        most = most.max((theirs * 100 / (log.len() - theirs), run.at()));
+    }
+    println!("at most {} % more, in {}", most.0, most.1);
+    assert!(most.0 <= LOG_PERCENT, "{} % in {}", most.0, most.1);
 }
 
 #[test]

@@ -23,7 +23,8 @@
 //!   - `Died` of hunger: the closest kin blame who refused the house food that year.
 //!   - `IdeaPassedOver`: who was not listened to resents who was.
 //! - Naming. `Befriended`, `FellInLove` and `FellOut` are logged as a tie passes a
-//!   mark, and cite what it was that did it and how the two had met.
+//!   mark, and cite what it was that did it and how the two had met. Of all they are
+//!   close to, people call one a friend.
 //! - Feuds. A grudge deep enough is declared (`FeudBegan`) and is then a matter of
 //!   two houses, each in one feud at a time. When who carries it dies or leaves, a
 //!   child in the village takes it up, or a brother or sister if there is none. It ends by a wedding between the houses, unless
@@ -481,10 +482,17 @@ impl Village<'_> {
             && demography::may_marry(world, one)
             && demography::may_marry(world, other)
             && demography::matches(world, one, other);
-        let loves = |p: PersonId| {
+        let has = |p: PersonId, kind: TieKind| {
             let mut ties = self.ties.of(p).iter();
-            ties.any(|t| t.kind == TieKind::Love && world.person(t.to).is_resident())
+            ties.any(|t| t.kind == kind && world.person(t.to).is_resident())
         };
+        let loves = |p: PersonId| has(p, TieKind::Love);
+        // Many grow close; only one at a time is called their friend, or the log would
+        // hold little else.
+        let befriend = both >= FRIENDS_AT
+            && (there.kind, back.kind) == (TieKind::Known, TieKind::Known)
+            && !has(a, TieKind::Friend)
+            && !has(b, TieKind::Friend);
         if may_love && !(loves(a) && loves(b)) {
             let returned = !loves(a) && !loves(b);
             let (from, to) = if loves(a) { (b, a) } else { (a, b) };
@@ -493,8 +501,7 @@ impl Village<'_> {
             if returned {
                 self.ties.name(to, from, TieKind::Love, event, now);
             }
-        } else if both >= FRIENDS_AT && (there.kind, back.kind) == (TieKind::Known, TieKind::Known)
-        {
+        } else if befriend {
             let event = self.log(EventKind::Befriended, &causes, [a, b]);
             self.ties.name(a, b, TieKind::Friend, event, now);
             self.ties.name(b, a, TieKind::Friend, event, now);
