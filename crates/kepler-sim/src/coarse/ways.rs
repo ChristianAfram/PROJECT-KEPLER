@@ -111,7 +111,7 @@ impl Counts {
     }
 
     fn feel_the_season(&mut self) {
-        let climate = &self.homeland.profile().climate;
+        let climate = &self.climate();
         let mean = f64::from(self.sky.mean_mc) / 1000.0;
         let off = warmth(climate, self.sky.regime);
         if mean >= c::HEAT_C {

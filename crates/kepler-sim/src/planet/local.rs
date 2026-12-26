@@ -106,7 +106,7 @@ fn mean_of_regimes(climate: &homeland::Climate) -> f64 {
     rain / shares
 }
 
-fn winter(mean_c: f64, swing_c: f64) -> Option<(i32, i32)> {
+pub(crate) fn winter(mean_c: f64, swing_c: f64) -> Option<(i32, i32)> {
     let swing_c = swing_c * FLATTER;
     if swing_c <= mean_c || swing_c <= 0.0 {
         return None;

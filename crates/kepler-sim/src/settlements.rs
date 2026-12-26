@@ -27,6 +27,7 @@ use crate::events::EventKind;
 use crate::homeland::Homeland;
 use crate::ids::{EventId, SettlementId, Who};
 use crate::ledger::{Food, Money};
+use crate::locale::Locale;
 use crate::narrate;
 pub use crate::planet::SiteId;
 use crate::sim::Sim;
@@ -402,9 +403,10 @@ impl Settlements {
     }
 
     /// The first villages of a land where nobody else lives.
-    pub(crate) fn first(seed: u64, sites: &[(SiteId, Homeland)]) -> Self {
-        let first = sites.iter().zip(0..).map(|((site, land), n)| {
-            Settlement::new(SettlementId(n), *site, Unwatched::first(*land, seed), None)
+    pub(crate) fn first(seed: u64, sites: &[(SiteId, Homeland, Locale)]) -> Self {
+        let first = sites.iter().zip(0..).map(|((site, land, locale), n)| {
+            let far = Unwatched::first(*land, seed, *locale);
+            Settlement::new(SettlementId(n), *site, far, None)
         });
         Self {
             tick: 0,
@@ -426,16 +428,20 @@ impl Settlements {
 
     /// Those who were sent settle down, each village on the site and in the land and
     /// under the seed of its place.
-    pub(crate) fn settle(&mut self, new: Vec<(SiteId, Homeland, u64, Founding)>, threads: usize) {
+    pub(crate) fn settle(
+        &mut self,
+        new: Vec<(SiteId, Homeland, u64, Locale, Founding)>,
+        threads: usize,
+    ) {
         let mut done: Vec<(usize, Unwatched, SiteId, Arc<Founding>)> = Vec::new();
         let waiting = Mutex::new(new.into_iter().enumerate());
         let ready = Mutex::new(&mut done);
         std::thread::scope(|scope| {
             for _ in 0..threads.max(1) {
                 scope.spawn(|| {
-                    while let Some((n, (site, land, seed, founding))) = next_of(&waiting) {
+                    while let Some((n, (site, land, seed, locale, founding))) = next_of(&waiting) {
                         let founding = Arc::new(founding);
-                        let far = Unwatched::founded_by(land, seed, Arc::clone(&founding));
+                        let far = Unwatched::founded_by(land, seed, locale, Arc::clone(&founding));
                         let mut ready = ready.lock().unwrap_or_else(PoisonError::into_inner);
                         ready.push((n, far, site, founding));
                     }

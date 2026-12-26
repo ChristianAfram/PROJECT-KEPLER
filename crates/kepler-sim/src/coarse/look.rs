@@ -21,15 +21,17 @@ use super::log::{Entry, Told};
 use super::{Counts, Death, Gone, Home, Lived, NOBODY, Soul, UNSEEN};
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
-use crate::customs::CustomKind;
+use crate::customs::{CustomKind, Tradition};
 use crate::dice::Dice;
 use crate::events::{EventKind, StockBand};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
+use crate::locale::Locale;
 use crate::names::Names;
 use crate::people::{Activity, HouseholdStatus, Occupation, Person, Place, Sex, Status};
 use crate::sim::Sim;
+use crate::valley::Valley;
 use crate::works::Idea;
 use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, World};
 
@@ -55,21 +57,26 @@ enum Began {
 
 impl Unwatched {
     pub fn founded(land: Homeland, seed: u64) -> Self {
-        Self::begun(land, seed, Began::InTheWorld)
+        Self::begun(land, seed, None, Began::InTheWorld)
     }
 
     /// One of the first villages of a land where nobody else lives.
-    pub(crate) fn first(land: Homeland, seed: u64) -> Self {
-        Self::begun(land, seed, Began::First)
+    pub(crate) fn first(land: Homeland, seed: u64, locale: Locale) -> Self {
+        Self::begun(land, seed, Some(locale), Began::First)
     }
 
-    pub(crate) fn founded_by(land: Homeland, seed: u64, founding: Arc<Founding>) -> Self {
-        Self::begun(land, seed, Began::Founded(founding))
+    pub(crate) fn founded_by(
+        land: Homeland,
+        seed: u64,
+        locale: Locale,
+        founding: Arc<Founding>,
+    ) -> Self {
+        Self::begun(land, seed, Some(locale), Began::Founded(founding))
     }
 
-    fn begun(land: Homeland, seed: u64, began: Began) -> Self {
+    fn begun(land: Homeland, seed: u64, locale: Option<Locale>, began: Began) -> Self {
         Self {
-            counts: Counts::of(&began.world(land, seed)),
+            counts: Counts::of(&began.world(land, seed, locale)),
             left: None,
             began,
         }
@@ -132,22 +139,27 @@ impl Unwatched {
     pub(super) fn before(&self) -> World {
         match &self.left {
             Some(world) => World::clone(world),
-            None => self.began.world(self.counts.homeland, self.counts.seed),
+            None => {
+                let counts = &self.counts;
+                self.began
+                    .world(counts.homeland, counts.seed, counts.locale)
+            }
         }
     }
 }
 
 impl Began {
-    fn world(&self, land: Homeland, seed: u64) -> World {
+    fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>) -> World {
         match self {
             Self::InTheWorld => Sim::found(land, seed).into_world(),
             Self::First => {
-                let mut world = Sim::found(land, seed).into_world();
+                let valley = Valley::generate_in(land, seed);
+                let mut world = World::found_at(seed, &valley, locale, Tradition::Living);
                 world.census.hinterland_founders = 0;
                 world.census.hinterland_pool = 0;
                 world
             }
-            Self::Founded(founding) => founding.world(land, seed),
+            Self::Founded(founding) => founding.world(land, seed, locale),
         }
     }
 }

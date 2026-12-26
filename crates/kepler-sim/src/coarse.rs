@@ -40,9 +40,11 @@ use crate::commands::Recent;
 use crate::customs::Customs;
 use crate::dice::Dice;
 use crate::events::{DeathReason, Event, EventKind};
+use crate::homeland::Climate;
 use crate::homeland::{Drinks, Homeland};
 use crate::ids::{EventId, PersonId, Who};
 use crate::ledger::{Food, Money, Water};
+use crate::locale::Locale;
 use crate::people::{HouseholdStatus, Occupation, Sex};
 use crate::works::{WorkKind, Works};
 use crate::world::{Land, StateHash, World};
@@ -50,7 +52,7 @@ use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 pub use homes::Hearths;
 use log::{Log, Told};
 pub use numbers::works::Lived;
-use sky::{Day, Sky, Waters};
+use sky::{Day, Ground, Sky, Waters};
 
 /// Those who work, first the four who fill the common store.
 const TRADES: [Occupation; 6] = [
@@ -346,6 +348,10 @@ pub struct Counts {
     need: i64,
     hands: [i64; 6],
     of_trade: [i64; 6],
+
+    /// As in [`World::locale`].
+    #[serde(skip)]
+    locale: Option<Locale>,
 }
 
 impl Counts {
@@ -493,6 +499,7 @@ impl Counts {
             need: 0,
             hands: [0; 6],
             of_trade: [0; 6],
+            locale: world.locale,
         };
         for household in &world.households {
             let purse = opening(world.money.balance(Money::Purse(household.id)));
@@ -635,7 +642,10 @@ impl Counts {
 
     /// Hash of the complete state, history included.
     pub fn hash(&self) -> StateHash {
-        let bytes = postcard::to_stdvec(self).expect("state serialises");
+        let mut bytes = postcard::to_stdvec(self).expect("state serialises");
+        if let Some(locale) = &self.locale {
+            bytes = postcard::to_extend(locale, bytes).expect("state serialises");
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -686,11 +696,17 @@ impl Counts {
         next_number(&mut self.numbered)
     }
 
+    fn climate(&self) -> Climate {
+        let usual = self.homeland.profile().climate;
+        self.locale.map_or(usual, |l| l.climate(&usual))
+    }
+
     fn day(&mut self, gains: &crate::works::Gains, hearths: &mut Hearths) {
         let profile = self.homeland.profile();
-        let climate = &profile.climate;
+        let climate = &self.climate();
+        let sky = self.locale.map_or(self.seed, |l| l.sky);
         let start = self.tick;
-        if let Some((regime, command)) = self.sky.turn(climate, self.seed, start) {
+        if let Some((regime, command)) = self.sky.turn(climate, sky, start) {
             self.sky.regime = regime;
             let because = command.map(|_| self.origin);
             self.sky.forced_by = command;
@@ -699,7 +715,7 @@ impl Counts {
                 self.live_through(Lived::Cold, self.sky.regime_event);
             }
         }
-        let day = Day::draw(climate, self.seed, start, self.sky.regime);
+        let day = Day::draw(climate, sky, start, self.sky.regime);
         self.tick += DAY;
         self.sky.pass(climate, self.tick, &day);
         if let Some(days_late) = self.sky.season_turned(climate, self.tick) {
@@ -711,14 +727,13 @@ impl Counts {
         } else {
             0.0
         };
-        self.waters.pass(
+        let ground = Ground {
             profile,
-            &self.land,
-            &self.sky,
-            self.tick,
-            day.rain_um,
-            watered,
-        );
+            land: &self.land,
+            water: self.locale.map_or(1.0, |l| l.water),
+        };
+        self.waters
+            .pass(&ground, &self.sky, self.tick, day.rain_um, watered);
         let (soil, river) = self.waters.turn();
         self.notice_ground(soil, river);
 

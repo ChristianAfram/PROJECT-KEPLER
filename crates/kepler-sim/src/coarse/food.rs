@@ -262,9 +262,19 @@ impl Counts {
         self.need
     }
 
+    fn fertility(&self) -> f64 {
+        self.locale.map_or(1.0, |l| l.soil)
+    }
+
+    /// Grams on a hectare after a perfect season.
+    fn perfect_yield(&self, gains: &Gains) -> f64 {
+        let perfect = self.homeland.profile().crop.perfect_g_per_ha;
+        perfect * self.fertility() * gains.harvest as f64 / 1000.0
+    }
+
     fn needed_ha(&self) -> f64 {
         let year = (self.people_need() * YEAR / DAY) as f64;
-        year / self.homeland.profile().crop.net_middling_g_per_ha
+        year / (self.homeland.profile().crop.net_middling_g_per_ha * self.fertility())
     }
 
     fn sowing_days(&self) -> f64 {
@@ -396,7 +406,7 @@ impl Counts {
                 }
             }
             FieldStage::Growing if harvest => {
-                let perfect = crop.perfect_g_per_ha * gains.harvest as f64 / 1000.0;
+                let perfect = self.perfect_yield(gains);
                 let grown = self.fields.growth as f64 / PART;
                 let standing = self.sown_ha() * perfect * grown;
                 self.fields.standing_g = standing.round() as i64;
@@ -412,7 +422,7 @@ impl Counts {
 
     fn bring_home(&mut self, gains: &Gains) {
         let grams = self.fields.harvested_g;
-        let perfect = self.homeland.profile().crop.perfect_g_per_ha * gains.harvest as f64 / 1000.0;
+        let perfect = self.perfect_yield(gains);
         let share = grams as f64 / (self.sown_ha() * perfect).max(1.0);
         let told = Told::Harvest {
             kg: (grams / 1000) as u32,
@@ -473,7 +483,7 @@ impl Counts {
         } else {
             1.0
         };
-        full_stock(living, &self.land) * cleared
+        full_stock(living, &self.land, self.locale.as_ref()) * cleared
     }
 
     /// A day of what lives and ripens. `minutes` by trade, of which the hunters turn
@@ -613,7 +623,8 @@ impl Counts {
     }
 
     fn judge(&mut self, n: usize, living: &Living, breeds: &Breeds) {
-        let share = self.stocks[n].grams as f64 / full_stock(living, &self.land);
+        let share =
+            self.stocks[n].grams as f64 / full_stock(living, &self.land, self.locale.as_ref());
         let permille = (share * 1000.0).round() as u16;
         let source = living.source;
         let weather = self.sky.regime_event;

@@ -12,8 +12,8 @@
 //!
 //! `approximate`: whoever leaves a village alone or in need is gone beyond what is
 //! simulated, though the next village may have room; strangers who come are of those
-//! who once left. A place has the weather and the soil that belong to its number and
-//! to its kind of land, not yet to where it lies on the globe. No trade and no gods.
+//! who once left. What a place looks like when somebody looks, its hills and its river,
+//! belongs to its number and not to the globe ([`Locale`] is of the globe). No gods.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +21,7 @@ use crate::clock::{MONTH, Tick, YEAR};
 use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
 use crate::ids::SettlementId;
+use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
 use crate::settlements::{Order, Past, Settlement, Settlements};
@@ -62,7 +63,7 @@ impl Continent {
         for site in &first {
             ways.settle(&planet, site.id, 0);
         }
-        let sites = first.map(|s| (s.id, s.homeland));
+        let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
         Some(Self {
             villages: Settlements::first(planet.seed, &sites),
             at: first
@@ -168,7 +169,8 @@ impl Continent {
             {
                 let seed = self.seed_of(place.id);
                 self.at.insert(place.id, next);
-                new.push((place.id, place.homeland, seed, founding));
+                let locale = Locale::of(&place, self.planet.seed);
+                new.push((place.id, place.homeland, seed, locale, founding));
             }
         }
         self.villages.settle(new, threads);
@@ -246,7 +248,7 @@ impl Continent {
         .map(|f| f.site)
     }
 
-    /// A place keeps its soil and its weather, whoever settles there and when.
+    /// A place keeps its hills and its river, whoever settles there and when.
     fn seed_of(&self, site: SiteId) -> u64 {
         let mut hash = blake3::Hasher::new();
         hash.update(&self.planet.seed.to_le_bytes());

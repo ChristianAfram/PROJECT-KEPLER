@@ -26,6 +26,7 @@ use crate::events::{EventKind, FoodSource};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, PersonId, SettlementId, Who};
 use crate::ledger::{Food, Money};
+use crate::locale::Locale;
 use crate::people::{Activity, Occupation, Person, Place, Sex, Status};
 use crate::systems::livings::full_stock;
 use crate::valley::Valley;
@@ -174,10 +175,10 @@ impl Founding {
     }
 
     /// The village on its first day.
-    pub(super) fn world(&self, land: Homeland, seed: u64) -> World {
+    pub(super) fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>) -> World {
         let founding = EventId(0);
         let valley = Valley::generate_in(land, seed);
-        let mut world = World::untouched(seed, &valley, Tradition::Living, self.tick);
+        let mut world = World::untouched(seed, &valley, locale, Tradition::Living, self.tick);
         for (custom, form) in world.customs.held.iter_mut().zip(self.customs) {
             (custom.form, custom.since) = (form, self.tick);
         }
@@ -659,7 +660,8 @@ impl Unwatched {
         if let Some(living) = herds.find(|l| l.source == FoodSource::Herd) {
             // As many for each as the first villages of such a land began with.
             let firsts = land.profile().founding.households as i64 * 4;
-            let wanted = full_stock(living, &counts.land) as i64 * gone / firsts;
+            let wanted =
+                full_stock(living, &counts.land, counts.locale.as_ref()) as i64 * gone / firsts;
             let purse = (treasury - paid) * BEASTS_PERCENT / 100;
             beasts_bought = (wanted - beasts).clamp(0, purse.max(0) * 1000 / BASE_PRICE);
             paid += beasts_bought * BASE_PRICE / 1000;

@@ -208,6 +208,14 @@ impl Sky {
     }
 }
 
+/// What rain falls on, and where a river comes from.
+pub(super) struct Ground<'a> {
+    pub profile: &'a Profile,
+    pub land: &'a Land,
+    /// As [`water`](crate::locale::Locale::water) of the place.
+    pub water: f64,
+}
+
 impl Waters {
     pub fn soil_permille(&self) -> i64 {
         self.soil_um * 1000 / SOIL_CAPACITY_UM
@@ -221,13 +229,17 @@ impl Waters {
     /// The day that ends at `now`. `watered_ha` is the crop that drinks from the river.
     pub(super) fn pass(
         &mut self,
-        profile: &Profile,
-        land: &Land,
+        ground: &Ground,
         sky: &Sky,
         now: Tick,
         rain_um: i64,
         watered_ha: f64,
     ) {
+        let Ground {
+            profile,
+            land,
+            water,
+        } = *ground;
         let warm = f64::from(sky.now_mc) / 1000.0;
         self.came_um += rain_um;
         let mut fallen = rain_um;
@@ -255,7 +267,7 @@ impl Waters {
             let days = (YEAR / DAY) as f64;
             let season = 1.0 + mountains.melt_swing * (TAU * (day - h::MELT_PEAK_DAY) / days).cos();
             let factor = rain_factor(&profile.climate, sky.regime);
-            let um = (mountains.year_um / days * season * factor).round() as i64;
+            let um = (mountains.year_um * water / days * season * factor).round() as i64;
             let springs = um * mountains.springs_permille / 1000;
             self.came_um += um;
             self.streams_um += um;

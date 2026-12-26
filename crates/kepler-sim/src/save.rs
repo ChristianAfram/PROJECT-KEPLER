@@ -27,6 +27,7 @@ use crate::gods::{Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::locale::Locale;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
 use crate::road::{Journey, Load, Road, longest_way};
@@ -263,6 +264,8 @@ macro_rules! written_by {
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
+                #[serde(skip)]
+                locale: Option<Locale>,
             }
 
             #[derive(Deserialize)]
