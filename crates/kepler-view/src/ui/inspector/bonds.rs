@@ -4,11 +4,13 @@
 //! the log; nothing about anybody is made up here.
 
 use kepler_sim::clock::Date;
+use kepler_sim::events::EventKind;
 use kepler_sim::people::Person;
 use kepler_sim::stories::{life_of, ties_of};
 use kepler_sim::ties::{Feud, TieKind, Trait};
-use kepler_sim::{HouseholdId, PersonId, World};
+use kepler_sim::{EventId, HouseholdId, PersonId, World};
 
+use super::super::faith;
 use super::pages::{Block, Section, Tone, count, household_link, link_to, person_link};
 use crate::ui::{Selection, date_text};
 
@@ -44,25 +46,36 @@ fn degree(kind: TieKind, warmth: i32) -> &'static str {
 
 fn meaning(of: Trait) -> &'static str {
     match of {
-        Trait::Generous => "gives even to people who mean nothing to them",
-        Trait::Stubborn => "forgets no wrong and makes no peace",
+        Trait::Generous => "gives even to those who mean nothing to them",
+        Trait::Stubborn => "never forgets a wrong",
         Trait::Restless => "is the first to leave",
-        Trait::Proud => "takes every slight hard and asks few for help",
+        Trait::Proud => "takes every slight hard",
     }
 }
 
-/// Somebody's temper in one sentence.
+/// Somebody's temper, a sentence for each thing in their nature.
 fn temper(world: &World, person: PersonId) -> Option<String> {
     let nature = world.ties.as_ref()?.nature(person);
     let traits: Vec<Trait> = nature.traits().collect();
     if traits.is_empty() {
         return Some("Of an even temper.".into());
     }
-    let names: Vec<&str> = traits.iter().map(|t| t.name()).collect();
-    let mut names = names.join(" and ");
-    names[..1].make_ascii_uppercase();
-    let means: Vec<&str> = traits.iter().map(|t| meaning(*t)).collect();
-    Some(format!("{names}: {}.", means.join(", and ")))
+    let each = |t: &Trait| format!("{}: {}.", faith::raised(t.name()), meaning(*t));
+    let sentences: Vec<String> = traits.iter().map(each).collect();
+    Some(sentences.join(" "))
+}
+
+/// What brought a tie about: what its event cites first, if that tells more
+/// than how the village began.
+fn reason(world: &World, why: EventId) -> String {
+    let event = world.events.get(why);
+    let cause = event
+        .and_then(|e| world.events.get(*e.causes.first()?))
+        .filter(|c| !matches!(c.kind, EventKind::Founding));
+    match cause {
+        Some(cause) => format!("After this: {}", faith::told(world, cause)),
+        None => "The day it began".into(),
+    }
 }
 
 /// The nature of a person, who is close to them and the feud of their house.
@@ -86,14 +99,18 @@ pub fn of_person(world: &World, person: &Person, blocks: &mut Vec<Block>) {
         } else {
             ", now gone"
         };
-        let since = ties.and_then(|t| t.get(person.id, to));
-        let lead = since.map(|tie| format!("Since year {}", Date::at(tie.since).year));
-        blocks.push(Block::Link {
-            lead,
-            words: format!("{}, {}{gone}", other.name(), degree(kind, warmth)),
-            to: Selection::Person(to),
+        let Some(tie) = ties.and_then(|t| t.get(person.id, to)) else {
+            continue;
+        };
+        let what = degree(kind, warmth);
+        let since = Date::at(tie.since).year;
+        blocks.push(Block::Bond {
+            what: faith::raised(&format!("{what} since year {since}{gone}")),
+            name: other.name(),
+            person: to,
+            why: reason(world, tie.why),
+            event: tie.why,
         });
-        blocks.extend(since.and_then(|tie| link_to(world, tie.why)));
     }
     let feud = ties.and_then(|t| Some(&t.feuds[t.feud_of(world, person.household)?]));
     if let Some(feud) = feud {
@@ -193,8 +210,19 @@ mod tests {
     fn links(blocks: &[Block]) -> Vec<(&str, Selection)> {
         let mut links = Vec::new();
         for block in blocks {
-            if let Block::Link { words, to, .. } = block {
-                links.push((words.as_str(), *to));
+            match block {
+                Block::Link { words, to, .. } => links.push((words.as_str(), *to)),
+                Block::Bond {
+                    name,
+                    person,
+                    why,
+                    event,
+                    ..
+                } => links.extend([
+                    (name.as_str(), Selection::Person(*person)),
+                    (why.as_str(), Selection::Event(*event)),
+                ]),
+                _ => {}
             }
         }
         links
@@ -210,10 +238,26 @@ mod tests {
         assert!(blocks.contains(&Block::Text(temper, Tone::Ink)));
         let links = links(&blocks);
         for (to, kind, warmth) in close_to(world, id) {
-            let words = degree(kind, warmth);
-            let named =
-                |(w, t): &(&str, Selection)| *t == Selection::Person(to) && w.contains(words);
-            assert!(links.iter().any(named), "{words}");
+            // One entry says all of it.
+            let words = faith::raised(degree(kind, warmth));
+            let of_them: Vec<&Block> = blocks
+                .iter()
+                .filter(|b| matches!(b, Block::Bond { person, .. } if *person == to))
+                .collect();
+            let [
+                Block::Bond {
+                    what, name, why, ..
+                },
+            ] = of_them[..]
+            else {
+                panic!("one entry, not {of_them:?}");
+            };
+            assert!(
+                what.starts_with(&words) && what.contains(" since year "),
+                "{what}"
+            );
+            assert_eq!(*name, world.person(to).name());
+            assert!(!why.contains("became friends"), "{why}");
             let why = world
                 .ties
                 .as_ref()
@@ -229,6 +273,19 @@ mod tests {
         let close = at(&|b| *b == Block::Heading("Close to them".into()));
         let family = at(&|b| matches!(b, Block::Fold(Section::Family, _)));
         assert!(close.expect("close") < family.expect("folded family"));
+    }
+
+    #[test]
+    fn each_thing_in_a_nature_has_a_sentence_of_its_own() {
+        let world = lived().world();
+        let ties = world.ties.as_ref().expect("ties");
+        let many = |p: &&PersonId| ties.nature(**p).traits().count() >= 2;
+        let id = *world.residents.iter().find(many).expect("two natures");
+        let text = temper(world, id).expect("ties");
+        let count = ties.nature(id).traits().count();
+        assert_eq!(text.matches(": ").count(), count, "{text}");
+        assert_eq!(text.matches('.').count(), count, "{text}");
+        assert!(!text.contains(", and "), "{text}");
     }
 
     #[test]

@@ -422,6 +422,19 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             land,
             to,
         } => spawn_link(commands, list, Some(lead), words, Some(*land), *to),
+        Block::Bond {
+            what,
+            name,
+            person,
+            why,
+            event,
+        } => {
+            let entry = commands.spawn((column(0.0), ChildOf(list))).id();
+            let to = Selection::Person(*person);
+            spawn_link(commands, entry, Some(what), name, None, to);
+            let to = Selection::Event(*event);
+            spawn_link(commands, entry, None, why, None, to);
+        }
         Block::Fact { name, value, tone } => {
             commands.spawn((
                 Node {

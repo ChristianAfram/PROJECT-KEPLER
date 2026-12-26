@@ -71,6 +71,14 @@ pub enum Block {
         words: String,
         to: Selection,
     },
+    /// One tie of a person: who, what they are to each other, and why.
+    Bond {
+        what: String,
+        name: String,
+        person: PersonId,
+        why: String,
+        event: EventId,
+    },
     Fact {
         name: &'static str,
         value: String,
