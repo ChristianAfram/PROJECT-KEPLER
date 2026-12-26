@@ -62,6 +62,9 @@ const VIGNETTE: f32 = 0.26;
 const NIGHT_BODY: f32 = 0.55;
 const NIGHT_RIM: f32 = 1.1;
 const NIGHT_RIM_TOWARDS: f32 = 5.0;
+// The clouds are marched above this height of the ray, read flat below that.
+const LEVEL_FROM: f32 = 0.12;
+const LEVEL_TO: f32 = 0.3;
 const DEEP_BLUE: vec3<f32> = vec3<f32>(0.68, 0.86, 1.08);
 // What is left of the moonlit sky.
 const NIGHT_SKY: vec3<f32> = vec3<f32>(0.3, 0.36, 0.5);
@@ -93,6 +96,7 @@ fn density(p: vec3<f32>, fine: bool) -> f32 {
     }
     let at = (p + vec3<f32>(air.drift.x, 0.0, air.drift.y)) / BILLOW_M;
     var lumps = textureSampleLevel(billows, repeat, at, 0.0).r;
+    // Bend the outline differently at every height, so no cloud has walls.
     // Bend the outline differently at every height, so no cloud has walls.
     let bend = vec2<f32>(lumps, textureSampleLevel(billows, repeat, at.zxy * 0.9 + 0.37, 0.0).r) - 0.5;
     let here = map_at(p.xz + bend * WARP_M);
@@ -152,9 +156,13 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     let towards = dot(ray, air.sun.xyz);
     // Bright rims looking towards the sun.
     let phase = 0.75 + 0.9 * pow(max(towards, 0.0), 6.0) + 0.1 * towards;
+    // Low in the sky a march runs for kilometres along the eye and smears what
+    // it crosses into upright streaks. There the layer is read once, as the flat
+    // sheet it looks like, which lies in level banks.
+    let level = 1.0 - smoothstep(LEVEL_FROM, LEVEL_TO, ray.y);
     var through = 1.0;
     var light = vec3<f32>(0.0);
-    for (var i = 0; i < steps; i++) {
+    for (var i = 0; i < steps && level < 1.0; i++) {
         let p = origin + ray * (near + stride * (f32(i) + noise));
         let d = density(p, true);
         if d <= 0.001 {
@@ -176,7 +184,19 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     }
     // A sheet is heavier in some places than in others.
     let patch_ = map_at(ray.xz * (near + 300.0) * 1.7).g;
-    light *= 1.0 + air.sun.w * (patch_ - 0.47) * 1.1;
+    light *= 1.0 + air.sun.w * (patch_ - 0.47) * 1.1 * (1.0 - level);
+    if level > 0.0 {
+        let on = origin.xz + ray.xz * ((BASE + 300.0) / ray.y);
+        let broad = map_at(on);
+        let fine = map_at(on * 2.7 + 900.0);
+        let layer = clamp(0.15 + 0.9 * (broad.g - 0.3) + 0.7 * (fine.g - 0.5), 0.06, 1.0);
+        let cover = 0.92 * max(footprint(0.8 * broad.r + 0.2 * fine.r), air.sun.w * layer);
+        // Thick places show a darker belly.
+        let flat_light = air.sunlit.rgb * phase * mix(0.7, 0.22, smoothstep(0.2, 0.9, cover))
+            + mix(air.below.rgb, air.above.rgb, 0.35);
+        light = mix(light, flat_light * cover, level);
+        through = mix(through, 1.0 - cover, level);
+    }
     // By night the thin edges take the moon's light and the bodies stay soft.
     let cover = 1.0 - through;
     let edge = 4.0 * cover * (1.0 - cover) * cover + cover * through;
