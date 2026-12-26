@@ -12,6 +12,8 @@
 //!   own and strikes those of the other. Every house makes up its own mind, so a
 //!   village can be divided over it. They can be wrong, and nobody but the
 //!   player ever learns it.
+//!   A god who does nothing and in whom hardly anybody believes is named by nobody
+//!   else, or else a village that loves one god would make the silent one its devil.
 //! - Trust and fear move by what is credited, the more the closer it was. A kindness
 //!   of one god wins trust from the other, and so does a blow, from which the other
 //!   did not guard them. What nothing renews fades, and children take after their
@@ -89,6 +91,10 @@ const REMEMBERED: Tick = 20 * YEAR;
 const DREADED: i32 = 250;
 /// What speaks for a god of whom nobody holds anything.
 const UNKNOWN: i32 = 60;
+/// A god in whom fewer than one in so many believe, and who did nothing here for so
+/// long, is a tale: only who still holds with it thinks of it when something comes.
+const FEW: usize = 10;
+const SILENT: Tick = YEAR;
 
 pub struct Faith;
 
@@ -344,6 +350,8 @@ struct Signs {
     prayed: [i32; 2],
     /// What it is known for, and that it was aimed at certain people.
     others: [i32; 2],
+    /// Whether it is no more than a tale here.
+    tale: [bool; 2],
 }
 
 impl Signs {
@@ -359,10 +367,18 @@ impl Signs {
             };
             known[god as usize] * KNOWN_FOR / MAX + aimed
         });
+        let tale = God::ALL.map(|god| {
+            world.gods.as_ref().is_some_and(|gods| {
+                let deed = gods.of(god).last_deed;
+                let silent = deed.is_none_or(|(t, _)| world.tick - t >= SILENT);
+                silent && gods.believers(god) * FEW < world.residents.len()
+            })
+        });
         Self {
             good: happening.good,
             prayed: prayed_lately(world),
             others,
+            tale,
         }
     }
 
@@ -378,10 +394,11 @@ impl Signs {
             prayed.reverse();
         }
         let speaks_for = |god: God| -> i64 {
-            if gods.of(god).lost.is_some() {
+            let g = god as usize;
+            let holds = house.trust[g].max(house.fear[g]) >= BELIEVES;
+            if gods.of(god).lost.is_some() || self.tale[g] && !holds {
                 return 0;
             }
-            let g = god as usize;
             let voice = |v: &Voices| {
                 if self.good {
                     v.trust[g] + v.fear[g] / 4
@@ -954,6 +971,35 @@ mod tests {
             assert_eq!(lost.kind, EventKind::GodForgotten { god });
             assert_eq!(lost.tick - standing.last_believed, YEAR);
         }
+    }
+
+    #[test]
+    fn a_silent_god_in_whom_nobody_believes_is_not_made_the_devil() {
+        let blamed = |fear: i32, acted: bool| {
+            let mut w = world(Homeland::Valley, 1);
+            w.tick = 200 * YEAR;
+            all_hold(&mut w, (0, fear), (800, 0));
+            let deed = (w.tick, EventId(0));
+            w.gods.as_mut().expect("gods").of_mut(God::You).last_deed = acted.then_some(deed);
+            let voices = Voices::of(talkers(&w).map(|(_, b)| b));
+            let storm = Happening {
+                what: EventId(0),
+                people: Vec::new(),
+                reach: Reach::Village,
+                price: 0,
+                good: false,
+                hard: MAX,
+                odd: MAX,
+                aimed: false,
+            };
+            let signs = Signs::of(&w, &storm, &voices);
+            let gods = w.gods.as_ref().expect("gods");
+            signs.name(gods, &voices, &voices, 0.0) == Some(God::You)
+        };
+        assert!(!blamed(BELIEVES - 1, false));
+        // Who believes in it, or sees what it does, may well name it.
+        assert!(blamed(BELIEVES, false));
+        assert!(blamed(0, true));
     }
 
     #[test]
