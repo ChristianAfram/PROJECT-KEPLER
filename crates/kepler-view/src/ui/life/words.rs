@@ -453,7 +453,8 @@ pub fn leaves(world: &World, dead: PersonId) -> String {
         .people
         .iter()
         .filter(|p| child_of(world, p.id, dead) && lives(p))
-        .map(|p| format!("{} ({})", p.given, p.age(world.tick)))
+        // The age never wraps away from its name.
+        .map(|p| format!("{}\u{a0}({})", p.given, p.age(world.tick)))
         .collect();
     let (she, her) = she(world, dead);
     let mut all = Vec::new();

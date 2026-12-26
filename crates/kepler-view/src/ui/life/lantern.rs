@@ -11,7 +11,11 @@ use crate::space;
 /// Below this height of the sun, as the upward part of the way to it, it is lit.
 const DUSK: f32 = 0.16;
 const POST_M: f32 = 2.1;
-const LUMENS: f32 = 70_000.0;
+const LUMENS: f32 = 60_000.0;
+/// The light itself hangs higher and nearer the middle than the post, so that both
+/// ends of the half circle are seen and nobody beside the post is burnt white.
+const INWARD_M: f32 = 2.3;
+const LIGHT_M: f32 = 3.2;
 /// It stands off the open side of the half circle, where it is in front of nobody:
 /// so far to the eye's right of the middle, and so far nearer the eye.
 const ASIDE_M: f32 = 3.7;
@@ -60,6 +64,7 @@ pub(super) fn light(
         emissive: FLAME,
         ..default()
     });
+    let inward = space::ground(timeline.valley(), (at - right * INWARD_M).to_array()) - foot;
     let lantern = commands
         .spawn((
             Lantern,
@@ -87,7 +92,7 @@ pub(super) fn light(
             shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_xyz(0.0, POST_M + 0.15, 0.0),
+        Transform::from_xyz(inward.x, LIGHT_M, inward.z),
         ChildOf(lantern),
     ));
 }
