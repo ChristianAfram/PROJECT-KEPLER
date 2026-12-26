@@ -14,3 +14,6 @@ The whole suite takes 26 minutes there and hours here. The runs are free (public
 
 Speed is still measured here (instruction counts or user time), pictures are still taken here.
 Do not open or change pull requests; the orchestrator does.
+
+## Pictures
+One viewer at a time on the machine, or the kernel kills them (15 GB for everybody): `flock -w 1500 /home/user/wt/.shot.lock <command>`; `rshot.sh` does it by itself.
