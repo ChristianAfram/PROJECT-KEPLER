@@ -12,6 +12,7 @@ use super::numbers::customs::{Rule, rule};
 use super::numbers::works::{self as w, Lived, reasons};
 use super::numbers::{customs as c, fire as f, seen as s};
 use super::sky::{Day, warmth};
+use super::wards::Of;
 use super::{Counts, Hearths, food};
 use crate::clock::{DAY, Date, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
@@ -42,11 +43,15 @@ impl Counts {
 
     // ---- lessons -----------------------------------------------------------
 
-    /// A year teaches the same thing only once.
-    pub(super) fn learn(&mut self, lesson: Lesson, event: EventId) {
+    /// A year teaches the same thing only once. What befell some homes is heard as in
+    /// one ward drawn by lot.
+    pub(super) fn learn(&mut self, lesson: Lesson, event: EventId, of: Of) {
         let tick = self.tick;
         let known = |m: &Memory| m.lesson == lesson && year(m.tick) == year(tick);
-        if self.builds() && !self.customs.memories.iter().rev().any(known) {
+        if self.builds()
+            && !self.customs.memories.iter().rev().any(known)
+            && self.in_ward(&format!("{lesson:?}"), of)
+        {
             self.customs.memories.push(Memory {
                 lesson,
                 tick,
@@ -56,10 +61,13 @@ impl Counts {
         }
     }
 
-    pub(super) fn live_through(&mut self, lived: Lived, event: EventId) {
+    pub(super) fn live_through(&mut self, lived: Lived, event: EventId, of: Of) {
         let tick = self.tick;
         let known = |l: &(Lived, Tick, EventId)| l.0 == lived && year(l.1) == year(tick);
-        if self.builds() && !self.lived.iter().rev().any(known) {
+        if self.builds()
+            && !self.lived.iter().rev().any(known)
+            && self.in_ward(&format!("{lived:?}"), of)
+        {
             self.lived.push((lived, tick, event));
         }
     }
@@ -76,7 +84,7 @@ impl Counts {
             Drinks::River => river && food::is_low(self.waters.river_band),
         };
         if dry {
-            self.live_through(Lived::Drought, self.sky.regime_event);
+            self.live_through(Lived::Drought, self.sky.regime_event, Of::All);
         }
         let why = self.sky.regime_event;
         match self.waters.soil_band {
@@ -96,7 +104,7 @@ impl Counts {
             days_late
         };
         if harsh >= w::HARD_WINTER_DAYS {
-            self.live_through(Lived::Cold, self.sky.regime_event);
+            self.live_through(Lived::Cold, self.sky.regime_event, Of::All);
         }
         if harsh >= s::HARD_WINTER_DAYS {
             let kind = if self.sky.frozen {
@@ -142,9 +150,9 @@ impl Counts {
             } else {
                 EventId(0)
             };
-            self.learn(Lesson::Heat, event);
+            self.learn(Lesson::Heat, event, Of::All);
         } else if mean <= c::HARD_FROST_C && (climate.winter.is_some() || off < 0.0) {
-            self.learn(Lesson::Frost, self.sky.regime_event);
+            self.learn(Lesson::Frost, self.sky.regime_event, Of::All);
         }
     }
 
@@ -231,7 +239,9 @@ impl Counts {
     /// What was done at the building sites today.
     pub(super) fn build(&mut self, hearths: &Hearths) {
         let mut labour = std::mem::take(&mut self.site_minutes);
+        let rebuilds = self.rebuilds();
         while labour > 0
+            && rebuilds
             && let Some(burnt) = self.works.burnt.first_mut()
         {
             let done = burnt.left.min(labour);
@@ -369,7 +379,7 @@ impl Counts {
         if self.works.idea.is_some()
             || self.works.under_way().is_some()
             || self.builds_a_shrine()
-            || !self.works.burnt.is_empty()
+            || self.rebuilds()
             || now < SETTLING
             || (latest >= 0 && now - latest < BETWEEN_IDEAS)
             || self.homes.is_empty()
@@ -435,7 +445,7 @@ impl Counts {
         let Cost { pence, minutes } = idea.kind.cost();
         let pence = self.scale * (pence * here.pence_percent * of_new / 10_000);
         let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
-        if !self.works.burnt.is_empty()
+        if self.rebuilds()
             || self.works.under_way().is_some()
             || self.builds_a_shrine()
             || self.pressed(self.short_houses())

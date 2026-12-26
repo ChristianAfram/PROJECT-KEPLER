@@ -9,6 +9,7 @@
 //! [`Part`] divides them as integers are divided.
 
 use super::numbers::{economy as e, people as p};
+use super::wards::Of;
 use super::{Counts, Home, Lived, NO_TRADE, Soul, slot_of};
 use crate::people::{MAX, daily_need};
 use crate::systems::people::HUNGRY_AT;
@@ -387,8 +388,10 @@ impl Counts {
         self.food.eaten += total(&sums.eaten);
         self.money.spent += total(&sums.spent);
         hearths.short = (hearths.short as i64 + total(&sums.short)) as usize;
-        if total(&sums.fell_short) > 0 {
-            self.live_through(Lived::WentShort, self.market.band_event);
+        let fell_short = total(&sums.fell_short);
+        if fell_short > 0 {
+            let homes = Of::Homes(fell_short);
+            self.live_through(Lived::WentShort, self.market.band_event, homes);
         }
     }
 }

@@ -22,6 +22,7 @@ use super::log::Told;
 use super::numbers::{faith as f, fire, seen as s, worship as w};
 use super::numbers::{rival as r, shrines as sh};
 use super::sky::HERE;
+use super::wards::Of;
 use super::{Counts, Home};
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::{Command, HeldWeather, Mark, PENCE_PER_POUND};
@@ -864,7 +865,7 @@ impl Counts {
                 Verdict::Thanks => Lesson::Blessed,
                 Verdict::Blame => Lesson::Dreaded,
             };
-            self.learn(lesson, event);
+            self.learn(lesson, event, Of::All);
         }
     }
 
@@ -997,13 +998,19 @@ impl Counts {
     /// What somebody among them would have a god put right: `worship::wish`.
     pub fn wish(&self) -> Option<Wish> {
         let souls = || self.homes.iter().flat_map(|h| &h.souls);
-        if let Some(soul) = souls().filter(|s| s.weak).min_by_key(|s| s.health) {
+        let near = |what: &str, fare: fn(&Home) -> bool| {
+            self.in_ward(what, Of::Homes(self.homes_that(fare)))
+        };
+        let weakest = souls().filter(|s| s.weak).min_by_key(|s| s.health);
+        if let Some(soul) = weakest
+            && near("weak", |h| h.souls.iter().any(|s| s.weak))
+        {
             return Some(Wish::Health(PersonId(soul.id)));
         }
-        if souls().any(|s| s.hungry) {
+        if near("hungry", |h| h.souls.iter().any(|s| s.hungry)) {
             return Some(Wish::Bread);
         }
-        let poor = !self.works.burnt.is_empty() || self.homes.iter().any(|h| h.workless);
+        let poor = self.rebuilds() || near("workless", |h| h.workless);
         poor.then_some(Wish::Silver)
     }
 
@@ -1229,7 +1236,7 @@ impl Counts {
     }
 
     fn is_pressed(&self) -> bool {
-        self.pressed(self.homes.iter().filter(|h| h.short).count())
+        self.pressed(self.short_houses())
     }
 
     /// `shrines::begin`.
@@ -1245,7 +1252,7 @@ impl Counts {
             && self.heads() >= sh::FEWEST as i64
             && self.works.under_way().is_none()
             && !belief.builds()
-            && self.works.burnt.is_empty()
+            && !self.rebuilds()
             && !self.is_pressed();
         if !free {
             return;
@@ -1357,8 +1364,9 @@ impl Counts {
                 Some((Kind::Silver, true, pence * 200 / BASE_PRICE, MAX))
             }
             Command::OpenStores { .. } => {
-                let short = self.homes.iter().any(|h| h.short);
-                Some((Kind::OpenStores, true, if short { 400 } else { 150 }, 700))
+                let short = self.share_near(self.homes_that(|h| h.short));
+                let hard = 150 + (250.0 * short).round() as i64;
+                Some((Kind::OpenStores, true, hard, 700))
             }
             Command::Rain { mm } => {
                 let mm = i64::from(mm);
@@ -1756,7 +1764,7 @@ impl Counts {
         // It frightens those who follow the player and do not hold with it yet.
         let followers = you.trust.at_least(BELIEVES) * (1.0 - own.believing());
         let at_ease = band == StoreBand::Ample && heads >= r::FRIGHTENED as i64;
-        if at_ease && self.works.burnt.is_empty() && followers >= 0.2 {
+        if at_ease && !self.rebuilds() && followers >= 0.2 {
             let cruelty = f64::from(1000 - character.kindness);
             let (why, answering) = if answers {
                 (Why::Answer, 150)

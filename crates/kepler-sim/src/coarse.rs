@@ -28,6 +28,7 @@ pub mod log;
 pub mod look;
 mod numbers;
 pub mod sky;
+mod wards;
 mod ways;
 pub mod weigh;
 
@@ -731,7 +732,7 @@ impl Counts {
             self.sky.forced_by = command;
             self.sky.regime_event = self.tell(Told::Weather { regime }, because.as_slice());
             if food::is_cold(regime) {
-                self.live_through(Lived::Cold, self.sky.regime_event);
+                self.live_through(Lived::Cold, self.sky.regime_event, wards::Of::All);
             }
         }
         let day = Day::draw(climate, self.seed, start, self.sky.regime);

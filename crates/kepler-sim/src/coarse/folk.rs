@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 
 use super::log::Told;
 use super::numbers::{demography as d, fever as v, migration as m, people as p};
+use super::wards::Of;
 use super::weigh::{PARTS, how_many};
 use super::{
     Counts, Death, Fates, Gone, Home, Lived, NO_TRADE, NOBODY, Soul, homes, next_number, slot_of,
@@ -97,19 +98,20 @@ impl Counts {
         self.forget_empty_homes();
         self.recount(true);
         let mut dice = self.dice("coarse migration");
-        let anyone_short = self.homes.iter().any(|h| h.short);
+        // Strangers keep away from wards where somebody goes short.
+        let open = 1.0 - self.share_near(self.short_houses() as i64);
         if self.leaving(&mut dice, now) {
             self.forget_empty_homes();
             self.recount(false);
         }
         // One household a month for each village that this one is as large as.
-        let mut left = self.scale * i64::from(!anyone_short);
+        let mut left = if open > 0.0 { self.scale } else { 0 };
         let party = match self.keep {
             Some(_) => (self.scale + 15) / 16,
             None => 1,
         };
         while left > 0 {
-            if self.arriving(party.min(left), &mut dice, now) {
+            if self.arriving(party.min(left), open, &mut dice, now) {
                 self.recount(false);
             }
             left -= party;
@@ -136,15 +138,20 @@ impl Counts {
 
     fn deaths(&mut self, dice: &mut Dice, now: i32) {
         let nursing = self.works.gains().risk as f64 / 1000.0;
-        let (mut starved, mut other, mut child) = (0, 0, false);
-        let mut early = 0;
+        let (mut starved, mut other, mut early) = (0, 0, 0);
+        // Homes that lost somebody to hunger, and a child to something else.
+        let (mut starved_in, mut child_in) = (0, 0);
         let (fates, tick) = (&mut self.fates, self.tick);
         let told_before = fates.deaths.len();
-        // Of those that parted from the others here: who is still to be asked.
+        // Of those that parted from the others here: who is still to be asked, and
+        // whether hunger has taken somebody of them already.
         let (first, mut parted) = (self.homes.len(), Vec::new());
         let mut h = 0;
         while h < self.homes.len() {
-            let mut n = h.checked_sub(first).map_or(0, |at| parted[at]);
+            let (mut n, mut counted) = match h.checked_sub(first) {
+                Some(at) => parted[at],
+                None => (0, false),
+            };
             while n < self.homes[h].souls.len() {
                 let weight = self.homes[h].weight;
                 let soul = &self.homes[h].souls[n];
@@ -186,18 +193,23 @@ impl Counts {
                 } else {
                     of_age_or_mishap(age)
                 };
-                if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
+                let hunger = matches!(reason, DeathReason::Starvation | DeathReason::Weakness);
+                if hunger {
                     starved += heads;
+                    starved_in += if counted { 0 } else { heads };
                 } else {
                     early += heads * i64::from(reason == DeathReason::Misfortune);
                     other += heads;
-                    child |= age < super::numbers::works::CHILD_UNDER_AGE;
+                    let child = age < super::numbers::works::CHILD_UNDER_AGE;
+                    child_in += if child { heads } else { 0 };
                 }
                 fates.death(soul, tick, reason, false);
                 let of = Self::part(&mut self.homes, h, heads);
                 self.homes[of].lose(n);
-                if of != h {
-                    parted.push(n);
+                if of == h {
+                    counted |= hunger;
+                } else {
+                    parted.push((n, counted | hunger));
                     n += 1;
                 }
             }
@@ -214,8 +226,8 @@ impl Counts {
         self.moves.gone(starved + other);
         self.mourn(told(early), 700, 200);
         self.mourn(told(starved), 800, 250);
-        if child {
-            self.live_through(Lived::ChildDied, self.origin);
+        if child_in > 0 {
+            self.live_through(Lived::ChildDied, self.origin, Of::Homes(child_in));
         }
         if starved > 0 {
             let because = [self.market.band_event, self.market.haul];
@@ -232,13 +244,14 @@ impl Counts {
                 );
                 death.event = hunger.then_some(event);
             }
-            self.learn(Lesson::HungerKilled, event);
+            let homes = Of::Homes(starved_in);
+            self.learn(Lesson::HungerKilled, event, homes);
             let plenty = self.stocks.iter().any(|s| {
                 s.last_won.is_some()
                     && s.full_permille >= super::numbers::customs::PLENTIFUL_PERMILLE
             });
             if plenty {
-                self.learn(Lesson::HungerAmidPlenty, event);
+                self.learn(Lesson::HungerAmidPlenty, event, homes);
             }
         }
         // Beyond the map people age and die too, reckoned once a year.
@@ -580,7 +593,7 @@ impl Counts {
                 && (h.souls.iter().all(|s| !s.is_aged(d::ADULT_AGE, now))
                     || matches!(&h.souls[..], [only] if only.age(now) > d::LONE_ELDER_AGE))
         };
-        let mut heads = 0;
+        let (mut heads, mut homes) = (0, 0);
         for from in 0..self.homes.len() {
             if !alone(&self.homes[from]) {
                 continue;
@@ -631,6 +644,7 @@ impl Counts {
                 }
                 self.homes[to].join(party);
                 heads += many as u32 * guests as u32;
+                homes += many;
                 if last {
                     break;
                 }
@@ -638,7 +652,7 @@ impl Counts {
         }
         if heads > 0 {
             self.year.taken_in += heads;
-            self.learn(Lesson::LeftAlone, self.origin);
+            self.learn(Lesson::LeftAlone, self.origin, Of::Homes(homes));
         }
     }
 
@@ -648,6 +662,8 @@ impl Counts {
     fn leaving(&mut self, dice: &mut Dice, now: i32) -> bool {
         let mouths = self.need;
         let (mut hungry, mut workless) = (0, 0);
+        // Out of so many homes.
+        let mut out_of = [0; 2];
         for h in 0..self.homes.len() {
             let home = &self.homes[h];
             if !home.short && !home.workless {
@@ -659,6 +675,7 @@ impl Counts {
             if home.short && home.short_days >= m::HUNGER_AFTER_DAYS && home.may_travel(&fit, now) {
                 let many = how_many(dice, home.weight, self.hunger_chance(home, mouths));
                 if many > 0 {
+                    out_of[0] += many;
                     let of = Self::part(&mut self.homes, h, many);
                     hungry += self.depart(of, &fit, now);
                     if of == h {
@@ -684,6 +701,7 @@ impl Counts {
             };
             let travels = home.may_travel(&fit, now);
             if many > 0 {
+                out_of[1] += many;
                 let goer = *dice.pick(&lone);
                 let of = Self::part(&mut self.homes, h, many);
                 workless += self.depart(of, &[goer], now);
@@ -691,6 +709,7 @@ impl Counts {
             if many < weight && travels {
                 let many = how_many(dice, weight - many, m::IDLE_HOUSEHOLD_LEAVE);
                 if many > 0 {
+                    out_of[1] += many;
                     let h = Self::part(&mut self.homes, h, many);
                     workless += self.depart(h, &fit, now);
                 }
@@ -700,7 +719,7 @@ impl Counts {
             (hungry, LeaveReason::Hunger, Lesson::LeftHungry),
             (workless, LeaveReason::NoWork, Lesson::LeftWorkless),
         ];
-        for (heads, reason, lesson) in reasons {
+        for ((heads, reason, lesson), homes) in reasons.into_iter().zip(out_of) {
             if heads > 0 {
                 let mut because = vec![self.market.band_event, self.market.haul];
                 if reason == LeaveReason::NoWork {
@@ -708,7 +727,7 @@ impl Counts {
                 }
                 let heads = told(heads);
                 let event = self.tell(Told::Left { heads, reason }, &because);
-                self.learn(lesson, event);
+                self.learn(lesson, event, Of::Homes(homes));
             }
         }
         hungry + workless > 0
@@ -769,7 +788,7 @@ impl Counts {
     // ---- arriving ----------------------------------------------------------
 
     /// So many households think of coming, all of one mind. Returns whether any came.
-    fn arriving(&mut self, many: i64, dice: &mut Dice, now: i32) -> bool {
+    fn arriving(&mut self, many: i64, open: f64, dice: &mut Dice, now: i32) -> bool {
         if self.homes.is_empty() {
             return self.resettle(many, dice, now);
         }
@@ -782,7 +801,7 @@ impl Counts {
         let draws = self.market.days_of_food > to_harvest && self.market.price <= BASE_PRICE;
         let plenty = if draws { m::ARRIVE_FOR_PLENTY } else { 0.0 };
         let pull = plenty + m::ARRIVE_FOR_WORK * self.idle_land();
-        if !dice.chance(pull * self.customs.welcome_percent() as f64 / 100.0) {
+        if !dice.chance(open * pull * self.customs.welcome_percent() as f64 / 100.0) {
             return false;
         }
         let reason = if dice.chance(plenty / pull) {
@@ -1004,7 +1023,7 @@ impl Counts {
         self.census.died += i64::from(died);
         self.moves.gone(i64::from(died));
         if died > 0 {
-            self.live_through(Lived::FeverKilled, event);
+            self.live_through(Lived::FeverKilled, event, Of::Homes(i64::from(died)));
             self.mourn(died, 800, 500);
         }
         self.forget_empty_homes();

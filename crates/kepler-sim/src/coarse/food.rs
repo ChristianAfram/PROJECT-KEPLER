@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::belief::Kind;
 use super::log::Told;
 use super::numbers::{agriculture as a, economy as e, people as p, seen as s};
+use super::wards::Of;
 use super::{Counts, Hearths, Lived, trade_slot};
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
@@ -203,13 +204,15 @@ impl Counts {
     /// `systems::works::crew`: one in how many goes to the building site, and of
     /// which trades.
     fn crew(&self, month: u8, short: usize) -> (i64, [bool; 6]) {
-        let one_in = match self.works.sites() {
+        let rebuilds = self.rebuilds();
+        let one_in = match self.works.besides_homes() {
+            _ if rebuilds => 4,
             Sites::Upkeep | Sites::Quiet if self.builds_a_shrine() => 4,
             Sites::Homes | Sites::Building => 4,
             Sites::Upkeep => 12,
             Sites::Quiet => 0,
         };
-        if one_in == 0 || (self.works.burnt.is_empty() && self.pressed(short)) {
+        if one_in == 0 || (!rebuilds && self.pressed(short)) {
             return (0, [false; 6]);
         }
         let livings = self.homeland.profile().livings;
@@ -381,7 +384,7 @@ impl Counts {
                 let (ha, of_ha) = (self.sown_ha().round(), self.arable_ha(gains).round());
                 self.fields.sown_last = Some((self.tick, ha as i32, of_ha as i32));
                 if ha >= of_ha {
-                    self.live_through(Lived::AllSown, self.market.haul);
+                    self.live_through(Lived::AllSown, self.market.haul, Of::All);
                 }
             }
             FieldStage::Growing if harvest => {
@@ -641,7 +644,7 @@ impl Counts {
                 };
                 let event = self.tell(Told::Scarce { source, permille }, &because);
                 self.stocks[n].scarce = Some(event);
-                self.learn(Lesson::StockScarce, event);
+                self.learn(Lesson::StockScarce, event, Of::All);
             }
             Some(opened) if share > breeds.scarce.1 => {
                 self.tell(Told::Recovered { source, permille }, &[weather, opened]);
@@ -898,7 +901,7 @@ impl Counts {
         self.money.spent += pence;
         self.year.bought_g += grams;
         self.year.bought_pence += pence;
-        self.live_through(Lived::TradersCame, self.market.band_event);
+        self.live_through(Lived::TradersCame, self.market.band_event, Of::All);
     }
 
     fn move_price(&mut self, lasting: i64, horizon: i64) {
@@ -940,7 +943,7 @@ impl Counts {
             self.market.dear = Some(event);
         } else if low {
             let event = self.tell(Told::PriceFell { from, to }, &because);
-            self.learn(Lesson::Glut, event);
+            self.learn(Lesson::Glut, event, Of::All);
         }
     }
 
@@ -975,9 +978,9 @@ impl Counts {
         let event = self.tell(told, &because);
         self.market.band = band;
         self.market.band_event = event;
-        self.learn(lesson, event);
+        self.learn(lesson, event, Of::All);
         if crowd.is_some() && band == StoreBand::Low {
-            self.learn(Lesson::Crowded, event);
+            self.learn(Lesson::Crowded, event, Of::All);
         }
         match band {
             StoreBand::Empty => self.happens(event, Kind::StoreEmpty, false, 500, 250),

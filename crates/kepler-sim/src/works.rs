@@ -378,9 +378,15 @@ impl Works {
 
     /// Whether there is anything to do at a building site.
     pub(crate) fn sites(&self) -> Sites {
-        if !self.burnt.is_empty() {
+        if self.burnt.is_empty() {
+            self.besides_homes()
+        } else {
             Sites::Homes
-        } else if self.under_way().is_some() {
+        }
+    }
+
+    pub(crate) fn besides_homes(&self) -> Sites {
+        if self.under_way().is_some() {
             Sites::Building
         } else if self.standing().any(|w| w.condition < WHOLE) {
             Sites::Upkeep
