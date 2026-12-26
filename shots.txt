@@ -1,0 +1,16 @@
+tree_before_oct300 --years 5 --month 10 --hour 17 --distance 300 --quality high
+tree_before_jun300 --years 5 --month 6 --hour 12 --distance 300 --quality high
+tree_before_jun90 --years 3 --month 6 --hour 10 --distance 90 --quality high
+tree_before_jan90 --years 5 --month 1 --hour 10 --distance 90 --quality high
+tree_before_river --years 5 --month 6 --hour 10 --distance 160 --pitch 8 --at 0,380 --quality high
+tree_before_bank --years 5 --month 10 --hour 16 --distance 40 --pitch 6 --at 0,380 --quality high
+tree_before_grove --years 5 --month 6 --hour 7 --distance 30 --pitch 5 --at 200,-200 --quality high
+tree_before_hedge --years 5 --month 6 --hour 12 --distance 45 --pitch 8 --at 260,100 --quality high
+tree_before_wood --years 3 --month 6 --hour 12 --land woods --distance 40 --pitch 4 --at 120,160 --quality high
+tree_before_woodoct --years 3 --month 10 --hour 10 --land woods --distance 90 --quality high
+tree_before_woodjan --years 3 --month 1 --hour 10 --land woods --distance 90 --quality high
+tree_before_desert --years 3 --month 10 --hour 10 --land desert --distance 90 --quality high
+tree_before_snow --years 3 --month 10 --hour 10 --land snow --distance 90 --quality high
+tree_before_rain --years 1 --month 7 --hour 17 --rain --distance 90 --quality high
+tree_before_night --years 10 --month 7 --hour 21 --distance 60 --quality high
+tree_before_roof25 --years 5 --month 10 --hour 18 --distance 25 --at 30,-30 --turn 180 --quality high
