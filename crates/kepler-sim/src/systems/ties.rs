@@ -1148,8 +1148,8 @@ mod tests {
             let friends = *v.ties.get(a, b).expect("friends");
             assert_eq!(friends.kind, TieKind::Friend);
             v.slight(a, b, 1000, &[EventId(1)]);
-            let log = v.world.events.iter();
-            let fell_out = log.filter(|e| e.kind == EventKind::FellOut).last();
+            let mut log = v.world.events.iter();
+            let fell_out = log.rfind(|e| e.kind == EventKind::FellOut);
             let causes = &fell_out.expect("logged").causes;
             assert_eq!(causes, &[EventId(1), friends.why]);
         });

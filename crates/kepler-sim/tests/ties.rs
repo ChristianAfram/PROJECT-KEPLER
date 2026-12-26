@@ -574,7 +574,7 @@ fn t4_every_world_tells_stories() {
                         EventKind::FoodShared { .. } | EventKind::Sheltered
                     );
                     let event = world.events.get(*e).expect("logged");
-                    (help || event.kind == EventKind::FoodRefused).then(|| (help, &event.people))
+                    (help || event.kind == EventKind::FoodRefused).then_some((help, &event.people))
                 };
                 let deeds: Vec<_> = story.events.iter().filter_map(of_two).collect();
                 assert!(deeds.iter().any(|d| *d != deeds[0]), "{what}");

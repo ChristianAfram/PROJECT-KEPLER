@@ -758,6 +758,9 @@ mod tests {
         assert_eq!(follow(&both), (second, vec![warm, worse]));
     }
 
+    /// What is wrong, and how it comes to be so.
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Ties));
+
     /// What loads has to be able to come about.
     #[test]
     fn impossible_ties_do_not_load() {
@@ -796,7 +799,7 @@ mod tests {
             ties.is_possible(&world)
         };
         assert!(possible(&|_| ()));
-        let changes: [(&str, &dyn Fn(&mut Ties)); 7] = [
+        let changes: [Change; 7] = [
             ("a feud with oneself", &|t| t.feuds[0].heads = [a, a]),
             ("a feud nobody began", &|t| t.feuds[0].began = friends),
             ("an end that was none", &|t| t.feuds[0].ended = Some(began)),
