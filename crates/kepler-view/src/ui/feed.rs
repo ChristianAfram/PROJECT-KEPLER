@@ -23,9 +23,10 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
-use kepler_sim::narrate::describe;
+use kepler_sim::gods::{God, Verdict};
 use kepler_sim::{Event, EventId, EventKind, Far, World};
 
+use super::faith;
 use super::look::{self, Bare, Icon, Tip, icon, on_picture};
 use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
@@ -78,6 +79,8 @@ enum Tone {
     Built,
     Fire,
     Player,
+    /// What people make of the gods.
+    Faith,
 }
 
 impl Tone {
@@ -91,6 +94,7 @@ impl Tone {
             Self::Built => BUILT,
             Self::Fire => FIRE,
             Self::Player => theme::INK,
+            Self::Faith => faith::FAITH,
         }
     }
 }
@@ -109,6 +113,8 @@ enum Group {
     Returned,
     Burned,
     Rebuilt,
+    /// The village thanks or blames a god.
+    Credited(God, Verdict),
     /// From beyond the map. A village hall draws more than one at a time.
     Caravans,
 }
@@ -173,17 +179,27 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::HouseRebuilt => class(Tone::Built, Filter::People, Some(Group::Rebuilt)),
         K::StoreBurned { .. } => class(Tone::Fire, Filter::Food, None),
         K::Healed => class(Tone::Life, Filter::People, None),
-        K::Command(_) | K::RivalDeed(_) | K::PowerRefused { .. } | K::GodForgotten { .. } => {
-            class(Tone::Player, Filter::Player, None)
-        }
-        K::Credited { .. } | K::VillageFaithTurned { .. } | K::FeastHeld { .. } => {
+        K::Command(_)
+        | K::PowerRefused {
+            god: God::You, ..
+        } => class(Tone::Player, Filter::Player, None),
+        K::Credited { god, verdict, .. } => class(
+            Tone::Faith,
+            Filter::People,
+            Some(Group::Credited(*god, *verdict)),
+        ),
+        K::RivalDeed(_)
+        | K::GodForgotten { .. }
+        | K::VillageFaithTurned { .. }
+        | K::FeastHeld { .. }
+        | K::ShrineBegun { .. }
+        | K::ShrineFinished { .. }
+        | K::ShrineRuined { .. } => class(Tone::Faith, Filter::People, None),
+        K::FoodShared { .. } | K::Sheltered | K::FellInLove { .. } | K::FeudEnded { .. } => {
             class(Tone::Life, Filter::People, None)
         }
-        K::ShrineBegun { .. } | K::ShrineFinished { .. } => {
-            class(Tone::Built, Filter::People, None)
-        }
         K::Counted(_) => class(Tone::Life, Filter::All, None),
-        K::ShrineWorn { .. } | K::ShrineRuined { .. } => {
+        K::FoodRefused | K::FellOut | K::FeudBegan { .. } | K::FeudTakenUp { .. } => {
             class(Tone::Hardship, Filter::People, None)
         }
         // The start of the story, under no topic of its own.
@@ -207,7 +223,12 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::Thanked { .. }
         | K::OfferingMade { .. }
         | K::CameToBelieve { .. }
-        | K::LostFaith { .. } => None,
+        | K::LostFaith { .. }
+        | K::Befriended
+        | K::IdeaPassedOver { .. }
+        // Told by the shrine's ruin, if it comes to that.
+        | K::ShrineWorn { .. }
+        | K::PowerRefused { .. } => None,
     }
 }
 
@@ -252,6 +273,11 @@ impl Feed {
     fn read<'a>(&mut self, events: impl Iterator<Item = &'a Event>) {
         for event in events {
             self.seen += 1;
+            // What one person thinks is on their page.
+            let private = matches!(event.kind, EventKind::Credited { .. });
+            if private && !event.people.is_empty() {
+                continue;
+            }
             if let Some(class) = classify(&event.kind) {
                 self.add(event, class);
             }
@@ -413,11 +439,18 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             "{events} households, {}, returned to {place}",
             people(heads)
         ),
+        Group::Credited(god, verdict) => {
+            let did = match verdict {
+                Verdict::Thanks => "thanked",
+                Verdict::Blame => "blamed",
+            };
+            format!("the village {did} {} for {events} things", faith::name(god))
+        }
     }
 }
 
 fn sentence(world: &World, event: &Event) -> String {
-    let mut words = describe(world, event);
+    let mut words = faith::told(world, event);
     if event.approximate {
         words += " (approximate)";
     }
@@ -1109,7 +1142,8 @@ mod tests {
     use crate::bridge::world_at;
     use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
-    use kepler_sim::{Command, Sim, WorkKind};
+    use kepler_sim::gods::Feeling;
+    use kepler_sim::{Command, Sim, Tradition, WithGods, WorkKind};
 
     fn fed(world: &World) -> Feed {
         let mut feed = Feed {
@@ -1437,5 +1471,46 @@ mod tests {
             }
         }
         assert!(far > 0, "seed 7 has such days");
+    }
+
+    #[test]
+    fn news_of_faith_has_its_own_colour_and_private_thoughts_are_left_out() {
+        let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let mut event = sim
+            .world()
+            .events
+            .get(EventId(0))
+            .expect("founding")
+            .clone();
+        let credit = EventKind::Credited {
+            what: EventId(0),
+            god: God::You,
+            verdict: Verdict::Thanks,
+            right: true,
+        };
+        event.kind = credit.clone();
+        let mut feed = Feed::default();
+        feed.read([&event].into_iter());
+        assert_eq!(feed.rows.len(), 1);
+        assert_eq!(feed.rows[0].class.tone, Tone::Faith);
+        assert_eq!(Tone::Faith.color(), faith::FAITH);
+        // One person's thought is on their page only.
+        let mut feed = Feed::default();
+        event.people = vec![sim.world().residents[0]];
+        feed.read([&event].into_iter());
+        assert!(feed.rows.is_empty());
+        assert_eq!(feed.seen, 1);
+
+        let lost = EventKind::LostFaith { god: God::You };
+        assert!(classify(&lost).is_none());
+        let ruin = EventKind::ShrineRuined {
+            shrine: 0,
+            god: God::You,
+            built_of: Feeling::Trust,
+        };
+        assert_eq!(classify(&ruin).map(|c| c.tone), Some(Tone::Faith));
+        let group = Group::Credited(God::Rival, Verdict::Blame);
+        let words = group_text(group, 3, 0, "");
+        assert_eq!(words, "the village blamed the rival god for 3 things");
     }
 }

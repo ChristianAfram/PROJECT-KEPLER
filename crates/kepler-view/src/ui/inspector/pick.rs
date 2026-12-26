@@ -33,6 +33,7 @@ const RAY_M: f32 = 150_000.0;
 const PERSON_RING_M: f32 = 1.1;
 const HOME_RING_M: f32 = 9.0;
 const WORK_RING_M: f32 = 14.0;
+const SHRINE_RING_M: f32 = 7.2;
 /// The ring grows beyond this camera distance, so that it stays in sight.
 const RING_TRUE_TO: f32 = 220.0;
 const RING_LIFT: f32 = 0.4;
@@ -189,6 +190,21 @@ pub fn click(
         ground.and_then(|at| clearing_at(timeline.world(), valley, at)),
         ground.is_some_and(|at| in_village(timeline.world(), valley, at)),
     );
+    // A shrine is large and stands among the houses: near it, it is meant.
+    let shrines = timeline.world().gods.iter().flat_map(|g| &g.shrines);
+    let shrine = shrines
+        .enumerate()
+        .filter_map(|(n, s)| {
+            let at = space::ground(valley, valley.shrine(s.god, s.built_of));
+            let away = on_screen(at + Vec3::Y * HOUSE_M)?.distance(pointer);
+            Some((n as u32, away))
+        })
+        .filter(|(_, away)| *away <= WORK_PX)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let chosen = match shrine {
+        Some((n, _)) if !matches!(chosen, Selection::Person(_)) => Selection::Shrine(n),
+        _ => chosen,
+    };
     selection.set_if_neq(chosen);
 }
 
@@ -209,6 +225,11 @@ fn selected_place(
             let home = valley.homes.get(plot as usize)?;
             Some((space::ground(valley, *home), HOME_RING_M))
         }
+        Selection::Shrine(at) => {
+            let shrine = world.gods.as_ref()?.shrines.get(at as usize)?;
+            let site = valley.shrine(shrine.god, shrine.built_of);
+            Some((space::ground(valley, site), SHRINE_RING_M))
+        }
         Selection::Work(at) => {
             let work = world.works.built.get(at as usize)?;
             let site = valley.site(work.kind, work.nth);
@@ -221,17 +242,32 @@ fn selected_place(
 #[derive(Component)]
 pub struct Ring;
 
+/// A shrine is looked at from close by: its ring is a fine line.
+#[derive(Resource)]
+pub struct RingMeshes {
+    broad: Handle<Mesh>,
+    fine: Handle<Mesh>,
+}
+
 pub fn spawn_ring(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let mut torus = |minor_radius| {
+        meshes.add(Torus {
+            minor_radius,
+            major_radius: 1.0,
+        })
+    };
+    let (broad, fine) = (torus(0.09), torus(0.022));
+    commands.insert_resource(RingMeshes {
+        broad: broad.clone(),
+        fine,
+    });
     commands.spawn((
         Ring,
-        Mesh3d(meshes.add(Torus {
-            minor_radius: 0.09,
-            major_radius: 1.0,
-        })),
+        Mesh3d(broad),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: theme::ACTIVE,
             unlit: true,
@@ -247,9 +283,17 @@ pub fn place_ring(
     timeline: Res<Timeline>,
     rig: Res<Rig>,
     people: Query<(&PersonMark, &Transform), Without<Ring>>,
-    mut ring: Single<(&mut Transform, &mut Visibility), With<Ring>>,
+    meshes: Res<RingMeshes>,
+    mut ring: Single<(&mut Transform, &mut Visibility, &mut Mesh3d), With<Ring>>,
 ) {
-    let (transform, visibility) = &mut *ring;
+    let (transform, visibility, mesh) = &mut *ring;
+    let wanted = match *selection {
+        Selection::Shrine(_) => &meshes.fine,
+        _ => &meshes.broad,
+    };
+    if mesh.0 != *wanted {
+        mesh.0 = wanted.clone();
+    }
     let Some((at, radius)) = selected_place(*selection, &timeline, &people) else {
         visibility.set_if_neq(Visibility::Hidden);
         return;

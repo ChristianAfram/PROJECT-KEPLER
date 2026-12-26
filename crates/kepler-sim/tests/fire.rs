@@ -3,12 +3,17 @@
 //! Gate F2 for the three powers is in `powers.rs`; what a stroke does to works
 //! is tested with the fire system.
 
+mod common;
+
 use kepler_sim::clock::{DAY, YEAR};
 use kepler_sim::commands::Mark;
+use kepler_sim::gods::{God, did};
 use kepler_sim::ids::HouseholdId;
 use kepler_sim::ledger::Food;
 use kepler_sim::world::Regime;
 use kepler_sim::{Command, EventId, EventKind, Homeland, Sim, Tradition, World};
+
+use common::Gated;
 
 /// Every account of food but `Burnt` and the pantries and store it takes from.
 const OTHER_FOOD: [Food; 15] = [
@@ -35,7 +40,7 @@ fn sound(w: &World) {
 
 /// A village in the first months of a drought.
 fn parched(seed: u64) -> Sim {
-    let mut sim = Sim::new(seed);
+    let mut sim = Sim::new(seed).ordered();
     sim.apply(Command::Drought { years: 2 });
     sim.advance_days(150);
     sim
@@ -157,7 +162,7 @@ fn a_burnt_house_is_lived_through_and_given_to_nobody_else() {
 #[test]
 fn a_burnt_house_stands_again_where_the_ways_are_fixed() {
     for land in Homeland::ALL {
-        let mut sim = Sim::found_with(land, 2, Tradition::Fixed);
+        let mut sim = Sim::found_with(land, 2, Tradition::Fixed).ordered();
         sim.advance_days(150);
         set_alight(&mut sim);
         sim.advance_years(1);
@@ -173,7 +178,7 @@ fn a_burnt_house_stands_again_where_the_ways_are_fixed() {
 #[test]
 fn a_struck_store_loses_part_of_itself_through_the_burnt_account() {
     for seed in 1..=10 {
-        let mut sim = Sim::new(seed);
+        let mut sim = Sim::new(seed).ordered();
         sim.advance_years(1);
         let before = sim.world().clone();
         let command = sim.apply(Command::Strike { at: Mark::Store });
@@ -202,7 +207,7 @@ fn storms_set_houses_alight_without_the_player_and_rarely() {
         let runs: Vec<_> = (1..=6)
             .map(|seed| {
                 s.spawn(move || {
-                    let mut sim = Sim::new(seed);
+                    let mut sim = Sim::new(seed).gated();
                     sim.advance_years(YEARS);
                     let w = sim.world();
                     sound(w);
@@ -211,10 +216,16 @@ fn storms_set_houses_alight_without_the_player_and_rarely() {
                         let cause = |n: usize| w.events.get(e.causes[n]).unwrap();
                         match e.kind {
                             EventKind::LightningStruck { .. } => assert!(
-                                matches!(cause(0).kind, EventKind::HeavyRain { .. }),
+                                matches!(
+                                    cause(0).kind,
+                                    EventKind::HeavyRain { .. } | EventKind::RivalDeed(_)
+                                ),
                                 "seed {seed}"
                             ),
-                            EventKind::HouseBurned => houses += 1,
+                            // Only storms are counted, not the rival where there is one.
+                            EventKind::HouseBurned if !did(&w.events, e.id, God::Rival) => {
+                                houses += 1
+                            }
                             _ => {}
                         }
                     }
@@ -240,7 +251,7 @@ fn storms_set_houses_alight_without_the_player_and_rarely() {
 
 #[test]
 fn where_the_ways_are_fixed_no_storm_sets_fire() {
-    let mut sim = Sim::found_with(kepler_sim::Homeland::Valley, 1, Tradition::Fixed);
+    let mut sim = Sim::found_with(kepler_sim::Homeland::Valley, 1, Tradition::Fixed).gated();
     sim.advance_years(50);
     let struck = |e: &kepler_sim::Event| matches!(e.kind, EventKind::LightningStruck { .. });
     assert!(!sim.world().events.iter().any(struck));

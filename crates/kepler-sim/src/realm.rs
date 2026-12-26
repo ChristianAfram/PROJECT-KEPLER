@@ -45,6 +45,7 @@ use crate::road::{
 use crate::systems::economy;
 use crate::systems::migration;
 use crate::systems::people::travel_day;
+use crate::ties::Bonds;
 use crate::valley::Valley;
 use crate::world::{StateHash, StoreBand, World};
 
@@ -118,11 +119,7 @@ impl Realm {
     pub fn found_among(seed: u64, tradition: Tradition, roads: Roads, gods: WithGods) -> Self {
         let lands = Homeland::ALL.map(|land| {
             let seed = land_seed(seed, land);
-            let mut world = World::found(seed, &Valley::generate_in(land, seed), tradition);
-            if gods == WithGods::On {
-                world.gods_come();
-            }
-            world
+            World::found(seed, &Valley::generate_in(land, seed), tradition)
         });
         let mut realm = Self {
             seed,
@@ -135,7 +132,27 @@ impl Realm {
             beliefs: BTreeMap::new(),
         };
         realm.wake();
-        realm
+        realm.with_gods(gods)
+    }
+
+    /// The same founding, with gods in every land if they are asked for. Only for a
+    /// realm in which no time has passed and that has none.
+    pub fn with_gods(mut self, gods: WithGods) -> Self {
+        assert_eq!(self.tick(), 0, "gods come at the founding");
+        for world in &mut self.lands {
+            assert!(world.gods.is_none(), "gods come once");
+            if gods == WithGods::On {
+                world.gods_come();
+            }
+        }
+        self
+    }
+
+    /// The same founding, with or without ties between people in every land.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        assert_eq!(self.tick(), 0, "ties are chosen at the founding");
+        self.lands.iter_mut().for_each(|w| w.bind(bonds));
+        self
     }
 
     /// Restore what is not saved. Must follow every deserialisation.
@@ -654,6 +671,11 @@ impl Realm {
     fn enter(&mut self, land: usize, who: Identity, id: PersonId) {
         self.registers.strangers[land].insert(id, who);
         self.registers.numbers[land].insert(who, id);
+        // They keep the temper they were born with.
+        let born = self.land(who.land).ties.as_ref().map(|t| t.nature(who.id));
+        if let (Some(nature), Some(ties)) = (born, &mut self.lands[land].ties) {
+            ties.bring_nature(id, nature);
+        }
     }
 
     /// The local number of somebody's kin. If the land has never heard of them,

@@ -13,10 +13,12 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, observe};
+use kepler_sim::gods::price;
 use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
+use super::faith::{self, Short};
 use super::look::{Bare, Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, date_text, label, panel, theme};
 use crate::bridge::{Phase, Power as Kind, Timeline, Trial, WhatIf, WhatIfResult};
@@ -384,6 +386,19 @@ struct AboutText;
 #[derive(Component)]
 struct KindButton(Kind);
 
+/// The price under a power's name, and the line about the chosen one.
+#[derive(Component)]
+struct PriceText(Kind);
+
+#[derive(Component)]
+struct CostText;
+
+#[derive(Component)]
+struct DoButton;
+
+#[derive(Component)]
+struct TryButton;
+
 #[derive(Component)]
 struct HorizonButton(i64);
 
@@ -488,7 +503,7 @@ fn spawn_kinds(commands: &mut Commands, body: Entity) {
     for kinds in ROWS {
         let line = commands.spawn((row(6.0), ChildOf(body))).id();
         for kind in kinds {
-            commands.spawn((
+            let button = commands.spawn((
                 Button,
                 Hovered::default(),
                 KindButton(kind),
@@ -512,6 +527,17 @@ fn spawn_kinds(commands: &mut Commands, body: Entity) {
                 }),
                 ChildOf(line),
             ));
+            let button = button.id();
+            // One level down, so that the shared button paint leaves it alone.
+            commands.spawn((
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                PriceText(kind),
+                children![words("", theme::SMALL, theme::SOFT)],
+                ChildOf(button),
+            ));
         }
     }
 }
@@ -525,6 +551,15 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
             ..default()
         },
         children![(AboutText, label("", theme::SMALL, theme::INK))],
+        ChildOf(body),
+    ));
+    commands.spawn((
+        CostText,
+        label("", theme::SMALL, theme::QUIET),
+        Node {
+            display: Display::None,
+            ..default()
+        },
         ChildOf(body),
     ));
     let line = commands.spawn((row(6.0), ChildOf(body))).id();
@@ -543,6 +578,7 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
     commands.spawn((small_button("+", 22.0), step(true), ChildOf(stepper)));
     commands.spawn((
         small_button("Do it", 60.0),
+        DoButton,
         observe(
             |_: On<Activate>,
              choices: Res<Choices>,
@@ -557,12 +593,17 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
     ));
     commands.spawn((
         small_button("What if?", 74.0),
+        TryButton,
         observe(
             |_: On<Activate>,
              choices: Res<Choices>,
              timeline: Res<Timeline>,
              mut what_if: ResMut<WhatIf>| {
-                what_if.start(&timeline, choices.trial(), choices.horizon);
+                // A copy would refuse it too, and show no difference.
+                let trial = choices.trial();
+                if faith::short(timeline.world(), &trial.command()).is_none() {
+                    what_if.start(&timeline, trial, choices.horizon);
+                }
             },
         ),
         ChildOf(line),
@@ -863,6 +904,62 @@ fn spawn_result(
 
 // ---- running ----------------------------------------------------------------
 
+/// The prices of the powers, and which of them there is too little favour for.
+fn show_prices(
+    mut commands: Commands,
+    choices: Res<Choices>,
+    timeline: Res<Timeline>,
+    kinds: Query<(Entity, &KindButton)>,
+    mut prices: Query<(&PriceText, &mut Node, &Children), Without<CostText>>,
+    mut costs: Query<(&mut Node, &mut Text, &mut TextColor), With<CostText>>,
+    mut texts: Query<(&mut Text, &mut TextColor), Without<CostText>>,
+    buttons: Query<Entity, Or<(With<DoButton>, With<TryButton>)>>,
+) {
+    let world = timeline.world();
+    let gods = world.gods.is_some();
+    let shown = if gods { Display::Flex } else { Display::None };
+    let command = |kind: Kind| {
+        let amount = choices.amounts[kind as usize];
+        Trial {
+            power: kind,
+            amount,
+        }
+        .command()
+    };
+    let mut pale = |entity: Entity, short: bool| {
+        if short {
+            commands.entity(entity).insert(Short);
+        } else {
+            commands.entity(entity).remove::<Short>();
+        }
+    };
+    for (price_of, mut node, children) in &mut prices {
+        node.display = shown;
+        let short = faith::short(world, &command(price_of.0)).is_some();
+        let mut lines = texts.iter_many_mut(children);
+        while let Some(Ok((mut text, mut color))) = lines.fetch_next() {
+            text.0 = match gods {
+                true => format!("{} favour", price(&command(price_of.0))),
+                false => String::new(),
+            };
+            color.0 = if short { theme::BAD } else { theme::SOFT };
+        }
+    }
+    for (entity, button) in &kinds {
+        pale(entity, faith::short(world, &command(button.0)).is_some());
+    }
+    let chosen = command(choices.chosen);
+    for entity in &buttons {
+        pale(entity, faith::short(world, &chosen).is_some());
+    }
+    for (mut node, mut text, mut color) in &mut costs {
+        node.display = shown;
+        let (words, short) = faith::cost_line(world, &chosen).unwrap_or_default();
+        text.0 = words;
+        color.0 = if short { theme::BAD } else { theme::QUIET };
+    }
+}
+
 fn show_choices(
     mut commands: Commands,
     choices: Res<Choices>,
@@ -933,6 +1030,9 @@ impl Plugin for ActionsPlugin {
                     (
                         give_way.run_if(resource_changed::<Selection>),
                         show_choices.run_if(resource_changed::<Choices>),
+                        show_prices.run_if(
+                            resource_changed::<Choices>.or_else(resource_changed::<Timeline>),
+                        ),
                     )
                         .chain(),
                     show_result.run_if(resource_changed::<WhatIf>),
@@ -947,7 +1047,7 @@ impl Plugin for ActionsPlugin {
 mod tests {
     use super::*;
     use crate::bridge::{BridgePlugin, world_at};
-    use kepler_sim::Command;
+    use kepler_sim::{Command, EventKind, Homeland, WithGods};
 
     fn app() -> App {
         let mut app = App::new();
@@ -1102,5 +1202,46 @@ mod tests {
             ..a
         };
         assert!(verdict(5, a, fuller).contains("as many residents as if left alone"));
+    }
+
+    #[test]
+    fn with_gods_the_powers_show_their_price_and_what_is_short() {
+        let mut app = app();
+        assert!(!says(&mut app, "favour"), "free without gods");
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let sim = crate::bridge::world_among(Homeland::Valley, 7, moment, WithGods::On);
+        let mut timeline = Timeline::of(sim);
+        timeline.set_speed(0);
+        app.insert_resource(timeline);
+        app.world_mut().resource_mut::<Choices>().set_changed();
+        app.update();
+        // Three years of drought cost 750, and there are 300.
+        assert!(says(&mut app, "750 favour"));
+        assert!(says(&mut app, "Costs 750 favour. You have 300: 450 short."));
+        let drought = buttons(&mut app, "Drought")[0];
+        assert!(app.world().get::<Short>(drought).is_some(), "stands pale");
+        let rain = buttons(&mut app, "Rain")[0];
+        assert!(app.world().get::<Short>(rain).is_none());
+
+        click(&mut app, "What if?", 0);
+        assert!(!app.world().resource::<WhatIf>().is_running());
+        click(&mut app, "Do it", 0);
+        let Selection::Event(id) = *app.world().resource::<Selection>() else {
+            panic!("the refusal is shown");
+        };
+        let world = app.world().resource::<Timeline>().world();
+        let kind = &world.events.get(id).expect("logged").kind;
+        assert!(matches!(kind, EventKind::PowerRefused { .. }), "{kind:?}");
+    }
+
+    fn says(app: &mut App, words: &str) -> bool {
+        let world = app.world_mut();
+        let mut texts = world.query::<&Text>();
+        texts.iter(world).any(|t| t.0.contains(words))
     }
 }

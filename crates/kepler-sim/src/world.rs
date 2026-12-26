@@ -21,6 +21,7 @@ use crate::people::{
 use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
+use crate::ties::Ties;
 use crate::valley::Valley;
 use crate::works::Works;
 
@@ -336,6 +337,8 @@ pub struct World {
     pub works: Works,
     /// `None` in a world founded without gods, where powers are free.
     pub gods: Option<Gods>,
+    /// `None` in a world whose people mean nothing to each other.
+    pub ties: Option<Ties>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -514,6 +517,10 @@ impl World {
         // Without gods it is the hash that version 1.1 gave.
         if let Some(gods) = &self.gods {
             bytes = postcard::to_extend(gods, bytes).expect("gods serialise");
+        }
+        // A world without them has the hash it had before there were any.
+        if let Some(ties) = &self.ties {
+            bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -1261,6 +1268,7 @@ impl World {
             powers: Powers::default(),
             works: Works::default(),
             gods: None,
+            ties: None,
             on_a_road: false,
         };
 

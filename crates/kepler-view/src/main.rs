@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
-use kepler_sim::Homeland;
+use kepler_sim::{Homeland, WithGods};
 use kepler_view::bridge::worlds::install_file;
-use kepler_view::bridge::{Moment, install, install_realm, realm_in, world_in};
+use kepler_view::bridge::{Moment, install, install_realm, realm_among, world_among};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::quality::{Quality, Setting};
@@ -37,6 +37,9 @@ struct Args {
     /// Only that land, by itself: no other lands, no roads.
     #[arg(long)]
     alone: bool,
+    /// Whether there are gods who live on belief: on or off.
+    #[arg(long, default_value = "on", conflicts_with = "world")]
+    gods: WithGods,
     /// Visit these lands during the run, like desert,snow, and end in the last.
     #[arg(
         long,
@@ -204,10 +207,10 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     } else if args.alone {
-        let sim = world_in(args.land, args.seed, moment);
+        let sim = world_among(args.land, args.seed, moment, args.gods);
         install(&mut app, sim, args.speed);
     } else {
-        let realm = realm_in(args.land, args.seed, moment);
+        let realm = realm_among(args.land, args.seed, moment, args.gods);
         install_realm(&mut app, realm, args.land, args.speed);
     }
     settings::install(&mut app, unattended);

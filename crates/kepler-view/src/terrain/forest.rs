@@ -11,6 +11,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::prelude::*;
 use kepler_sim::valley::{Field, Valley};
+use kepler_sim::works::Works;
 
 use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
@@ -20,6 +21,7 @@ use crate::road::track as road;
 use crate::scans::Scans;
 use crate::settlement::plan;
 use crate::settlement::projects::{self, Felled, ReadVillage, Village};
+use crate::settlement::shrines::{self, Sanctuaries};
 use crate::space;
 use crate::worn;
 
@@ -589,7 +591,8 @@ pub(super) fn spawn(
         .iter()
         .map(|tree| stand::placed(valley, tree))
         .collect();
-    let felled = projects::felled(valley, &timeline.world().works);
+    let sanctuaries = Sanctuaries::of(timeline.world());
+    let felled = cleared(valley, &timeline.world().works, Some(&sanctuaries));
     let gone: Vec<bool> = all.iter().map(|p| is_felled(valley, &felled, p)).collect();
     let trees = left(&all, &gone);
     let tiles = stand::pictures(&trees, &stock, &frames);
@@ -624,6 +627,16 @@ struct Grown {
     material: Handle<Greenery>,
 }
 
+/// Where no tree stands: at what was built or cleared, and about the shrines.
+fn cleared(valley: &Valley, works: &Works, sanctuaries: Option<&Sanctuaries>) -> Vec<Felled> {
+    let mut all = projects::felled(valley, works);
+    for stand in sanctuaries.iter().flat_map(|s| &s.shrines) {
+        let at = valley.shrine(stand.god, stand.built_of);
+        all.push(Felled::Disc(at, shrines::FELLED_M));
+    }
+    all
+}
+
 fn is_felled(valley: &Valley, felled: &[Felled], plant: &Plant) -> bool {
     let at = space::to_valley(valley, plant.transform.translation);
     felled.iter().any(|f| f.holds(at))
@@ -639,6 +652,7 @@ fn left(all: &[Plant], gone: &[bool]) -> Vec<Plant> {
 fn fell(
     timeline: Res<Timeline>,
     village: Res<Village>,
+    sanctuaries: Option<Res<Sanctuaries>>,
     mut grown: ResMut<Grown>,
     mut woods: ResMut<Woods>,
     tiles: Query<(Entity, &Tile)>,
@@ -646,7 +660,7 @@ fn fell(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let valley = timeline.valley();
-    let felled = projects::felled(valley, &village.works);
+    let felled = cleared(valley, &village.works, sanctuaries.as_deref());
     if felled == grown.felled {
         return;
     }
@@ -720,9 +734,11 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Update, follow.in_set(Phase::Show))
         .add_systems(
             Update,
-            fell.run_if(resource_changed::<Village>)
-                .after(ReadVillage)
-                .in_set(Phase::Show),
+            fell.run_if(
+                resource_changed::<Village>.or_else(resource_exists_and_changed::<Sanctuaries>),
+            )
+            .after(ReadVillage)
+            .in_set(Phase::Show),
         )
         // After the camera has been placed.
         .add_systems(
@@ -977,6 +993,31 @@ mod tests {
             });
             world.run_system_once(fell).unwrap();
             assert_eq!(grow(&world), before, "{land}: the trees do not come back");
+        }
+    }
+
+    #[test]
+    fn no_tree_stands_about_a_shrine() {
+        use crate::settlement::shrine::Shape;
+        use kepler_sim::gods::{Feeling, God};
+
+        for (_, valley) in worlds([7, 11]) {
+            let stand = shrines::Stand {
+                god: God::Rival,
+                built_of: Feeling::Trust,
+                shape: Shape::Standing,
+            };
+            let all = Sanctuaries {
+                shrines: vec![stand],
+                ..default()
+            };
+            let at = valley.shrine(God::Rival, Feeling::Trust);
+            let near = [at[0] + 8.0, at[1]];
+            let works = Works::default();
+            let felled = cleared(&valley, &works, Some(&all));
+            assert!(felled.iter().any(|f| f.holds(near)));
+            let before = cleared(&valley, &works, None);
+            assert_eq!(felled.len(), before.len() + 1);
         }
     }
 }

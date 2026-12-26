@@ -82,6 +82,7 @@ use crate::ledger::{Food, Money};
 use crate::people::daily_need;
 use crate::systems::works::makers;
 use crate::systems::{System, agriculture, caravans, livings};
+use crate::ties::given_lately;
 use crate::works::WorkKind;
 use crate::world::{BASE_PRICE, FieldStage, Regime, StockState, StoreBand, World};
 
@@ -585,6 +586,7 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
                 }));
             }
             causes.extend(gone_from(world, home, opened));
+            causes.extend(given_lately(world, home, opened));
             causes.push(opened);
             world.emit_household(EventKind::HouseholdFed, &causes, home);
             world.households[home.index()].short = None;

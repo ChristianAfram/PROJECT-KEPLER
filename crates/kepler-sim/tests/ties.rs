@@ -1,0 +1,607 @@
+//! Gates T1 to T4: people mean something to each other because of what happened
+//! between them, and it changes what they do. The wording and the numbers are those
+//! of `docs/GATES.md`.
+
+use std::sync::{Mutex, OnceLock};
+
+use kepler_sim::clock::{MONTH, Tick, YEAR};
+use kepler_sim::customs::Tradition;
+use kepler_sim::events::FeudEnd;
+use kepler_sim::save::{Archive, RealmArchive, TRUNK};
+use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, life_of, stories, ties_of};
+use kepler_sim::ties::{Tie, TieKind, Ties};
+use kepler_sim::{
+    Bonds, Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, WithGods,
+    World,
+};
+
+const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
+const YEARS: i64 = 100;
+/// How often the ties of a century are looked at.
+const LOOK_EVERY: i64 = 5;
+/// Years over which each decision is compared with that of strangers.
+const COMPARED_YEARS: i64 = 40;
+/// Runs at a time; the machine is shared.
+const THREADS: usize = 2;
+const MOVED_PERCENT: usize = 20;
+const RUNS_THAT_INHERIT: usize = 20;
+const STORIES: usize = 10;
+/// Well under the third that is allowed.
+const LOG_PERCENT: usize = 25;
+
+struct Century {
+    land: Homeland,
+    seed: u64,
+    sim: Sim,
+    /// What is wrong with a tie that was there on some day.
+    wrong: Vec<String>,
+    looked_at: usize,
+}
+
+impl Century {
+    fn at(&self) -> String {
+        format!("{} seed {}", self.land, self.seed)
+    }
+
+    fn world(&self) -> &World {
+        self.sim.world()
+    }
+}
+
+fn ties(world: &World) -> &Ties {
+    world.ties.as_ref().expect("founded with ties")
+}
+
+/// Every land and seed once, on a few threads, in order.
+fn everywhere<T: Send>(live: impl Fn(Homeland, u64) -> T + Sync) -> Vec<T> {
+    let of_land = |land: Homeland| SEEDS.map(move |seed| (land, seed));
+    let to_do: Vec<_> = Homeland::ALL.into_iter().flat_map(of_land).collect();
+    let to_do = Mutex::new(to_do.into_iter().enumerate());
+    let next = || to_do.lock().expect("no run failed").next();
+    let work = || {
+        let mut lived = Vec::new();
+        while let Some((n, (land, seed))) = next() {
+            lived.push((n, live(land, seed)));
+        }
+        lived
+    };
+    let mut runs: Vec<(usize, T)> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..THREADS).map(|_| s.spawn(work)).collect();
+        let runs = threads.into_iter();
+        runs.flat_map(|t| t.join().expect("lived")).collect()
+    });
+    runs.sort_by_key(|(n, _)| *n);
+    runs.into_iter().map(|(_, run)| run).collect()
+}
+
+fn centuries() -> &'static [Century] {
+    static RUNS: OnceLock<Vec<Century>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        everywhere(|land, seed| {
+            let mut sim = Sim::found(land, seed).with_ties(Bonds::On);
+            let (mut wrong, mut looked_at) = (Vec::new(), 0);
+            for _ in 0..YEARS / LOOK_EVERY {
+                sim.advance_years(LOOK_EVERY);
+                let world = sim.world();
+                for tie in ties(world).all() {
+                    looked_at += 1;
+                    if let Err(what) = has_its_reason(world, tie) {
+                        wrong.push(format!("{land} seed {seed}: {tie:?} {what}"));
+                    }
+                }
+            }
+            Century {
+                land,
+                seed,
+                sim,
+                wrong,
+                looked_at,
+            }
+        })
+    })
+}
+
+/// Whether somebody lived in the village at this time, read from the log.
+fn lived_here(world: &World, person: PersonId, at: Tick) -> bool {
+    let mut here = world.person(person).origin == EventId(0);
+    for event in world.events.history(person) {
+        let event = world.events.get(*event).expect("logged");
+        if event.tick > at {
+            break;
+        }
+        match event.kind {
+            EventKind::Born | EventKind::Arrived { .. } | EventKind::Returned { .. } => here = true,
+            // Who goes or dies that day was still here on it.
+            EventKind::Left { .. } | EventKind::Died { .. } if event.tick < at => here = false,
+            _ => {}
+        }
+    }
+    here
+}
+
+/// The first event back along the causes that has none, if any chain ends in the
+/// weather, a command or the founding.
+fn ends_in_an_origin(world: &World, event: EventId) -> bool {
+    let chain = world.events.chain_to_origin(event);
+    let last = chain.and_then(|c| world.events.get(*c.last()?));
+    last.is_some_and(|e| e.kind.is_outside_force() || e.kind == EventKind::Founding)
+}
+
+fn has_its_reason(world: &World, tie: &Tie) -> Result<(), String> {
+    let why = world.events.get(tie.why).ok_or("cites nothing")?;
+    for event in [tie.why, tie.met] {
+        if !ends_in_an_origin(world, event) {
+            return Err(format!("{event} has no origin"));
+        }
+        let tick = world.events.get(event).ok_or("cites nothing")?.tick;
+        for person in [tie.from, tie.to] {
+            if !lived_here(world, person, tick) {
+                return Err(format!("{person} was not here at {event}"));
+            }
+        }
+    }
+    let names = |k: &EventKind| match tie.kind {
+        TieKind::Friend => *k == EventKind::Befriended,
+        TieKind::Love => matches!(k, EventKind::FellInLove { .. }),
+        TieKind::Grudge => matches!(k, EventKind::FellOut | EventKind::FeudTakenUp { .. }),
+        TieKind::Kin | TieKind::Known => true,
+    };
+    if !names(&why.kind) {
+        return Err(format!("is not named by {:?}", why.kind));
+    }
+    let named = matches!(tie.kind, TieKind::Friend | TieKind::Love | TieKind::Grudge);
+    if named && !(why.people.contains(&tie.from) && why.people.contains(&tie.to)) {
+        return Err(format!("is not about {:?}", why.people));
+    }
+    Ok(())
+}
+
+/// Whether an event that names a feeling cites something between these two, or that
+/// one of them did to somebody close to the other.
+fn cites_what_was_between(world: &World, event: &Event) -> bool {
+    let [one, other] = event.people[..] else {
+        return false;
+    };
+    let mut causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+    match event.kind {
+        EventKind::FellOut => causes.any(|c| c.people.contains(&other)),
+        EventKind::FeudBegan { .. } => {
+            causes.any(|c| c.kind == EventKind::FellOut && c.people == [one, other])
+        }
+        EventKind::FeudTakenUp { .. } => causes.any(|c| {
+            matches!(
+                c.kind,
+                EventKind::FeudBegan { .. } | EventKind::FeudTakenUp { .. }
+            )
+        }),
+        _ => {
+            let here = |p| causes.clone().all(|c| lived_here(world, p, c.tick));
+            here(one) && here(other)
+        }
+    }
+}
+
+#[test]
+fn t1_ties_have_causes() {
+    let (mut looked_at, mut named) = (0, 0);
+    for run in centuries() {
+        assert!(run.wrong.is_empty(), "{}", run.wrong[..].join("\n"));
+        looked_at += run.looked_at;
+        let world = run.world();
+        for e in world.events.iter() {
+            // What brought two people close is no reason that both of them left.
+            if matches!(e.kind, EventKind::Left { .. }) {
+                let mut causes = e.causes.iter().filter_map(|c| world.events.get(*c));
+                let built = causes.any(|c| matches!(c.kind, EventKind::WorkFinished { .. }));
+                assert!(
+                    !built,
+                    "{}: {} {:?} of {:?}",
+                    run.at(),
+                    e.id,
+                    e.kind,
+                    e.causes
+                );
+            }
+            if !matches!(
+                e.kind,
+                EventKind::Befriended
+                    | EventKind::FellInLove { .. }
+                    | EventKind::FellOut
+                    | EventKind::FeudBegan { .. }
+                    | EventKind::FeudTakenUp { .. }
+            ) {
+                continue;
+            }
+            named += 1;
+            let what = format!("{}: {} {:?} of {:?}", run.at(), e.id, e.kind, e.causes);
+            assert!(cites_what_was_between(world, e), "{what}");
+            assert!(ends_in_an_origin(world, e.id), "{what}");
+        }
+        assert_eq!(world.audit(), Vec::<String>::new(), "{}", run.at());
+    }
+    println!("{looked_at} ties looked at, {named} events that name one");
+}
+
+/// How often strangers in the same place would have done something else.
+#[derive(Clone, Copy, Debug, Default)]
+struct Moved {
+    cases: usize,
+    differ: usize,
+    /// Of those that differ: strangers would have done nothing of the kind.
+    not_at_all: usize,
+    /// Of those that differ: the tie points the way the decision went.
+    as_felt: usize,
+}
+
+impl Moved {
+    fn count(&mut self, theirs: Option<&Event>, event: &Event, as_felt: bool) {
+        let differs = theirs.is_none_or(|e| e.people != event.people);
+        self.cases += 1;
+        self.not_at_all += usize::from(theirs.is_none());
+        self.differ += usize::from(differs);
+        self.as_felt += usize::from(differs && as_felt);
+    }
+
+    fn add(&mut self, other: Self) {
+        self.cases += other.cases;
+        self.differ += other.differ;
+        self.not_at_all += other.not_at_all;
+        self.as_felt += other.as_felt;
+    }
+}
+
+/// Weddings, food in need, ideas: each month is lived twice, once by the people as
+/// they are and once had they all just met, and what they decide is compared.
+fn compared(land: Homeland, seed: u64) -> [Moved; 4] {
+    let mut sim = Sim::found(land, seed).with_ties(Bonds::On);
+    let [mut weddings, mut meals, mut doors, mut ideas] = [Moved::default(); 4];
+    for _ in 0..COMPARED_YEARS * YEAR / MONTH {
+        let mut strangers = sim.as_strangers();
+        let before = sim.clone();
+        let from = sim.world().events.len();
+        sim.advance(MONTH);
+        strangers.advance(MONTH);
+        let felt = ties(before.world());
+        let both = |a: PersonId, b: PersonId| felt.warmth(a, b) + felt.warmth(b, a);
+        let new = |s: &Sim| -> Vec<Event> { s.world().events.iter().skip(from).cloned().collect() };
+        let (as_is, had_they_met) = (new(&sim), new(&strangers));
+        for event in &as_is {
+            match event.kind {
+                EventKind::Married => {
+                    let [a, b] = event.people[..] else { continue };
+                    let theirs = had_they_met.iter().find(|e| {
+                        e.kind == EventKind::Married && e.people.iter().any(|p| [a, b].contains(p))
+                    });
+                    let other = theirs.map_or(0, |e| both(e.people[0], e.people[1]));
+                    weddings.count(theirs, event, both(a, b) > other);
+                }
+                EventKind::FoodShared { .. } => {
+                    let [giver, asker] = event.people[..] else {
+                        continue;
+                    };
+                    let theirs = had_they_met.iter().find(|e| {
+                        matches!(e.kind, EventKind::FoodShared { .. })
+                            && e.people.get(1) == Some(&asker)
+                    });
+                    let house = |w: &World, p: PersonId| w.person(p).household;
+                    let w = before.world();
+                    let warmest = |giver: PersonId| {
+                        let (one, other) = (house(w, giver), house(w, asker));
+                        let ties = felt.all().iter().filter(|t| {
+                            let ends = [house(w, t.from), house(w, t.to)];
+                            ends == [one, other] || ends == [other, one]
+                        });
+                        ties.map(|t| t.warmth).max().unwrap_or(0)
+                    };
+                    let other = theirs.map_or(0, |e| warmest(e.people[0]));
+                    meals.count(theirs, event, warmest(giver) > other);
+                    // Strangers seldom share at all, so also: at whose door they
+                    // would have asked first.
+                    let asked = |e: &&Event| {
+                        let answer = matches!(
+                            e.kind,
+                            EventKind::FoodShared { .. } | EventKind::FoodRefused
+                        );
+                        answer && e.people.get(1) == Some(&asker)
+                    };
+                    let theirs = had_they_met.iter().find(asked);
+                    let other = theirs.map_or(0, |e| warmest(e.people[0]));
+                    doors.count(theirs, event, warmest(giver) > other);
+                }
+                EventKind::IdeaCame { .. } => {
+                    let theirs = had_they_met.iter().find(|e| e.kind == event.kind);
+                    let behind = |p: PersonId| -> i32 {
+                        let ties = felt.all().iter().filter(|t| t.to == p);
+                        ties.map(|t| t.warmth).sum()
+                    };
+                    let other = theirs.map_or(0, |e| behind(e.people[0]));
+                    ideas.count(theirs, event, behind(event.people[0]) > other);
+                }
+                _ => {}
+            }
+        }
+    }
+    [weddings, meals, doors, ideas]
+}
+
+#[test]
+fn t2_they_matter() {
+    let mut sum = [Moved::default(); 4];
+    for run in everywhere(compared) {
+        for (sum, run) in sum.iter_mut().zip(run) {
+            sum.add(run);
+        }
+    }
+    let mut wrong = Vec::new();
+    for (what, moved) in ["weddings", "food shared", "doors", "ideas"]
+        .into_iter()
+        .zip(sum)
+    {
+        println!("{what}: {moved:?}");
+        // Only what went the way of a tie counts.
+        if moved.as_felt * 100 < MOVED_PERCENT * moved.cases {
+            wrong.push(format!("{what}: {moved:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn t3_feuds_are_inherited_and_end() {
+    let (mut inherit, mut begun, mut ended) = (0, 0, 0);
+    let mut ways = [0; 4];
+    for run in centuries() {
+        let world = run.world();
+        let gone = |p: PersonId, by: Tick| !lived_here(world, p, by);
+        let mut outlived = 0;
+        for feud in &ties(world).feuds {
+            begun += 1;
+            let end = feud.ended.map(|e| world.events.get(e).expect("logged"));
+            let last_day = end.map_or(world.tick, |e| e.tick);
+            // Dead or gone for good, not only out of the feud.
+            outlived += usize::from(feud.first.iter().all(|p| gone(*p, last_day)));
+            if let Some(end) = end {
+                ended += 1;
+                let EventKind::FeudEnded { by, .. } = end.kind else {
+                    panic!("{}: {end:?}", run.at());
+                };
+                ways[by as usize] += 1;
+                let mut causes = end.causes.iter().filter_map(|c| world.events.get(*c));
+                let fits = |k: &EventKind| match by {
+                    FeudEnd::Marriage => *k == EventKind::Married,
+                    FeudEnd::Hardship => {
+                        matches!(k, EventKind::HouseholdShort { .. } | EventKind::HouseBurned)
+                    }
+                    FeudEnd::Gift => matches!(
+                        k,
+                        EventKind::FoodShared { .. } | EventKind::Sheltered | EventKind::TakenIn
+                    ),
+                    FeudEnd::HouseEnded => {
+                        matches!(k, EventKind::Died { .. } | EventKind::Left { .. })
+                    }
+                };
+                assert!(causes.any(|c| fits(&c.kind)), "{}: {end:?}", run.at());
+                assert!(end.causes.contains(&feud.latest), "{}: {end:?}", run.at());
+            }
+        }
+        inherit += usize::from(outlived > 0);
+        println!(
+            "{}: {} feuds, {outlived} outlived who began them, {} events in the log",
+            run.at(),
+            ties(world).feuds.len(),
+            world.events.len()
+        );
+    }
+    println!(
+        "{inherit} of 40 runs; {ended} of {begun} feuds ended: by marriage, hardship, gift and \
+         the end of a house {ways:?}"
+    );
+    assert!(inherit >= RUNS_THAT_INHERIT, "in {inherit} runs");
+    assert!(ended * 2 >= begun, "{ended} of {begun} ended");
+}
+
+/// Whether an event names somebody of the story, or their house.
+fn names(world: &World, story: &Story, id: EventId) -> bool {
+    let event = world.events.get(id).expect("logged");
+    let at_home = |p: &PersonId| event.household == Some(world.person(*p).household);
+    let mut people = story.people.iter();
+    people.any(|p| event.people.contains(p) || at_home(p))
+}
+
+/// Whether an event is the cause of another one of the story, or comes of one, as the
+/// harvest does that two people brought in together.
+fn is_linked(world: &World, story: &Story, id: EventId) -> bool {
+    let causes = |e: EventId| &world.events.get(e).expect("logged").causes;
+    let mut others = story.events.iter();
+    others.any(|e| causes(*e).contains(&id) || causes(id).contains(e))
+}
+
+/// The log may grow by a third. How often the village goes hungry moves it by as
+/// much from run to run, so what is counted is what ties themselves write.
+#[test]
+fn t5_ties_leave_room_in_the_log() {
+    let mut most = (0, String::new());
+    for run in centuries() {
+        let log = &run.world().events;
+        let of_ties = |e: &&Event| {
+            matches!(
+                e.kind,
+                EventKind::FoodShared { .. }
+                    | EventKind::FoodRefused
+                    | EventKind::Sheltered
+                    | EventKind::Befriended
+                    | EventKind::FellInLove { .. }
+                    | EventKind::FellOut
+                    | EventKind::FeudBegan { .. }
+                    | EventKind::FeudTakenUp { .. }
+                    | EventKind::FeudEnded { .. }
+                    | EventKind::IdeaPassedOver { .. }
+            )
+        };
+        let theirs = log.iter().filter(of_ties).count();
+        most = most.max((theirs * 100 / (log.len() - theirs), run.at()));
+    }
+    println!("at most {} % more, in {}", most.0, most.1);
+    assert!(most.0 <= LOG_PERCENT, "{} % in {}", most.0, most.1);
+}
+
+#[test]
+fn t4_every_world_tells_stories() {
+    let mut fewest = usize::MAX;
+    for run in centuries() {
+        let world = run.world();
+        let told = stories(world);
+        fewest = fewest.min(told.len());
+        assert!(told.len() >= STORIES, "{}: {}", run.at(), told.len());
+        let mut used = std::collections::BTreeSet::new();
+        for story in &told {
+            let what = format!("{}: {story:?}", run.at());
+            assert!((FEWEST..=MOST).contains(&story.events.len()), "{what}");
+            assert!(story.until - story.from >= LEAST_SPAN, "{what}");
+            let about_them = story.events.iter().filter(|e| names(world, story, **e));
+            assert!(about_them.count() >= FEWEST, "{what}");
+            let turn = story.events.iter().position(|e| *e == story.turn);
+            assert!(turn.is_some_and(|n| n > 0), "{what}");
+            assert!((3..=6).contains(&story.told.len()), "{what}");
+            for event in &story.events {
+                let belongs = names(world, story, *event) || is_linked(world, story, *event);
+                assert!(belongs, "{event} in {what}");
+                assert!(used.insert(*event), "{event} is told twice: {what}");
+                let approximate = world.events.get(*event).is_some_and(|e| e.approximate);
+                assert!(!approximate, "{event} in {what}");
+            }
+            for sentence in &story.told {
+                assert!(story.events.contains(&sentence.event), "{what}");
+            }
+        }
+        // The viewer asks for anybody, alive or not.
+        for person in world.people.iter().step_by(97) {
+            assert!(!life_of(world, person.id).is_empty(), "{}", run.at());
+            for felt in ties_of(world, person.id) {
+                assert_eq!(felt.tie.from, person.id);
+            }
+        }
+    }
+    println!("at least {fewest} stories in every world");
+}
+
+#[test]
+fn without_ties_the_world_is_as_it_was() {
+    let mut plain = Sim::found(Homeland::Valley, 1);
+    let mut off = Sim::found(Homeland::Valley, 1).with_ties(Bonds::Off);
+    plain.advance_years(5);
+    off.advance_years(5);
+    assert_eq!(plain.hash(), off.hash());
+    assert!(plain.world().ties.is_none());
+    let named = |e: &Event| matches!(e.kind, EventKind::Befriended | EventKind::FoodShared { .. });
+    assert!(!plain.world().events.iter().any(named));
+}
+
+#[test]
+fn ties_survive_saving_with_and_without_gods() {
+    for gods in [WithGods::Off, WithGods::On] {
+        let founded = Sim::found_among(Homeland::Woods, 3, Tradition::Living, gods);
+        let mut sim = founded.with_ties(Bonds::On);
+        let mut twin = sim.clone();
+        sim.advance_years(12);
+        twin.advance_years(12);
+        assert_eq!(sim.hash(), twin.hash());
+        let bytes = Archive::new(sim.clone()).to_bytes();
+        let mut loaded = Archive::from_bytes(&bytes).expect("loaded");
+        let mut again = loaded.sim(TRUNK).expect("the trunk");
+        assert_eq!(again, sim);
+        // The past is lived again with ties and gods as they were chosen.
+        let past = loaded.branch(TRUNK, "past", Some(5 * YEAR));
+        past.expect("the same past");
+        again.advance_years(3);
+        sim.advance_years(3);
+        assert_eq!(again.hash(), sim.hash());
+        assert_eq!(sim.world().audit(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_realm_with_ties_and_gods_is_the_same_on_threads_and_through_a_save() {
+    let founded = Realm::found_among(5, Tradition::Living, Roads::Open, WithGods::On);
+    let founded = founded.with_ties(Bonds::On);
+    let (mut one, mut two) = (founded.clone(), founded);
+    one.advance_on(1, 9 * YEAR);
+    two.advance_on(2, 9 * YEAR);
+    assert_eq!(one.hash(), two.hash());
+    let bytes = RealmArchive::new(two).to_bytes();
+    let loaded = RealmArchive::from_bytes(&bytes).expect("loaded");
+    let mut two = loaded.sim(TRUNK).expect("the trunk");
+    assert!(one == two);
+    one.advance_years(1);
+    two.advance_years(1);
+    assert_eq!(one.hash(), two.hash());
+    assert_eq!(one.audit(), Vec::<String>::new());
+}
+
+#[test]
+fn people_bring_their_nature_over_the_roads() {
+    let mut realm = Realm::found(2, Tradition::Living, Roads::Open).with_ties(Bonds::On);
+    realm.advance_years(25);
+    for land in realm.lands() {
+        assert_eq!(land.audit(), Vec::<String>::new(), "{}", land.homeland);
+        for person in &land.people {
+            assert!(ties(land).nature(person.id).traits().count() <= 4);
+        }
+    }
+}
+
+/// `new --seed 3 --land woods`, `run --days 40`, `do gift-grain 5`, `run --days 25`
+/// by version 1.1.
+#[test]
+fn a_save_from_before_ties_has_none() {
+    let old = include_bytes!("data/woods.v7");
+    let archive = Archive::from_bytes(old).expect("an older save loads");
+    let mut loaded = archive.sim(TRUNK).expect("the trunk");
+    let mut then = Sim::found(Homeland::Woods, 3);
+    then.advance_days(40);
+    then.apply(Command::GiftGrain { tons: 5 });
+    then.advance_days(25);
+    assert_eq!(loaded.hash(), then.hash());
+    loaded.advance_years(1);
+    then.advance_years(1);
+    assert_eq!(loaded.hash(), then.hash());
+    assert!(loaded.world().ties.is_none());
+}
+
+/// `new --seed 3 --land woods --gods on`, `run --days 40`, `do gift-grain 5`,
+/// `run --days 25` by the build that wrote version 8.
+#[test]
+fn a_save_with_gods_from_before_ties_keeps_its_gods() {
+    let old = include_bytes!("data/woods.v8");
+    assert_eq!(old[8..12], 8_u32.to_le_bytes());
+    let archive = Archive::from_bytes(old).expect("an older save loads");
+    let loaded = archive.sim(TRUNK).expect("the trunk");
+    // What that build said of it.
+    assert_eq!(loaded.hash().to_string(), "e4abb1dee86b2e9b");
+    let mut then = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
+    then.advance_days(40);
+    then.apply(Command::GiftGrain { tons: 5 });
+    then.advance_days(25);
+    assert_eq!(loaded, then);
+    assert!(loaded.world().gods.is_some() && loaded.world().ties.is_none());
+    let again = Archive::from_bytes(&archive.to_bytes()).expect("a newer save");
+    assert_eq!(again, archive);
+}
+
+/// `new --seed 4 --land all --gods on`, `run --days 780` by the same build. A family
+/// is on the road, and what they believe with them.
+#[test]
+fn a_realm_with_gods_from_before_ties_keeps_the_faith_of_travellers() {
+    let old = include_bytes!("data/realm.v8");
+    assert_eq!(old[8..12], 8_u32.to_le_bytes());
+    let archive = RealmArchive::from_bytes(old).expect("an older save loads");
+    let loaded = archive.sim(TRUNK).expect("the trunk");
+    assert_eq!(loaded.hash().to_string(), "c5ff3a1468883713");
+    let mut travellers = loaded.road().people();
+    assert!(travellers.any(|t| loaded.beliefs_on_road(t.who).is_some()));
+    let mut then = Realm::found_among(4, Tradition::Living, Roads::Open, WithGods::On);
+    then.advance_days(780);
+    assert!(loaded == then);
+    let again = RealmArchive::from_bytes(&archive.to_bytes()).expect("a newer save");
+    assert!(again == archive);
+}

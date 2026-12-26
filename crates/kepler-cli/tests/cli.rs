@@ -506,7 +506,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     ok(&dir, "run --years 1");
 
     let told = ok(&dir, "do strike store");
-    assert!(told.contains("The player struck the store"), "{told}");
+    assert!(told.contains("You struck the store"), "{told}");
     assert!(told.contains("of the common store burned"), "{told}");
     let told = ok(&dir, "do strike home:0");
     assert!(told.contains("Lightning struck the house"), "{told}");
@@ -514,7 +514,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     assert_eq!(ok(&dir, "do strike work:99").lines().count(), 1);
     assert_eq!(ok(&dir, "do heal p99999").lines().count(), 1);
     let told = ok(&dir, "do heal p0");
-    assert!(told.contains("The player healed"), "{told}");
+    assert!(told.contains("You healed"), "{told}");
     let told = ok(&dir, "do inspire p0 mill");
     assert!(told.contains("the idea of a mill"), "{told}");
     assert!(told.contains("wants the village to have a mill"), "{told}");
@@ -547,6 +547,36 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
 }
 
 #[test]
+fn t4_stories_are_told_from_the_command_line() {
+    let dir = Dir::new("stories");
+    ok(&dir, "new --seed 1 --ties on");
+    ok(&dir, "run --years 30");
+    let told = ok(&dir, "stories --first 3");
+    let count = told
+        .lines()
+        .last()
+        .and_then(|l| l.strip_prefix("stories: "));
+    let count: usize = count.expect("a count").parse().expect("a number");
+    assert!(count > 0, "{told}");
+    // The first event named is in the log.
+    let events = told.lines().next().and_then(|l| l.split_once('('));
+    let first = events.expect("events").1.split([' ', ')']).next();
+    ok(&dir, &format!("why {}", first.expect("an event")));
+    let life = ok(&dir, "stories --person p1");
+    assert!(life.contains("(p1)"), "{life}");
+    refused(&dir, "stories --person p999999");
+
+    ok(&dir, "new --seed 1 --land all --ties on --force");
+    ok(&dir, "run --years 2");
+    assert!(ok(&dir, "stories").contains("homeland: woods"));
+    refused(&dir, "stories --person p1");
+    // Without ties nobody means anything to anybody.
+    ok(&dir, "new --seed 1 --force");
+    ok(&dir, "run --years 2");
+    assert_eq!(ok(&dir, "events --kind befriended"), "");
+}
+
+#[test]
 fn b1_favour_is_shown_and_spent_from_the_command_line() {
     let dir = Dir::new("b1");
     ok(&dir, "new --seed 7 --gods on");
@@ -556,7 +586,7 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
         "{status}"
     );
     assert!(status.contains("believers:      you "), "{status}");
-    assert!(ok(&dir, "do heal p3").contains("The player healed "));
+    assert!(ok(&dir, "do heal p3").contains("You healed "));
     assert!(ok(&dir, "status").contains("you 260, rival 300"));
     let refused = ok(&dir, "do gift-grain 60");
     assert!(
