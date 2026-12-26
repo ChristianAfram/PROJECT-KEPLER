@@ -171,6 +171,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 96 | M7 ground of the planet, second round (`m7/globe`) | sonnet | medium | done: mountains and snow accepted, 55 ms a square on a busy machine; the 5 km view is not (sand wedges with straight edges, no relief) |
 | 97 | M7 ground from 60 km down to 1 km, third round, one tier up (`m7/globe`) | opus | high | running |
 | 98 | M6 `kepler/m6` b100595 in CI | orchestrator | | red with gods and ties on: G4, W1 (desert 8, 829 residents), works W2 (ruin in 7 of 40), L2 (seed 4), L3 (nothing learnt); green without them. With the balance agent (row 76) |
+| 99 | M9 one life in the simulation (`m9/life`, R3, S1 to S3) | opus | high | S1 and S3 pass in CI (one rule added after S3 failed: people tire of being asked again); **S2 fails, 0 of 10 seeds at 100 to 500 years**: customs follow circumstances, nothing remembers who began them. Measure again once tales weigh in customs |
+| 100 | M9 the screens of a life, without "What became of it" (`m9/lifeview`) | sonnet | medium | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
