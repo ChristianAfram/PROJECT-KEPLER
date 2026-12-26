@@ -163,7 +163,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | done: prayer drawn as the sim has it, a line that says what is asked and whether you can pay, a divided village in the news; 311 of 313 viewer tests in the last full run and the two failures fixed after it (agent's runs), pictures looked at. From its play: a cruel god ends nearly as strong as a kind one, sent to row 76 |
 | 89 | M5 check of the fixes of row 87 (read only) | opus | medium | done: 9 of 13 fixed, four viewer points fixed on `m6/view2` and brought over; three new small faults: two fixed by the orchestrator with tests (e2bd62b), a divided village missing from the news goes to row 86; three doubtful ones to row 76 |
 | 90 | M9 stub for tales and lives, then R1 Tales (`m9/tales` c3bfc66) | opus | high | done over the four lands: Y1 (made up 15 %, founding 2 %, one kind 35 %) and Y2 (2.34 and 2.40 of 6 slots) hold; Y3 first half 1.53 over ten seeds, **1.49 on the six not tuned on: open**; no finds, no splits yet; 32 to 37 µs a village and year (aim 10) |
-| 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map`) | sonnet | medium | running |
+| 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map` ebe1cde) | sonnet | medium | accepted by the orchestrator, all seven CI jobs green; becomes `kepler/m7`, draft PR #12; ways still too strong from orbit, large circles overlap; names, curve and news are the viewer's own until row 113 |
 | 92 | M9 R3 One life: gates S1, S3, and S2 tried before any screen (`m9/life`, on the stub 8950e07) | opus | high | running |
 | 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look` cdd15b4) | sonnet | medium | accepted by the orchestrator (night, rain and roofs good; trees and the valley from above are not), merged on `m6/fix` 7e6c277, CI running |
 | 94 | M6 independent review of ties, simulation and viewer (read only) | opus | medium | 19 findings, 7 before the merge: uncle and niece can marry, T2 credits temperament to ties, returned love told as unreturned, giving and dislike without cause, T5 not tested as written; sound in determinism, food, saves of 8, worlds without ties |
@@ -185,6 +185,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | running |
 | 111 | Realism, same bar: people up close (`m7/people`) | opus | high | running |
 | 112 | M9 tales and lives joined, the founder's tale, S2 again (`m9/one`) | opus | high | running |
+| 113 | M7 saving a world of many, names and a kept history in the simulation (`m7/keep`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
