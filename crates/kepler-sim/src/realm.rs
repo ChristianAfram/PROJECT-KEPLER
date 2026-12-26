@@ -876,9 +876,9 @@ impl Realm {
         });
     }
 
-    /// Whoever lost a partner in another land hears of it. Only the survivor's
-    /// entry changes: the dead stay married, and the partner they name may long
-    /// have married somebody else.
+    /// Whoever lost somebody in another land hears of it. Of a couple only the
+    /// survivor's entry changes: the dead stay married, and the partner they name may
+    /// long have married somebody else.
     fn word_of_the_dead(&mut self) {
         for land in Homeland::ALL {
             let entries = self.land(land).people.iter().filter(|p| p.is_alive());
@@ -890,6 +890,26 @@ impl Realm {
             let bereft: Vec<PersonId> = bereft.map(|p| p.id).collect();
             for id in bereft {
                 self.lands[land as usize].people[id.index()].partner = None;
+            }
+            self.let_go_of_the_dead(land);
+        }
+    }
+
+    /// Nobody goes on feeling for who has died in another land.
+    fn let_go_of_the_dead(&mut self, land: Homeland) {
+        let world = self.land(land);
+        let Some(ties) = &world.ties else { return };
+        let ends = ties.all().iter().flat_map(|t| [t.from, t.to]);
+        let elsewhere: BTreeSet<PersonId> =
+            ends.filter(|p| !world.person(*p).is_resident()).collect();
+        let dead = elsewhere.into_iter().filter(|p| {
+            let found = self.find(self.identity(land, *p));
+            found.is_some_and(|f| !matches!(f, Found::In(l, _) if l == land) && f.person().is_dead())
+        });
+        let dead: Vec<PersonId> = dead.collect();
+        if let Some(ties) = &mut self.lands[land as usize].ties {
+            for person in dead {
+                ties.drop_all_of(person);
             }
         }
     }
@@ -995,5 +1015,29 @@ mod tests {
         realm.word_of_the_dead();
         assert_eq!(partner(&realm, left), Some(other));
         assert_eq!(partner(&realm, other), Some(left));
+    }
+
+    /// Two were close until one moved to another land and died there.
+    #[test]
+    fn nobody_keeps_a_tie_to_who_died_in_another_land() {
+        let realm = Realm::found(1, Tradition::Living, Roads::Open);
+        let mut realm = realm.with_ties(crate::Bonds::On);
+        let (valley, desert) = (Homeland::Valley, Homeland::Desert);
+        let died = Identity {
+            land: valley,
+            id: PersonId(0),
+        };
+        let home = realm.land(desert).person(PersonId(0)).household;
+        let here = realm.kin(desert as usize, died, home);
+        let ties = |realm: &Realm| realm.land(desert).ties.as_ref().expect("bound").all().len();
+        let own = realm.lands[desert as usize].ties.as_mut().expect("bound");
+        own.add(PersonId(0), here, 500, EventId(0), 0);
+        own.add(here, PersonId(0), 500, EventId(0), 0);
+        own.add(PersonId(0), PersonId(9), 500, EventId(0), 0);
+        realm.word_of_the_dead();
+        assert_eq!(ties(&realm), 3, "nobody has died");
+        realm.lands[valley as usize].people[0].status = Status::Dead { at: 0 };
+        realm.word_of_the_dead();
+        assert_eq!(ties(&realm), 1);
     }
 }
