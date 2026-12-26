@@ -58,7 +58,11 @@ pub fn raised(words: &str) -> String {
 pub fn who(world: &World, event: &Event) -> String {
     let first = event.people.first();
     let Some(first) = first.and_then(|p| world.people.get(p.index())) else {
-        return "the village".into();
+        return if divided(world, event) {
+            "most of the village".into()
+        } else {
+            "the village".into()
+        };
     };
     let first = format!("{}, {},", first.name(), first.age(event.tick));
     match event.people.len() {
@@ -66,6 +70,17 @@ pub fn who(world: &World, event: &Event) -> String {
         2 => format!("{first} and 1 other"),
         n => format!("{first} and {} others", n - 1),
     }
+}
+
+/// Whether others say otherwise of the same thing: they are told the same day,
+/// by name. The chronicle words it the same way.
+fn divided(world: &World, event: &Event) -> bool {
+    let EventKind::Credited { what, .. } = event.kind else {
+        return false;
+    };
+    let later = world.events.iter().skip(event.id.index() + 1);
+    let mut today = later.take_while(|e| e.tick == event.tick);
+    today.any(|e| matches!(e.kind, EventKind::Credited { what: other, .. } if other == what))
 }
 
 fn shrine(article: &str, god: God, built_of: Feeling) -> String {
@@ -240,6 +255,10 @@ pub fn cost_line(world: &World, command: &Command) -> Option<(String, bool)> {
 
 /// Why a power was refused, for who has never been refused.
 pub fn refusal(world: &World, price: i64, held: i64) -> String {
+    // Refused although it could be paid for: nobody is left to pay.
+    if held >= price {
+        return "You were forgotten, and nothing came of it. Nothing was spent.".into();
+    }
     format!(
         "It takes {price} favour and you had {held} in {}. Nothing happened and nothing was \
          spent. Favour comes from people who believe in you: their prayers, their thanks and \
@@ -929,6 +948,11 @@ pub(super) mod tests {
         let words = told(world, world.events.get(id).expect("logged"));
         assert!(words.contains("you had only 300 of the 750"), "{words}");
         assert!(refusal(world, 750, 300).contains("Nothing happened"));
+        let late = refusal(world, 480, 500);
+        assert!(
+            late.contains("forgotten") && !late.contains("500"),
+            "{late}"
+        );
     }
 
     /// The bar as the program lays it out, in a window of so many logical pixels.
@@ -1208,5 +1232,31 @@ pub(super) mod tests {
         assert_eq!(figure(gods, Figure::Favour(God::You)), "no");
         assert_eq!(figure(gods, Figure::Believers(God::You)), "none");
         assert_ne!(figure(gods, Figure::Favour(God::Rival)), "no");
+    }
+
+    #[test]
+    fn a_divided_village_is_not_spoken_of_as_one() {
+        let mut sim = sim(WithGods::On);
+        let (mut whole, mut split) = (false, false);
+        for _ in 0..30 {
+            sim.advance(YEAR);
+            let world = sim.world();
+            for event in world.events.iter() {
+                let credit = matches!(event.kind, EventKind::Credited { .. });
+                if !credit || !event.people.is_empty() {
+                    continue;
+                }
+                // The chronicle and the pages must agree on it.
+                let said = describe(world, event).to_lowercase();
+                let most = said.contains("most of the village");
+                assert_eq!(who(world, event) == "most of the village", most);
+                whole |= !most;
+                split |= most;
+            }
+            if whole && split {
+                break;
+            }
+        }
+        assert!(whole && split, "{whole} {split}");
     }
 }

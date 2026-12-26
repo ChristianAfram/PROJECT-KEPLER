@@ -243,9 +243,15 @@ mod tests {
         };
         let cold = |id: &PersonId| close(*id).iter().any(|c| c.1 == TieKind::Grudge);
         let warm = |id: &PersonId| close(*id).iter().any(|c| c.1 != TieKind::Grudge);
+        // With no figures everybody is at their house, and no line leads to one
+        // under the same roof.
+        let apart = |id: &PersonId| {
+            let home = |id: PersonId| world.person(id).household;
+            close(*id).iter().all(|c| home(c.0) != home(*id))
+        };
         let mut all = world.residents.iter().copied();
         let one = all
-            .find(|id| cold(id) && warm(id))
+            .find(|id| cold(id) && warm(id) && apart(id))
             .expect("somebody with both");
         let expected: Vec<(PersonId, bool)> = close(one)
             .iter()
