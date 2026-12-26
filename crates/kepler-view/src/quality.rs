@@ -19,6 +19,7 @@ use bevy::window::PrimaryWindow;
 use crate::bridge::{Phase, Timeline};
 use crate::capture::Capture;
 use crate::keys::{Act, Acts};
+use crate::light::Reach;
 use crate::moving::{Leave, Moving, Travel};
 use crate::scans::Scans;
 use crate::settings::Settings;
@@ -43,6 +44,8 @@ pub struct Levers {
     /// Texels along the side of one shadow cascade.
     pub shadow_map: usize,
     pub cascades: usize,
+    /// Probes of bounced light along a side of the fine and the wide grid.
+    pub bounce: Reach,
     /// Share of the full reach of the grass tiers.
     pub grass_reach: f32,
 }
@@ -56,6 +59,7 @@ const TABLE: [Levers; 4] = [
         ssao: None,
         shadow_map: 1024,
         cascades: 2,
+        bounce: Reach { fine: 0, wide: 48 },
         grass_reach: 0.7,
     },
     Levers {
@@ -65,6 +69,7 @@ const TABLE: [Levers; 4] = [
         ssao: Some(Occlusion::Medium),
         shadow_map: 2048,
         cascades: 3,
+        bounce: Reach { fine: 48, wide: 48 },
         grass_reach: 0.85,
     },
     Levers {
@@ -74,6 +79,7 @@ const TABLE: [Levers; 4] = [
         ssao: Some(Occlusion::Medium),
         shadow_map: 2048,
         cascades: 4,
+        bounce: Reach { fine: 64, wide: 64 },
         grass_reach: 1.0,
     },
     Levers {
@@ -83,6 +89,7 @@ const TABLE: [Levers; 4] = [
         ssao: Some(Occlusion::High),
         shadow_map: 2048,
         cascades: 4,
+        bounce: Reach { fine: 96, wide: 64 },
         grass_reach: 1.0,
     },
 ];

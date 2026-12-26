@@ -40,6 +40,8 @@ use kepler_sim::valley::Valley;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::light::dome::Shine;
+use crate::light::{Daylight, Relight};
 use crate::moving::{Leave, Visited, forget};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
@@ -63,6 +65,7 @@ const RAIN_CONTRAST: f32 = 0.14;
 const RIM_LUX: f32 = 95.0;
 const RIM_SIDE: f32 = 0.7;
 const RIM_HIGH: f32 = 0.42;
+const MOON_COLOUR: Vec3 = Vec3::new(0.4, 0.58, 1.0);
 /// How quickly weather on screen catches up with the sim, 1/s.
 const EASE: f32 = 1.8;
 /// Speeds between which the night is gradually lifted.
@@ -190,7 +193,7 @@ fn spawn_lights(mut commands: Commands, mut media: ResMut<Assets<ScatteringMediu
     commands.spawn((
         Moon,
         DirectionalLight {
-            color: Color::linear_rgb(0.4, 0.58, 1.0),
+            color: colour(MOON_COLOUR),
             illuminance: 0.0,
             ..default()
         },
@@ -246,6 +249,7 @@ fn light(
     mut rim: Single<(&mut DirectionalLight, &mut Transform), RimOnly>,
     eye: Single<&Transform, (With<MainCamera>, Without<DirectionalLight>)>,
     mut ambient: ResMut<GlobalAmbientLight>,
+    mut daylight: ResMut<Daylight>,
     camera: Single<(&mut Exposure, &mut ColorGrading), With<MainCamera>>,
 ) {
     let now = clock(&timeline, screen.as_deref());
@@ -269,8 +273,14 @@ fn light(
     rim_light.illuminance = if look.moon_lux > 0.0 { RIM_LUX } else { 0.0 };
     rim_at.look_to(-rim_direction(*eye.forward()), Vec3::Y);
 
-    ambient.color = colour(look.fill_colour);
-    ambient.brightness = look.fill;
+    // The light of the sky reaches the shade by way of `light`.
+    ambient.brightness = 0.0;
+    let shine = |towards: Vec3, lux: Vec3| (lux != Vec3::ZERO).then_some(Shine { towards, lux });
+    daylight.set_if_neq(Daylight {
+        sun: shine(towards_sun, look.sun_colour * look.sun_lux),
+        moon: shine(towards_moon, MOON_COLOUR * look.moon_lux),
+        cover: look.fill_colour * look.fill,
+    });
 
     let (mut exposure, mut grading) = camera.into_inner();
     grading.global.exposure = -DARK_EV * (1.0 - rig.light());
@@ -445,7 +455,8 @@ impl Plugin for SkyPlugin {
             .add_systems(
                 Update,
                 (ease, light, shadows, air).chain().in_set(Phase::Show),
-            );
+            )
+            .configure_sets(Update, Relight.after(light));
     }
 }
 

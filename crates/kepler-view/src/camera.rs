@@ -15,7 +15,7 @@ use bevy::camera::Exposure;
 use bevy::core_pipeline::prepass::NormalPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
-use bevy::light::{AtmosphereEnvironmentMapLight, ShadowFilteringMethod};
+use bevy::light::ShadowFilteringMethod;
 use bevy::pbr::{AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
@@ -364,7 +364,6 @@ fn spawn(mut commands: Commands) {
             ShadowFilteringMethod::Temporal,
         ),
         AtmosphereSettings::default(),
-        AtmosphereEnvironmentMapLight::default(),
         Exposure { ev100: 13.0 },
         // Keeps bright roofs and sky from turning garish; grading adds the bite.
         Tonemapping::AgX,
