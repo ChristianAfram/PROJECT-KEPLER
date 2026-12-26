@@ -123,7 +123,10 @@ pub fn choose(sight: &Sight, made: impl Fn(Key) -> bool) -> Choice {
                 // The nearest first, and of those what is looked at.
                 let to = child.dir(0.5, 0.5) * RADIUS_KM - sight.eye;
                 let ahead = sight.forward.dot(to.normalize_or_zero()).max(0.0).powi(4);
-                want.push((child.side_km() / sight.distance(child) * (1.0 + 2.0 * ahead), child));
+                want.push((
+                    child.side_km() / sight.distance(child) * (1.0 + 2.0 * ahead),
+                    child,
+                ));
             }
             // Those already made wait and must be kept.
             choice.used.extend(seen.into_iter().filter(|c| made(*c)));

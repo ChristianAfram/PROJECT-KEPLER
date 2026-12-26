@@ -268,13 +268,15 @@ impl Land {
                 smooth(width + texel_km / wave, width * 0.3, n)
             };
             let main = line(34.0, 0.022, 74);
-            let side = line(11.0, 0.020, 75) * smooth(0.2, 0.05, detail(dir, 34.0, 3, texel_km, 74).abs());
+            let side =
+                line(11.0, 0.020, 75) * smooth(0.2, 0.05, detail(dir, 34.0, 3, texel_km, 74).abs());
             bed = main.max(0.7 * side) * dry * near;
         }
 
         let worn = far + (hill - 0.45) * 1.7 * near;
         let relief_m = relief_far + (strength - relief_far) * near;
-        let colder = 0.0058 * (above + (far * relief_far * (1.0 - near)) + (hill - 0.4) * strength * near);
+        let colder =
+            0.0058 * (above + (far * relief_far * (1.0 - near)) + (hill - 0.4) * strength * near);
         let warmth = cells.warmth.map(|t| t - colder);
         Self {
             dir,
