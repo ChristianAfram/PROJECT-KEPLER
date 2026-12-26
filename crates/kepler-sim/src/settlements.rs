@@ -16,6 +16,7 @@
 //! ahead of the others within a month is in [`ahead`].
 
 pub mod ahead;
+mod keep;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -790,6 +791,10 @@ impl Settlements {
 
     pub fn get(&self, id: SettlementId) -> Option<&Settlement> {
         self.all.get(id.index())
+    }
+
+    pub fn has_gods(&self) -> bool {
+        self.pot.is_some()
     }
 
     pub fn orders(&self) -> &[LoggedOrder] {

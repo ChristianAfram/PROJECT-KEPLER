@@ -5,6 +5,8 @@
 //! of age and mishap, weddings and food are told once a year; what turns the life of
 //! the settlement is told in the month it happens.
 
+mod pack;
+
 use serde::{Deserialize, Serialize};
 
 use super::Lived;

@@ -44,13 +44,13 @@ use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, 
 pub struct Unwatched {
     pub counts: Counts,
     /// As it was left. `None` if nobody ever looked: then its beginning tells.
-    left: Option<Box<World>>,
-    began: Began,
+    pub(super) left: Option<Box<World>>,
+    pub(super) began: Began,
 }
 
 /// How a settlement began. Its first day can be made again from this and its seed.
 #[derive(Clone, Debug, PartialEq)]
-enum Began {
+pub(super) enum Began {
     /// By people from the wide world, from where others go on coming.
     InTheWorld,
     /// As one of the first villages of a land where nobody else lives.

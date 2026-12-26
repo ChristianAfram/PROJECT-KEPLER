@@ -18,6 +18,7 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod keep;
 pub mod trade;
 
 use std::collections::BTreeMap;
