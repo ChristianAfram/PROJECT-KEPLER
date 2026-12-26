@@ -157,7 +157,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | running |
 | 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
 | 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | running |
-| 84 | Design of 2.1 Ages: brief and gates (`BRIEF_M8.md`) | opus | high | running |
+| 84 | Design of 2.1 Ages: brief and gates (`docs/briefs/BRIEF_M8.md`) | opus | high | done and accepted; gates A1 to A7 are in `docs/GATES.md`; needs W2 and W6 merged and W3 measured. Belief as a mean in counted villages is built already in 2.0 |
 | 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`BRIEF_M9.md`) | opus | high | running |
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
 

@@ -167,3 +167,17 @@ Written before the works were built. "Grown" means a world with living customs a
 | W5 Towns grow for a reason | Year 1,000, 8 of 10 seeds: the largest settlement has 10 times the people of the middle one, and the largest tenth is well placed (a great river, a harbour, or three ways that meet) twice as often as all of them. Fixed on 25 December 2026, before any town had grown: a great river carries at least 500 m³/s, a harbour is on the sea, and the ways that meet are roads, the highest grade. | same, `w5` |
 | W6 Roads carry life | 10 seeds: in years of hunger, villages with a road to a full neighbour lose fewer people than those without; every load is on both books. | same, `w6` |
 | W7 Shown | From the world to a street without a loading screen, every settlement on the map, each with its page. The look and 60 fps are `needs-human`. | `cargo test -p kepler-view world` |
+
+## Milestone 8: ages (version 2.1)
+Written on 26 December 2026, before any code. `ages` = `kepler-cli ages --planets 10 --lucks 4 --years 1000`: 40 worlds. Tuned on
+planets 11 to 30, judged on 1 to 10. Terms are those of `docs/briefs/BRIEF_M8.md`.
+
+| Gate | Passes when | Command | Luck or cheating, closed by |
+|---|---|---|---|
+| A1 No two alike | Each planet's first luck passes 5 ages or more; no two of the 10 in the same order. | `ages --gate a1` | Mere dice: on 8 of 10 planets its four lucks are nearer in order to each other than to other planets. The ten names are fixed. |
+| A2 Born of need | Every `CraftFound` cites memories under 12 years old and a thing at hand; in 30 of 40 worlds a craft is lost and found again. | `ages --gate a2` | Citing anything: forget the cited memories, live the year again, and it does not come in 100 of 100. |
+| A3 States arise | 30 of 40 worlds have a state of 5 settlements for 50 years; each origin makes 3 to 50 % of bonds. | `ages --gate a3` | One empire everywhere: in at most 4 of 40 one root holds 80 % of people in year 1,000. |
+| A4 Falls have causes | Every fall (a root of 5 or more loses half in 20 years) walks back to weather, a command or a founding; 30 of 40 worlds have one. | `ages --gate a4` | Decoration: forget the cited dealings and the bond holds 5 years more in 80 of 100; forget as many others, in at most 30. |
+| A5 War adds up | People, food and silver exact at every month end, each fallen soul counted once; war is 1 to 10 % of deaths in 30 of 40 worlds; every war ends in 10 years, with its cause. | `ages --gate a5` | No wars: the 1 %. War that pays: in 70 of 100 both sides together have fewer people a year later than if the march is called off. |
+| A6 A choice | 40 runs of 200 years: who anoints ends with more believers than who only helps in 30 to 70 %, and loses half of them by a fall in 10 or more. | `ages --gate a6` | Tuned players: their scripts are frozen with the gate. B5 still holds. |
+| A7 True and cheap | 200 villages, a century, full against counted: shares that know each craft, have a bond, lost people to war differ by at most 15 points. Ages cost at most 0.15 ms. W3, E3, E4 and older gates pass. | `ages --gate a7`, `bench --world --years 1000` | 15 points is three standard errors at 200. Cheap because nothing happens: timed on the worlds of A3 to A5. |
