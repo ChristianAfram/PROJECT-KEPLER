@@ -71,7 +71,7 @@ const PROBE_M: f32 = 0.8;
 // far they throw their shade, and how much of the light it takes.
 const CLUMP_M: f32 = 1.5;
 const CLUMP_SHADE_M: f32 = 0.75;
-const CLUMP_SHADE: f32 = 0.42;
+const CLUMP_SHADE: f32 = 0.36;
 // And the rank patches that hold them: their size.
 const PATCH_M: f32 = 6.0;
 // What the wet keeps of the light on each kind of ground.
@@ -461,7 +461,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     colour = mix(colour, MIRE, wet * paved * (0.3 + 0.55 * mire));
     let hollow = detail(at, 4.2, footprint) * 0.65 + detail(at, 0.8, footprint) * 0.35
         + 0.30 * rut + 0.05 * lane;
-    let puddle = smoothstep(0.71, 0.76, hollow) * clamp(earth + 0.5 * paved, 0.0, 1.0)
+    let puddle = smoothstep(0.73, 0.78, hollow) * clamp(earth + 0.5 * paved, 0.0, 1.0)
         * smoothstep(0.05, 0.5, wet);
     colour = mix(colour, vec3(0.040, 0.032, 0.024), puddle * 0.7);
     rough = mix(rough, 0.07, puddle);
@@ -477,17 +477,32 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour *= 1.0 + 0.45 * remote * (here - 0.5);
     }
 
-    // Tussocks and dips, for the low sun to rake over.
+    // A sun near the horizon rakes every tilt into black and white: the meadow
+    // keeps only a part of its own.
+    var low_sun = 1.0;
+    if lights.n_directional_lights > 0u {
+        low_sun = mix(0.3, 1.0, smoothstep(0.1, 0.6, lights.directional_lights[0].direction_to_light.y));
+    }
+
+    // Tussocks and dips at three sizes, for the sun to rake over.
     if open > 0.05 && season.plain < 0.5 {
-        for (var i = 0; i < 2; i++) {
-            let metres = select(9.7, 2.1, i == 0);
-            let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / metres));
+        var sizes = array<vec3<f32>, 3>(vec3(2.1, 0.09, 0.22), vec3(7.3, 0.04, 0.09), vec3(23.0, 0.03, 0.08));
+        for (var i = 0; i < 3; i++) {
+            let one = sizes[i];
+            let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / one.x));
             if seen <= 0.0 { continue; }
-            let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / metres + 7.0);
+            let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / one.x + 7.0 + f32(i) * 13.0);
             let back = vec2(lump.y * 0.8 + lump.z * 0.6, lump.z * 0.8 - lump.y * 0.6);
-            relief += vec2(-back.x, back.y) * select(0.05, 0.11, i == 0) * seen;
-            colour *= 1.0 + 0.30 * (lump.x - 0.5) * seen;
+            relief += vec2(-back.x, back.y) * one.y * seen * low_sun;
+            colour *= 1.0 + one.z * (lump.x - 0.5) * seen;
         }
+        // Faint ways that feet have worn across the grass near the houses.
+        let near_home = 1.0 - smoothstep(200.0, 340.0, length(at));
+        let sway = vec2(noise(at / 23.0 + 2.0), noise(at / 23.0 + 19.0)) - 0.5;
+        let off = abs(noise((at + 18.0 * sway) / 58.0 + 77.0) - 0.5);
+        let way = (1.0 - smoothstep(0.006, 0.024, off)) * smoothstep(0.38, 0.62, noise(at / 70.0 + 8.0))
+            * near_home * open * (1.0 - snow) * (1.0 - smoothstep(0.6, 1.8, footprint));
+        colour = mix(colour, home.first[PATH].rgb * (1.0 - 0.4 * season.wet), way * (0.15 + 0.35 * detail(at, 1.3, footprint)));
     }
 
     // Lanes lie below the grass beside them, pressed down by wheels and feet.
@@ -507,13 +522,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // tussocks, and rank patches that throw theirs further.
     if open > 0.01 && snow < 0.9 && season.plain < 0.5 && lights.n_directional_lights > 0u {
         let sun = lights.directional_lights[0].direction_to_light;
+        // Tussocks stand in some places and not in others.
+        let some = 0.2 + 0.8 * smoothstep(0.32, 0.68, noise(at / 29.0 + 4.0) * 0.65 + noise(at / 11.0) * 0.35);
         // Longer under a low sun.
         let long = 1.0 / clamp(sun.y * 1.6, 0.45, 1.5);
         let toward = normalize(sun.xz + vec2(0.0001)) * long;
         let clear = smoothstep(0.05, 0.3, sun.y) * (1.0 - wet * 0.6);
-        // Under a low sun the tilted ground below already shades itself: both
-        // at once are holes.
-        let low = mix(0.4, 1.0, smoothstep(0.2, 0.7, sun.y));
+        // Under a low sun the tilted ground already shades itself: both at
+        // once are holes.
+        let low = mix(0.35, 1.0, smoothstep(0.2, 0.7, sun.y));
         for (var i = 0; i < 2; i++) {
             let metres = select(PATCH_M, CLUMP_M, i == 0);
             // The patches go sooner than their size asks: from high up they
@@ -521,10 +538,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let gone = select(vec2(0.08, 0.25), vec2(0.15, 0.55), i == 0);
             let seen = open * (1.0 - snow) * (1.0 - smoothstep(gone.x, gone.y, footprint / metres));
             if seen <= 0.01 { continue; }
-            let p = at + f32(i) * 137.0;
+            let q = at + f32(i) * 137.0;
+            // Pulled about, or every clump is the same round spot.
+            let p = q + (vec2(noise(q / (metres * 2.1) + 3.0), noise(q / (metres * 2.1) + 31.0)) - 0.5)
+                * metres * 1.7;
             let here = tuft_at(p, metres);
             let shade = max(tuft_at(p + toward * CLUMP_SHADE_M * (1.0 + f32(i)), metres) - here, 0.0);
-            let force = seen * low * select(0.45, 1.0, i == 0);
+            let force = seen * low * some * select(0.2, 1.0, i == 0);
             colour *= mix(vec3(1.0), vec3(0.85, 0.93, 0.78), force * here)
                 * (1.0 + force * (0.16 * (here - 0.3) - CLUMP_SHADE * shade * (0.45 + 0.55 * clear)));
         }

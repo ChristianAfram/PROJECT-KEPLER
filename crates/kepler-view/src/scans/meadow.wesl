@@ -68,14 +68,17 @@ fn standing(at: vec2<f32>) -> f32 {
 
 // Grass of every kind in one place: fresh, yellowing, clover, straw and bare.
 fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: f32, plain: f32) -> vec3<f32> {
-    let mid = detail(at, 23.0, f);
-    let small = detail(at, 6.0, f);
+    // Every patch is pulled out of the round, each size its own way.
+    let bent = at + 26.0 * (vec2(noise(at / 31.0 + 11.0), noise(at / 31.0 + 47.0)) - 0.5)
+        + 4.0 * (vec2(detail(at + 3.0, 5.0, f), detail(at + 61.0, 5.0, f)) - 0.5);
+    let mid = detail(bent, 23.0, f);
+    let small = detail(bent, 6.0, f);
     let tuft = detail(at, 1.3, f);
     var c = vec3(0.128, 0.150, 0.061);
     c = mix(c, vec3(0.176, 0.178, 0.080), smoothstep(0.34, 0.82, patchy + 0.25 * (mid - 0.5)));
     c = mix(c, vec3(0.104, 0.136, 0.048), smoothstep(0.48, 0.90, broad * 0.5 + mid * 0.6 - 0.05));
     // Clover in roundish colonies, its flowers paling it a little.
-    let clover = smoothstep(0.62, 0.74, detail(at + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
+    let clover = smoothstep(0.62, 0.74, detail(bent + 71.0, 9.0, f) * 0.7 + tuft * 0.3);
     c = mix(c, vec3(0.108, 0.150, 0.054), clover * 0.6);
     var stands = 0.485;
     if plain < 0.5 { stands = standing(at); }
@@ -84,7 +87,11 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     let straw = smoothstep(0.50, 0.92, small * 0.55 + tuft * 0.45 + 0.35 * (patchy - 0.5));
     // Straw is told apart from near by; from afar it only warms the green.
     c = mix(c, vec3(0.270, 0.228, 0.105), straw * mix(0.70, 0.32, smoothstep(0.05, 0.5, f)));
-    let bare = smoothstep(0.70, 0.82, detail(at + 13.0, 3.7, f) * 0.6 + small * 0.4);
+    let bare = smoothstep(0.70, 0.82, detail(bent + 13.0, 3.7, f) * 0.6 + small * 0.4);
+    // Wetter hollows and drier humps, from a garden's size down to a stride.
+    let ground = detail(bent + 5.0, 47.0, f) * 0.45 + detail(bent, 15.0, f) * 0.33 + detail(bent, 4.3, f) * 0.22;
+    c *= mix(vec3(1.0), vec3(0.76, 0.90, 0.74), smoothstep(0.53, 0.70, ground));
+    c = mix(c, vec3(0.220, 0.198, 0.104), 0.5 * smoothstep(0.46, 0.30, ground));
     c *= tint;
     // Earth keeps its colour whatever the month does to the grass.
     c = mix(c, vec3(0.125, 0.092, 0.055), bare * mix(0.60, 0.35, smoothstep(0.05, 0.5, f)));
