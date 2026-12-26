@@ -3,15 +3,17 @@
 //!
 //! Everything here is a function of the state; nothing is stored in the world. A
 //! [`Story`] is four to six events of the log, at least four of them about the same
-//! people or houses, over at least two years. One of them is its turn, and at least four
-//! hang together with it as causes and what came of them. Each sentence is about one
-//! event and says only what the log and the register know. No event is in two stories of
-//! a world.
+//! people or houses, over at least two years. One of them is its turn, and all of them
+//! hang together with it: each is a cause of another, or comes of one. Each sentence is
+//! about one event and says only what the log and the register know. No event is in two
+//! stories of a world.
 //!
 //! How one is found: a feud, a love, a lover who was passed over, help that was given
 //! or refused, an idea that was not listened to, and a family that hunger struck each
 //! have a shape. What has that shape is weighed by how rare its turn is, and the
-//! heaviest are kept first.
+//! heaviest are kept first. From the turn the log is then followed both ways, and what
+//! lies between two events of the shape is told too: the empty table between the empty
+//! store and the grave.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,13 +88,17 @@ pub struct Felt {
 
 /// The stories of a land, the most remarkable first.
 pub fn stories(world: &World) -> Vec<Story> {
-    let mut plots = Finder { world }.plots();
+    let effects = Effects::of(world);
+    let log = Log {
+        world,
+        effects: &effects,
+    };
+    let mut plots = log.plots();
     plots.sort_by_key(|p| (std::cmp::Reverse(p.weight), p.turn));
     let mut used: BTreeSet<EventId> = BTreeSet::new();
     let mut stories = Vec::new();
-    for mut plot in plots {
-        plot.events.retain(|(_, e)| !used.contains(e));
-        if let Some(story) = plot.story(world) {
+    for plot in plots {
+        if let Some(story) = plot.story(log, &used) {
             used.extend(&story.events);
             stories.push(story);
         }
@@ -166,50 +172,245 @@ struct Plot {
 
 /// Worth of an event without which there is no story.
 const KEY: i32 = 10;
+/// How many causes away from the turn an event may be.
+const FARTHEST: usize = 5;
+/// Until when what somebody went through is a reason that others would see.
+const SOON: Tick = 3 * YEAR;
+/// A harvest of this much of a perfect season, permille, is nobody's misfortune.
+const GOOD_HARVEST: i32 = 900;
+
+/// Two have come closer.
+fn is_tie(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        EventKind::Befriended | EventKind::FellInLove { .. }
+    )
+}
+
+/// Whether whoever hears of one after the other sees why it came of it. The log also
+/// cites the harvest at which two met for what one gave the other, years later.
+fn speaks(cause: &Event, effect: &Event) -> bool {
+    let soon = effect.tick - cause.tick <= SOON;
+    let ties = is_tie(effect);
+    match cause.kind {
+        EventKind::HarvestDone {
+            per_ha_permille, ..
+        } => {
+            let want = matches!(
+                effect.kind,
+                EventKind::GranaryLow { .. }
+                    | EventKind::GranaryEmpty
+                    | EventKind::HouseholdShort { .. }
+                    | EventKind::WentHungry
+                    | EventKind::Weakened
+            );
+            ties || want && soon && per_ha_permille < GOOD_HARVEST
+        }
+        EventKind::FoodWon { .. } => ties,
+        EventKind::WorkFinished { .. } => ties || soon,
+        EventKind::GranaryLow { .. }
+        | EventKind::GranaryEmpty
+        | EventKind::StoreBurned { .. }
+        | EventKind::HouseBurned
+        | EventKind::HouseholdShort { .. }
+        | EventKind::WorkScarce
+        | EventKind::WentHungry
+        | EventKind::Weakened
+        | EventKind::TakenIn
+        | EventKind::Died { .. } => soon,
+        _ => true,
+    }
+}
 
 impl Plot {
-    /// The events that are told, of those found, which are sorted by worth: the turn
-    /// and what is bound to it by causes, as many as a story takes, then whatever is
-    /// worth most. `None` if too few hang together.
-    fn chosen(&self, world: &World) -> Option<Vec<EventId>> {
-        let causes = |e: &EventId| world.events.get(*e).map_or(&[][..], |e| &e.causes);
-        let bound = |a: &EventId, b: &EventId| causes(a).contains(b) || causes(b).contains(a);
-        let mut found = self.events.iter().map(|(_, e)| *e);
-        let mut chosen = vec![found.find(|e| *e == self.turn)?];
-        while chosen.len() < FEWEST {
-            let mut found = self.events.iter().map(|(_, e)| *e);
-            let next = found.find(|e| !chosen.contains(e) && chosen.iter().any(|c| bound(c, e)));
-            chosen.push(next?);
-        }
-        for (_, event) in &self.events {
-            if chosen.len() < MOST && !chosen.contains(event) {
-                chosen.push(*event);
+    /// Whether a sentence about this event may lead from one part of the story to
+    /// another: what happened to its people, and what came to their table or not.
+    fn leads_on(&self, world: &World, event: &Event) -> bool {
+        let about_them = || event.people.iter().any(|p| self.people.contains(p));
+        match event.kind {
+            // The birth of a child is news of its parents. That somebody was born is
+            // no reason for whatever became of them.
+            EventKind::Born => event.people.iter().any(|p| {
+                let child = world.person(*p);
+                let mut parents = [child.mother, child.father].into_iter().flatten();
+                parents.any(|p| self.people.contains(&p))
+            }),
+            // Not how another house fared to which one of them moved.
+            EventKind::HouseholdShort { .. } | EventKind::HouseholdFed | EventKind::WorkScarce => {
+                let mut first = self.people.iter().take(3);
+                first.any(|p| event.people.contains(p))
             }
+            EventKind::WentHungry
+            | EventKind::Weakened
+            | EventKind::Married
+            | EventKind::TakenIn
+            | EventKind::Died { .. }
+            | EventKind::Left { .. }
+            | EventKind::Returned { .. }
+            | EventKind::HouseBurned
+            | EventKind::FoodShared { .. }
+            | EventKind::FoodRefused
+            | EventKind::Sheltered
+            | EventKind::Befriended
+            | EventKind::FellInLove { .. }
+            | EventKind::FellOut
+            | EventKind::FeudBegan { .. }
+            | EventKind::FeudTakenUp { .. }
+            | EventKind::FeudEnded { .. }
+            | EventKind::IdeaPassedOver { .. } => about_them(),
+            EventKind::GranaryLow { .. }
+            | EventKind::GranaryEmpty
+            | EventKind::HarvestDone { .. }
+            | EventKind::StoreBurned { .. } => true,
+            _ => false,
         }
-        Some(chosen)
     }
 
-    fn story(mut self, world: &World) -> Option<Story> {
+    fn of_first_two(&self, event: &Event) -> bool {
+        let two = self.people.get(..2).unwrap_or(&self.people);
+        event.people.iter().all(|p| two.contains(p))
+    }
+
+    /// The harvest that brought two together belongs to it, but is not about them.
+    fn is_about_them(&self, world: &World, event: &Event) -> bool {
+        let at_home = |p: &PersonId| event.household == Some(world.person(*p).household);
+        let mut people = self.people.iter();
+        people.any(|p| event.people.contains(p) || at_home(p))
+    }
+
+    /// Every event that a chain of causes leads to from the turn, through events that
+    /// can be told, with the next one on the shortest way back. The nearest first.
+    fn ways(&self, log: Log, used: &BTreeSet<EventId>) -> Vec<(EventId, EventId)> {
+        let mut ways = vec![(self.turn, self.turn)];
+        let mut seen = BTreeSet::from([self.turn]);
+        let mut edge = 0..1;
+        for _ in 0..FARTHEST {
+            for n in edge.clone() {
+                let from = ways[n].0;
+                for near in log
+                    .event(from)
+                    .causes
+                    .iter()
+                    .chain(log.effects.of_event(from))
+                {
+                    if used.contains(near) || seen.contains(near) {
+                        continue;
+                    }
+                    let (event, other) = (log.event(*near), log.event(from));
+                    let found = || self.events.iter().any(|(_, e)| e == near);
+                    let (cause, effect) = if event.id < other.id {
+                        (event, other)
+                    } else {
+                        (other, event)
+                    };
+                    // The work of others is told of nobody.
+                    let work = matches!(
+                        cause.kind,
+                        EventKind::HarvestDone { .. }
+                            | EventKind::FoodWon { .. }
+                            | EventKind::WorkFinished { .. }
+                    );
+                    let theirs = !work || !is_tie(effect) || self.of_first_two(effect);
+                    let told = theirs && speaks(cause, effect) && !event.approximate;
+                    if told && (self.leads_on(log.world, event) || found()) {
+                        seen.insert(*near);
+                        ways.push((*near, from));
+                    }
+                }
+            }
+            edge = edge.end..ways.len();
+        }
+        ways
+    }
+
+    /// The events that are told: the turn, and what is bound to it by causes, with
+    /// all that lies between; first what was found, by worth, then whatever is near.
+    /// `None` if too few hang together, or not what makes it a story.
+    fn chosen(&self, log: Log, used: &BTreeSet<EventId>) -> Option<Vec<EventId>> {
+        let ways = self.ways(log, used);
+        let back: BTreeMap<EventId, EventId> = ways.iter().copied().collect();
+        let spans = |events: &[EventId]| {
+            let ticks = || events.iter().map(|e| log.event(*e).tick);
+            ticks().max() >= ticks().min().map(|t| t + LEAST_SPAN)
+        };
+        let of_village = |events: &[EventId]| {
+            let not_theirs = |e: &&EventId| !self.is_about_them(log.world, log.event(**e));
+            events.iter().filter(not_theirs).count()
+        };
+        // All of these with this one and what lies between.
+        let with = |event: EventId, chosen: &[EventId]| {
+            let mut path = Vec::new();
+            let mut at = event;
+            while !chosen.contains(&at) {
+                path.push(at);
+                at = *back.get(&at)?;
+            }
+            path.extend(chosen);
+            let fits = path.len() <= MOST && of_village(&path) <= MOST - FEWEST;
+            fits.then_some(path)
+        };
+        let mut chosen = vec![self.turn];
+        for (_, event) in self.events.iter().filter(|(worth, _)| *worth >= KEY) {
+            chosen = with(*event, &chosen)?;
+        }
+        // Then what makes it long enough, for which there might be no place later.
+        if !spans(&chosen) {
+            let found = self.events.iter().map(|(_, e)| *e);
+            let near = ways.iter().map(|(e, _)| *e);
+            let mut longer = found.chain(near).filter_map(|e| with(e, &chosen));
+            chosen = longer.find(|c| spans(c))?;
+        }
+        // That one house is short twice in a year is no news.
+        let again = |event: &Event, chosen: &[EventId]| {
+            let want = |e: &Event| {
+                matches!(
+                    e.kind,
+                    EventKind::HouseholdShort { .. }
+                        | EventKind::HouseholdFed
+                        | EventKind::WentHungry
+                        | EventKind::WorkScarce
+                )
+            };
+            let same = |e: &Event| {
+                std::mem::discriminant(&e.kind) == std::mem::discriminant(&event.kind)
+                    && (e.tick - event.tick).abs() < YEAR
+                    && e.people.iter().any(|p| event.people.contains(p))
+            };
+            want(event) && chosen.iter().any(|e| same(log.event(*e)))
+        };
+        // Nor what became of anybody once the feud is over or the mill stands.
+        let last = self.events.iter().filter(|(worth, _)| *worth >= KEY);
+        let last = last.map(|(_, e)| *e).max();
+        let closes = self.ended && matches!(self.kind, StoryKind::Feud | StoryKind::Idea);
+        let found = self.events.iter().map(|(_, e)| *e);
+        let near = ways.iter().map(|(e, _)| *e);
+        let near = near.filter(|e| !closes || last.is_none_or(|l| *e < l));
+        for event in found.chain(near) {
+            if !again(log.event(event), &chosen)
+                && let Some(more) = with(event, &chosen)
+            {
+                chosen = more;
+            }
+        }
+        let theirs = chosen.len() - of_village(&chosen);
+        (theirs >= FEWEST).then_some(chosen)
+    }
+
+    fn story(mut self, log: Log, used: &BTreeSet<EventId>) -> Option<Story> {
+        let world = log.world;
         self.events.sort_unstable_by_key(|(worth, e)| (-worth, *e));
-        self.events.dedup_by_key(|(_, e)| *e);
         // The same event twice with unlike worth.
         let mut seen = BTreeSet::new();
         self.events.retain(|(_, e)| seen.insert(*e));
-        let mut events = self.chosen(world)?;
+        let gone = |(worth, e): &(i32, EventId)| *worth >= KEY && used.contains(e);
+        if used.contains(&self.turn) || self.events.iter().any(gone) {
+            return None;
+        }
+        let mut events = self.chosen(log, used)?;
         events.sort_unstable();
         let tick = |e: &EventId| world.events.get(*e).map(|e| e.tick);
         let (from, until) = (tick(events.first()?)?, tick(events.last()?)?);
-        // The harvest that brought two together belongs to it, but is not about them.
-        let about_them = events.iter().filter_map(|e| world.events.get(*e));
-        let about_them = about_them.filter(|e| {
-            let at_home = |p: &PersonId| e.household == Some(world.person(*p).household);
-            self.people
-                .iter()
-                .any(|p| e.people.contains(p) || at_home(p))
-        });
-        let whole =
-            about_them.count() >= FEWEST && until - from >= LEAST_SPAN && events[0] != self.turn;
-        if !whole {
+        if events[0] == self.turn {
             return None;
         }
         let told = Teller::new(world, &self, &events).tell();
@@ -234,11 +435,47 @@ impl Plot {
     }
 }
 
-struct Finder<'w> {
-    world: &'w World,
+/// What came of each event: the causes of the log, read the other way.
+struct Effects {
+    /// Where those of each event begin in `list`, and where the last end.
+    from: Vec<usize>,
+    list: Vec<EventId>,
 }
 
-impl<'w> Finder<'w> {
+impl Effects {
+    fn of(world: &World) -> Self {
+        let mut from = vec![0; world.events.len() + 1];
+        let causes = || world.events.iter().flat_map(|e| &e.causes);
+        for cause in causes() {
+            from[cause.index() + 1] += 1;
+        }
+        for n in 1..from.len() {
+            from[n] += from[n - 1];
+        }
+        let mut next = from.clone();
+        let mut list = vec![EventId(0); causes().count()];
+        for event in world.events.iter() {
+            for cause in &event.causes {
+                list[next[cause.index()]] = event.id;
+                next[cause.index()] += 1;
+            }
+        }
+        Self { from, list }
+    }
+
+    fn of_event(&self, event: EventId) -> &[EventId] {
+        &self.list[self.from[event.index()]..self.from[event.index() + 1]]
+    }
+}
+
+/// The log of a land, read both ways.
+#[derive(Clone, Copy)]
+struct Log<'w> {
+    world: &'w World,
+    effects: &'w Effects,
+}
+
+impl<'w> Log<'w> {
     fn event(&self, id: EventId) -> &'w Event {
         self.world.events.get(id).expect("causes are in the log")
     }
@@ -263,6 +500,13 @@ impl<'w> Finder<'w> {
         causes.next()
     }
 
+    /// The first that came of an event and is of this kind.
+    fn follows(&self, cause: EventId, is: impl Fn(&Event) -> bool) -> Option<&'w Event> {
+        let effects = self.effects.of_event(cause).iter();
+        let mut effects = effects.map(|e| self.event(*e));
+        effects.find(|e| is(e))
+    }
+
     fn plots(&self) -> Vec<Plot> {
         let mut plots = Vec::new();
         let mut helped: BTreeMap<(PersonId, PersonId), Vec<&Event>> = BTreeMap::new();
@@ -279,10 +523,7 @@ impl<'w> Finder<'w> {
                     reason: DeathReason::Starvation | DeathReason::Weakness,
                     ..
                 } => plots.extend(self.hunger(event)),
-                EventKind::FoodShared { .. }
-                | EventKind::FoodRefused
-                | EventKind::Sheltered
-                | EventKind::Befriended => {
+                EventKind::FoodShared { .. } | EventKind::FoodRefused | EventKind::Sheltered => {
                     if let [a, b] = event.people[..] {
                         helped.entry((a.min(b), a.max(b))).or_default().push(event);
                     }
@@ -290,7 +531,7 @@ impl<'w> Finder<'w> {
                 _ => {}
             }
         }
-        plots.extend(helped.into_values().filter_map(|h| self.help(&h)));
+        plots.extend(helped.into_values().flat_map(|h| self.help(&h)));
         plots
     }
 
@@ -318,7 +559,7 @@ impl<'w> Finder<'w> {
         let mut events = vec![(KEY, began.id)];
         let mut weight = 90;
         if let Some(grudge) = self.cause(began, |k| *k == EventKind::FellOut) {
-            events.push((3, grudge.id));
+            events.push((KEY - 1, grudge.id));
             events.extend(self.wrong(grudge));
             if self
                 .cause(grudge, |k| matches!(k, EventKind::Died { .. }))
@@ -412,10 +653,13 @@ impl<'w> Finder<'w> {
         })
     }
 
-    /// Two who married, what struck them, and how it ended.
-    fn love(&self, married: &Event) -> Option<Plot> {
+    /// Two who married, what struck them, and how it ended: once for each of the
+    /// hardest strikes, of which one is told.
+    fn love(&self, married: &Event) -> Vec<Plot> {
+        const STRIKES: usize = 3;
+        const HARD: i32 = 45;
         let [a, b] = married.people[..] else {
-            return None;
+            return Vec::new();
         };
         let mut events = vec![(KEY, married.id)];
         let mut weight = 10;
@@ -438,12 +682,10 @@ impl<'w> Finder<'w> {
             of.contains(&Some(a)) && of.contains(&Some(b))
         });
         let children: Vec<PersonId> = children.map(|c| c.id).collect();
-        let mut turn: Option<(i32, EventId)> = None;
+        let mut strikes: Vec<(i32, EventId)> = Vec::new();
         let mut strike = |hard: i32, event: &Event, events: &mut Vec<(i32, EventId)>| {
             events.push((if hard >= 30 { 5 } else { 2 }, event.id));
-            if turn.is_none_or(|(h, _)| hard > h) {
-                turn = Some((hard, event.id));
-            }
+            strikes.push((hard, event.id));
         };
         let mut born = children.iter().filter_map(|c| {
             let origin = self.event(self.world.person(*c).origin);
@@ -457,7 +699,8 @@ impl<'w> Finder<'w> {
                     && age < 18
                     && !event.approximate
                 {
-                    strike(45 - age, event, &mut events);
+                    let hard = if age < 2 { 20 } else { 45 - age };
+                    strike(hard, event, &mut events);
                 }
             }
         }
@@ -495,19 +738,27 @@ impl<'w> Finder<'w> {
                 }
             }
         }
-        let (hard, turn) = turn?;
-        // The turn is always told.
-        events.push((KEY, turn));
-        weight += hard;
-        Some(Plot {
-            kind: StoryKind::Love,
-            title: format!("{} and {}", self.given(a), self.given(b)),
-            people: [a, b].into_iter().chain(children).collect(),
-            events,
-            turn,
-            ended: parted,
-            weight,
-        })
+        // Many lose a child in its first year. That alone is no story.
+        if strikes.iter().map(|(hard, _)| hard).sum::<i32>() < HARD {
+            return Vec::new();
+        }
+        strikes.sort_by_key(|(hard, e)| (std::cmp::Reverse(*hard), *e));
+        let people: Vec<PersonId> = [a, b].into_iter().chain(children).collect();
+        let plot = |(hard, turn): (i32, EventId)| {
+            let mut events = events.clone();
+            // The turn is always told.
+            events.push((KEY, turn));
+            Plot {
+                kind: StoryKind::Love,
+                title: format!("{} and {}", self.given(a), self.given(b)),
+                people: people.clone(),
+                events,
+                turn,
+                ended: parted,
+                weight: weight + hard,
+            }
+        };
+        strikes.into_iter().take(STRIKES).map(plot).collect()
     }
 
     fn gone(&self, p: PersonId) -> Option<Tick> {
@@ -533,15 +784,12 @@ impl<'w> Finder<'w> {
         let beloved = married.people.iter().copied().find(|p| *p != chosen)?;
         let mut events = vec![(KEY - 1, loved.id), (KEY, married.id), (KEY, fell_out.id)];
         events.extend(self.first_met(loved));
-        let mut weight = 60;
+        let mut helped = false;
         let mut ended = false;
         let later = self.history(rival).filter(|e| e.id > fell_out.id);
         for event in later {
             let worth = match event.kind {
-                EventKind::Married => {
-                    weight += 5;
-                    KEY - 2
-                }
+                EventKind::Married => KEY - 2,
                 EventKind::FeudBegan { .. } if event.people.first() == Some(&rival) => KEY - 2,
                 EventKind::Died { .. } if !event.approximate => {
                     ended = true;
@@ -554,7 +802,7 @@ impl<'w> Finder<'w> {
                 EventKind::FoodShared { .. } | EventKind::Sheltered
                     if event.people.contains(&chosen) || event.people.contains(&beloved) =>
                 {
-                    weight += 30;
+                    helped = true;
                     KEY - 1
                 }
                 _ => continue,
@@ -568,50 +816,59 @@ impl<'w> Finder<'w> {
             events,
             turn: married.id,
             ended,
-            weight,
+            weight: if helped { 95 } else { 60 },
         })
     }
 
-    /// What two did for each other, or would not.
-    fn help(&self, between: &[&Event]) -> Option<Plot> {
-        let gave =
-            |e: &Event| matches!(e.kind, EventKind::FoodShared { .. } | EventKind::Sheltered);
-        let refused = |e: &Event| e.kind == EventKind::FoodRefused;
-        let first = between.iter().find(|e| gave(e) || refused(e))?;
-        let [giver, asker] = first.people[..] else {
-            return None;
-        };
-        // The one who was helped helps, or a door that was open is shut.
-        let turn = between.iter().find(|e| {
-            e.id > first.id
-                && (gave(e) || refused(e))
-                && (e.people.first() == Some(&asker) || gave(e) != gave(first))
-        });
-        let turn = turn?;
-        let mut weight = if turn.people.first() == Some(&asker) {
-            75
-        } else {
-            60
-        };
-        let turn = turn.id;
-        let mut events: Vec<(i32, EventId)> = Vec::new();
-        for event in between {
-            let worth = if event.id == first.id || event.id == turn {
-                KEY
-            } else {
-                KEY - 4
+    /// What two did for each other, or would not, for each turn it took: the one who
+    /// was helped helps, a door that was open is shut, or something came of it. Who
+    /// only gives again has no story.
+    fn help(&self, deeds: &[&Event]) -> Vec<Plot> {
+        let mut plots = Vec::new();
+        let gave = |e: &Event| e.kind != EventKind::FoodRefused;
+        let first = deeds[0];
+        for (n, deed) in deeds.iter().enumerate() {
+            let [giver, asker] = deed.people[..] else {
+                continue;
             };
-            events.push((worth, event.id));
-            if gave(event) || refused(event) {
-                let need = self.cause(event, |k| {
-                    matches!(k, EventKind::HouseBurned | EventKind::HouseholdShort { .. })
-                });
-                events.extend(need.map(|n| {
-                    let burned = n.kind == EventKind::HouseBurned;
-                    (if burned { KEY - 1 } else { 3 }, n.id)
-                }));
-                weight += 10 * i32::from(event.kind == EventKind::Sheltered);
+            let returned = deed.people.first() != first.people.first();
+            if n > 0 && (returned || gave(deed) != gave(first)) {
+                let weight = if returned { 75 } else { 60 };
+                plots.push(self.help_of(deeds, [first, deed], weight));
             }
+            for came in self
+                .effects
+                .of_event(deed.id)
+                .iter()
+                .map(|e| self.event(*e))
+            {
+                let weight = match came.kind {
+                    // Who gave is short of it.
+                    EventKind::HouseholdShort { .. } if came.people.contains(&giver) => 85,
+                    EventKind::FeudEnded { .. } => 80,
+                    EventKind::Befriended | EventKind::FellInLove { .. } => 60,
+                    EventKind::FellOut if came.people[..] == [asker, giver] => 55,
+                    _ => continue,
+                };
+                plots.push(self.help_of(deeds, [deed, came], weight));
+            }
+        }
+        plots
+    }
+
+    fn help_of(&self, deeds: &[&Event], [first, turn]: [&Event; 2], mut weight: i32) -> Plot {
+        let (giver, asker) = (first.people[0], first.people[1]);
+        let mut events: Vec<(i32, EventId)> = vec![(KEY, first.id), (KEY, turn.id)];
+        for event in deeds {
+            events.push((KEY - 4, event.id));
+            let need = self.cause(event, |k| {
+                matches!(k, EventKind::HouseBurned | EventKind::HouseholdShort { .. })
+            });
+            events.extend(need.map(|n| {
+                let burned = n.kind == EventKind::HouseBurned;
+                (if burned { KEY - 1 } else { 3 }, n.id)
+            }));
+            weight += 10 * i32::from(event.kind == EventKind::Sheltered);
         }
         let mut ended = false;
         for one in [giver, asker] {
@@ -622,15 +879,15 @@ impl<'w> Finder<'w> {
                 }
             }
         }
-        Some(Plot {
+        Plot {
             kind: StoryKind::Help,
             title: format!("{} at {}'s door", self.given(asker), self.given(giver)),
             people: vec![asker, giver],
             events,
-            turn,
+            turn: turn.id,
             ended,
             weight,
-        })
+        }
     }
 
     fn idea(&self, passed_over: &Event) -> Option<Plot> {
@@ -639,17 +896,14 @@ impl<'w> Finder<'w> {
         };
         let came = self.cause(passed_over, |k| matches!(k, EventKind::IdeaCame { .. }))?;
         let mut events = vec![(KEY - 3, came.id), (KEY, passed_over.id)];
-        let follows = |cause: EventId, is: fn(&EventKind) -> bool| {
-            let later = self.world.events.iter().skip(cause.index() + 1);
-            let mut later = later.filter(move |e| is(&e.kind) && e.causes.contains(&cause));
-            later.next()
-        };
-        events.extend(follows(passed_over.id, |k| *k == EventKind::FellOut).map(|e| (4, e.id)));
-        let begun = follows(came.id, |k| matches!(k, EventKind::WorkBegun { .. }))?;
+        let fell_out = self.follows(passed_over.id, |e| e.kind == EventKind::FellOut);
+        events.extend(fell_out.map(|e| (4, e.id)));
+        let begun = self.follows(came.id, |e| matches!(e.kind, EventKind::WorkBegun { .. }))?;
         events.push((KEY - 2, begun.id));
         let mut ended = false;
-        if let Some(done) = follows(begun.id, |k| matches!(k, EventKind::WorkFinished { .. })) {
-            events.push((KEY - 1, done.id));
+        let done = |e: &Event| matches!(e.kind, EventKind::WorkFinished { .. });
+        if let Some(done) = self.follows(begun.id, done) {
+            events.push((KEY, done.id));
             ended = true;
         }
         for one in [followed, passed] {
@@ -678,40 +932,103 @@ impl<'w> Finder<'w> {
         let person = self.world.person(dead);
         let mut events = vec![(KEY, died.id)];
         let mut people = vec![dead];
+        let mut weight = 65;
         let origin = self.event(person.origin);
         if matches!(origin.kind, EventKind::Born | EventKind::Arrived { .. }) {
-            events.push((KEY - 3, origin.id));
+            events.push((4, origin.id));
         }
-        let hunger = self.history(dead).filter(|e| e.id < died.id).filter(|e| {
-            matches!(e.kind, EventKind::HouseholdShort { .. }) && died.tick - e.tick < 2 * YEAR
-        });
-        events.extend(hunger.last().map(|e| (KEY - 2, e.id)));
-        let year = self.history(dead).filter(|e| died.tick - e.tick < YEAR);
-        events.extend(
-            year.filter(|e| e.kind == EventKind::FoodRefused)
-                .map(|e| (KEY - 2, e.id)),
-        );
-        let parents = [person.mother, person.father].into_iter().flatten();
+        // Whoever else ate at that table, named after the closest.
+        let mut at_table: Vec<PersonId> = Vec::new();
+        let lately = |e: &&Event| e.id < died.id && died.tick - e.tick < 2 * YEAR;
+        let short = self.history(dead).filter(lately);
+        let short = short.filter(|e| matches!(e.kind, EventKind::HouseholdShort { .. }));
+        if let Some(short) = short.last() {
+            events.push((KEY - 1, short.id));
+            at_table.extend(&short.people);
+            // Why the table was empty, and why the store was.
+            let why = |e: &Event| {
+                self.cause(e, |k| {
+                    matches!(
+                        k,
+                        EventKind::GranaryEmpty
+                            | EventKind::GranaryLow { .. }
+                            | EventKind::HouseBurned
+                            | EventKind::StoreBurned { .. }
+                            | EventKind::HarvestDone { .. }
+                    )
+                })
+            };
+            if let Some(store) = why(short) {
+                events.push((KEY - 4, store.id));
+                events.extend(why(store).map(|e| (KEY - 5, e.id)));
+            }
+            // Whoever sat at that table and starved too.
+            for other in short.people.iter().filter(|p| **p != dead) {
+                let starved = self.history(*other).find(|e| {
+                    let hunger = DeathReason::Starvation;
+                    let weak = DeathReason::Weakness;
+                    let soon = (e.tick - died.tick).abs() < YEAR;
+                    soon && matches!(e.kind, EventKind::Died { reason, .. } if reason == hunger || reason == weak)
+                });
+                if let Some(starved) = starved.filter(|e| !e.approximate) {
+                    people.push(*other);
+                    events.push((KEY - 4, starved.id));
+                    weight += 5;
+                }
+            }
+        }
+        for event in self.history(dead).filter(lately) {
+            match event.kind {
+                EventKind::FoodRefused => events.push((KEY - 2, event.id)),
+                EventKind::FoodShared { .. } if event.people.first() == Some(&dead) => {
+                    events.push((KEY - 3, event.id));
+                }
+                _ => {}
+            }
+        }
+        // Who was given the blame, and who took in those left behind.
+        for event in self
+            .effects
+            .of_event(died.id)
+            .iter()
+            .map(|e| self.event(*e))
+        {
+            match event.kind {
+                EventKind::FellOut => {
+                    events.push((KEY - 2, event.id));
+                    weight += 10;
+                }
+                EventKind::TakenIn => {
+                    events.push((KEY - 3, event.id));
+                    people.extend(&event.people);
+                }
+                _ => {}
+            }
+        }
         let partner = self.history(dead).filter(|e| e.kind == EventKind::Married);
         let partner: Vec<PersonId> = partner.flat_map(|e| e.people.clone()).collect();
-        let close = parents.chain(partner.into_iter().filter(|p| *p != dead));
+        let partner = partner.into_iter().filter(|p| *p != dead);
+        let parents = [person.mother, person.father].into_iter().flatten();
         let mut ended = true;
-        for kin in close.take(2) {
+        for kin in partner.chain(parents).take(2) {
             people.push(kin);
             for event in self.history(kin) {
                 let after = event.id > died.id;
                 let worth = match event.kind {
-                    EventKind::Married => 6,
+                    EventKind::Married => 4,
                     EventKind::Left { .. } if after => 5,
                     EventKind::Returned { .. } if after => 5,
                     EventKind::HouseholdFed if after => 2,
-                    EventKind::Died { .. } if !event.approximate => 4,
+                    EventKind::Died { .. } if !event.approximate => 3,
                     _ => continue,
                 };
                 events.push((worth, event.id));
             }
             ended &= !self.world.person(kin).is_resident();
         }
+        people.append(&mut at_table);
+        let mut seen = BTreeSet::new();
+        people.retain(|p| seen.insert(*p));
         Some(Plot {
             kind: StoryKind::Hunger,
             title: format!("The hunger year of {}", self.given(dead)),
@@ -719,7 +1036,7 @@ impl<'w> Finder<'w> {
             events,
             turn: died.id,
             ended,
-            weight: 45,
+            weight,
         })
     }
 }
@@ -734,8 +1051,9 @@ struct Teller<'a> {
     events: &'a [EventId],
     met: BTreeSet<PersonId>,
     before: Option<Tick>,
-    /// Whether the last two events were on one day.
+    /// Whether the last two events were on one day, or else within a month.
     same_day: bool,
+    same_month: bool,
 }
 
 impl<'a> Teller<'a> {
@@ -747,6 +1065,7 @@ impl<'a> Teller<'a> {
             met: BTreeSet::new(),
             before: None,
             same_day: false,
+            same_month: false,
         }
     }
 
@@ -772,6 +1091,8 @@ impl<'a> Teller<'a> {
                 format!("{when} {what}.")
             };
             self.same_day = self.before == Some(event.tick);
+            let soon = self.before.is_some_and(|b| event.tick - b <= MONTH);
+            self.same_month = soon && !self.same_day;
             self.before = Some(event.tick);
             told.push(Sentence { text, event: *id });
         }
@@ -799,6 +1120,7 @@ impl<'a> Teller<'a> {
         match passed {
             0 if self.same_day => "And".to_string(),
             0 => "That same day".to_string(),
+            _ if passed <= MONTH && self.same_month => "Soon after".to_string(),
             _ if passed <= MONTH => "Within the month".to_string(),
             _ if passed < 6 * MONTH && season == season_name(before) => {
                 format!("Later that {season}")
@@ -807,6 +1129,9 @@ impl<'a> Teller<'a> {
                 format!("The next {season}")
             }
             _ if passed < 6 * MONTH => format!("That {season}"),
+            _ if passed < YEAR + YEAR / 2 && season == season_name(before) => {
+                format!("The next {season}")
+            }
             _ if passed < YEAR + YEAR / 2 => format!("In the {season} of year {},", date.year),
             _ => format!("{} later", in_words(years)),
         }
@@ -827,6 +1152,16 @@ impl<'a> Teller<'a> {
         let age = person.age(tick);
         if age < 1 {
             return person.name();
+        }
+        if age < 14
+            && let Some(parent) = self.child_of_whom(p).filter(|q| self.met.contains(q))
+        {
+            let years = if age == 1 { "year" } else { "years" };
+            let parent = &self.world.person(parent).given;
+            return format!(
+                "{}, {age} {years} old and child of {parent},",
+                person.name()
+            );
         }
         let ties = self.world.ties.as_ref();
         let temper = ties.and_then(|t| t.nature(p).traits().next());
@@ -851,6 +1186,10 @@ impl<'a> Teller<'a> {
         let t = event.tick;
         let first = event.people.first().copied();
         let second = event.people.get(1).copied();
+        let by_told = event
+            .causes
+            .first()
+            .is_some_and(|c| self.events.contains(c));
         match (&event.kind, first, second) {
             (EventKind::FellInLove { returned }, Some(a), Some(b)) => {
                 let (a, b) = (self.who(a, t), self.who(b, t));
@@ -874,6 +1213,12 @@ impl<'a> Teller<'a> {
             }
             (EventKind::FoodShared { grams }, Some(giver), Some(asker)) => {
                 let kilos = (grams + 500) / 1000;
+                // Who asked speaks for a house in which somebody of the story lives.
+                let short = event.causes.first().and_then(|c| self.world.events.get(*c));
+                let ours = self.plot.people.iter().copied();
+                let mut ours = ours.filter(|p| short.is_some_and(|s| s.people.contains(p)));
+                let known = self.plot.people.contains(&asker);
+                let asker = ours.next().filter(|_| !known).unwrap_or(asker);
                 let (giver, asker) = (self.who(giver, t), self.whom(asker, t));
                 format!("{giver} gave {kilos} kg of food to the house of {asker}")
             }
@@ -891,7 +1236,20 @@ impl<'a> Teller<'a> {
                 let married = cause.is_some_and(|c| c.kind == EventKind::Married);
                 let child = married && (other.mother == Some(a) || other.father == Some(a));
                 let died = cause.is_some_and(|c| matches!(c.kind, EventKind::Died { .. }));
+                let causes = event
+                    .causes
+                    .iter()
+                    .filter_map(|c| self.world.events.get(*c));
+                let mut untold = causes.filter(|c| !self.events.contains(&c.id));
+                let love = untold.find(|c| matches!(c.kind, EventKind::FellInLove { .. }));
+                let love = love.and_then(|l| l.people.iter().find(|p| **p != a));
+                let love = love.filter(|_| married && !child).copied();
                 let (a, b) = (self.who(a, t), self.whom(b, t));
+                if let Some(love) = love {
+                    let love = self.whom(love, t);
+                    let a = a.trim_end_matches(',');
+                    return format!("{a}, who loved {love}, would not forgive {b}");
+                }
                 if child {
                     format!("{a} cast out {b} for it")
                 } else if died {
@@ -901,7 +1259,7 @@ impl<'a> Teller<'a> {
                 }
             }
             (EventKind::FeudBegan { .. }, Some(a), Some(b)) => {
-                let (a, b) = (self.who(a, t), self.whom(b, t));
+                let (a, b) = (self.who(a, t), self.who(b, t));
                 format!("{a} declared a feud on {b} and all of that house")
             }
             (EventKind::FeudTakenUp { .. }, Some(heir), Some(other)) => {
@@ -920,6 +1278,8 @@ impl<'a> Teller<'a> {
                     EventKind::Died { .. } => "died",
                     _ => "left the village",
                 });
+                // Unless that they went was told just now.
+                let parent = parent.filter(|_| !gone.is_some_and(|g| self.events.contains(&g.id)));
                 let parent = parent.map(|p| self.who(p, t));
                 let (heir, other) = (self.who(heir, t), self.whom(other, t));
                 match parent {
@@ -930,6 +1290,10 @@ impl<'a> Teller<'a> {
                 }
             }
             (EventKind::FeudEnded { by, .. }, ..) => match by {
+                FeudEnd::Marriage if !by_told => {
+                    "a wedding between the houses ended the feud".to_string()
+                }
+                FeudEnd::Gift if !by_told => "help in need ended the feud".to_string(),
                 FeudEnd::Marriage => "that wedding ended the feud".to_string(),
                 FeudEnd::Hardship => {
                     "the same hardship struck both houses, and they let the feud be".to_string()
@@ -970,9 +1334,12 @@ impl<'a> Teller<'a> {
                     self.world.person(dead).name()
                 };
                 let child = child.filter(|_| !known);
-                let of = child.map_or(String::new(), |p| {
-                    format!(", child of {},", self.whom(p, t))
-                });
+                let wed = self.wed_to(dead).filter(|_| !known);
+                let of = match (child, wed) {
+                    (Some(p), _) => format!(", child of {},", self.whom(p, t)),
+                    (None, Some(p)) => format!(", married to {},", self.whom(p, t)),
+                    _ => String::new(),
+                };
                 let how = match reason {
                     DeathReason::Starvation => "starved",
                     DeathReason::Weakness => "died, weakened by hunger,",
@@ -1010,8 +1377,37 @@ impl<'a> Teller<'a> {
                     self.one_of(event)
                 )
             }
-            (EventKind::HarvestDone { .. }, ..) => self.together("brought in the harvest", t),
-            (EventKind::FoodWon { source, .. }, ..) => {
+            (EventKind::WentHungry, Some(p), _) => format!("{} went hungry", self.who(p, t)),
+            (EventKind::Weakened, Some(p), _) => {
+                let ill = event
+                    .causes
+                    .iter()
+                    .filter_map(|c| self.world.events.get(*c));
+                let fever = ill.take(1).any(|e| e.kind == EventKind::FellIll);
+                let of = if fever { "the fever" } else { "hunger" };
+                format!("{} grew weak from {of}", self.who(p, t))
+            }
+            (EventKind::WorkScarce, ..) => format!(
+                "work no longer paid for the food of the house of {}",
+                self.one_of(event).trim_end_matches(',')
+            ),
+            (EventKind::GranaryEmpty, ..) => "the granary stood empty".to_string(),
+            (EventKind::GranaryLow { .. }, ..) => {
+                "the granary would not last until the next harvest".to_string()
+            }
+            (EventKind::HarvestDone { .. }, ..) if self.brought_together(event.id) => {
+                self.together("brought in the harvest", t)
+            }
+            (
+                EventKind::HarvestDone {
+                    per_ha_permille, ..
+                },
+                ..,
+            ) => {
+                let share = (per_ha_permille + 5) / 10;
+                format!("the harvest came to {share} % of what a perfect season gives")
+            }
+            (EventKind::FoodWon { source, .. }, ..) if self.brought_together(event.id) => {
                 let what = match source {
                     FoodSource::Game => "hunted",
                     FoodSource::Fish => "fished",
@@ -1020,7 +1416,7 @@ impl<'a> Teller<'a> {
                 };
                 self.together(what, t)
             }
-            (EventKind::WorkFinished { work, .. }, ..) if self.plot.kind != StoryKind::Idea => {
+            (EventKind::WorkFinished { work, .. }, ..) if self.brought_together(event.id) => {
                 self.together(&format!("built the {}", work.title()), t)
             }
             (EventKind::WorkBegun { work, .. }, ..) => {
@@ -1055,6 +1451,15 @@ impl<'a> Teller<'a> {
         parents.find(|q| self.plot.people.contains(q))
     }
 
+    /// Whom of the story somebody married last.
+    fn wed_to(&self, p: PersonId) -> Option<PersonId> {
+        let log = self.world.events.history(p).iter().rev();
+        let mut log = log.filter_map(|e| self.world.events.get(*e));
+        let married = log.find(|e| e.kind == EventKind::Married)?;
+        let mut pair = married.people.iter().copied();
+        pair.find(|q| *q != p && self.plot.people.contains(q))
+    }
+
     /// Whom of the story an event about a household struck.
     fn one_of(&mut self, event: &Event) -> String {
         let of = |p: &&PersonId| event.people.contains(p);
@@ -1073,6 +1478,13 @@ impl<'a> Teller<'a> {
                 format!("{a} and {b}")
             }
         }
+    }
+
+    /// Whether two of the story grew close over the work that this event ended.
+    fn brought_together(&self, work: EventId) -> bool {
+        let told = self.events.iter().filter_map(|e| self.world.events.get(*e));
+        let mut close = told.filter(|e| is_tie(e) && e.causes.contains(&work));
+        close.any(|e| self.plot.of_first_two(e))
     }
 
     /// The first two of the story at work.
@@ -1279,6 +1691,50 @@ mod tests {
         people: &[PersonId],
     ) -> EventId {
         world.events.push(tick, kind, causes, people, None, false)
+    }
+
+    /// A bad harvest, the store, the table, hunger and a death each cite the one before.
+    /// The finder asks for some of them only; the story tells the whole chain, and not
+    /// that a neighbour died that year.
+    #[test]
+    fn what_lies_between_is_told() {
+        let mut world = village();
+        let person = world.people.iter().find(|p| p.mother.is_some());
+        let person = person.expect("a child");
+        let (child, mother) = (person.id, person.mother.expect("found by her"));
+        let neighbour = world
+            .people
+            .iter()
+            .find(|p| p.household != person.household);
+        let neighbour = neighbour.expect("somebody else").id;
+        let harvest = EventKind::HarvestDone {
+            grams: 1,
+            lost_grams: 0,
+            per_ha_permille: 400,
+        };
+        let died = EventKind::Died {
+            reason: DeathReason::Starvation,
+            age: 5,
+        };
+        let short = EventKind::HouseholdShort { permille: 500 };
+        let mut at =
+            |tick, kind, cause, people: &[PersonId]| log(&mut world, tick, kind, &[cause], people);
+        let harvest = at(0, harvest, EventId(0), &[]);
+        let store = at(YEAR, EventKind::GranaryEmpty, harvest, &[]);
+        let table = at(2 * YEAR, short, store, &[child, mother]);
+        at(2 * YEAR, died.clone(), EventId(0), &[neighbour]);
+        let hungry = at(2 * YEAR + MONTH, EventKind::WentHungry, table, &[child]);
+        let weak = at(2 * YEAR + 2 * MONTH, EventKind::Weakened, hungry, &[child]);
+        let died = at(2 * YEAR + 3 * MONTH, died, weak, &[child]);
+        let told = stories(&world);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].kind, StoryKind::Hunger);
+        assert_eq!(
+            told[0].events,
+            [harvest, store, table, hungry, weak, died],
+            "{}",
+            told[0].text()
+        );
     }
 
     /// The last sentence of a story of these events.

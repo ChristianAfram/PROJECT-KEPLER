@@ -456,14 +456,6 @@ fn names(world: &World, story: &Story, id: EventId) -> bool {
     people.any(|p| event.people.contains(p) || at_home(p))
 }
 
-/// Whether an event is the cause of another one of the story, or comes of one, as the
-/// harvest does that two people brought in together.
-fn is_linked(world: &World, story: &Story, id: EventId) -> bool {
-    let causes = |e: EventId| &world.events.get(e).expect("logged").causes;
-    let mut others = story.events.iter();
-    others.any(|e| causes(*e).contains(&id) || causes(id).contains(e))
-}
-
 /// The most events of a story that hang together: each is the cause of another of
 /// them, or comes of one.
 fn linked(world: &World, story: &Story) -> usize {
@@ -548,13 +540,20 @@ fn t5_a_century_with_ties_takes_little_longer() {
 #[test]
 fn t4_every_world_tells_stories() {
     let mut fewest = usize::MAX;
-    let mut kinds = BTreeMap::new();
+    // How many there are of each kind, and in how many worlds.
+    let mut kinds: BTreeMap<StoryKind, (usize, usize)> = BTreeMap::new();
+    let mut in_each = Vec::new();
     for run in centuries() {
         let world = run.world();
         let told = stories(world);
         fewest = fewest.min(told.len());
-        for story in &told {
-            *kinds.entry(story.kind).or_insert(0) += 1;
+        in_each.push(told.len());
+        let of_world: BTreeSet<StoryKind> = told.iter().map(|s| s.kind).collect();
+        for kind in of_world {
+            let of_kind = told.iter().filter(|s| s.kind == kind).count();
+            let (all, worlds) = kinds.entry(kind).or_default();
+            *all += of_kind;
+            *worlds += 1;
         }
         assert!(told.len() >= STORIES, "{}: {}", run.at(), told.len());
         let mut used = BTreeSet::new();
@@ -564,9 +563,11 @@ fn t4_every_world_tells_stories() {
             assert!(story.until - story.from >= LEAST_SPAN, "{what}");
             let about_them = story.events.iter().filter(|e| names(world, story, **e));
             assert!(about_them.count() >= FEWEST, "{what}");
-            assert!(linked(world, story) >= FEWEST, "{what}");
+            // All of it, and so the turn, and nothing that merely names them.
+            assert_eq!(linked(world, story), story.events.len(), "{what}");
             let kind = |id: EventId| &world.events.get(id).expect("logged").kind;
-            // Help that is only given again, or refused again, took no turn.
+            // Help that is only given again, or refused again, took no turn. It takes
+            // one if the other gives, a door shuts or opens, or something comes of it.
             if story.kind == StoryKind::Help {
                 let of_two = |e: &EventId| {
                     let help = matches!(
@@ -577,14 +578,18 @@ fn t4_every_world_tells_stories() {
                     (help || event.kind == EventKind::FoodRefused).then_some((help, &event.people))
                 };
                 let deeds: Vec<_> = story.events.iter().filter_map(of_two).collect();
-                assert!(deeds.iter().any(|d| *d != deeds[0]), "{what}");
+                let of_help = of_two(&story.turn).is_none() && {
+                    let turn = world.events.get(story.turn).expect("logged");
+                    let told = |c: &&EventId| story.events.contains(c);
+                    let mut causes = turn.causes.iter().filter(told);
+                    causes.any(|c| of_two(c).is_some())
+                };
+                assert!(of_help || deeds.iter().any(|d| *d != deeds[0]), "{what}");
             }
             let turn = story.events.iter().position(|e| *e == story.turn);
             assert!(turn.is_some_and(|n| n > 0), "{what}");
             assert!((3..=6).contains(&story.told.len()), "{what}");
             for event in &story.events {
-                let belongs = names(world, story, *event) || is_linked(world, story, *event);
-                assert!(belongs, "{event} in {what}");
                 assert!(used.insert(*event), "{event} is told twice: {what}");
                 let approximate = world.events.get(*event).is_some_and(|e| e.approximate);
                 assert!(!approximate, "{event} in {what}");
@@ -601,7 +606,9 @@ fn t4_every_world_tells_stories() {
             }
         }
     }
-    println!("at least {fewest} stories in every world: {kinds:?}");
+    in_each.sort_unstable();
+    let median = in_each[in_each.len() / 2];
+    println!("at least {fewest} stories in every world, median {median}: {kinds:?}");
 }
 
 #[test]
