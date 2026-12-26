@@ -71,8 +71,8 @@ impl Sim {
         self
     }
 
-    /// This world from here on, had everybody just met: no ties, no feuds and no
-    /// tempers. For telling what they change.
+    /// This world from here on, had everybody just met: no ties and no feuds. For
+    /// telling what they change.
     pub fn as_strangers(&self) -> Self {
         let mut world = self.world.clone();
         world.ties = world.ties.as_ref().map(Ties::of_strangers);

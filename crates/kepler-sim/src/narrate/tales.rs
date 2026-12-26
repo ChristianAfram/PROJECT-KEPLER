@@ -4,8 +4,10 @@
 use super::{capitalise, one_work, place, title};
 use crate::events::{Event, EventKind, Find};
 use crate::gods::God;
-use crate::tales::{About, Crowd, Facts, Hero, Moral, Named, Slot, Spot, Tale, TaleId, Telling};
-use crate::tales::{Root, Scene, When};
+use crate::tales::{
+    About, Crowd, Facts, Hero, Moral, Named, Root, Scene, Slot, Spot, Tale, TaleId, Tales, Telling,
+    When,
+};
 use crate::world::World;
 
 /// A story as it is told here, one sentence without a full stop: "In year 34 many of us
@@ -18,7 +20,8 @@ pub fn told(world: &World, tale: &Tale) -> String {
     telling(world, facts.about, &tale.telling)
 }
 
-pub(super) fn telling(world: &World, about: About, told: &Telling) -> String {
+/// The same of a telling by itself, as somebody knows it who was told no more.
+pub fn telling(world: &World, about: About, told: &Telling) -> String {
     let mut words = format!(
         "{} {}, {}",
         capitalise(when(told.when)),
@@ -26,7 +29,7 @@ pub(super) fn telling(world: &World, about: About, told: &Telling) -> String {
         what(about, told.number)
     );
     if let Some(hero) = told.hero {
-        words += &format!("; {}", deed(about, &hero_name(world, hero)));
+        words += &format!("; {}", deed(about, &called(world, hero)));
     }
     if let Some(god) = told.doer {
         words += &format!("; it was {}", behind(god));
@@ -121,15 +124,21 @@ fn deed(about: About, name: &str) -> String {
     }
 }
 
-fn hero_name(world: &World, hero: Hero) -> String {
+/// What somebody in a story is called here, "somebody" if nobody could say.
+pub(crate) fn hero_name(world: &World, tales: &Tales, hero: Hero) -> String {
     let here = hero.land == world.homeland;
-    let from_afar = world.tales.as_ref().and_then(|t| t.names.get(&hero));
+    let from_afar = tales.names.get(&hero);
     let name = match hero.who {
         _ if !here => from_afar.cloned(),
         Named::Person(id) => world.people.get(id.index()).map(|p| p.name()),
         Named::House(id) => super::household_name(world, Some(id)),
     };
     name.unwrap_or("somebody".into())
+}
+
+fn called(world: &World, hero: Hero) -> String {
+    let tales = world.tales.as_ref();
+    tales.map_or("somebody".into(), |t| hero_name(world, t, hero))
 }
 
 fn moral(lesson: Moral) -> String {
@@ -161,7 +170,7 @@ fn subject(about: About) -> String {
 fn value(world: &World, about: About, told: &Telling, slot: Slot) -> String {
     match slot {
         Slot::Doer => told.doer.map_or("nobody", title).into(),
-        Slot::Hero => told.hero.map_or("nobody".into(), |h| hero_name(world, h)),
+        Slot::Hero => told.hero.map_or("nobody".into(), |h| called(world, h)),
         Slot::Number => number(told.number).trim_end_matches(" of us").into(),
         Slot::When => when(told.when),
         Slot::Place => scene(world, about, told.place),
@@ -201,6 +210,15 @@ fn story_of(world: &World, id: TaleId) -> String {
 pub(super) fn dreamt(world: &World, tale: TaleId, slot: Slot) -> String {
     let story = story_of(world, tale);
     format!("a dream of {story}, and of {}", meaning(slot))
+}
+
+/// What somebody decided to tell, to follow their name.
+pub(super) fn chosen(world: &World, tale: TaleId, change: Option<Slot>) -> String {
+    let story = story_of(world, tale);
+    match change {
+        None => format!("chose to tell {story} as it was told to them"),
+        Some(slot) => format!("chose to tell {story}, and another way {}", meaning(slot)),
+    }
 }
 
 /// Every event that is about a story.
@@ -253,6 +271,16 @@ pub(super) fn happened(world: &World, event: &Event) -> String {
         EventKind::TaleForgotten { tale } => {
             format!("nobody told {} any more", story_of(world, tale))
         }
+        EventKind::DreamPassedOver { tale, slot } => {
+            let story = story_of(world, tale);
+            let who = super::whose(world, event);
+            let other = event.people.get(1).map(|p| super::named(world, *p));
+            format!(
+                "{who}, had dreamt of {}, but the village went by what {} says of {story}",
+                meaning(slot),
+                other.unwrap_or("an elder".into())
+            )
+        }
         EventKind::RuinFound {
             find,
             read_as,
@@ -278,13 +306,19 @@ fn changed(world: &World, id: TaleId, slot: Slot) -> String {
         return format!("{} changed", story_of(world, id));
     };
     let value = |told| value(world, facts.about, told, slot);
-    format!(
-        "{} is told another way: {} was {} and is now {}",
-        story_of(world, id),
-        meaning(slot),
-        value(&before.telling),
-        value(&now.telling)
-    )
+    let says = match slot {
+        Slot::Doer => "now has it that behind it was",
+        Slot::Hero => "now names",
+        Slot::Number => "now has it that it befell",
+        Slot::When => "now has it that it was",
+        Slot::Place => "now has it that it happened",
+        Slot::Lesson => "now teaches",
+    };
+    let (story, new) = (story_of(world, id), value(&now.telling));
+    match value(&before.telling).as_str() {
+        "nobody" | "nothing" => format!("{story} {says} {new}"),
+        old => format!("{story} {says} {new}, and no longer {old}"),
+    }
 }
 
 fn found(world: &World, find: Find, read_as: About, right: bool) -> String {

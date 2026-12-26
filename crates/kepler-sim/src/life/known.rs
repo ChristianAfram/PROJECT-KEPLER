@@ -22,6 +22,7 @@ use crate::ids::PersonId;
 use crate::ledger::{Food, Money};
 use crate::people::{Occupation, Person, Status};
 use crate::systems::{demography, life as acts};
+use crate::tales::{About, TaleId, Telling};
 use crate::ties::{FRIENDS_AT, TieKind};
 use crate::works::{Stage, WorkKind};
 use crate::world::{StoreBand, World};
@@ -135,10 +136,20 @@ pub struct Known {
     pub works: Vec<WorkKind>,
     /// The gods they believe in themselves, and out of what.
     pub believes: Vec<(God, Feeling)>,
+    /// The stories they know, in the order in which the village began to tell them.
+    pub stories: Vec<Story>,
     /// What they still hold to.
     pub decided: Vec<Choice>,
     /// Their own life, oldest first.
     pub remembers: Vec<Remembered>,
+}
+
+/// A story as somebody knows it, true or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Story {
+    pub tale: TaleId,
+    pub about: About,
+    pub told: Telling,
 }
 
 /// Something that can be decided this evening.
@@ -229,6 +240,7 @@ pub fn known(world: &World) -> Option<Known> {
         customs: CustomKind::ALL.map(|kind| world.customs.form(kind)),
         works: standing.map(|w| w.kind).collect(),
         believes: believes.collect(),
+        stories: stories(world, me.id),
         decided: will_of(world, me.id).iter().map(|w| w.choice).collect(),
         remembers: remembers(world, me),
     })
@@ -255,6 +267,28 @@ pub fn evening(world: &World) -> Option<Evening> {
         beside: beside.map(|p| met(world, me, p, true)).collect(),
         open: open.filter(|o| free_at + o.minutes <= until).collect(),
     })
+}
+
+fn stories(world: &World, me: PersonId) -> Vec<Story> {
+    let tales = world.tales.iter();
+    let known = tales.flat_map(|t| {
+        t.held
+            .iter()
+            .filter(|h| t.knows(me, h.seat))
+            .map(move |h| (t, h))
+    });
+    let known = known.filter_map(|(tales, held)| {
+        let tale = tales.get(held.tale)?;
+        Some(Story {
+            tale: TaleId {
+                home: world.homeland,
+                nth: held.tale,
+            },
+            about: tales.facts(tale)?.about,
+            told: tale.telling,
+        })
+    });
+    known.collect()
 }
 
 fn housemates<'w>(world: &'w World, me: &'w Person) -> impl Iterator<Item = &'w Person> {
@@ -289,7 +323,7 @@ pub(crate) fn beside(world: &World, me: PersonId, began: Tick) -> Vec<PersonId> 
     }
     if demography::may_marry(world, person) {
         let suits = others().filter(|p| demography::may_marry(world, p));
-        let suits = suits.filter(|p| demography::matches(world, person, p));
+        let suits = suits.filter(|p| demography::suits(world, person, p));
         let apart = |p: &Person| (p.age(world.tick) - person.age(world.tick)).abs();
         join(suits.map(|p| (apart(p), p.id)).collect(), MATCHES);
     }
@@ -390,7 +424,7 @@ fn remembers(world: &World, me: &Person) -> Vec<Remembered> {
             EventKind::FellOut if first => Moment::FellOutWith(other?),
             EventKind::FeudBegan { .. } | EventKind::FeudTakenUp { .. } => Moment::FeudWith(other?),
             EventKind::FeudEnded { .. } => Moment::PeaceWith(other?),
-            EventKind::Chosen { choice } => Moment::Chose(choice),
+            EventKind::Chosen { choice } if first => Moment::Chose(choice),
             EventKind::Answered { choice, yes } if !first => Moment::Asked {
                 choice,
                 of: other?,

@@ -67,6 +67,36 @@ jobs:
           cache-on-failure: true
       - run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli
 
+  # S1 and S3 with their numbers printed. Goes when this branch is merged.
+  life-numbers:
+    if: github.ref == 'refs/heads/m9/one'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      LIFE_THREADS: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p kepler-sim --test life -- --nocapture
+
+  # An experiment, not a gate yet: red means that a choice does not last so long.
+  life-lasts:
+    if: github.ref == 'refs/heads/m9/life'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        # The short spans show whether the measure can see a choice at all.
+        years: [10, 25, 50, 100, 200, 500]
+    env:
+      LIFE_THREADS: 4
+      S2_YEARS: ${{ matrix.years }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p kepler-sim --test life s2 -- --ignored --nocapture
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 90

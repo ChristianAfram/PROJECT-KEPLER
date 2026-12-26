@@ -571,6 +571,11 @@ pub enum EventKind {
         command: Command,
         why: Refusal,
     },
+    /// The first dreamt how it was, but the village went by what the second says.
+    DreamPassedOver {
+        tale: TaleId,
+        slot: Slot,
+    },
 
     // More of one life, see [`crate::life`].
     /// What the first in `people` said to what the second had chosen to ask of them.
@@ -599,8 +604,12 @@ pub enum Find {
 pub enum Refusal {
     /// The world was founded without myths.
     NoMyths,
-    /// This version of the program cannot do it.
-    NotYet,
+    /// Nobody grown of that number lives here.
+    NobodyThere,
+    /// That story, as it was, is not told here today.
+    NotTold,
+    /// It is told so already.
+    AlreadySo,
     /// Only somebody who lives here and is grown can be lived in.
     NobodyToLive,
     /// One life at a time.
@@ -619,8 +628,6 @@ pub enum Refusal {
     NotNow,
     /// The same was decided within a year.
     DecidedLately,
-    /// The village tells no stories yet.
-    NoTales,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

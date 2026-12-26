@@ -13,14 +13,14 @@ use crate::ledger::{Food, Money};
 use crate::narrate::tests::every_kind;
 use crate::sim::Sim;
 use crate::systems::demography::kinship;
-use crate::tales::{Held, WithMyths};
+use crate::tales::{Crowd, Root, WithMyths};
 use crate::ties::{Bonds, Nature};
 
 /// Somebody's evening after some years, in a village with feuds, faith and hunger.
-fn an_evening(seed: u64) -> (World, PersonId) {
+fn an_evening(seed: u64, years: i64) -> (World, PersonId) {
     let sim = Sim::found_among(Homeland::Valley, seed, Tradition::Living, WithGods::On);
     let mut sim = sim.with_ties(Bonds::On).with_myths(WithMyths::On);
-    sim.advance_years(6);
+    sim.advance_years(years);
     sim.advance(next_evening(sim.world().tick) - sim.world().tick);
     let mut world = sim.into_world();
     let ties = world.ties.as_ref().expect("ties");
@@ -50,7 +50,7 @@ fn elsewhere(world: &World, me: PersonId) -> Vec<HouseholdId> {
     homes.filter(|h| *h != own).collect()
 }
 
-const HIDDEN: [Hidden; 13] = [
+const HIDDEN: [Hidden; 15] = [
     ("favour", |world, _| {
         let gods = world.gods.as_mut().expect("gods");
         for god in God::ALL {
@@ -160,9 +160,29 @@ const HIDDEN: [Hidden; 13] = [
         away.is_some()
     }),
     ("the truth about stories", |world, _| {
+        let here = world.here(EventId(1));
         let tales = world.tales.as_mut().expect("tales");
-        tales.facts.clear();
-        tales.held = Vec::<Held>::new();
+        for facts in tales.facts.values_mut() {
+            facts.root = Root::MadeUp;
+            facts.at = here;
+            facts.truly = facts.truly.map_or(Some(God::Rival), |_| None);
+            facts.first.doer = facts.truly;
+            facts.first.number = Crowd::One;
+        }
+        !tales.facts.is_empty()
+    }),
+    ("who else knows a story", |world, me| {
+        let everybody = world.residents.clone();
+        let tales = world.tales.as_mut().expect("tales");
+        let mine = tales.known.of(me);
+        let others = everybody.iter().filter(|p| **p != me);
+        others.for_each(|p| tales.known.set(*p, mine));
+        true
+    }),
+    ("a story they do not know", |world, me| {
+        let tales = world.tales.as_mut().expect("tales");
+        let known = tales.known.of(me);
+        tales.held.retain(|h| known >> h.seat & 1 != 0);
         true
     }),
     ("the course of the life", |world, _| {
@@ -175,24 +195,37 @@ const HIDDEN: [Hidden; 13] = [
 
 #[test]
 fn no_hidden_fact_shows() {
-    for seed in 1..=4 {
-        let (world, me) = an_evening(seed);
+    let mut otherwise = 0;
+    // Stories can be told otherwise only once they are some years old.
+    for (seed, years) in [(1, 6), (2, 6), (3, 6), (4, 6), (1, 16), (2, 16), (3, 16)] {
+        let (world, me) = an_evening(seed, years);
         let before = shown(&world);
         assert!(
             before.1.beside.len() > 4 && before.1.open.len() > 4,
             "seed {seed}"
         );
+        let tells = |c| {
+            matches!(
+                c,
+                Choice::Tell {
+                    change: Some(_),
+                    ..
+                }
+            )
+        };
+        otherwise += before.1.open.iter().filter(|o| tells(o.choice)).count();
         for (what, change) in HIDDEN {
             let mut other = world.clone();
             assert!(change(&mut other, me), "seed {seed}: {what} is there");
             assert_eq!(shown(&other), before, "seed {seed}: {what}");
         }
     }
+    assert!(otherwise > 0, "nobody could tell a story otherwise");
 }
 
 #[test]
 fn no_event_shows_that_they_had_no_part_in() {
-    let (world, me) = an_evening(2);
+    let (world, me) = an_evening(2, 6);
     let before = shown(&world);
     let myself = world.person(me);
     // Two who are nothing to them by blood, nor beside them.
@@ -220,7 +253,7 @@ fn no_event_shows_that_they_had_no_part_in() {
 /// What befell them they know, but not what only the log knows of it.
 #[test]
 fn whose_doing_it_was_does_not_show() {
-    let (world, me) = an_evening(3);
+    let (world, me) = an_evening(3, 6);
     let shown_with = |kind: EventKind, causes: &[EventId]| {
         let mut world = world.clone();
         world
@@ -258,7 +291,7 @@ fn whose_doing_it_was_does_not_show() {
 /// The test above would notice.
 #[test]
 fn what_they_do_know_shows() {
-    let (world, me) = an_evening(2);
+    let (world, me) = an_evening(2, 6);
     let before = shown(&world);
     let friend = before.1.beside[0].id;
     let mut fed = world.clone();

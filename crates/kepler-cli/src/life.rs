@@ -92,6 +92,13 @@ pub fn evening(world: &World) -> String {
         let held: Vec<String> = known.decided.iter().map(ToString::to_string).collect();
         let _ = writeln!(out, "holds to: {}", held.join(", "));
     }
+    if !known.stories.is_empty() {
+        let _ = writeln!(out, "stories they know:");
+    }
+    for story in &known.stories {
+        let words = narrate::telling(world, story.about, &story.told);
+        let _ = writeln!(out, "  {} {words}", story.tale);
+    }
     let last = known.remembers.len().saturating_sub(REMEMBERED);
     for past in &known.remembers[last..] {
         let _ = writeln!(

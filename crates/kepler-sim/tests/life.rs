@@ -4,8 +4,7 @@
 //! Told apart from the gates, because the village cannot do it yet:
 //! - The eighth choice, to lead founders out, is a departure together: nobody can found
 //!   a place of their own.
-//! - Nobody tells stories, so S3 counts those who think well of somebody (`FOND`) where
-//!   it asks for tellers, and S2 cannot look for a place lived in or a work shunned.
+//! - S2 cannot look for a place that was founded.
 
 mod livers;
 
@@ -18,6 +17,7 @@ use kepler_sim::events::{LeaveReason, Refusal};
 use kepler_sim::gods::God;
 use kepler_sim::life::{self, Choice, LIVED_FROM, Standing};
 use kepler_sim::save::{RealmArchive, TRUNK};
+use kepler_sim::tales::Named;
 use kepler_sim::ties::TieKind;
 use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Sim, World};
 use livers::{
@@ -234,7 +234,7 @@ struct Kind {
     came: fn(&World, &Event) -> bool,
 }
 
-const KINDS: [Kind; 13] = [
+const KINDS: [Kind; 14] = [
     Kind {
         name: "trade",
         chose: |c| matches!(c, Choice::Trade(_)),
@@ -290,6 +290,11 @@ const KINDS: [Kind; 13] = [
             let why = LeaveReason::OwnWill;
             matches!(&e.kind, EventKind::Left { reason, .. } if *reason == why)
         },
+    },
+    Kind {
+        name: "tell otherwise",
+        chose: |c| matches!(c, Choice::Tell { change, .. } if change.is_some()),
+        came: |_, e| matches!(e.kind, EventKind::TaleChanged { .. }),
     },
     // These leave no event of their own; what they change is looked at below.
     Kind {
@@ -491,11 +496,10 @@ fn one_life_is_lived_at_a_time_and_a_power_ends_it_for_good() {
     let again = Some(Refusal::DecidedLately);
     assert_eq!(why(&mut sim, Command::Choose { choice }), again);
     let tale = Choice::Tell {
-        tale: "valley:t0".parse().expect("a tale"),
+        tale: "valley:t99".parse().expect("a tale"),
         change: None,
     };
-    let untold = Some(Refusal::NoTales);
-    assert_eq!(why(&mut sim, Command::Choose { choice: tale }), untold);
+    assert_eq!(why(&mut sim, Command::Choose { choice: tale }), not_now);
 
     // Three hours are for so much and no more.
     let mut spent = 30;
@@ -539,6 +543,51 @@ fn one_life_is_lived_at_a_time_and_a_power_ends_it_for_good() {
         Some(Refusal::GivenUp)
     );
     take_up(&mut sim, b);
+}
+
+/// Somebody, their parents and grandparents.
+fn forebears(world: &World, p: PersonId) -> Vec<PersonId> {
+    let parents = |p: &PersonId| [world.person(*p).mother, world.person(*p).father];
+    let near: Vec<PersonId> = parents(&p).into_iter().flatten().collect();
+    let far = near.iter().flat_map(parents).flatten();
+    [p].into_iter().chain(far).chain(near.clone()).collect()
+}
+
+/// Love is for the unmarried from 18 to 45 who are not close kin.
+#[test]
+fn nobody_can_court_who_is_married_too_young_too_old_or_close_kin() {
+    let mut courted = 0;
+    for seed in SEEDS {
+        let mut sim = found(land(seed), seed);
+        // Long enough for cousins to have grown up.
+        sim.advance_years(35);
+        let evening = life::next_evening(sim.world().tick);
+        sim.advance(evening - sim.world().tick);
+        for me in sim.world().residents.clone() {
+            let world = sim.world();
+            if world.person(me).age(world.tick) < LIVED_FROM {
+                continue;
+            }
+            let mut sim = sim.clone();
+            take_up(&mut sim, me);
+            let world = sim.world();
+            for open in life::evening(world).expect("an evening").open {
+                let Choice::Court(other) = open.choice else {
+                    continue;
+                };
+                courted += 1;
+                for p in [me, other].map(|p| world.person(p)) {
+                    let age = p.age(world.tick);
+                    assert!((18..=45).contains(&age) && p.partner.is_none(), "{}", p.id);
+                }
+                let theirs = forebears(world, other);
+                let mine = forebears(world, me);
+                assert!(mine.iter().all(|p| !theirs.contains(p)), "{me} and {other}");
+            }
+        }
+    }
+    println!("{courted} could be courted");
+    assert!(courted > 50);
 }
 
 #[test]
@@ -662,16 +711,14 @@ fn a_life_can_be_lived_otherwise_from_the_day_of_a_choice() {
 const S3_LIVES: usize = 20;
 const S3_BEFORE: i64 = 8;
 const S3_LONGEST: i64 = 160;
-/// Warmth from which somebody thinks well of another.
-const FOND: i32 = 100;
 
 #[derive(Default)]
 struct Line {
-    /// Of the first life: children, mean silver of the house and mean number of those
-    /// who think well of them.
+    /// Of the first life: children, mean silver of the house, and how many know a story
+    /// that names them when the line has come to its third life or its end.
     children: usize,
     silver: i64,
-    fond: i64,
+    tellers: i64,
     /// Asked and refused, by whether it was a friend, a stranger or anybody else.
     asked: [[usize; 2]; 3],
     lives: usize,
@@ -705,9 +752,6 @@ fn line(mut sim: Sim, first: PersonId, way: Way) -> Line {
         sim.advance(evening - sim.world().tick);
         let world = sim.world();
         if life::standing(world) == Standing::Lives(first) {
-            let ties = world.ties.iter().flat_map(|t| t.all());
-            let fond = ties.filter(|t| t.to == first && t.warmth >= FOND);
-            told.fond += fond.count() as i64;
             told.silver += life::known(world).map_or(0, |k| k.silver);
             evenings += 1;
         }
@@ -731,11 +775,21 @@ fn line(mut sim: Sim, first: PersonId, way: Way) -> Line {
         .filter(|p| [p.mother, p.father].contains(&Some(first)))
         .count();
     told.silver /= evenings.max(1);
-    told.fond /= evenings.max(1);
+    told.tellers = tellers(world, first) as i64;
     told.ended = after(world, from).any(|e| e.kind == EventKind::LineEnded);
     told.wrong = wrong_heirs(world, from);
     told.wrong.extend(world.audit());
     told
+}
+
+/// Who lives here and knows a story in which this person has a name.
+fn tellers(world: &World, of: PersonId) -> usize {
+    let tales = world.tales.as_ref().expect("tales");
+    let named = tales.held.iter().filter(|h| {
+        let hero = tales.get(h.tale).and_then(|t| t.telling.hero);
+        hero.is_some_and(|h| h.land == world.homeland && h.who == Named::Person(of))
+    });
+    named.map(|h| tales.known_to(world, h.seat)).sum()
 }
 
 /// Deaths of who was lived in that neither went to a living heir nor ended the line.
@@ -797,7 +851,7 @@ fn s3_a_life_is_a_game() {
         let three = [
             mean(|l| l.children as i64),
             mean(|l| l.silver),
-            mean(|l| l.fond),
+            mean(|l| l.tellers),
         ];
         let mut here = [[0; 2]; 3];
         for l in &lines {
@@ -811,7 +865,7 @@ fn s3_a_life_is_a_game() {
         let third = lines.iter().filter(|l| l.lives >= 3).count();
         let ended = lines.iter().filter(|l| l.ended).count();
         println!(
-            "S3 {name}: {:.2} children, {:.0} pence, {:.2} fond of them; answers {here:?} \
+            "S3 {name}: {:.2} children, {:.0} pence, {:.2} tell of them; answers {here:?} \
              [yes, no] of friends, strangers, others; {third} of {S3_LIVES} reach a third \
              life, {ended} lines ended",
             three[0], three[1], three[2]

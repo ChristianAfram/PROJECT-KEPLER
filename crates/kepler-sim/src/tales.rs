@@ -233,6 +233,26 @@ impl Telling {
         new
     }
 
+    /// Both as one story, told as this one is, for more people knew it: with whoever
+    /// is named, blamed and learnt from in the other where this one has nobody and
+    /// nothing, the larger number and the longer ago.
+    pub fn merged(&self, other: &Self) -> Self {
+        Self {
+            doer: self.doer.or(other.doer),
+            hero: self.hero.or(other.hero),
+            number: self.number.max(other.number),
+            when: match (self.when, other.when) {
+                (When::Year(a), When::Year(b)) => When::Year(a.min(b)),
+                (a, b) => a.max(b),
+            },
+            place: self.place,
+            lesson: match self.lesson {
+                Moral::Nothing => other.lesson,
+                lesson => lesson,
+            },
+        }
+    }
+
     /// The slots in which the two are not the same.
     pub fn differs(&self, other: &Self) -> impl Iterator<Item = Slot> {
         let (this, other) = (*self, *other);
@@ -308,9 +328,84 @@ pub struct Held {
     pub seat: u8,
     /// When it last changed here, or was first told here.
     pub changed: Tick,
+    /// When it was first told here, or the like of it last happened.
+    pub fresh: Tick,
     /// The `TaleTaught`, `TeachingSplit` or `TeachingRenewed` that keeps it a
     /// teaching.
     pub taught: Option<EventId>,
+}
+
+/// What each person knows, a bit for each seat, from the first who knows anything to
+/// the last. Everybody is asked every year, so this is one row of bytes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    from: u32,
+    row: Vec<u8>,
+}
+
+impl Known {
+    pub fn of(&self, person: PersonId) -> u8 {
+        let at = person.index().checked_sub(self.from as usize);
+        at.and_then(|at| self.row.get(at)).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn set(&mut self, person: PersonId, known: u8) {
+        if self.row.is_empty() {
+            self.from = person.0;
+        }
+        if person.0 < self.from {
+            let more = (self.from - person.0) as usize;
+            self.row.splice(0..0, std::iter::repeat_n(0, more));
+            self.from = person.0;
+        }
+        let at = (person.0 - self.from) as usize;
+        if at >= self.row.len() {
+            self.row.resize(at + 1, 0);
+        }
+        self.row[at] = known;
+    }
+
+    pub(crate) fn learn(&mut self, person: PersonId, seat: u8) {
+        self.set(person, self.of(person) | 1 << seat);
+    }
+
+    fn clear(&mut self, seat: u8) {
+        self.row.iter_mut().for_each(|k| *k &= !(1 << seat));
+    }
+
+    fn join(&mut self, one: u8, other: u8) {
+        self.row
+            .iter_mut()
+            .for_each(|k| *k |= (*k >> one & 1) << other);
+    }
+
+    /// Leave out those before the first and after the last who know anything.
+    pub(crate) fn trim(&mut self) {
+        let first = self.row.iter().position(|k| *k != 0);
+        let last = self.row.iter().rposition(|k| *k != 0);
+        let (Some(first), Some(last)) = (first, last) else {
+            *self = Self::default();
+            return;
+        };
+        self.row.truncate(last + 1);
+        self.row.drain(..first);
+        self.from += first as u32;
+    }
+
+    fn is_within(&self, people: usize) -> bool {
+        self.row.len() <= people && self.from as usize <= people - self.row.len()
+    }
+
+    pub fn people(&self) -> impl Iterator<Item = (PersonId, u8)> {
+        let known = self.row.iter().zip(self.from..);
+        known
+            .filter(|(k, _)| **k != 0)
+            .map(|(k, p)| (PersonId(p), *k))
+    }
+
+    fn with(&self, seat: u8) -> usize {
+        self.row.iter().map(|k| usize::from(k >> seat & 1)).sum()
+    }
 }
 
 /// The stories of one village. Written by the tales system.
@@ -324,9 +419,11 @@ pub struct Tales {
     pub facts: BTreeMap<TaleId, Facts>,
     /// What people from other lands are called of whom stories are told here.
     pub names: BTreeMap<Hero, String>,
-    /// Which of the stories held each resident knows, a bit each. Whoever knows none
-    /// is not listed.
-    pub known: BTreeMap<PersonId, u8>,
+    /// Which of the stories held each resident knows. Whoever has died or left since
+    /// the last year end is still in it.
+    pub known: Known,
+    /// The same of those who left lately and may tell them elsewhere.
+    pub(crate) away: BTreeMap<PersonId, u8>,
     /// Events of the log already looked at.
     pub(crate) heard: usize,
 }
@@ -341,15 +438,39 @@ impl Tales {
         self.facts.get(&tale.first)
     }
 
-    /// How many know the story in this seat.
-    pub fn knowing(&self, seat: u8) -> usize {
-        let bit = 1 << seat;
-        self.known.values().filter(|k| *k & bit != 0).count()
+    /// How many knew the story in this seat when the year's stories were told. Who left
+    /// since is still among them; [`Tales::known_to`] has those who are here.
+    pub(crate) fn knowing(&self, seat: u8) -> usize {
+        self.known.with(seat)
+    }
+
+    /// How many of those who live here today know it, at any time of the year.
+    pub fn known_to(&self, world: &World, seat: u8) -> usize {
+        let here = world.residents.iter();
+        here.filter(|p| self.knows(**p, seat)).count()
+    }
+
+    /// Whether they know it, or did when they left.
+    pub(crate) fn knew(&self, person: PersonId, seat: u8) -> bool {
+        let away = self.away.get(&person).copied().unwrap_or(0);
+        (self.known.of(person) | away) >> seat & 1 != 0
+    }
+
+    /// Nobody knows what was in this seat any more.
+    pub(crate) fn clear(&mut self, seat: u8) {
+        self.known.clear(seat);
+        self.away.values_mut().for_each(|k| *k &= !(1 << seat));
+    }
+
+    /// Whoever knows one story knows the other too.
+    pub(crate) fn join(&mut self, one: u8, other: u8) {
+        self.known.join(one, other);
+        let away = self.away.values_mut();
+        away.for_each(|k| *k |= (*k >> one & 1) << other);
     }
 
     pub fn knows(&self, person: PersonId, seat: u8) -> bool {
-        let known = self.known.get(&person);
-        known.is_some_and(|k| k & (1 << seat) != 0)
+        self.known.of(person) >> seat & 1 != 0
     }
 
     /// For loading: whether all that is told here can be looked up. What lies in other
@@ -386,7 +507,9 @@ impl Tales {
             let free = bit != 0 && seats & bit == 0;
             seats |= bit;
             free && self.get(h.tale).is_some()
-                && (0..=world.tick).contains(&h.changed)
+                && [h.changed, h.fresh]
+                    .iter()
+                    .all(|t| (0..=world.tick).contains(t))
                 && h.taught.is_none_or(event)
         });
         let facts = self.facts.values();
@@ -394,12 +517,31 @@ impl Tales {
             && facts.into_iter().all(|f| {
                 named(&f.first) && f.tick <= world.tick && (f.at.land != here || event(f.at.event))
             })
+            && self.known.is_within(world.people.len())
             && self
                 .known
-                .iter()
-                .all(|(p, k)| person(*p) && k & !seats == 0)
+                .people()
+                .chain(self.away.iter().map(|(p, k)| (*p, *k)))
+                .all(|(p, k)| person(p) && k & !seats == 0)
             && self.heard <= world.events.len()
     }
+}
+
+/// A telling and those before it, the latest first, each by the better known of the
+/// two where two ran together. It ends early if a land it came through is not among
+/// `lands`.
+pub fn descent(lands: &[World], id: TaleId) -> Vec<(TaleId, &Tale)> {
+    let look_up = |id: TaleId| {
+        let land = lands.iter().find(|w| w.homeland == id.home)?;
+        land.tales.as_ref()?.get(id.nth)
+    };
+    let mut line = Vec::new();
+    let mut next = Some(id);
+    while let Some((id, tale)) = next.and_then(|id| Some((id, look_up(id)?))) {
+        line.push((id, tale));
+        next = tale.from[0];
+    }
+    line
 }
 
 /// The telling that this event made.
@@ -456,6 +598,29 @@ mod tests {
         let halfway = told.with(Slot::Doer, &other);
         assert!(halfway.differs(&other).eq([Slot::When]));
         assert_eq!(halfway.with(Slot::When, &other), other);
+    }
+
+    #[test]
+    fn who_knows_what_is_kept_whatever_the_order() {
+        let mut known = Known::default();
+        for p in [40, 12, 90] {
+            known.learn(PersonId(p), 3);
+        }
+        known.learn(PersonId(12), 0);
+        known.set(PersonId(90), 0);
+        known.trim();
+        let people: Vec<_> = known.people().collect();
+        assert_eq!(people, [(PersonId(12), 0b1001), (PersonId(40), 0b1000)]);
+        assert_eq!((known.from, known.row.len()), (12, 29));
+        assert_eq!((known.with(3), known.with(0)), (2, 1));
+        known.join(0, 5);
+        assert_eq!(known.of(PersonId(12)), 0b10_1001);
+        known.clear(3);
+        known.clear(0);
+        known.clear(5);
+        known.trim();
+        assert_eq!(known, Known::default());
+        assert_eq!(known.of(PersonId(7)), 0);
     }
 
     #[test]

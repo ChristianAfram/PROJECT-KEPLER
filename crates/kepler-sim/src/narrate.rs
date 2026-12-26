@@ -26,7 +26,8 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 
 mod tales;
 
-pub use tales::{root, told};
+pub(crate) use tales::hero_name;
+pub use tales::{root, telling, told};
 
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {
@@ -501,6 +502,7 @@ fn sentence(world: &World, event: &Event) -> String {
         | EventKind::TeachingRenewed { .. }
         | EventKind::TeachingSplit { .. }
         | EventKind::TaleForgotten { .. }
+        | EventKind::DreamPassedOver { .. }
         | EventKind::RuinFound { .. } => tales::happened(world, event),
 
         EventKind::LifeTaken => format!("you began to live the life of {}", whose(world, event)),
@@ -541,6 +543,7 @@ fn sentence(world: &World, event: &Event) -> String {
                 Choice::Trade(_) => "to teach their trade to",
                 Choice::Forgive(_) => "to make peace with",
                 Choice::LeadOut => "to go out into the world with",
+                Choice::Tell { .. } => "to tell it as it was told by",
                 _ => "to stand by the word of",
             };
             let says = if *yes { "agreed" } else { "refused" };
@@ -622,8 +625,7 @@ fn chosen(world: &World, choice: Choice) -> String {
         Choice::SpeakForCustom(form) => {
             format!("chose to speak for a village that {}", form.practice())
         }
-        Choice::Tell { change: None, .. } => "chose to tell a story as it was told to them".into(),
-        Choice::Tell { .. } => "chose to tell a story another way".into(),
+        Choice::Tell { tale, change } => tales::chosen(world, tale, change),
         Choice::Pray(god) => format!("chose to pray to {}", title(god)),
         Choice::TurnAway(god) => format!("chose to turn away from {}", title(god)),
         Choice::Stay => "chose to stay".into(),
@@ -840,7 +842,9 @@ impl Refusal {
     pub fn words(self) -> &'static str {
         match self {
             Self::NoMyths => "this world was founded without stories and lives",
-            Self::NotYet => "that cannot be done yet",
+            Self::NobodyThere => "nobody grown of that name lives here",
+            Self::NotTold => "that story is not told here today",
+            Self::AlreadySo => "it is told that way already",
             Self::NobodyToLive => "only a grown villager can be lived in",
             Self::Living => "one life is lived at a time",
             Self::GivenUp => "that life was given up when a power was used",
@@ -850,7 +854,6 @@ impl Refusal {
             Self::TooLate => "the evening was too short for it",
             Self::NotNow => "nobody and nothing there raised the question",
             Self::DecidedLately => "that had been decided within the year",
-            Self::NoTales => "the village tells no stories",
         }
     }
 }
@@ -1317,7 +1320,7 @@ pub(crate) mod tests {
             Command::LeaveLife,
         ];
         for command in slots.into_iter().chain(lived) {
-            let why = Refusal::NotYet;
+            let why = Refusal::NotNow;
             kinds.extend([
                 EventKind::Command(command),
                 EventKind::CommandRefused { command, why },
@@ -1340,6 +1343,10 @@ pub(crate) mod tests {
                 taught: EventId(0),
             },
             EventKind::TaleForgotten { tale },
+            EventKind::DreamPassedOver {
+                tale,
+                slot: Slot::Doer,
+            },
             EventKind::RuinFound {
                 find: Find::Work(0),
                 read_as: About::Fever,

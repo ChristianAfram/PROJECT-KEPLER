@@ -37,7 +37,8 @@
 //!   75 % couples with 0-3 children, the rest single adults.
 //! - Where people have ties, one household a month at most comes home to somebody it is
 //!   close to (`come_home`), once the store is Ample again and nobody here lacks work.
-//!   It asks for no plenty beyond that, and cites the tie too.
+//!   It asks for no plenty beyond that, and cites the tie too, the store, and if want of
+//!   work drove it out the latest `WorkReturned` since.
 //! - By custom strangers are sent for (these chances rise, and the custom is
 //!   among the causes) or turned away; those who left may always come back.
 //! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
@@ -463,7 +464,14 @@ fn come_home(world: &mut World, dice: &mut Dice) {
     if let Some((tie, home, left, reason)) = dearest
         && dice.chance(HOMECOMING)
     {
-        let mut causes = arrival_causes(world, reason);
+        // What was looked at: that the store is full, and for who found no work that
+        // everybody here has some. Land that lies idle draws strangers, not them.
+        let mut causes = arrival_causes(world, ArriveReason::Plenty);
+        if reason == ArriveReason::Work {
+            let since = world.events.iter().rev().take_while(|e| e.id > left);
+            let mut since = since.filter(|e| e.kind == EventKind::WorkReturned);
+            causes.extend(since.next().map(|e| e.id));
+        }
         causes.extend([left, tie.why]);
         // No free plot: they stay away.
         world.come_back(home, reason, &causes);
@@ -1064,6 +1072,33 @@ mod tests {
                     .any(|c| is_left(&w.events.get(*c).unwrap().clone()))
             );
         }
+    }
+
+    #[test]
+    fn who_comes_home_to_work_cites_what_was_looked_at() {
+        let (mut w, [home, _], why) = kin(1);
+        w.land.arable_ha = 1;
+        feed(&mut w);
+        w.economy.days_of_food = 0;
+        // Somebody died, whose land lies idle, and it was sown without them.
+        let origin = [EventId(0)];
+        let idle = w.emit_person(EventKind::Retired, &origin, PersonId(30));
+        w.agriculture.labour_lost = vec![idle];
+        w.agriculture.last_sowing = Some(idle);
+        let members = w.household(home).members.clone();
+        let left = w.depart(&members, LeaveReason::NoWork, &origin);
+        w.agriculture.labour_lost = vec![idle];
+        let works = w.emit_household(EventKind::WorkReturned, &origin, HouseholdId(3));
+        let come: Vec<Event> = (0..48).flat_map(|_| month(&mut w)).collect();
+        let reason = ArriveReason::Work;
+        let home = come
+            .iter()
+            .find(|e| e.kind == EventKind::Returned { reason });
+        let causes = &home.expect("came home").causes;
+        for cited in [works, left, why] {
+            assert!(causes.contains(&cited), "{causes:?}");
+        }
+        assert!(!causes.contains(&idle), "{causes:?}");
     }
 
     #[test]

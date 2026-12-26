@@ -29,6 +29,7 @@ use kepler_sim::people::Status;
 use kepler_sim::save::{
     Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
 };
+use kepler_sim::tales::{TaleId, descent};
 use kepler_sim::works::{SOUND, Stage};
 use kepler_sim::{
     Bonds, Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, WithGods,
@@ -50,7 +51,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 103] = [
+const KINDS: [&str; 104] = [
     "founding",
     "command",
     "weather-turned",
@@ -152,6 +153,7 @@ const KINDS: [&str; 103] = [
     "chosen",
     "kept-company",
     "command-refused",
+    "dream-passed-over",
     "answered",
     "trade-taken",
 ];
@@ -212,11 +214,12 @@ enum Action {
     /// Intervene: drought <years>, cold <years>, fair <years>, rain <mm>,
     /// gift-grain <tonnes>, open-stores <months>, gift-money <pounds>,
     /// settlers <households>, fever <1 to 3>, strike <home:12, work:0 or store>,
-    /// heal <person> or inspire <person> <work>.
+    /// heal <person>, inspire <person> <work> or dream <person> <story> <doer, hero,
+    /// number, when, place or lesson>.
     Do {
         what: Intervention,
-        /// The number, what to strike, or who and which work.
-        #[arg(required = true, num_args = 1..=2)]
+        /// The number, what to strike, or who and which work, or story and what in it.
+        #[arg(required = true, num_args = 1..=3)]
         on: Vec<String>,
         /// Where, in a world of all lands.
         #[arg(long)]
@@ -303,6 +306,14 @@ enum Action {
         /// The life and the ties of one person.
         #[arg(long)]
         person: Option<PersonId>,
+        /// One land of a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// What a village tells of its past, what that goes back to and how it changed.
+    Tales {
         /// One land of a world of all lands.
         #[arg(long)]
         land: Option<Homeland>,
@@ -520,6 +531,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Works { .. }
         | Action::Faith { .. }
         | Action::Stories { .. }
+        | Action::Tales { .. }
         | Action::Events { .. }
         | Action::Why { .. }
         | Action::Road { .. }
@@ -630,6 +642,13 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 (Asked::Land(world), Some(person)) => told_life(world, *person)?,
                 (Asked::Realm(realm), None) => realm::stories(realm, *first),
                 (Asked::Realm(_), Some(_)) => return Err(realm::NAME_A_LAND.into()),
+            }
+        }
+        Action::Tales { land, branch } => {
+            let head = Head::read(file, branch)?;
+            match head.pick(*land)? {
+                Asked::Land(world) => told_tales(std::slice::from_ref(world), world),
+                Asked::Realm(realm) => realm::tales(realm),
             }
         }
         Action::Faith { land, branch } => {
@@ -1569,10 +1588,52 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::Chosen { .. } => 98,
         EventKind::KeptCompany => 99,
         EventKind::CommandRefused { .. } => 100,
-        EventKind::Answered { .. } => 101,
-        EventKind::TradeTaken { .. } => 102,
+        EventKind::DreamPassedOver { .. } => 101,
+        EventKind::Answered { .. } => 102,
+        EventKind::TradeTaken { .. } => 103,
     };
     KINDS[index]
+}
+
+/// Every story a village tells, what it goes back to, and what became of it since.
+/// `lands` are those whose logs can be read for that.
+fn told_tales(lands: &[World], world: &World) -> String {
+    let Some(tales) = &world.tales else {
+        return "this world was founded without stories\n".into();
+    };
+    let mut out = String::new();
+    let line = |land: Homeland, event| {
+        let land = lands.iter().find(|w| w.homeland == land);
+        land.map(|w| narrate::line(w, event))
+    };
+    for held in &tales.held {
+        let Some(tale) = tales.get(held.tale) else {
+            continue;
+        };
+        let id = TaleId {
+            home: world.homeland,
+            nth: held.tale,
+        };
+        let known = tales.known_to(world, held.seat) * 100 / world.residents.len().max(1);
+        let taught = if held.taught.is_some() {
+            ", taught"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "{id}, known to {known} %{taught}");
+        let _ = writeln!(out, "  {}", narrate::told(world, tale));
+        if let Some(facts) = tales.facts(tale) {
+            let root = line(facts.at.land, facts.at.event).unwrap_or("not known here".into());
+            let _ = writeln!(out, "  {}, {}: {root}", narrate::root(facts), facts.at.land);
+        }
+        for (id, tale) in descent(lands, id).into_iter().rev() {
+            if let Some(event) = line(id.home, tale.event) {
+                let _ = writeln!(out, "    {}: {event}", id.home);
+            }
+        }
+    }
+    let _ = writeln!(out, "stories told: {}", tales.held.len());
+    out
 }
 
 /// Each story with its title, years and events, then what is told of it.

@@ -33,7 +33,7 @@ use crate::realm::{Realm, Registers};
 use crate::road::{Identity, Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
-use crate::tales::Tales;
+use crate::tales::{TaleId, Tales};
 use crate::ties::Ties;
 use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
@@ -762,6 +762,7 @@ impl Timeline for Realm {
             && self.road.under_way.iter().all(|j| self.is_possible(j))
             && self.registers_resolve()
             && self.beliefs_are_possible()
+            && self.lands.iter().all(|w| self.tales_resolve(w))
     }
 
     fn wake(&mut self) {
@@ -783,6 +784,22 @@ impl Realm {
             let there = |why| self.event(why).is_some();
             f.reasons().all(there)
         }) && self.beliefs.keys().copied().eq(travellers)
+    }
+
+    /// Whatever a story told here goes back to in another land is known there.
+    fn tales_resolve(&self, world: &World) -> bool {
+        let Some(tales) = &world.tales else {
+            return true;
+        };
+        let told = |id: &TaleId| {
+            let there = self.land(id.home).tales.as_ref();
+            there.is_some_and(|t| t.get(id.nth).is_some())
+        };
+        tales
+            .made
+            .iter()
+            .all(|t| t.from.iter().flatten().all(told) && told(&t.first))
+            && tales.facts.values().all(|f| self.event(f.at).is_some())
     }
 
     fn is_possible(&self, journey: &Journey) -> bool {

@@ -8,13 +8,13 @@
 //!   from who stands beside (`questions`). The same thing is not decided twice within a
 //!   year, nor while they hold to it. The world never waits for a decision.
 //! - Asking. Who courts, wants a trade, offers peace, speaks for something or would lead
-//!   others out needs another to agree. They answer (`Answered`) by what they feel for
+//!   others out, or tells a story otherwise than it is told, needs another to agree. They answer (`Answered`) by what they feel for
 //!   who asks, by their temper, by how often they were asked and by how things are; luck decides only between. The tie
 //!   is a cause of the answer where they would have told a stranger something else.
 //! - A choice that needs nobody, or was granted, becomes a will. What comes of it is up
 //!   to the system that owns the decision: `demography` for trades and weddings, `ties`
 //!   for food, quarrels and peace, `works` and `customs` for what is spoken for,
-//!   `faith` for prayer, `migration` for who goes. It cites the `Chosen`, or the
+//!   `faith` for prayer, `migration` for who goes. A story is told at once (`tales`). It cites the `Chosen`, or the
 //!   `Answered`.
 //! - `KeptCompany`: an evening spent on somebody who did not say no brings the two
 //!   closer, once a month.
@@ -35,7 +35,7 @@ use crate::gods::God;
 use crate::ids::{EventId, PersonId};
 use crate::life::{self, Choice, LIVED_FROM, Lives, Passing, Will};
 use crate::people::{Occupation, Person};
-use crate::systems::{System, customs, demography, migration, works};
+use crate::systems::{System, customs, demography, migration, tales, works};
 use crate::ties::{TieKind, Trait};
 use crate::world::World;
 
@@ -209,14 +209,6 @@ fn cannot_choose(world: &World, lives: &Lives, choice: Choice) -> Option<Refusal
     if !world.person(me).is_resident() {
         return Some(Refusal::FarAway);
     }
-    if let Choice::Tell { .. } = choice {
-        let any = world.tales.iter().any(|t| !t.held.is_empty());
-        return Some(if any {
-            Refusal::NotYet
-        } else {
-            Refusal::NoTales
-        });
-    }
     let Some((began, until)) = life::tonight(world.tick) else {
         return Some(Refusal::NoEvening);
     };
@@ -354,7 +346,7 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
         }
         let met = felt(p).map(|t| t.why);
         let free = demography::may_marry(world, who) && demography::may_marry(world, other);
-        if free && demography::matches(world, who, other) {
+        if free && demography::suits(world, who, other) {
             ask(Choice::Court(p), Some(p), met);
             ask(Choice::Refuse(p), Some(p), met);
         }
@@ -387,6 +379,11 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
         }
         for (form, because) in customs::talked_of(world) {
             ask(Choice::SpeakForCustom(form), listener, Some(because));
+        }
+    }
+    if listener.is_some() {
+        for (tale, change, because) in tales::to_tell(world, me) {
+            ask(Choice::Tell { tale, change }, listener, Some(because));
         }
     }
     for god in God::ALL {
@@ -431,8 +428,11 @@ fn choose(world: &mut World, choice: Choice, command: EventId) {
         (lives.course.evening, lives.course.spent) = (began, ends - began);
     }
     let causes: Vec<EventId> = [command].into_iter().chain(question.raised).collect();
-    let chosen = log(world, EventKind::Chosen { choice }, &causes, &[me]);
     let to = question.to;
+    // Whom a story was told to is remembered with it.
+    let hears = to.filter(|_| matches!(choice, Choice::Tell { .. }));
+    let who: Vec<PersonId> = [me].into_iter().chain(hears).collect();
+    let chosen = log(world, EventKind::Chosen { choice }, &causes, &who);
     match choice {
         Choice::Court(_)
         | Choice::Trade(_)
@@ -483,11 +483,20 @@ fn choose(world: &mut World, choice: Choice, command: EventId) {
                 keep_company(world, me, other, chosen);
             }
         }
+        Choice::Tell { tale, change } => {
+            let Some(asked) = to else { return };
+            tales::tell(world, me, tale, &beside);
+            if let Some(slot) = change
+                && let Some(yes) = ask(world, asked, me, choice, chosen)
+            {
+                tales::retell_as(world, me, tale, slot, yes);
+            }
+            keep_company(world, me, asked, chosen);
+        }
         // Done at once by `ties`.
         Choice::Quarrel(_) => {}
         Choice::Refuse(_)
         | Choice::Deny(_)
-        | Choice::Tell { .. }
         | Choice::Pray(_)
         | Choice::TurnAway(_)
         | Choice::Stay
@@ -593,7 +602,7 @@ fn leans(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Option
         Choice::Forgive(_) => {
             TO_PEACE + when(is(Trait::Generous), GENEROUS) + when(is(Trait::Proud), PROUD)
         }
-        Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) => {
+        Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) | Choice::Tell { .. } => {
             let followed = behind(world, me) / 20;
             TO_A_WORD + followed.clamp(-LOOKED_UP_TO, LOOKED_UP_TO) + when(feud, AT_FEUD)
         }
@@ -617,7 +626,7 @@ mod tests {
     use crate::homeland::Homeland;
     use crate::life::{Heir, Standing};
     use crate::sim::Sim;
-    use crate::tales::WithMyths;
+    use crate::tales::{Slot, TaleId, WithMyths};
     use crate::ties::Bonds;
 
     fn village(years: i64) -> World {
@@ -661,6 +670,102 @@ mod tests {
         let handed = handed.find(|e| e.kind == EventKind::LifeHandedOn);
         let handed = handed.expect("handed on");
         assert_eq!((&handed.causes[..], handed.people[1]), (&[died][..], dead));
+    }
+
+    /// Somebody without kin or partner, on an evening, and a story they know.
+    fn alone_with_a_story(world: &mut World) -> (PersonId, TaleId) {
+        world.tick = life::next_evening(world.tick);
+        let tales = world.tales.as_ref().expect("tales");
+        let held = tales.held[0];
+        let alone = world.residents.iter().copied().find(|p| {
+            let grown = is_grown(world, world.person(*p));
+            grown
+                && life::heir(world, world.ties.as_ref(), *p).is_none()
+                && questions(world, *p, &life::beside(world, *p, world.tick))
+                    .iter()
+                    .any(|q| matches!(q.choice, Choice::SpeakForWork(_) | Choice::Quarrel(_)))
+        });
+        let alone = alone.expect("somebody without kin");
+        let tales = world.tales.as_mut().expect("tales");
+        tales.known.learn(alone, held.seat);
+        world.lives.as_mut().expect("lives").lived = Some(alone);
+        let tale = TaleId {
+            home: world.homeland,
+            nth: held.tale,
+        };
+        (alone, tale)
+    }
+
+    #[test]
+    fn who_hears_a_story_knows_it_and_who_heard_most_is_the_last_heir() {
+        let mut world = village(12);
+        let (me, tale) = alone_with_a_story(&mut world);
+        let beside = life::beside(&world, me, world.tick);
+        let seat = world.tales.as_ref().expect("tales").held[0].seat;
+        for p in &beside {
+            let tales = world.tales.as_mut().expect("tales");
+            tales.known.set(*p, tales.known.of(*p) & !(1 << seat));
+        }
+        world.tales.as_mut().expect("tales").held[0].fresh = 0;
+        let choice = Choice::Tell { tale, change: None };
+        assert_eq!(refusal(&world, Command::Choose { choice }), None);
+        choose(&mut world, choice, EventId(0));
+        let tales = world.tales.as_ref().expect("tales");
+        assert!(beside.iter().any(|p| tales.knows(*p, seat)));
+        assert_eq!(tales.held[0].fresh, world.tick);
+        let kind = EventKind::Chosen { choice };
+        let told = world.events.iter().rev().find(|e| e.kind == kind);
+        let told = told.expect("logged");
+        let heir = life::heir(&world, world.ties.as_ref(), me).expect("an heir");
+        assert_eq!((heir.person, heir.tie), (told.people[1], Some(told.id)));
+        assert!(tales.knows(heir.person, seat));
+    }
+
+    #[test]
+    fn a_story_is_told_as_one_person_has_it_if_the_other_agrees() {
+        // Until somebody agrees.
+        for years in 14..24 {
+            let mut world = village(years);
+            let (me, _) = alone_with_a_story(&mut world);
+            let beside = life::beside(&world, me, world.tick);
+            let open = questions(&world, me, &beside).into_iter();
+            let mut open = open.map(|q| q.choice);
+            let Some(choice) = open.find(|c| {
+                matches!(
+                    c,
+                    Choice::Tell {
+                        change: Some(_),
+                        ..
+                    }
+                )
+            }) else {
+                continue;
+            };
+            let Choice::Tell { tale, change } = choice else {
+                unreachable!("a story");
+            };
+            choose(&mut world, choice, EventId(0));
+            let last = |wanted: fn(&EventKind) -> bool| {
+                let event = world.events.iter().rev().find(|e| wanted(&e.kind));
+                event.expect("logged")
+            };
+            let answer = last(|k| matches!(k, EventKind::Answered { .. }));
+            let tales = world.tales.as_ref().expect("tales");
+            let agreed = EventKind::Answered { choice, yes: true };
+            if answer.kind != agreed {
+                assert!(tales.held.iter().any(|h| h.tale == tale.nth), "as before");
+                continue;
+            }
+            let new = tales.made.last().expect("told anew");
+            assert_eq!(new.from[0], Some(tale));
+            let before = tales.get(tale.nth).expect("a telling").telling;
+            let slots: Vec<Slot> = before.differs(&new.telling).collect();
+            assert_eq!(slots, [change.expect("a slot")]);
+            let event = world.events.get(new.event).expect("logged");
+            assert!(event.causes.contains(&answer.id), "{event:?}");
+            return;
+        }
+        panic!("nobody agreed");
     }
 
     #[test]

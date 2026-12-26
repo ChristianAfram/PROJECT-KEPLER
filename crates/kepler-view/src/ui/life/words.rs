@@ -5,8 +5,10 @@
 
 use kepler_sim::clock::{Date, HOUR, Season, Tick};
 use kepler_sim::events::{DeathReason, EventKind};
-use kepler_sim::life::{Choice, Evening, LIVED_FROM, Larder, Met, Open, Relation};
+use kepler_sim::life::{self, Choice, Evening, LIVED_FROM, Larder, Met, Open, Relation};
+use kepler_sim::narrate;
 use kepler_sim::people::{Occupation, Sex, Status};
+use kepler_sim::tales::{Slot, TaleId};
 use kepler_sim::{Event, God, PersonId, WorkKind, World};
 
 /// Courting is never put on screen where either is younger.
@@ -53,6 +55,16 @@ impl Names<'_> {
         self.world.person(id).given.to_string()
     }
 
+    /// A story in words, as the one lived in would tell it. The simulation words
+    /// it for a god who reads it: here the god is not "you".
+    fn story(&self, tale: TaleId, change: Option<Slot>) -> Option<String> {
+        let told = life::would_tell(self.world, tale, change)?;
+        let known = life::known(self.world)?;
+        let about = known.stories.iter().find(|s| s.tale == tale)?.about;
+        let words = narrate::telling(self.world, about, &told);
+        Some(words.replace("it was your doing", "it was the old god's doing"))
+    }
+
     /// A choice as something to decide. `to` is who it is put to.
     pub fn choice(&self, choice: Choice, to: Option<PersonId>) -> String {
         let to = to.map_or_else(|| "them".into(), |p| self.person(p));
@@ -68,8 +80,13 @@ impl Names<'_> {
             Choice::SpeakForCustom(form) => {
                 format!("Tell {to} you want a village that {}", form.practice())
             }
-            // The simulation refuses these for now, and they are not shown.
-            Choice::Tell { .. } => "Tell a story".into(),
+            Choice::Tell { tale, change } => match self.story(tale, change) {
+                Some(story) if change.is_some() => {
+                    format!("Tell {to} it your way: \u{201c}{story}\u{201d}")
+                }
+                Some(story) => format!("Tell {to}: \u{201c}{story}\u{201d}"),
+                None => format!("Tell {to} a story"),
+            },
             Choice::Pray(to) => format!("Pray to {}", god(to)),
             Choice::TurnAway(from) => format!("Turn away from {}", god(from)),
             Choice::Stay => "Decide to stay, whatever comes".into(),
@@ -113,6 +130,8 @@ impl Names<'_> {
                     let both: Vec<String> = come.into_iter().chain(stay).collect();
                     both.join(" ")
                 }
+                Choice::Tell { .. } if yes.is_empty() => format!("{whom} would not have it so."),
+                Choice::Tell { .. } => format!("{whom} will tell it your way now."),
                 _ if yes.is_empty() => format!("{whom} said no."),
                 Choice::Court(_) => format!("{whom} said yes. You are promised to each other."),
                 Choice::Trade(t) => format!("{whom} agreed to teach you {}.", to_learn(t)),
@@ -128,6 +147,7 @@ impl Names<'_> {
             Choice::Quarrel(_) => format!("You quarrelled with {whom}."),
             Choice::Pray(to) => format!("You will pray to {}.", god(to)),
             Choice::TurnAway(from) => format!("You have turned away from {}.", god(from)),
+            Choice::Tell { .. } => format!("You told it to {whom}."),
             Choice::Stay => "You will stay.".into(),
             Choice::Go => "You have made up your mind to go.".into(),
             Choice::LeadOut => "Nobody there was ready to leave with you.".into(),
@@ -219,6 +239,7 @@ fn weight(choice: Choice) -> u8 {
         Choice::Court(_) => 0,
         Choice::Trade(_) => 1,
         Choice::Give(_) => 2,
+        Choice::Tell { change: None, .. } => 3,
         Choice::Forgive(_) => 3,
         Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) => 4,
         Choice::Refuse(_) => 5,
@@ -239,8 +260,8 @@ fn is_own(open: &Open) -> bool {
 }
 
 /// What is open with `person`, or with oneself where that is `me`, in the order
-/// it is shown. Only what the evening offers, never a story, and no courting of
-/// or by anybody too young.
+/// it is shown. Only what the evening offers, and no courting of or by anybody
+/// too young.
 pub fn open_with<'e>(
     world: &World,
     evening: &'e Evening,
@@ -260,7 +281,6 @@ pub fn open_with<'e>(
             }
         })
         .filter(|o| match o.choice {
-            Choice::Tell { .. } => false,
             Choice::Court(other) | Choice::Refuse(other) => may_court(other),
             _ => true,
         })

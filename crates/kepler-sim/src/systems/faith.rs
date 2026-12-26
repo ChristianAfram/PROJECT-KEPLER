@@ -13,7 +13,8 @@
 //!   village can be divided over it. They can be wrong, and nobody but the
 //!   player ever learns it.
 //! - Trust and fear move by what is credited, the more the closer it was. What
-//!   nothing renews fades, and children take after their parents.
+//!   nothing renews fades, more slowly for who knows a story with that god in it, and
+//!   children take after their parents.
 //! - Who is lived in can decide to pray to a god or to turn away from it. Then they
 //!   come to trust it, or cease to, and those close to them a little with them.
 //! - `worship`: what they give for it. Trust brings prayer and thanks, fear brings
@@ -33,6 +34,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::life::Choice;
 use crate::people::MAX;
 use crate::systems::System;
+use crate::systems::tales::Keepers;
 use crate::world::World;
 use seen::{Happening, Reach};
 
@@ -518,12 +520,14 @@ fn house_and_kin(world: &World, happening: &Happening) -> BTreeMap<PersonId, i32
 
 /// What nothing renews fades, and children take after their parents.
 fn drift(world: &mut World) {
+    let keepers = Keepers::of(world);
     let mut changes = Vec::new();
     for (person, held) in talkers(world) {
         let teachers = teachers(world, person);
         for god in God::ALL {
             for (feeling, share) in FADES {
                 let has = held[god as usize].of(feeling);
+                let share = share - share * keepers.keeps(person, god, feeling) / MAX;
                 let fades = -(has * share / MAX).max(1);
                 let (by, why) = if teachers.is_empty() {
                     (fades, None)

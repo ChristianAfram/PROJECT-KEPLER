@@ -45,6 +45,11 @@ impl Dice {
         (0..12).map(|_| self.unit()).sum::<f64>() - 6.0
     }
 
+    /// Eight numbers in `0..256` from one draw, for much small luck at once.
+    pub fn bytes(&mut self) -> [u8; 8] {
+        self.0.next_u64().to_le_bytes()
+    }
+
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }

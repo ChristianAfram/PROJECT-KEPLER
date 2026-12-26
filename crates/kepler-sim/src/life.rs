@@ -17,7 +17,8 @@ mod leaks;
 
 pub use became::{Became, Lasting, became, choices, reached};
 pub use known::{
-    Evening, Known, Larder, Met, Moment, Open, Relation, Remembered, evening, known, next_evening,
+    Evening, Known, Larder, Met, Moment, Open, Relation, Remembered, Story, evening, known,
+    next_evening,
 };
 pub(crate) use known::{beside, free_at, tonight};
 
@@ -28,12 +29,12 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Tick, YEAR};
 use crate::commands::Command;
 use crate::customs::Form;
-use crate::events::Refusal;
+use crate::events::{EventKind, Refusal};
 use crate::gods::God;
 use crate::ids::{EventId, HouseholdId, PersonId};
-use crate::people::Occupation;
+use crate::people::{Occupation, Person};
 use crate::systems::demography;
-use crate::tales::{Slot, TaleId};
+use crate::tales::{Slot, TaleId, Telling};
 use crate::ties::Ties;
 use crate::works::WorkKind;
 use crate::world::World;
@@ -385,6 +386,16 @@ pub fn refusal_to_live(world: &World, person: PersonId) -> Option<Refusal> {
     crate::systems::life::refusal(world, command)
 }
 
+/// A story as the one lived in would tell it by [`Choice::Tell`], for a front end
+/// to say what they would be saying. `None` where nobody is lived in or the story
+/// could not be told so.
+pub fn would_tell(world: &World, tale: TaleId, change: Option<Slot>) -> Option<Telling> {
+    let Standing::Lives(who) = standing(world) else {
+        return None;
+    };
+    crate::systems::tales::as_told(world, who, tale, change)
+}
+
 /// What this person has made up their mind about, oldest first. Nothing for whoever
 /// was never lived in and promised nothing to who was, and in a world without lives.
 pub fn will_of(world: &World, person: PersonId) -> &[Will] {
@@ -514,7 +525,8 @@ pub const LIVED_FROM: i32 = 14;
 /// In whom the life of somebody who has died goes on: the grown child they were
 /// closest to, else husband or wife, else the nearest kin, and of these whom they were
 /// closest to. If only children are left, the closest of them, who has to grow up
-/// first. `ties` as they were before the dead were let go.
+/// first. Who leaves no kin goes on in the grown villager they told most stories to.
+/// `ties` as they were before the dead were let go.
 pub(crate) fn heir(world: &World, ties: Option<&Ties>, dead: PersonId) -> Option<Heir> {
     let gone = world.person(dead);
     let grown = |p: PersonId| world.person(p).age(world.tick) >= LIVED_FROM;
@@ -541,6 +553,33 @@ pub(crate) fn heir(world: &World, ties: Option<&Ties>, dead: PersonId) -> Option
         .or_else(|| closest(kin(&grown)))
         .or_else(|| closest(children().collect()))
         .or_else(|| closest(kin(&|p| !grown(p))))
+        .or_else(|| told_most(world, dead))
+}
+
+/// The grown villager somebody told most stories to, and the last time they did. Of
+/// equals whom they told last.
+fn told_most(world: &World, dead: PersonId) -> Option<Heir> {
+    let mut told: BTreeMap<PersonId, (usize, EventId)> = BTreeMap::new();
+    let log = world.events.history(dead).iter();
+    for event in log.filter_map(|e| world.events.get(*e)) {
+        let choice = match event.kind {
+            EventKind::Chosen { choice } => choice,
+            _ => continue,
+        };
+        if let (Choice::Tell { .. }, [teller, hearer]) = (choice, &event.people[..])
+            && *teller == dead
+        {
+            let so_far = told.entry(*hearer).or_insert((0, event.id));
+            *so_far = (so_far.0 + 1, event.id);
+        }
+    }
+    let grown = |p: &Person| p.is_resident() && p.age(world.tick) >= LIVED_FROM;
+    let told = told.into_iter().filter(|(p, _)| grown(world.person(*p)));
+    let (person, (_, last)) = told.max_by_key(|(_, so_far)| *so_far)?;
+    Some(Heir {
+        person,
+        tie: Some(last),
+    })
 }
 
 /// Whom somebody who has died was married to, if they still live here. The dead stay

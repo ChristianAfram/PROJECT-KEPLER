@@ -3,14 +3,16 @@
 //! [`Act::Stories`] or its button opens them, the most remarkable first; a
 //! title opens one in full, with its events, its people and the way to them.
 //! Every word is `kepler_sim::stories`. That walks the whole log, so it is
-//! asked only when the page is opened and when a year ends; then the news is
-//! told of at most [`A_YEAR`] stories that went on in that year.
+//! asked only when the page is opened and when a year ends, then of a copy and
+//! beside the frames. When that is done the news is told of at most [`A_YEAR`]
+//! stories that went on in that year.
 
 use std::collections::BTreeSet;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
-use kepler_sim::clock::{Date, YEAR};
+use kepler_sim::clock::{Date, Tick, YEAR};
 use kepler_sim::stories::{Story, StoryKind, stories};
 use kepler_sim::{EventId, PersonId, World};
 
@@ -73,6 +75,10 @@ pub(super) struct Herald(pub(super) Vec<Fresh>);
 struct Watched {
     at: Option<(u32, i64)>,
     told: BTreeSet<EventId>,
+    /// Until when the log was read for news.
+    read: Tick,
+    /// What went on since then, while it is being looked for.
+    looking: Option<Task<Vec<Fresh>>>,
 }
 
 #[derive(Component)]
@@ -170,22 +176,23 @@ fn preview(world: &World, story: &Story) -> String {
     lines.join(" ")
 }
 
-/// The stories that went on in the year that just ended and were not told of,
-/// the most remarkable first.
-fn fresh(world: &World, told: &mut BTreeSet<EventId>) -> Vec<Fresh> {
-    let since = world.tick - YEAR;
-    let new: Vec<Fresh> = stories(world)
-        .into_iter()
-        .filter(|s| s.until >= since)
-        .filter_map(|s| {
-            let key = *s.events.first()?;
-            (!told.contains(&key)).then_some(Fresh {
-                title: s.title,
-                key,
-            })
+/// The stories that went on since then, the most remarkable first.
+fn went_on(world: &World, since: Tick) -> Vec<Fresh> {
+    let went_on = stories(world).into_iter().filter(|s| s.until >= since);
+    let fresh = went_on.filter_map(|s| {
+        let key = *s.events.first()?;
+        Some(Fresh {
+            title: s.title,
+            key,
         })
-        .take(A_YEAR)
-        .collect();
+    });
+    fresh.collect()
+}
+
+/// Of these the first that were not told of.
+fn fresh(went_on: Vec<Fresh>, told: &mut BTreeSet<EventId>) -> Vec<Fresh> {
+    let new = went_on.into_iter().filter(|f| !told.contains(&f.key));
+    let new: Vec<Fresh> = new.take(A_YEAR).collect();
     told.extend(new.iter().map(|f| f.key));
     new
 }
@@ -196,17 +203,33 @@ fn herald(timeline: Res<Timeline>, mut watched: ResMut<Watched>, mut herald: Res
         return;
     }
     let at = (timeline.visit(), world.tick / YEAR);
-    match watched.at.replace(at) {
-        Some((visit, year)) if visit == at.0 => {
-            if at.1 > year {
-                herald.0.extend(fresh(world, &mut watched.told));
-            }
-        }
+    let watched = &mut *watched;
+    let year = match watched.at {
+        Some((visit, year)) if visit == at.0 && year <= at.1 => year,
         // Another land or world: nothing of it is news yet.
         _ => {
-            watched.told.clear();
+            *watched = Watched {
+                at: Some(at),
+                read: world.tick,
+                ..default()
+            };
             herald.0.clear();
+            return;
         }
+    };
+    if let Some(looking) = &mut watched.looking {
+        let Some(went_on) = block_on(poll_once(looking)) else {
+            return;
+        };
+        watched.looking = None;
+        herald.0.extend(fresh(went_on, &mut watched.told));
+    }
+    if at.1 > year {
+        watched.at = Some(at);
+        let since = std::mem::replace(&mut watched.read, world.tick);
+        let world = world.clone();
+        let look = async move { went_on(&world, since) };
+        watched.looking = Some(AsyncComputeTaskPool::get().spawn(look));
     }
 }
 
@@ -735,7 +758,8 @@ mod tests {
         let mut keys = BTreeSet::new();
         for _ in 0..8 {
             realm.advance_on(4, YEAR);
-            let new = fresh(realm.land(Homeland::Valley), &mut told);
+            let world = realm.land(Homeland::Valley);
+            let new = fresh(went_on(world, world.tick - YEAR), &mut told);
             assert!(new.len() <= A_YEAR);
             news += new.len();
             for story in new {
@@ -743,5 +767,29 @@ mod tests {
             }
         }
         assert!(news > 0, "silence");
+    }
+
+    /// The frame in which a year ends reads nothing: it hands on a copy.
+    #[test]
+    fn news_of_stories_is_looked_for_beside_the_frames() {
+        let mut app = app(1280, 720);
+        app.update();
+        let looking = |app: &App| app.world().resource::<Watched>().looking.is_some();
+        assert!(!looking(&app));
+        let mut told = 0;
+        for _ in 0..8 {
+            app.world_mut().resource_mut::<Timeline>().skip(YEAR);
+            app.update();
+            assert!(looking(&app));
+            assert!(app.world().resource::<Herald>().0.is_empty());
+            while looking(&app) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.update();
+            }
+            let news = std::mem::take(&mut app.world_mut().resource_mut::<Herald>().0);
+            assert!(news.len() <= A_YEAR);
+            told += news.len();
+        }
+        assert!(told > 0, "silence");
     }
 }

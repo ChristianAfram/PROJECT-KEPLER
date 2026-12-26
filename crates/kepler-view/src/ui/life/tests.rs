@@ -356,6 +356,43 @@ fn death_is_told_quietly_and_the_heir_goes_on_by_mouse() {
 }
 
 #[test]
+fn a_story_is_put_in_its_own_words_and_answered() {
+    let mut app = game(village());
+    let who = somebody(world(&app));
+    take_up(&mut app, who);
+    for _ in 0..12 {
+        let evening = life::evening(world(&app)).expect("an evening");
+        let story = evening.open.iter().find_map(|o| match o.choice {
+            Choice::Tell { .. } => Some((o.choice, o.to)),
+            _ => None,
+        });
+        if let Some((choice, to)) = story {
+            let names = words::Names { world: world(&app) };
+            let sentence = names.choice(choice, to);
+            assert!(sentence.contains('\u{201c}'), "{sentence}");
+            assert!(!sentence.contains("your doing"), "{sentence}");
+            app.world_mut()
+                .resource_mut::<Life>()
+                .wanted
+                .extend([Do::Person(to.expect("a listener")), Do::Choose(choice, to)]);
+            steps(&mut app, 3);
+            let said = life(&app).said.clone().expect("an answer");
+            assert!(!said.starts_with("Nothing came of it"), "{said}");
+            return;
+        }
+        tap(&mut app, KeyCode::Space);
+        for _ in 0..400 {
+            app.world_mut().resource_mut::<Life>().veiled += 0.1;
+            app.update();
+            if life(&app).stage() == Stage::Evening {
+                break;
+            }
+        }
+    }
+    panic!("no story to tell in three years");
+}
+
+#[test]
 fn courting_is_never_offered_to_or_by_anybody_under_18() {
     let sim = village();
     let world = sim.world();
