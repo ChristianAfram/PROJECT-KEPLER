@@ -1,0 +1,40 @@
+# Gate C1w, split by seed: homes that stand for several against each home for itself.
+# Runs when this file changes. The lines of all parts are judged together.
+name: weigh
+on:
+  push:
+    branches: ['m8/quarters']
+    paths: ['.github/workflows/weigh.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The gate is judged on seeds that nobody has looked at. Up to 150 all are known.
+  FIRST: 1
+
+jobs:
+  pairs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        villages: [8, 32]
+        years: [100, 1000]
+        part: [0, 1, 2, 3, 4, 5]
+        exclude:
+          - { years: 1000, part: 4 }
+          - { years: 1000, part: 5 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p kepler-cli
+      - name: Lives
+        # A part alone is too few to be judged, so not met is no failure here.
+        run: |
+          seeds=${{ matrix.years == 100 && 25 || 10 }}
+          ./target/release/kepler-cli bench --compare $seeds --keep 400 \
+            --villages ${{ matrix.villages }} --years ${{ matrix.years }} \
+            --from $((FIRST + seeds * ${{ matrix.part }})) --threads 4 || test $? -eq 1
