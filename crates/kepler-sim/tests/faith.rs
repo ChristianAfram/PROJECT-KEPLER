@@ -552,8 +552,9 @@ fn moves(world: &World, person: PersonId, why: Far, god: God, feeling: Feeling, 
             days == 0
                 && match (feeling, up) {
                     (Feeling::Trust, true) => of == god && thanks,
-                    // Who thanks one god has less left for the other.
-                    (Feeling::Trust, false) => (of == god) != thanks,
+                    // Who thanks one god has less left for the other, and whom one
+                    // struck, the other did not guard.
+                    (Feeling::Trust, false) => of != god || !thanks,
                     (Feeling::Fear, true) => of == god && !thanks,
                     (Feeling::Fear, false) => of == god && thanks,
                 }

@@ -332,6 +332,7 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .memories
         .iter()
         .filter(|m| m.tick > held.since)
+        .filter(|m| m.lesson != Lesson::Blessed || !refilled(world, m.tick))
         .collect();
     // In the choice between unlike forms a year counts two, so that thanks can count one.
     let year = match rule(kind) {
@@ -401,6 +402,14 @@ fn shared_faith(world: &World, memory: &Memory) -> Option<EventId> {
         held.any(|faith| faith.believes())
     });
     shared.map(|god| gods.of(god).told.2)
+}
+
+/// Whether the store was filled again in the year of `tick`. Thanks for the gift that
+/// did it are the same good year, not another one.
+fn refilled(world: &World, tick: Tick) -> bool {
+    let year = |t: Tick| t.div_euclid(YEAR);
+    let mut all = world.customs.memories.iter();
+    all.any(|m| m.lesson == Lesson::Refilled && year(m.tick) == year(tick))
 }
 
 fn weight_of(lesson: Lesson, reasons: Reasons) -> i64 {
@@ -690,8 +699,8 @@ mod tests {
     }
 
     /// A valley world after so many years, in each of which most of the village thanked
-    /// or blamed these gods, and in which each summer was hot or none was.
-    fn rest_after(years: i64, credits: &[(God, Verdict)], hot: bool) -> Option<Turn> {
+    /// or blamed these gods, and which taught one thing more.
+    fn rest_after(years: i64, credits: &[(God, Verdict)], more: Option<Lesson>) -> Option<Turn> {
         let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
         let mut w = sim.into_world();
         w.customs.memories.clear();
@@ -710,11 +719,10 @@ mod tests {
                 // Told twice, it is still one lesson.
                 w.emit(kind, &[FOUNDING]);
             }
-            if hot {
+            if let Some(lesson) = more {
                 let tick = w.tick;
                 let event = w.emit(EventKind::WorkReturned, &[FOUNDING]);
                 let with = Some(FOUNDING);
-                let lesson = Lesson::Heat;
                 remember(
                     &mut w,
                     Memory {
@@ -737,20 +745,25 @@ mod tests {
         let both = |v| [(God::You, v), (God::Rival, v)];
         // One to thank and one to dread is not the same as two to dread.
         assert_eq!(
-            to(rest_after(3, &both(Blame), false)),
+            to(rest_after(3, &both(Blame), None)),
             Some((Form::WeeklyDay, 3))
         );
-        assert_eq!(to(rest_after(3, &[(God::You, Blame)], false)), None);
+        assert_eq!(to(rest_after(3, &[(God::You, Blame)], None)), None);
         let mixed = [(God::You, Thanks), (God::Rival, Blame)];
-        assert_eq!(to(rest_after(3, &mixed, false)), None);
+        assert_eq!(to(rest_after(3, &mixed, None)), None);
         assert_eq!(
-            to(rest_after(8, &[(God::Rival, Thanks)], false)),
+            to(rest_after(8, &[(God::Rival, Thanks)], None)),
             Some((Form::Feast, 8))
         );
         assert_eq!(
-            to(rest_after(8, &[(God::Rival, Thanks)], true)),
+            to(rest_after(8, &[(God::Rival, Thanks)], Some(Lesson::Heat))),
             Some((Form::MiddayRest, 8))
         );
+        // The gift that filled the store is one good thing, not two.
+        let filled = Some(Lesson::Refilled);
+        let turned = to(rest_after(4, &[(God::Rival, Thanks)], filled));
+        assert_eq!(turned, Some((Form::Feast, 4)));
+        assert_eq!(to(rest_after(3, &both(Thanks), filled)), None);
     }
 
     #[test]
