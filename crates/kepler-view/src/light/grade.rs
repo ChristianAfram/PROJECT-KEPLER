@@ -60,7 +60,7 @@ const RAIN_EV: f32 = 0.55;
 /// the dark, where the eye hardly sees any.
 const COLOUR_DAY: f32 = 1.14;
 const COLOUR_GREY: f32 = 1.0;
-const COLOUR_NIGHT: f32 = 0.70;
+const COLOUR_NIGHT: f32 = 0.85;
 
 /// Steps by which the exposure is opened (or closed, below 0) when the picture
 /// measures `mean`.
