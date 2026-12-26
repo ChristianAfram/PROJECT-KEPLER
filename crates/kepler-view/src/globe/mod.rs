@@ -159,7 +159,7 @@ fn up(screen: Option<Res<Screen>>) -> bool {
 }
 
 fn minutes(timeline: Option<&Timeline>) -> f64 {
-    timeline.map_or(0.0, |t| t.now() as f64)
+    timeline.map_or(0.0, |t| t.now())
 }
 
 /// Put the globe up or take it down as the screen changes.

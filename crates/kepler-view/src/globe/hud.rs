@@ -396,8 +396,8 @@ fn mark(
     for (entity, marker, _, _) in &markers {
         pool[marker.0] = Some(entity);
     }
-    for k in 0..on_screen.0.len() {
-        if pool[k].is_none() {
+    for (k, taken) in pool.iter().enumerate().take(on_screen.0.len()) {
+        if taken.is_none() {
             commands.spawn(marker(k));
         }
     }

@@ -200,7 +200,7 @@ mod tests {
     fn what_is_shown_leaves_no_hole_and_never_lies_over_itself() {
         let sight = sight(GlobeView::over(DVec3::new(1.0, 1.0, 0.7), 60.0));
         // Some are made and some not, as in the middle of a flight.
-        let made = |k: Key| k.level <= 1 || (k.x + k.y * 3 + u32::from(k.level)) % 4 != 0;
+        let made = |k: Key| k.level <= 1 || !(k.x + k.y * 3 + u32::from(k.level)).is_multiple_of(4);
         let choice = choose(&sight, made);
         for a in &choice.show {
             assert!(made(*a));
