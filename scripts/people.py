@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Make the residents: bodies, clothes of about 1750, levels of detail and motions.
+"""Make the residents: bodies, faces, hair and clothes of about 1750, in four levels of detail.
 
     VENV_PYTHON scripts/people.py KTX_BINARY WORK_DIR [preview] [PEOPLE...]
 
-Needs a Python with `bpy` 5 (Blender as a module), numpy and Pillow, plus curl and
-`ktx` 4.3. The game needs none of it: the files written to
-crates/kepler-view/assets/people are committed.
+Needs a Python with `bpy` 5.0 (Blender as a module), numpy, scipy and Pillow, plus curl and `ktx` 4.3.
+The game needs none of it: the files written to crates/kepler-view/assets/people are committed. Hung
+cloth is kept in WORK_DIR, so that a second run only does what has changed.
 
-Bodies, skins, hair and boots are MakeHuman assets, CC0 (static.makehumancommunity.org),
-fitted by its Blender add-on MPFB, which is a tool here and not shipped. Fabrics are
-Poly Haven scans, CC0. The clothes are cut from MakeHuman's helper surfaces by this
-script. Only what shows is kept: skin under clothes is removed from every figure.
+Bodies, skins, brows, lashes and boots are MakeHuman assets, CC0 (static.makehumancommunity.org), fitted
+by its Blender add-on MPFB, which is a tool here and not shipped. Fabrics are Poly Haven scans, CC0. The
+clothes, the hair and the strands on it are made by this script and the people_*.py beside it.
+**Only what shows is kept: there is no skin under the clothes in any file, and no picture is made of a
+figure without them.**
 
-figures.bin, little endian: magic "KFIG", u32 figures, u32 levels, u32 bones, u32 clips,
-u32 frames; then per figure and level: u32 vertices, u32 indices, the vertices (see
-VERTEX) and u32 indices; then the same for each prop. Bones pose vertices by rows of
-motions.bin: f16 [figure][clip][frame][bone][3][4], the upper three rows of a matrix;
-the last bone is the prop's.
+figures.bin, little endian: magic "KFG2", u32 figures, u32 levels, u32 bones. Per figure: f32 joints
+[bones][3], f32 fingertips of the left and right hand [2][3], f32 size of head and hands against the
+grown man's, f32 height, u32 the pieces it has (bits, see PIECES); then per level a mesh: u32 vertices, u32
+indices, the vertices (see VERTEX), and the indices as u16, or u32 above 65535 vertices. Then u32 props
+and a mesh for each. The mesh is in the pose the bones rest in: standing.
+shapes.bin: magic "KSHP", u32 heads, u32 head shapes, u32 hands, u32 hand shapes; then for every vertex
+and shape 3 x u32: place x | y, place z | 0 as snorm16 of SHAPE_M, normal as snorm8. A vertex's `src` is its
+number there, from 1; 0 keeps still.
 Units are metres; x is the figure's right, y up, and it faces -z.
 """
 import json, math, os, struct, subprocess, sys, zipfile
@@ -24,99 +28,81 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import people_cloth, people_hair, people_skin
+from people_body import *
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "crates/kepler-view/assets/people"
 PACKS = "https://files.makehumancommunity.org/asset_packs/{0}/{0}_cc0.zip"
 MPFB = ("https://extensions.blender.org/download/sha256:c075b3e9b94b8e5556a5f03f4653602d02ea306de081"
         "26e8f55ed6dee28a2dad/add-on-mpfb-v2.0.18.zip")
-LEVELS = [9000, 2200, 450]
-FRAMES = 32
-VERTEX = np.dtype([("at", "<f4", 3), ("normal", "<f4", 3), ("uv", "<f4", 2),
-                   ("look", "u1", 4), ("bones", "u1", 4), ("weights", "u1", 4)])
+# Triangles of a figure with everything it could wear; it never wears all of it.
+LEVELS = [58000, 12000, 2700, 620]
+AT_M = (-1.2, 3.6)
+SHAPE_M = .13
+VERTEX = np.dtype([("at", "<u2", 3), ("src", "<u2"), ("normal", "<i2", 2), ("uv", "<f4", 2),
+                   ("look", "u1", 8), ("bones", "u1", 4), ("weights", "u1", 4)])
 
-# Texture layers: fabrics, then hair and beards (with alpha), then one page of skin per figure.
-# The fourth is straw for hats in the valley and fur elsewhere.
-FABRICS = ["rough_linen", "caban", "brown_leather"]
-FOURTH = {"valley": "thatch_roof_angled"}
-FURRY = "curly_teddy_natural"
-LINEN, WOOL, LEATHER, STRAW = range(4)
-FUR = STRAW
-FABRIC_M = [0.35, 0.45, 0.5, 0.45]
-# What a person's own colours tint; see figures.rs.
-AS_IS, COAT, LOWER, WHITE, BOOTS, HAIR, HAT = range(7)
-
-BONES = ["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head",
-         "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l", "clavicle_r", "upperarm_r", "lowerarm_r", "hand_r",
-         "thigh_l", "calf_l", "foot_l", "ball_l", "thigh_r", "calf_r", "foot_r", "ball_r"]
-PARENT = [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 3, 10, 11, 12, 0, 14, 15, 16, 0, 18, 19, 20]
-B = {n: i for i, n in enumerate(BONES)}
-CLIPS = ["stand", "talk", "walk", "run", "hoe", "chop", "hammer", "sit", "play", "weak"]
-
+# Scans for the layers of cloth, in their order; the last is knitted by `knitted`.
+FABRICS = ["rough_linen", "caban", "brown_leather", "thatch_roof_angled", "curly_teddy_natural"]
 SYS = "makehuman_system_assets/"
-SKIN = SYS + "skins/{0}/{0}.mhmat"
-HAIRS = {n: SYS + f"hair/{n}/{n}.mhclo" for n in ["short01", "short02", "short04", "bob02", "braid01"]}
-# Every people packs the same five, so that the layers of skin start at the same number.
-HAIR_LAYERS = ["bob02", "braid01", "bun", "short01", "short02"]
-HAIRS["bun"] = "hair01/hair/rehmanpolanski_hair_bun_brown/rehmanpolanski_hair_bun_brown.mhclo"
-BEARD = "bodyparts05/clothes/grinsegold_beard_sigmund_wip/grinsegold_beard_sigmund_wip.mhclo"
-BROWS = SYS + "eyebrows/eyebrow001/eyebrow001.mhclo"
+BROWS = [SYS + f"eyebrows/{n}/{n}.mhclo" for n in ("eyebrow001", "eyebrow010")]
+LASHES = SYS + "eyelashes/eyelashes01/eyelashes01.mhclo"
 BOOT = "shoes01/clothes/toigo_ankle_boots_{0}/toigo_ankle_boots_{0}.mhclo"
 
-# Every people has its own bodies, faces and clothes, shaped by where it lives, and its own
-# folder of assets. Another land's people is another entry here, with its own cuts in `dress`.
-# race; then per figure:
-# name, sex (1 = man), age, height, weight, muscle, skin, hair, beard, clothes
+# Pages of skin: young, middle-aged and old men, then women; a scan, or two and the share of the
+# second, then a tone. figures/faces.rs has the same order.
+CAUCASIAN = ["young_caucasian_male", "middleage_caucasian_male", "old_caucasian_male",
+             "young_caucasian_female", "middleage_caucasian_female", "old_caucasian_female"]
+SKINS = {
+    "fair": CAUCASIAN,
+    "brown": [f"{n}+{n.replace('caucasian', 'african')}:.50" for n in CAUCASIAN],
+}
+
+
+def figure(sex, age, height, weight, muscle, forearm, hair, whiskers=()):
+    return dict(sex=sex, age=age, height=height, weight=weight, muscle=muscle, forearm=forearm, hair=hair, whiskers=whiskers)
+
+
+ALL_BEARDS = ("beard_short", "beard_long", "moustache")
+# Man, woman, old man, old woman, boy, girl: figures/mod.rs has the same order. What they can wear is cut
+# in people_cloth.py; two heads of hair each.
 PEOPLES = {
-    "valley": ({"caucasian": 1.0, "asian": 0.0, "african": 0.0}, [
-        ("farmer", 1, .50, .50, .45, .60, "middleage_caucasian_male", "short02", False, "coat straw"),
-        ("woodcutter", 1, .55, .50, .55, .70, "middleage_caucasian_male", "short01", True, "shirt felt"),
-        ("crafter", 1, .45, .45, .50, .60, "young_caucasian_male", "short02", False, "shirt apron"),
-        ("farmwife", 0, .50, .50, .50, .50, "middleage_caucasian_female", "bun", False, "gown apron cap"),
-        ("maid", 0, .40, .55, .45, .50, "young_caucasian_female", "braid01", False, "gown apron"),
-        ("weaver", 0, .55, .45, .60, .45, "middleage_caucasian_female", "bun", False, "gown shawl cap"),
-        ("grandfather", 1, .90, .45, .45, .35, "old_caucasian_male", "short02", True, "coat felt"),
-        ("grandmother", 0, .90, .40, .55, .35, "old_caucasian_female", "bun", False, "gown shawl cap"),
-        ("boy", 1, .19, .50, .45, .50, "young_caucasian_male", "short01", False, "shirt"),
-        ("girl", 0, .19, .50, .45, .50, "young_caucasian_female", "bob02", False, "gown apron"),
+    "valley": ("fair", {"caucasian": 1.0, "asian": 0.0, "african": 0.0}, [
+        figure(1, .50, .50, .46, .60, .84, ("queue:a", "collar:b"), ALL_BEARDS),
+        figure(0, .46, .50, .48, .50, .50, ("bun:a", "braid:b")),
+        figure(1, .86, .46, .45, .38, .84, ("bald:a", "collar:b"), ALL_BEARDS),
+        figure(0, .86, .42, .54, .38, .50, ("bun:a", "crown_braid:b")),
+        figure(1, .19, .50, .45, .50, .84, ("cropped:a", "collar:b")),
+        figure(0, .19, .50, .45, .50, .50, ("two_braids:a", "bob:b")),
     ]),
     # An oasis at the edge of the Sahara: long loose robes, heads wrapped against sun and sand.
-    "desert": ({"caucasian": .5, "asian": 0.0, "african": .5}, [
-        ("farmer", 1, .50, .50, .40, .60, "middleage_african_male", "short01", True, "robe short sash turban"),
-        ("woodcutter", 1, .52, .52, .45, .65, "middleage_caucasian_male*.74,.62,.50", "short01", True, "robe short sash turban"),
-        ("crafter", 1, .42, .48, .42, .55, "young_african_male", "short01", False, "robe sash turban"),
-        ("farmwife", 0, .50, .50, .48, .50, "middleage_african_female", "bun", False, "robe sash veil"),
-        ("maid", 0, .38, .52, .42, .50, "young_caucasian_female*.76,.64,.52", "bun", False, "robe sash veil"),
-        ("weaver", 0, .55, .46, .55, .45, "middleage_caucasian_female*.74,.62,.50", "bun", False, "robe shawl veil"),
-        ("grandfather", 1, .90, .46, .40, .35, "old_african_male", "short01", True, "robe shawl turban"),
-        ("grandmother", 0, .90, .40, .50, .35, "old_caucasian_female*.74,.63,.52", "bun", False, "robe shawl veil"),
-        ("boy", 1, .19, .50, .42, .50, "young_african_male", "short01", False, "robe short"),
-        ("girl", 0, .19, .50, .42, .50, "young_caucasian_female*.76,.64,.52", "braid01", False, "robe sash"),
+    "desert": ("brown", {"caucasian": .5, "asian": 0.0, "african": .5}, [
+        figure(1, .50, .51, .41, .60, .78, ("cropped:a", "curls:b"), ALL_BEARDS),
+        figure(0, .46, .50, .46, .50, .78, ("bun:a", "braid:b")),
+        figure(1, .86, .46, .40, .36, .78, ("bald:a", "cropped:b"), ALL_BEARDS),
+        figure(0, .86, .42, .50, .36, .78, ("bun:a", "braid:b")),
+        figure(1, .19, .50, .42, .50, .78, ("cropped:a", "curls:b")),
+        figure(0, .19, .50, .42, .50, .78, ("two_braids:a", "curls:b")),
     ]),
     # A clearing in the northern forest: white linen with woven bands, sheepskin, fur.
-    "woods": ({"caucasian": 1.0, "asian": 0.0, "african": 0.0}, [
-        ("farmer", 1, .50, .52, .48, .62, "middleage_caucasian_male", "short02", True, "tunic linen belt band felt"),
-        ("woodcutter", 1, .52, .54, .55, .72, "middleage_caucasian_male", "short01", True, "tunic linen belt band fleece furhat"),
-        ("crafter", 1, .43, .48, .50, .60, "young_caucasian_male", "short02", False, "tunic linen belt band apron"),
-        ("farmwife", 0, .50, .50, .52, .50, "middleage_caucasian_female", "bun", False, "pinafore band apron kerchief"),
-        ("maid", 0, .40, .54, .45, .50, "young_caucasian_female", "braid01", False, "pinafore band"),
-        ("weaver", 0, .55, .46, .58, .45, "middleage_caucasian_female", "bun", False, "pinafore band shawl kerchief"),
-        ("grandfather", 1, .90, .46, .46, .35, "old_caucasian_male", "short02", True, "tunic linen belt band fleece furhat"),
-        ("grandmother", 0, .90, .40, .55, .35, "old_caucasian_female", "bun", False, "pinafore band shawl kerchief"),
-        ("boy", 1, .19, .50, .45, .50, "young_caucasian_male", "short02", False, "tunic linen belt band"),
-        ("girl", 0, .19, .50, .45, .50, "young_caucasian_female", "braid01", False, "pinafore band"),
+    "woods": ("fair", {"caucasian": 1.0, "asian": 0.0, "african": 0.0}, [
+        figure(1, .50, .53, .50, .64, .84, ("collar:a", "cropped:b"), ALL_BEARDS),
+        figure(0, .46, .51, .50, .50, .84, ("braid:a", "crown_braid:b")),
+        figure(1, .86, .47, .46, .38, .84, ("bald:a", "collar:b"), ALL_BEARDS),
+        figure(0, .86, .42, .55, .38, .84, ("bun:a", "crown_braid:b")),
+        figure(1, .19, .50, .45, .50, .84, ("bob:a", "cropped:b")),
+        figure(0, .19, .50, .45, .50, .84, ("two_braids:a", "braid:b")),
     ]),
     # Herders and fishers below bare fells: thick belted wool, bright bands, fur about the head.
-    "snow": ({"caucasian": .75, "asian": .25, "african": 0.0}, [
-        ("farmer", 1, .50, .44, .52, .62, "middleage_caucasian_male*.95,.90,.86", "short02", True, "tunic belt band furcap"),
-        ("woodcutter", 1, .54, .46, .55, .68, "middleage_caucasian_male*.92,.87,.83", "short01", True, "tunic belt band fleece furcap"),
-        ("crafter", 1, .43, .44, .50, .60, "young_caucasian_male*.96,.91,.86", "short02", False, "tunic belt band furcap"),
-        ("farmwife", 0, .50, .44, .55, .50, "middleage_caucasian_female*.96,.91,.86", "bun", False, "tunic long belt band kerchief"),
-        ("maid", 0, .40, .48, .48, .50, "young_caucasian_female*.97,.92,.88", "braid01", False, "tunic long belt band furcap"),
-        ("weaver", 0, .55, .42, .60, .45, "middleage_caucasian_female*.95,.90,.85", "bun", False, "tunic long belt band shawl kerchief"),
-        ("grandfather", 1, .90, .42, .48, .35, "old_caucasian_male*.95,.90,.86", "short02", True, "tunic belt band shawl furcap"),
-        ("grandmother", 0, .90, .38, .55, .35, "old_caucasian_female*.95,.90,.86", "bun", False, "tunic long belt band shawl kerchief"),
-        ("boy", 1, .19, .48, .50, .50, "young_caucasian_male*.97,.92,.88", "short01", False, "tunic belt band furcap"),
-        ("girl", 0, .19, .48, .50, .50, "young_caucasian_female*.97,.92,.88", "braid01", False, "tunic long belt band"),
+    "snow": ("fair", {"caucasian": .75, "asian": .25, "african": 0.0}, [
+        figure(1, .50, .45, .53, .64, .90, ("collar:a", "cropped:b"), ALL_BEARDS),
+        figure(0, .46, .45, .54, .50, .90, ("braid:a", "bun:b")),
+        figure(1, .86, .43, .50, .38, .90, ("bald:a", "collar:b"), ALL_BEARDS),
+        figure(0, .86, .39, .56, .38, .90, ("bun:a", "braid:b")),
+        figure(1, .19, .48, .50, .50, .90, ("cropped:a", "bob:b")),
+        figure(0, .19, .48, .50, .50, .90, ("two_braids:a", "braid:b")),
     ]),
 }
 
@@ -128,15 +114,15 @@ def curl(url, to):
 
 def fetch(work):
     (work / "dl").mkdir(parents=True, exist_ok=True)
-    for pack in ["makehuman_system_assets", "hair01", "shoes01", "bodyparts05"]:
-        curl(PACKS.format(pack), work / f"dl/{pack}.zip")
+    for pack in ["makehuman_system_assets", "shoes01"]:
         if not (work / f"packs/{pack}").exists():
+            curl(PACKS.format(pack), work / f"dl/{pack}.zip")
             zipfile.ZipFile(work / f"dl/{pack}.zip").extractall(work / f"packs/{pack}")
     addon = work / "user/extensions/user_default/mpfb"
-    curl(MPFB, work / "dl/mpfb.zip")
     if not addon.exists():
+        curl(MPFB, work / "dl/mpfb.zip")
         zipfile.ZipFile(work / "dl/mpfb.zip").extractall(addon)
-    for name in [*FABRICS, *FOURTH.values(), FURRY]:
+    for name in FABRICS:
         api = work / f"dl/{name}.json"
         curl(f"https://api.polyhaven.com/files/{name}", api)
         files = json.loads(api.read_text())
@@ -144,1149 +130,131 @@ def fetch(work):
             curl(files[key]["1k"]["png"]["url"], work / f"dl/{name}_{key}.png")
 
 
-# ---------------------------------------------------------------- bodies
-
-def start_blender(work):
-    os.environ["BLENDER_USER_RESOURCES"] = str(work / "user")
-    import bpy
-    import addon_utils
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    addon_utils.modules_refresh()
-    addon_utils.enable("bl_ext.user_default.mpfb", default_set=True)
-
-
-class Part:
-    """Triangles with everything a vertex carries, in MakeHuman's axes: z up, facing -y."""
-
-    def __init__(self, at, faces, weights, uv=None, layer=0, tint=AS_IS):
-        self.at, self.faces, self.weights = np.asarray(at, float), faces, weights
-        self.uv = np.zeros((len(at), 2)) if uv is None else uv
-        self.layer, self.tint = layer, tint
-        self.shade = np.ones(len(at))
-
-    def triangles(self):
-        return np.array([(f[0], f[i], f[i + 1]) for f in self.faces for i in range(1, len(f) - 1)], int).reshape(-1, 3)
-
-    def normals(self):
-        t = self.triangles()
-        n = np.cross(self.at[t[:, 1]] - self.at[t[:, 0]], self.at[t[:, 2]] - self.at[t[:, 0]])
-        out = np.zeros_like(self.at)
-        for k in range(3):
-            np.add.at(out, t[:, k], n)
-        # Vertices that share a place share a normal, or seams would open.
-        key = np.round(self.at * 20000).astype(int)
-        _, same = np.unique(key, axis=0, return_inverse=True)
-        total = np.zeros((same.max() + 1, 3))
-        np.add.at(total, same.ravel(), out)
-        out = total[same.ravel()]
-        return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
-
-    def keep(self, faces):
-        """Only these faces, and only the vertices they use."""
-        used = np.unique([v for f in faces for v in f]).astype(int)
-        new = {o: i for i, o in enumerate(used)}
-        part = Part(self.at[used], [tuple(new[v] for v in f) for f in faces], self.weights[used], self.uv[used],
-                    self.layer, self.tint)
-        part.shade = self.shade[used]
-        return part
-
-
-def bone_weights(ob):
-    """Weights on our bones; fingers count as the hand."""
-    to = {}
-    for g in ob.vertex_groups:
-        if g.name in B:
-            to[g.index] = B[g.name]
-        elif g.name.split("_")[0] in ("index", "middle", "ring", "pinky", "thumb") and g.name[-2:] in ("_l", "_r"):
-            to[g.index] = B["hand" + g.name[-2:]]
-        elif g.name == "Root":
-            to[g.index] = 0
-    w = np.zeros((len(ob.data.vertices), len(BONES)))
-    for v in ob.data.vertices:
-        for g in v.groups:
-            if g.group in to:
-                w[v.index, to[g.group]] += g.weight
-    none = w.sum(1) < 1e-6
-    w[none, B["head"]] = 1
-    return w / w.sum(1, keepdims=True)
-
-
-def part_of(ob, pick=None, layer=0, tint=AS_IS):
-    """An object's mesh split at its uv seams."""
-    me = ob.data
-    at = np.array([ob.matrix_world @ v.co for v in me.vertices])
-    weights = bone_weights(ob)
-    uvs = me.uv_layers.active.data
-    ids, faces, order, uv = {}, [], [], []
-    for poly in me.polygons:
-        vs = list(poly.vertices)
-        if pick is not None and not all(pick[v] for v in vs):
-            continue
-        face = []
-        for v, l in zip(vs, poly.loop_indices):
-            t = tuple(np.round(uvs[l].uv, 5))
-            if (v, t) not in ids:
-                ids[v, t] = len(order)
-                order.append(v)
-                uv.append(t)
-            face.append(ids[v, t])
-        faces.append(tuple(face))
-    return Part(at[order], faces, weights[order], np.array(uv), layer, tint)
-
-
-class Body:
-    def __init__(self, work, spec, race):
-        import bpy
-        from bl_ext.user_default.mpfb.services.humanservice import HumanService
-        from bl_ext.user_default.mpfb.services.targetservice import TargetService
-        name, sex, age, height, weight, muscle, *_ = spec
-        for ob in list(bpy.data.objects):
-            bpy.data.objects.remove(ob)
-        macro = TargetService.get_default_macro_info_dict()
-        macro.update(gender=float(sex), age=age, height=height, weight=weight, muscle=muscle, cupsize=.45, firmness=.5)
-        macro["race"] = dict(race)
-        self.ob = HumanService.create_human(mask_helpers=False, macro_detail_dict=macro, scale=0.1)
-        TargetService.bake_targets(self.ob)
-        rig = HumanService.add_builtin_rig(self.ob, "game_engine")
-        self.joint = np.array([rig.matrix_world @ rig.data.bones[b].head_local for b in BONES])
-        self.crown = np.array(rig.matrix_world @ rig.data.bones["head"].tail_local)
-        self.tip = {s: np.array(rig.matrix_world @ rig.data.bones["middle_01_" + s].tail_local) for s in "lr"}
-        self.service, self.work = HumanService, work
-        groups = {g.index: g.name for g in self.ob.vertex_groups}
-        self.curl(rig, groups)
-        self.groups = {}
-        for v in self.ob.data.vertices:
-            for g in v.groups:
-                self.groups.setdefault(groups[g.group], np.zeros(len(self.ob.data.vertices), bool))[v.index] = True
-        self.at = np.array([self.ob.matrix_world @ v.co for v in self.ob.data.vertices])
-        self.weights = bone_weights(self.ob)
-
-    def curl(self, rig, groups):
-        """Bend the spread fingers into a loose fist that rests and holds a shaft."""
-        verts = self.ob.data.vertices
-        at = np.array([v.co for v in verts])
-        move = np.zeros_like(at)
-        place = lambda b, end="head_local": np.array(getattr(rig.data.bones[b], end))
-        for s in "lr":
-            side = place(f"index_01_{s}") - place(f"pinky_01_{s}")
-            side /= np.linalg.norm(side)
-            for finger in ("index", "middle", "ring", "pinky"):
-                R, T = np.eye(3), np.zeros(3)
-                for n, angle in ((1, .55), (2, .80), (3, .50)):
-                    name = f"{finger}_0{n}_{s}"
-                    joint, along = place(name), place(name, "tail_local") - place(name)
-                    # Towards the palm, which faces the body.
-                    inward = np.cross(side, along)[0] * joint[0] < 0
-                    turn = rot(side, angle if inward else -angle)
-                    T = T + R @ (joint - turn @ joint)
-                    R = R @ turn
-                    index = [i for i, g in groups.items() if g == name][0]
-                    for v in verts:
-                        for g in v.groups:
-                            if g.group == index:
-                                move[v.index] += g.weight * (R @ at[v.index] + T - at[v.index])
-        verts.foreach_set("co", (at + move).ravel())
-        self.ob.data.update()
-
-    def add(self, asset, kind, layer, tint):
-        ob = self.service.add_mhclo_asset(str(self.work / "packs" / asset), self.ob, asset_type=kind, subdiv_levels=0,
-                                          material_type="GAMEENGINE")
-        part = part_of(ob, layer=layer, tint=tint)
-        # Image rows run downwards.
-        part.uv = part.uv * [1, -1] + [0, 1]
-        return part
-
-    def helper(self, group, pick):
-        """A piece of a helper surface: quads whose vertices satisfy `pick`, welded."""
-        inside = self.groups[group] & pick
-        faces = [tuple(p.vertices) for p in self.ob.data.polygons if all(inside[v] for v in p.vertices)]
-        return Part(self.at, faces, self.weights).keep(faces)
-
-
-# ---------------------------------------------------------------- clothes
-
-def smooth_noise(at, size, seed):
-    """Gentle bumps of about `size` metres, -1..1."""
-    rng = np.random.default_rng(seed)
-    out = np.zeros(len(at))
-    for _ in range(7):
-        d = rng.normal(size=3)
-        out += np.sin(at @ (d / np.linalg.norm(d)) * 2 * math.pi / (size * rng.uniform(.7, 1.5)) + rng.uniform(0, 6.3))
-    return out / 4
-
-
-def refine(part, times=1):
-    """Catmull-Clark subdivision that carries the weights along."""
-    for _ in range(times):
-        at, w, faces = part.at, part.weights, part.faces
-        both = np.hstack([at, w])
-        mids = np.array([both[list(f)].mean(0) for f in faces])
-        edges = {}
-        for i, f in enumerate(faces):
-            for a, b in zip(f, f[1:] + f[:1]):
-                edges.setdefault((min(a, b), max(a, b)), []).append(i)
-        keys = list(edges)
-        index = {k: i for i, k in enumerate(keys)}
-        points, rim = [], np.zeros((len(at), both.shape[1])),
-        rim, rims = np.zeros((len(at), both.shape[1])), np.zeros(len(at))
-        for (a, b), fs in edges.items():
-            middle = (both[a] + both[b]) / 2
-            if len(fs) == 2:
-                points.append((middle + mids[fs].mean(0)) / 2)
-            else:
-                points.append(middle)
-                rim[a] += middle; rim[b] += middle
-                rims[a] += 1; rims[b] += 1
-        f_sum, e_sum = np.zeros_like(both), np.zeros_like(both)
-        f_n, e_n = np.zeros(len(at)), np.zeros(len(at))
-        for i, f in enumerate(faces):
-            for v in f:
-                f_sum[v] += mids[i]; f_n[v] += 1
-        for a, b in keys:
-            m = (both[a] + both[b]) / 2
-            e_sum[a] += m; e_sum[b] += m
-            e_n[a] += 1; e_n[b] += 1
-        n = np.maximum(f_n, 1)[:, None]
-        inner = (f_sum / n + 2 * e_sum / np.maximum(e_n, 1)[:, None] + (n - 3) * both) / n
-        edge = (rim / np.maximum(rims, 1)[:, None] + both) / 2
-        corners = np.where((rims > 0)[:, None], edge, inner)
-        n0, n1 = len(at), len(at) + len(keys)
-        new = np.vstack([corners, np.array(points), mids])
-        quads = []
-        for i, f in enumerate(faces):
-            for k, v in enumerate(f):
-                e = lambda a, b: n0 + index[min(a, b), max(a, b)]
-                quads.append((v, e(v, f[(k + 1) % len(f)]), n1 + i, e(f[k - 1], v)))
-        part = Part(new[:, :3], quads, new[:, 3:], None, part.layer, part.tint)
-    return part
-
-
-def wrap_uv(part, axis_x=0.0):
-    """Cloth uv in repeats: round the body or limb and down it, in real metres."""
-    x, y, z = (part.at - [axis_x, 0, 0]).T
-    r = max(np.hypot(x, y - y.mean()).mean(), 0.03)
-    angle = np.arctan2(x, y - y.mean())
-    part.uv = np.stack([angle * r, z], 1) / FABRIC_M[part.layer]
-    # Cut the wrap where the angle jumps.
-    faces, extra = [], {}
-    uv, order = list(map(tuple, part.uv)), list(range(len(part.at)))
-    turn = 2 * math.pi * r / FABRIC_M[part.layer]
-    for f in part.faces:
-        us = [part.uv[v][0] for v in f]
-        if max(us) - min(us) > turn / 2:
-            g = []
-            for v, u in zip(f, us):
-                if u < 0:
-                    if v not in extra:
-                        extra[v] = len(order)
-                        order.append(v)
-                        uv.append((u + turn, part.uv[v][1]))
-                    v = extra[v]
-                g.append(v)
-            f = tuple(g)
-        faces.append(f)
-    out = Part(part.at[order], faces, part.weights[order], np.array(uv), part.layer, part.tint)
-    out.shade = part.shade[order]
-    return out
-
-
-def even_rim(part, times=14):
-    """Smooth the open edges, which follow the mesh in steps, into clean cuts."""
-    count = {}
-    for f in part.faces:
-        for a, b in zip(f, f[1:] + f[:1]):
-            count[min(a, b), max(a, b)] = count.get((min(a, b), max(a, b)), 0) + 1
-    rim = np.array([e for e, n in count.items() if n == 1], int).reshape(-1, 2)
-    every = np.array(list(count), int)
-    on = np.zeros(len(part.at), bool)
-    on[rim] = True
-    # Edges move along the rim; the cloth next to them follows a little.
-    for edges, move, rounds in ((rim, on, times), (every, ~on, 3)):
-        for _ in range(rounds):
-            total, n = np.zeros_like(part.at), np.zeros(len(part.at))
-            for a, b in (edges.T, edges.T[::-1]):
-                np.add.at(total, a, part.at[b])
-                np.add.at(n, a, 1)
-            ok = move & (n > 0)
-            part.at[ok] = part.at[ok] * .5 + total[ok] / n[ok, None] * .5
-    return part
-
-
-def buttons(part, k, low, high, every, layer, tint):
-    """A row of buttons down the front of a garment."""
-    front = part.at[(np.abs(part.at[:, 0]) < .03 * k)]
-    pieces = []
-    for z in np.arange(high, low, -every):
-        near = front[np.abs(front[:, 2] - z) < .02 * k]
-        if not len(near):
-            continue
-        c = np.array([.012 * k, near[:, 1].min() - .001, z])
-        ring = [c + [.009 * k * math.cos(a), .002, .009 * k * math.sin(a)] for a in np.arange(8) * math.pi / 4]
-        i = np.argmin(((part.at - c) ** 2).sum(1))
-        w = np.repeat(part.weights[i:i + 1], 9, 0)
-        fan = [(8, b, (b + 1) % 8) for b in range(8)]
-        pieces.append(Part(np.array(ring + [c - [0, .004 * k, 0]]), fan, w, np.zeros((9, 2)), layer, tint))
-    return pieces
-
-
-def cloth(part, layer, tint, off, loose=0.004, size=0.09, seed=1, times=1):
-    """Turn a surface near the body into a garment `off` metres away from it, creased."""
-    part = even_rim(refine(part, times))
-    # Broad folds, and finer creases that run across them.
-    creases = smooth_noise(part.at * [1, 1, .55], size, seed)
-    fine = 1 - 2 * np.abs(smooth_noise(part.at * [1, 1, 1.6], size * .8, seed + 50))
-    creases = .75 * creases + .5 * fine
-    part.at = part.at + part.normals() * (off + loose * creases)[:, None]
-    part.layer, part.tint = layer, tint
-    part.shade = np.clip(0.84 + 0.2 * creases, 0.5, 1)
-    return part
-
-
-def hem(part, deep=0.012):
-    """Turn the open edges in, so that cloth has thickness."""
-    count = {}
-    for f in part.faces:
-        for a, b in zip(f, f[1:] + f[:1]):
-            count.setdefault((min(a, b), max(a, b)), []).append((a, b))
-    rim = [e[0] for e in count.values() if len(e) == 1]
-    if not rim:
-        return part
-    n = part.normals()
-    vs = sorted({v for e in rim for v in e})
-    new = {v: len(part.at) + i for i, v in enumerate(vs)}
-    part.at = np.vstack([part.at, part.at[vs] - n[vs] * deep + [0, 0, 0.004]])
-    part.weights = np.vstack([part.weights, part.weights[vs]])
-    part.uv = np.vstack([part.uv, part.uv[vs]])
-    part.shade = np.append(part.shade, part.shade[vs] * 0.7)
-    part.faces = part.faces + [(b, a, new[a], new[b]) for a, b in rim]
-    return part
-
-
-def pleat(part, top, bottom, folds, deep, flare, seed):
-    """Folds that deepen towards the hem of a skirt or coat tail."""
-    c = part.at[:, 1].mean()
-    x, y, z = part.at.T
-    t = np.clip((top - z) / (top - bottom), 0, 1)
-    angle = np.arctan2(x, y - c)
-    wave = np.sin(angle * folds + 1.3 * np.sin(angle * 3 + seed)) + .4 * np.sin(angle * folds * 2.3 + seed)
-    out = np.stack([x, y - c, np.zeros_like(x)], 1)
-    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
-    part.at = part.at + out * (t * flare + t ** 0.8 * deep * wave)[:, None]
-    part.shade = np.clip(part.shade * (1 - .33 * t ** .5 * np.clip(-wave, 0, 1)), 0, 1)
-    return part
-
-
-def lathe(rings, sides, bone, layer, tint, wobble=0.0, seed=0):
-    """A hat: (radius x, radius y, centre xyz) rings from the rim inwards and up."""
-    rng = np.random.default_rng(seed)
-    at, faces = [], []
-    phase = rng.uniform(0, 6.3, 3)
-    for rx, ry, c in rings:
-        for k in range(sides):
-            a = 2 * math.pi * k / sides
-            dip = wobble * rx * (math.sin(2 * a + phase[0]) + .6 * math.sin(3 * a + phase[1]))
-            at.append((c[0] + rx * math.cos(a), c[1] + ry * math.sin(a), c[2] + dip))
-    for i in range(len(rings) - 1):
-        for k in range(sides):
-            a, b = i * sides + k, i * sides + (k + 1) % sides
-            faces.append((a, b, b + sides, a + sides))
-    w = np.zeros((len(at), len(BONES)))
-    w[:, B[bone]] = 1
-    return Part(at, faces, w, None, layer, tint)
-
-
-def soften(part, rounds):
-    """Pull a surface smooth, so that a cloth laid over ears and chin hangs instead of clinging."""
-    edges = np.array(sorted({(min(a, b), max(a, b)) for f in part.faces for a, b in zip(f, f[1:] + f[:1])}), int)
-    for _ in range(rounds):
-        total, n = np.zeros_like(part.at), np.zeros(len(part.at))
-        for a, b in (edges.T, edges.T[::-1]):
-            np.add.at(total, a, part.at[b])
-            np.add.at(n, a, 1)
-        part.at = part.at * .5 + total / np.maximum(n, 1)[:, None] * .5
-    return part
-
-
-def wide_sleeves(part, body, wide):
-    """Open the sleeves towards the wrist, away from the bones of the forearm."""
-    main = part.weights.argmax(1)
-    for s in "lr":
-        a, b = body.joint[B["lowerarm_" + s]], body.joint[B["hand_" + s]]
-        on = np.isin(main, [B["lowerarm_" + s], B["hand_" + s]])
-        t = np.clip((part.at - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
-        away = part.at - (a + t[:, None] * (b - a))
-        away /= np.maximum(np.linalg.norm(away, axis=1, keepdims=True), 1e-6)
-        # Loose cloth hangs: more below the arm than above it.
-        hang = 1 + .8 * np.clip(-away[:, 2], 0, 1)
-        part.at = part.at + away * (on * wide * t * hang)[:, None]
-    return part
-
-
-def band_of(part, low, high, layer, tint, off=.004):
-    """A woven band sewn on a finished garment between two heights."""
-    faces = [f for f in part.faces if all(low <= part.at[v][2] <= high for v in f)]
-    if not faces:
-        return None
-    band = Part(part.at + part.normals() * off, faces, part.weights, part.uv, layer, tint)
-    band.shade = part.shade
-    return band.keep(faces)
-
-
-def round_about(under, middle, heights, off, layer, tint, sides=48, gap=None, seed=1, loose=.004, fall=0.0):
-    """Cloth laid round what is already worn: at every height and direction as far out as that, and
-    `off` more. `middle(z)` is the axis; `gap(z)` leaves out that half angle in front, for a face."""
-    at = np.vstack([p.at for p in under])
-    weights = np.vstack([p.weights for p in under])
-    # Never round the arms as well.
-    arm = [B[b + s] for b in ("upperarm", "lowerarm", "hand") for s in ("_l", "_r")]
-    free = weights[:, arm].sum(1) < .3
-    at, weights = at[free], weights[free]
-    step = abs(heights[0] - heights[-1]) / max(len(heights) - 1, 1)
-    angles = np.arange(sides) * 2 * math.pi / sides
-    far = np.zeros((len(heights), sides))
-    for i, z in enumerate(heights):
-        near = np.abs(at[:, 2] - z) < max(step, .012)
-        d = at[near][:, :2] - middle(z)
-        a, reach = np.arctan2(d[:, 0], -d[:, 1]), np.hypot(*d.T)
-        for j, b in enumerate(angles):
-            apart = np.abs((a - b + math.pi) % (2 * math.pi) - math.pi)
-            hit = reach[apart < .16]
-            far[i, j] = hit.max() if len(hit) else 0
-        far[i][far[i] == 0] = far[i][far[i] > 0].mean() if (far[i] > 0).any() else 0
-    # Cloth spans hollows, and hangs from what is wider above it.
-    for i in range(1, len(heights)):
-        far[i] = np.maximum(far[i], far[i - 1] * fall)
-    for _ in range(3):
-        far = np.maximum(far, (np.roll(far, 1, 1) + np.roll(far, -1, 1)) / 2)
-    points, inside = [], []
-    for i, z in enumerate(heights):
-        for j, b in enumerate(angles):
-            r = far[i, j] + off
-            points.append((*(middle(z) + r * np.array([math.sin(b), -math.cos(b)])), z))
-            turn = min(b, 2 * math.pi - b)
-            inside.append(gap is not None and turn < gap(z))
-    points = np.array(points)
-    faces = []
-    for i in range(len(heights) - 1):
-        for j in range(sides):
-            f = (i * sides + j, (i + 1) * sides + j, (i + 1) * sides + (j + 1) % sides, i * sides + (j + 1) % sides)
-            if not any(inside[v] for v in f):
-                faces.append(f)
-    near = [np.argmin(((at - p) ** 2).sum(1)) for p in points]
-    part = Part(points, faces, weights[near]).keep(faces)
-    n = part.normals()
-    out = part.at - np.array([[*middle(z), z] for z in part.at[:, 2]])
-    if (n * out).sum() < 0:
-        part.faces = [f[::-1] for f in part.faces]
-    return cloth(part, layer, tint, 0, loose, .06, seed, 1)
-
-
-def wound(mid, rx, ry, low, k, layer, tint, seed):
-    """A turban: a long cloth wound about the head in slanting turns."""
-    sides, rows = 44, 15
-    rng = np.random.default_rng(seed)
-    lean, turns = rng.uniform(.010, .022) * k, rng.uniform(3.2, 4.2)
-    at, shade = [], []
-    for i in range(rows):
-        t = i / (rows - 1)
-        # A thick ring that closes over the crown.
-        bulge = 1.12 + .46 * math.sin(math.pi * min(t * 1.25 + .06, 1)) if t < .72 else 1.34 * math.cos((t - .72) / .28 * math.pi / 2) + .02
-        for j in range(sides):
-            a = 2 * math.pi * j / sides
-            fold = math.sin(2 * math.pi * turns * t + 1.6 * math.sin(a + seed) + .5 * math.sin(2 * a))
-            r = bulge * (1 + .035 * fold * (t < .9))
-            at.append((mid[0] + rx * r * math.cos(a), mid[1] + ry * r * math.sin(a),
-                       low - .016 * k + .142 * k * t ** .9 + lean * math.sin(a + 1.2 * seed)))
-            shade.append(np.clip(.82 + .24 * fold, .5, 1))
-    faces = [(i * sides + j, i * sides + (j + 1) % sides, (i + 1) * sides + (j + 1) % sides, (i + 1) * sides + j)
-             for i in range(rows - 1) for j in range(sides)]
-    w = np.zeros((len(at), len(BONES)))
-    w[:, B["head"]] = 1
-    out = Part(at, faces, w, None, layer, tint)
-    out.shade = np.array(shade)
-    return out
-
-
-def dress(body, spec):
-    name, sex, *_, clothes = spec
-    clothes = clothes.split()
-    j = {b: body.joint[i] for b, i in B.items()}
-    seed = sum(map(ord, name))
-    main = body.weights.argmax(1)
-    x, y, z = body.at.T
-    is_in = lambda *bones: np.isin(main, [B[b + s] for b in bones for s in ("", "_l", "_r") if b + s in B])
-    trunk = is_in("pelvis", "spine_01", "spine_02", "spine_03", "clavicle")
-    tall = body.crown[2]
-    hip, knee, ankle = (j[b][2] for b in ("thigh_l", "calf_l", "foot_l"))
-    waist, neck = j["spine_02"][2], j["neck_01"][2]
-    # Along the forearm, 0 at the elbow and 1 at the wrist.
-    fore = np.zeros(len(body.at))
-    for s in "lr":
-        a, b = j["lowerarm_" + s], j["hand_" + s]
-        side = np.sign(a[0]) == np.sign(x)
-        fore = np.where(side, (body.at - a) @ (b - a) / ((b - a) @ (b - a)), fore)
-    k = tall / 1.75
-    parts = []
-    add = lambda part, axis=0.0: parts.append(wrap_uv(hem(part), axis))
-
-    sleeve_end = 0.55 if "shirt" in clothes else 0.92
-    arms = is_in("upperarm") | (is_in("lowerarm") & (fore < sleeve_end))
-    top = (trunk | arms) & (z < neck + 0.01 * k)
-    whole = {"robe", "tunic", "pinafore"} & set(clothes)
-    if whole:
-        long_dress(body, clothes, sex, k, seed, add, dict(is_in=is_in, trunk=trunk, top=top, arms=arms, hip=hip, knee=knee,
-                                                          ankle=ankle, waist=waist, neck=neck, j=j))
-    elif sex:
-        stout = "coat" in clothes
-        for s, sign in (("l", 1), ("r", -1)):
-            leg = is_in("thigh") & (np.sign(x) == np.sign(j["thigh_" + s][0]))
-            calf = is_in("calf") & (np.sign(x) == np.sign(j["thigh_" + s][0]))
-            breeches = body.helper("helper-tights", (leg | (calf & (z > knee - .06 * k)) | (is_in("pelvis") & (z < waist)))
-                                   & (np.sign(x + sign * 1e-4) * np.sign(j["thigh_" + s][0]) >= 0))
-            add(cloth(breeches, WOOL, LOWER, .014 * k, .006, .10, seed + sign), j["thigh_" + s][0])
-            hose = body.helper("helper-tights", calf & (z < knee + .01 * k) & (z > ankle - .02 * k))
-            add(cloth(hose, LINEN, WHITE, .004, .001, .05, seed), j["calf_" + s][0])
-        front = lambda p, low: parts.extend(buttons(p, k, low, neck - .09 * k, .055 * k, LEATHER, BOOTS))
-        shirt = body.helper("helper-tights", top & (z > hip - .02 * k))
-        shirt = cloth(shirt, WOOL if stout else LINEN, COAT if stout else WHITE, .020 * k if stout else .014 * k, .007, .11, seed)
-        if stout:
-            front(shirt, waist - .05 * k)
-        add(shirt)
-        if stout:
-            tail = body.helper("helper-skirt", (z < waist + .06 * k) & (z > knee - .02 * k))
-            tail = cloth(tail, WOOL, COAT, .024 * k, .004, .15, seed)
-            add(pleat(tail, waist, knee, 9, .014 * k, .03 * k, seed))
-        else:
-            vest = body.helper("helper-tights", trunk & (z > hip + .02 * k) & (z < neck - .03 * k) & (np.abs(x) < .155 * k))
-            vest = cloth(vest, WOOL, COAT, .024 * k, .004, .12, seed + 4)
-            if "apron" not in clothes:
-                front(vest, hip + .06 * k)
-            add(vest)
-        scarf_z = neck - .02 * k
-        scarf = body.helper("helper-tights", (trunk | is_in("neck_01")) & (z > scarf_z) & (z < neck + .06 * k))
-        if scarf.faces:
-            add(cloth(scarf, LINEN, WHITE, .022 * k, .006, .05, seed + 5))
-    else:
-        bodice = body.helper("helper-tights", top & (z > waist - .06 * k))
-        add(cloth(bodice, WOOL, COAT, .012 * k, .005, .10, seed, 1))
-        skirt = body.helper("helper-skirt", z < waist + .09 * k)
-        low = max(skirt.at[:, 2].min(), .05)
-        skirt = cloth(skirt, WOOL, LOWER, .012 * k, .004, .2, seed, 2)
-        add(pleat(skirt, waist + .02, low, 17, .020 * k, .07 * k, seed))
-        stocking = body.helper("helper-tights", is_in("calf") & (z < knee) & (z > ankle - .02 * k))
-        add(cloth(stocking, LINEN, WHITE, .004, .001, .05, seed))
-        if "shawl" in clothes and not whole:
-            shawl = body.helper("helper-tights", ((trunk & (z > j["spine_03"][2] - .02 * k)) | (is_in("upperarm") & (z > j["upperarm_l"][2] - .05 * k))) & (z < neck + .02 * k))
-            add(cloth(shawl, WOOL, HAT, .022 * k, .009, .09, seed + 3))
-        else:
-            collar = body.helper("helper-tights", trunk & (z > neck - .12 * k) & (z < neck + .03 * k))
-            add(cloth(collar, LINEN, WHITE, .022 * k, .007, .07, seed + 3))
-    if "apron" in clothes and not whole:
-        front = y < -.2 * np.abs(x)
-        leg = body.helper("helper-skirt", (z < waist + .05 * k) & (z > (knee - .12 * k)) & front & (np.abs(x) < .17 * k + .10 * (waist - z)))
-        leg = cloth(leg, LEATHER if sex else LINEN, BOOTS if sex else WHITE, (.022 if sex else .030) * k, .004, .16, seed, 2)
-        add(pleat(leg, waist + .02, knee - .12 * k, 9 if sex else 17, .006 * k, (.02 if sex else .075) * k, seed))
-        if sex:
-            bib = body.helper("helper-tights", trunk & front & (z > waist - .02 * k) & (z < j["spine_03"][2] + .10 * k) & (np.abs(x) < .12 * k))
-            add(cloth(bib, LEATHER, BOOTS, .034 * k, .002, .16, seed))
-
-    head = (is_in("head") | is_in("neck_01")) & body.groups["body"]
-    ears, brow = j["head"], body.crown
-    skull = body.at[is_in("head") & body.groups["body"] & (z > ears[2] + .62 * (brow[2] - ears[2]))]
-    low_z, top_z = skull[:, 2].min(), skull[:, 2].max()
-    mid = (skull.min(0) + skull.max(0)) / 2
-    rx, ry = (skull.max(0) - skull.min(0))[:2] / 2
-    if "straw" in clothes or "felt" in clothes:
-        straw = "straw" in clothes
-        wide, high, wob = (2.05, .085, .035) if straw else (1.65, .075, .10)
-        c = lambda h: (mid[0], mid[1], low_z + h * k)
-        rings = [(rx * wide * .98, ry * wide * .94, c(.012)), (rx * wide, ry * wide * .95, c(.018)), (rx * 1.35, ry * 1.28, c(.028)),
-                 (rx * 1.14, ry * 1.12, c(.035)), (rx * 1.10, ry * 1.08, c(high)), (rx * .9, ry * .9, c(high + .035)),
-                 (rx * .45, ry * .45, c(high + .052)), (.002, .002, c(high + .055))]
-        rings.insert(0, (rx * 1.1, ry * 1.08, c(.024)))
-        hat = lathe(rings, 28, "head", STRAW if straw else WOOL, AS_IS if straw else HAT, wob, seed)
-        hat.shade = np.repeat([.45, .7, 1, .9, .72, 1, 1, 1, 1], 28)
-        parts.append(wrap_uv(hat))
-    if "turban" in clothes:
-        parts.append(wrap_uv(wound(mid, rx, ry, low_z, k, LINEN, HAT, seed)))
-    if "furhat" in clothes or "furcap" in clothes:
-        c = lambda h: (mid[0], mid[1] + .004 * k, low_z + h * k)
-        ring = lambda wide, h: (rx * wide, ry * wide * .98, c(h))
-        tall = "furcap" in clothes
-        # A thick band of fur, and above it a crown of fur or of wool.
-        band = lathe([ring(1.08, .004), ring(1.26, .002), ring(1.34, .020), ring(1.30, .044), ring(1.12, .052)], 32, "head", FUR, BOOTS, .02, seed)
-        band.shade = np.repeat([.5, .85, 1, 1, .8], 32)
-        crown = lathe([ring(1.14, .046), ring(1.22, .070), ring(1.10, .098 if tall else .090), ring(.62, .118 if tall else .104), (.002, .002, c(.122 if tall else .108))],
-                      32, "head", WOOL if tall else FUR, COAT if tall else BOOTS, .04, seed + 1)
-        crown.shade = np.repeat([.6, .95, 1, 1, .9], 32)
-        parts += [wrap_uv(band), wrap_uv(crown)]
-    if "veil" in clothes or "kerchief" in clothes:
-        # One cloth over the hair and about the neck, leaving the face free.
-        bare = body.groups["body"] & (is_in("head") | is_in("neck_01"))
-        faces = [tuple(p.vertices) for p in body.ob.data.polygons if all(bare[v] for v in p.vertices)]
-        under = Part(body.at, faces, body.weights).keep(faces)
-        chin, crown = j["head"][2] - .035 * k, top_z
-        base = neck + .012 * k
-        heights = np.concatenate([np.linspace(crown - .002, crown - .03 * k, 5), np.linspace(crown - .045 * k, base, 15)])
-        middle = lambda z: np.array([mid[0], np.interp(z, [neck, low_z], [j["neck_01"][1] - .005 * k, mid[1]])])
-        # The opening is widest at the cheeks and closes over the brow and under the chin.
-        gap = lambda z: np.interp(z, [chin - .012 * k, chin + .012 * k, ears[2] + .03 * k, low_z + .012 * k, low_z + .030 * k], [0, .62, .95, .88, 0] if "veil" in clothes else [0, .80, 1.2, 1.05, 0])
-        hood = round_about([under], middle, heights, .013 * k, LINEN, HAT, 44, gap, seed + 7, .004, .97)
-        top = lathe([(rx * .62, ry * .62, (mid[0], mid[1], crown + .008 * k)), (.002, .002, (mid[0], mid[1], crown + .016 * k))], 28, "head", LINEN, HAT)
-        add(hood)
-        parts.append(wrap_uv(top))
-    if "cap" in clothes:
-        # A linen cap over the hair, leaving the face free.
-        face_y = j["head"][1] - .035 * k
-        pick = body.groups["body"] & is_in("head") & (z > ears[2] + .015 * k) & ((y > face_y) | (z > low_z + .026 * k))
-        faces = [tuple(p.vertices) for p in body.ob.data.polygons if all(pick[v] for v in p.vertices)]
-        cap = cloth(Part(body.at, faces, body.weights).keep(faces), LINEN, WHITE, .024 * k, .005, .05, seed, 0)
-        band = body.groups["body"] & is_in("head") & (z > low_z + .010 * k) & (y < mid[1] + .02)
-        faces = [tuple(p.vertices) for p in body.ob.data.polygons if all(band[v] for v in p.vertices)]
-        parts.append(wrap_uv(cloth(Part(body.at, faces, body.weights).keep(faces), WOOL, HAIR, .007 * k, .002, .02, seed, 0)))
-        cap.at[:, 1] += np.clip(cap.at[:, 1] - mid[1], 0, 1) * .25
-        add(cap)
-    return parts, head
-
-
-def long_dress(body, clothes, sex, k, seed, add, at):
-    """Robes, belted tunics and pinafores: a top, a skirt from the same cloth, and what shows below."""
-    is_in, trunk, top, arms, hip, knee, ankle, waist, neck, j = (at[n] for n in (
-        "is_in", "trunk", "top", "arms", "hip", "knee", "ankle", "waist", "neck", "j"))
-    x, y, z = body.at.T
-    robe, tunic, pinafore = (n in clothes for n in ("robe", "tunic", "pinafore"))
-    linen = robe or "linen" in clothes
-    fabric, tint = (LINEN if linen else WOOL), (WHITE if tunic and linen else COAT)
-    if pinafore:
-        fabric, tint = WOOL, COAT
-        # A whole shirt, so that nothing is bare between straps and sleeves.
-        add(cloth(body.helper("helper-tights", top & (z > waist - .02 * k)), LINEN, WHITE, .016 * k, .007, .09, seed + 2))
-    upper = trunk & (z < neck - .06 * k) & (np.abs(x) < .150 * k) if pinafore else top
-    bodice = body.helper("helper-tights", upper & (z > waist - .06 * k))
-    # Loose cloth does not follow the body.
-    soften(bodice, 10 if robe else 1 if pinafore else 5)
-    bodice = cloth(bodice, fabric, tint, (.024 if robe else .036 if pinafore else .020) * k, .009 if robe else .004, .11, seed)
-    if robe:
-        bodice = wide_sleeves(bodice, body, .045 * k)
-    add(bodice)
-    # How far down the skirt goes.
-    end = knee + .02 * k if tunic else ankle + (.16 if "short" in clothes else .03) * k
-    skirt = body.helper("helper-skirt", (z < waist + .09 * k) & (z > end))
-    skirt = cloth(skirt, fabric, tint, .022 * k, .005, .18, seed, 2)
-    folds, deep, flare = (13, .016, .045) if robe else (11, .013, .060) if tunic else (17, .020, .080)
-    skirt = pleat(skirt, waist + .02, end, folds, deep * k, flare * k, seed)
-    add(skirt)
-    if "apron" in clothes:
-        # Cut from the skirt itself, a little further out, so that no fold comes through.
-        c = skirt.at
-        rim = c[:, 2].min()
-        low = rim + (.03 if tunic else .22) * k
-        front = (c[:, 1] < -.2 * np.abs(c[:, 0])) & (np.abs(c[:, 0]) < .15 * k + .12 * (waist - c[:, 2])) & (c[:, 2] > low)
-        faces = [f for f in skirt.faces if all(front[v] for v in f)]
-        apron = Part(c + skirt.normals() * .009 * k, faces, skirt.weights, skirt.uv, *((LEATHER, BOOTS) if tunic else (LINEN, WHITE)))
-        apron.shade = skirt.shade
-        add(apron.keep(faces))
-    if "band" in clothes:
-        rim = skirt.at[:, 2].min()
-        for low, high in ((rim + .004, rim + .050 * k), (rim + .062 * k, rim + .082 * k)):
-            band = band_of(skirt, low, high, WOOL, HAT)
-            if band:
-                add(band)
-        collar = body.helper("helper-tights", (trunk | is_in("neck_01")) & (z > neck - .05 * k) & (z < neck + .03 * k))
-        add(cloth(soften(collar, 3), WOOL, HAT, .031 * k, .003, .07, seed + 6))
-    if not pinafore:
-        wide = .024 if "belt" in clothes else .045
-        heights = np.linspace(waist + wide * k, waist - wide * k, 5)
-        middle = lambda z: np.array([0.0, j["spine_02"][1]])
-        kind = (LEATHER, BOOTS) if "belt" in clothes else (LINEN, HAT) if "sash" in clothes else (fabric, tint)
-        add(round_about([bodice, skirt], middle, heights, .006 * k, *kind, seed=seed + 8, loose=.001 if "belt" in clothes else .004))
-    # Below: a second, longer skirt, or breeches and wrapped shins; under a robe loose trousers.
-    if "long" in clothes:
-        under = cloth(body.helper("helper-skirt", (z < knee + .16 * k) & (z > ankle + .04 * k)), WOOL, LOWER, .012 * k, .004, .2, seed + 9, 2)
-        add(pleat(under, knee + .16 * k, ankle + .04 * k, 15, .015 * k, .045 * k, seed + 9))
-    for s in "lr":
-        near = np.sign(x) == np.sign(j["thigh_" + s][0])
-        leg = near & is_in("calf") & (z > ankle - .02 * k)
-        if tunic and "long" not in clothes:
-            breeches = body.helper("helper-tights", near & (is_in("thigh") | is_in("calf")) & (z > knee - .08 * k) & (z < hip))
-            add(cloth(breeches, WOOL, LOWER, .012 * k, .006, .09, seed), j["thigh_" + s][0])
-        wraps = cloth(body.helper("helper-tights", leg & (z < knee + .02 * k)), LINEN if robe else WOOL, WHITE, .009 * k, .004, .05, seed + 1)
-        # Bands wound round the shin.
-        wraps.shade = np.clip(wraps.shade * (.82 + .18 * np.sin(wraps.at[:, 2] / (.011 * k))), .5, 1) if tunic else wraps.shade
-        add(wraps, j["calf_" + s][0])
-    if "fleece" in clothes:
-        vest = body.helper("helper-tights", trunk & (z > hip - .01 * k) & (z < neck - .02 * k) & (np.abs(x) < .165 * k))
-        add(cloth(vest, FUR, WHITE, .036 * k, .010, .07, seed + 4))
-    if "shawl" in clothes:
-        shawl = body.helper("helper-tights", ((trunk & (z > j["spine_03"][2] - .03 * k)) | (is_in("upperarm") & (z > j["upperarm_l"][2] - .08 * k)))
-                            & (z < neck + .02 * k))
-        add(cloth(soften(shawl, 8), WOOL, LOWER, .056 * k, .010, .10, seed + 3))
-    if {"veil", "turban"} & set(clothes):
-        # The end of the head cloth, laid about neck and shoulders.
-        low = .11 if "veil" in clothes else .08
-        cape = body.helper("helper-tights", (trunk | is_in("neck_01")) & (z > neck - low * k) & (z < neck + .05 * k))
-        add(cloth(soften(cape, 4), LINEN, HAT, (.066 if "shawl" in clothes else .040) * k, .008, .06, seed + 5))
-
-
-# ---------------------------------------------------------------- skin pages
-
-def skin(body, spec, layer):
-    """Head, neck and bare hands or forearms, their piece of the skin scan packed on one page."""
-    from PIL import Image, ImageDraw, ImageFilter
-    main = body.weights.argmax(1)
-    z = body.at[:, 2]
-    hands = np.isin(main, [B["hand_l"], B["hand_r"], B["lowerarm_l"], B["lowerarm_r"]])
-    head = np.isin(main, [B["head"], B["neck_01"]]) | (z > body.joint[B["neck_01"]][2] - .10)
-    part = part_of(body.ob, body.groups["body"] & (hands | head), layer)
-    scan, _, tone = spec[6].partition("*")
-    image = Image.open(body.work / "packs" / (SKIN.format(scan).rsplit("/", 1)[0]) /
-                       skin_file(body.work, scan)).convert("RGB")
-    if tone:
-        # Darker or ruddier than the scans there are.
-        image = Image.fromarray((np.asarray(image) * [float(t) for t in tone.split(",")]).astype("uint8"))
-    size = image.size[0]
-    root = list(range(len(part.at)))
-
-    def find(v):
-        while root[v] != v:
-            root[v] = root[root[v]]
-            v = root[v]
-        return v
-    for f in part.faces:
-        for v in f[1:]:
-            root[find(v)] = find(f[0])
-    groups = {}
-    for v in range(len(part.at)):
-        groups.setdefault(find(v), []).append(v)
-    # Only skin that shows goes on the page: the rest of the scan is painted over.
-    seen = Image.new("L", image.size, 0)
-    draw = ImageDraw.Draw(seen)
-    for f in part.faces:
-        draw.polygon([(part.uv[v][0] * size, (1 - part.uv[v][1]) * size) for v in f], fill=255, outline=255)
-    seen = seen.filter(ImageFilter.MaxFilter(9))
-    tone = tuple(int(c) for c in np.asarray(image)[np.asarray(seen) > 0].mean(0))
-    image = Image.composite(image, Image.new("RGB", image.size, tone), seen)
-    page = Image.new("RGB", (1024, 1024), tone)
-    # The largest piece is the head and gets most of the page; the others fill the column beside it.
-    boxes = []
-    for vs in groups.values():
-        uv = part.uv[vs]
-        boxes.append((np.prod(uv.max(0) - uv.min(0)), vs, uv.min(0) - .003, uv.max(0) + .003))
-    boxes.sort(key=lambda b: -b[0])
-    slots, rest = [(0, 0, 704, 1024)], boxes[1:]
-    share = [(b[0] ** .5) for b in rest]
-    top, column = 0, 1004
-    for a in range(0, len(rest), 2):
-        pair = share[a:a + 2]
-        high = int(column * max(pair) / sum(max(share[c:c + 2]) for c in range(0, len(rest), 2)))
-        for c in range(len(pair)):
-            slots.append((704 + 160 * c, top, 158, max(high - 2, 4)))
-        top += high
-    for (_, vs, lo, hi), (left, top, wide, high) in zip(boxes, slots):
-        crop = image.crop((int(lo[0] * size), int((1 - hi[1]) * size), max(int(hi[0] * size), int(lo[0] * size) + 2),
-                           max(int((1 - lo[1]) * size), int((1 - hi[1]) * size) + 2)))
-        page.paste(crop.resize((wide, high), Image.LANCZOS), (left, top))
-        t = (part.uv[vs] - lo) / (hi - lo)
-        part.uv[vs] = np.stack([(left + t[:, 0] * wide) / 1024, (top + (1 - t[:, 1]) * high) / 1024], 1)
-    print("  skin pieces", len(boxes))
-    return part, page
-
-
-def skin_file(work, name):
-    for line in (work / "packs" / SKIN.format(name)).read_text().splitlines():
-        if line.startswith("diffuseTexture"):
-            return line.split(None, 1)[1].strip()
-    raise SystemExit(f"no texture in {name}")
-
-
-def eyes(body, layer):
-    """The eyeballs, coloured from the page's spare corner by shade: white, iris, pupil."""
-    parts = []
-    for s in "lr":
-        g = body.groups[f"helper-{s}-eye"]
-        faces = [tuple(p.vertices) for p in body.ob.data.polygons if all(g[v] for v in p.vertices)]
-        eye = Part(body.at, faces, body.weights).keep(faces)
-        eye.weights[:] = 0
-        eye.weights[:, B["head"]] = 1
-        eye = refine(eye, 1)
-        c = eye.at.mean(0)
-        front = eye.at[:, 1].min()
-        r = np.hypot(eye.at[:, 0] - c[0], eye.at[:, 2] - c[2]) / max(c[1] - front, 1e-4)
-        r = np.where(eye.at[:, 1] > c[1], 2, r)
-        # A strip on the page: see `eye_strip`.
-        eye.uv = np.stack([(706 + np.clip(r, 0, 1) * 60) / 1024, np.full(len(r), 1018 / 1024)], 1)
-        eye.layer = layer
-        parts.append(eye)
-    return parts
-
-
-def eye_strip(page, colour):
-    for i in range(64):
-        r = i / 60
-        c = (18, 14, 12) if r < .16 else colour if r < .42 else (206, 196, 186)
-        for j in range(12):
-            page.putpixel((704 + i, 1012 + j), c)
-
-
 # ---------------------------------------------------------------- levels of detail
 
-def merged(parts):
-    at, uv, look, weights, tris, normal = [], [], [], [], [], []
-    base = 0
-    for p in parts:
-        at.append(p.at); uv.append(p.uv); weights.append(p.weights); normal.append(p.normals())
-        n = len(p.at)
-        look.append(np.stack([np.full(n, p.layer), np.full(n, p.tint), p.shade * 255, np.full(n, 0)], 1))
-        tris.append(p.triangles() + base)
-        base += n
-    return [np.vstack(a) for a in (at, uv, look, weights, tris, normal)]
-
-
-def reduced(part, share):
-    """One part with about `share` of its triangles, by Blender's decimation."""
+def reduced(part, tris):
+    """One part with about `tris` triangles; what its vertices carry is that of the nearest before."""
     import bpy
-    tris = part.triangles()
-    if share >= 1 or len(tris) < 40:
+    from scipy.spatial import cKDTree
+    old = part.triangles()
+    if tris >= len(old) * .95 or len(old) < 12:
         return part
     me = bpy.data.meshes.new("p")
-    me.from_pydata(part.at.tolist(), [], tris.tolist())
-    layer = me.uv_layers.new(name="uv")
-    layer.data.foreach_set("uv", part.uv[tris.ravel()].astype("f4").ravel())
+    me.from_pydata(part.at.tolist(), [], old.tolist())
     ob = bpy.data.objects.new("p", me)
     bpy.context.scene.collection.objects.link(ob)
-    for b in range(len(BONES)):
-        g = ob.vertex_groups.new(name=BONES[b])
-        for v in np.nonzero(part.weights[:, b] > .004)[0]:
-            g.add([int(v)], float(part.weights[v, b]), "REPLACE")
-    shade = ob.vertex_groups.new(name="shade")
-    for v, s in enumerate(part.shade):
-        shade.add([v], float(max(s, .01)), "REPLACE")
     # Weld seams first, or decimation tears them open.
     weld = ob.modifiers.new("w", "WELD")
     weld.merge_threshold = 1e-5
     mod = ob.modifiers.new("d", "DECIMATE")
-    mod.ratio = share
+    mod.ratio = tris / len(old)
     done = ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    out_mesh = done.to_mesh()
-    at = np.array([v.co for v in out_mesh.vertices])
-    weights, shades = np.zeros((len(at), len(BONES))), np.ones(len(at))
-    for v in out_mesh.vertices:
-        for g in v.groups:
-            if g.group < len(BONES):
-                weights[v.index, g.group] = g.weight
-            else:
-                shades[v.index] = g.weight
-    weights /= np.maximum(weights.sum(1, keepdims=True), 1e-9)
-    ids, order, uv, faces = {}, [], [], []
-    data = out_mesh.uv_layers[0].data
-    for poly in out_mesh.polygons:
-        f = []
-        for v, l in zip(poly.vertices, poly.loop_indices):
-            t = tuple(np.round(data[l].uv, 4))
-            if (v, t) not in ids:
-                ids[v, t] = len(order)
-                order.append(v); uv.append(t)
-            f.append(ids[v, t])
-        faces.append(tuple(f))
+    out = done.to_mesh()
+    at = np.array([v.co for v in out.vertices]).reshape(-1, 3)
+    tri = np.array([tuple(p.vertices) for p in out.polygons], int).reshape(-1, 3)
     done.to_mesh_clear()
     bpy.data.objects.remove(ob)
     bpy.data.meshes.remove(me)
-    if not faces:
+    if not len(tri):
         return part
-    out = Part(at[order], faces, weights[order], np.array(uv), part.layer, part.tint)
-    out.shade = shades[order]
-    return out
+    # Every corner takes the place on the cloth of an old vertex near it, on the same side of a seam
+    # as the middle of its face.
+    middle = cKDTree(part.at[old].mean(1)).query(at[tri].mean(1))[1]
+    home = part.uv[old[middle]].mean(1)
+    far, near = cKDTree(part.at).query(at[tri], k=min(12, len(part.at)))
+    off = np.linalg.norm(part.uv[near] - home[:, None, None], axis=3)
+    beyond = off > off.min(2, keepdims=True) + .6
+    pick = np.argmin(far + 9.0 * beyond, 2)
+    corner = np.take_along_axis(near, pick[:, :, None], 2)[:, :, 0]
+    ids, order, uv, faces = {}, [], [], []
+    for f, g in zip(tri, corner):
+        for v, c in zip(f, g):
+            t = tuple(np.round(part.uv[c], 4))
+            if (v, t) not in ids:
+                ids[v, t] = len(order)
+                order.append(v); uv.append(t)
+        faces.append(tuple(ids[v, tuple(np.round(part.uv[c], 4))] for v, c in zip(f, g)))
+    whole = part.normals()
+    # The nearest that also looks the same way: the two sides of a hem are close to each other.
+    new = Part(at[order], faces, np.zeros((len(order), len(BONES))), np.array(uv), part.layer, part.tint, part.piece)
+    own = new.normals()
+    d, near = cKDTree(part.at).query(new.at, k=min(8, len(part.at)))
+    same = np.einsum("vkj,vj->vk", whole[near], own)
+    i = near[np.arange(len(near)), np.argmin(d + .02 * (same < .1), 1)]
+    result = part.like(new.at, faces, i)
+    result.uv, result.normal = new.uv, whole[i]
+    return result
 
 
-def pack(parts):
-    at, uv, look, weights, tris, normal = merged(parts)
+def shaded(parts):
+    """How much of the sky each vertex sees past the clothes that are always there and its own piece."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    rng = np.random.default_rng(1)
+    a, z = rng.uniform(0, 2 * math.pi, 26), np.sqrt((np.arange(26) + .5) / 26)
+    rays = np.stack([np.sqrt(1 - z ** 2) * np.cos(a), np.sqrt(1 - z ** 2) * np.sin(a), z], 1)
+    solid = [p for p in parts if p.layer not in (HAIR_CARD, FRINGE, EYE)]
+    trees = {}
+    for p in parts:
+        if p.layer in (HAIR_CARD, FRINGE):
+            continue
+        if p.piece not in trees:
+            at, faces = joined([q for q in solid if q.piece in ("always", p.piece)])
+            trees[p.piece] = BVHTree.FromPolygons(at.tolist(), [list(map(int, f)) for f in faces])
+        n = p.normals()
+        side = np.cross(n, np.where(np.abs(n[:, :1]) < .7, [[1.0, 0, 0]], [[0, 1.0, 0]]))
+        side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-9)
+        up = np.cross(n, side)
+        seen = np.zeros(len(p.at))
+        tree = trees[p.piece]
+        for v in range(len(p.at)):
+            ways = rays[:, :1] * side[v] + rays[:, 1:2] * up[v] + rays[:, 2:] * n[v]
+            start = Vector(p.at[v] + n[v] * .003)
+            for w in ways:
+                hit = tree.ray_cast(start, Vector(w), .22)
+                seen[v] += 1 if hit[0] is None else min(hit[3] / .22, 1) ** .7 * .8
+        p.shade = p.shade * (.18 + .82 * np.clip(seen / len(rays) * 1.12, 0, 1))
+
+
+def pack_rows(at, normal, uv, look, bones, weights, src):
     v = np.zeros(len(at), VERTEX)
-    # From z up, facing -y, to y up, facing -z.
-    turn = lambda a: np.stack([-a[:, 0], a[:, 2], a[:, 1]], 1)
-    v["at"], v["normal"], v["uv"] = turn(at), turn(normal), uv
-    v["look"] = np.clip(np.round(look), 0, 255)
+    v["at"] = np.clip(np.round((at - AT_M[0]) / AT_M[1] * 65535), 0, 65535)
+    n = normal / np.maximum(np.abs(normal).sum(1, keepdims=True), 1e-9)
+    # Octahedral.
+    flip = (1 - np.abs(n[:, [1, 0]])) * np.where(n[:, :2] >= 0, 1, -1)
+    v["normal"] = np.round(np.where(n[:, 2:] >= 0, n[:, :2], flip) * 32767)
+    v["uv"], v["src"], v["bones"], v["weights"] = uv, src, bones, weights
+    # Cloth has no place in shapes.bin; there the shader reads which way is out, for drawing it in.
+    cloth = look[:, 0] < SKIN
+    way = np.stack([np.where(n[:, 2] >= 0, n[:, k], flip[:, k]) for k in (0, 1)], 1)
+    eight = np.round(way * 127 + 127).astype(int)
+    v["src"] = np.where(cloth, eight[:, 0] + 256 * eight[:, 1], v["src"])
+    v["look"][:, :look.shape[1]] = np.clip(np.round(look), 0, 255)
+    return v
+
+
+def pack(parts, number):
+    """One mesh. `number` turns a body vertex into its place in shapes.bin."""
+    rows, tris, base = [], [], 0
+    for p in parts:
+        n = len(p.at)
+        rows.append((p.at, p.normals(), p.uv, np.stack([np.full(n, p.layer), np.full(n, p.tint), np.full(n, PIECE[p.piece]),
+                                                       p.shade * 255, p.hang * 255, p.wear * 255, p.under], 1), p.weights,
+                     np.where(p.src >= 0, number[p.src], 0)))
+        tris.append(p.triangles() + base)
+        base += n
+    at, normal, uv, look, weights, src = (np.concatenate(c) for c in zip(*rows))
     best = np.argsort(-weights, axis=1)[:, :4]
     w = np.take_along_axis(weights, best, 1)
-    w /= w.sum(1, keepdims=True)
-    q = np.round(w * 255).astype(int)
+    q = np.round(w / w.sum(1, keepdims=True) * 255).astype(int)
     q[:, 0] += 255 - q.sum(1)
-    v["bones"], v["weights"] = best, q
-    return v, tris.astype("<u4")
+    return pack_rows(game(at), game(normal), uv, look, best, q, src), np.vstack(tris)
 
 
 def write_mesh(out, v, tris):
     out.write(struct.pack("<II", len(v), tris.size))
     out.write(v.tobytes())
-    out.write(tris.tobytes())
-
-
-# ---------------------------------------------------------------- motions
-# Everything here is in the game's axes: x right, y up, facing -z, for a figure
-# whose hips are 1 high; lengths scale with each figure's legs. After the bones comes one
-# more matrix that puts the prop of the motion in its place.
-
-def rot(axis, a):
-    axis = np.asarray(axis, float) / np.linalg.norm(axis)
-    x, y, z = axis
-    c, s = math.cos(a), math.sin(a)
-    K = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-    return np.eye(3) + s * K + (1 - c) * K @ K
-
-
-def pitch(a):
-    """Positive leans forward."""
-    return rot((1, 0, 0), -a)
-
-
-yaw_ = lambda a: rot((0, 1, 0), a)
-roll_ = lambda a: rot((0, 0, 1), a)
-
-
-def align(a, b):
-    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
-    v = np.cross(a, b)
-    s = np.linalg.norm(v)
-    return np.eye(3) if s < 1e-8 else rot(v / s, math.atan2(s, a @ b))
-
-
-def bend(root, l1, l2, target, pole):
-    """Middle joint and end of a two-bone limb reaching for `target`, bending towards `pole`."""
-    d = target - root
-    n = np.linalg.norm(d)
-    reach = min(max(n, abs(l1 - l2) + 1e-3), (l1 + l2) * .999)
-    d = d / max(n, 1e-6)
-    a = (l1 * l1 - l2 * l2 + reach * reach) / (2 * reach)
-    h = math.sqrt(max(l1 * l1 - a * a, 0))
-    p = pole - d * (pole @ d)
-    p /= max(np.linalg.norm(p), 1e-6)
-    return root + d * a + p * h, root + d * reach
-
-
-class Pose:
-    def __init__(self):
-        self.drop, self.shift, self.side = 0.0, 0.0, 0.0
-        self.hips = np.eye(3)
-        self.spine = np.eye(3)      # spread over three joints
-        self.head = np.eye(3)
-        self.foot = {"l": np.array([-.11, 0, 0.0]), "r": np.array([.11, 0, 0.0])}
-        self.tilt = {"l": 0.0, "r": 0.0}    # of the foot, toes down positive
-        # Hands from the shoulders, in arm lengths, before the spine turns them.
-        self.hand = {"l": np.array([-.13, -.96, -.08]), "r": np.array([.13, -.96, -.08])}
-        self.elbow = {"l": np.array([-.5, -.2, 1]), "r": np.array([.5, -.2, 1])}
-        self.shaft = None
-        self.place = {}             # hands at fixed places instead, in leg lengths
-        self.grip = {"l": None, "r": None}  # direction of the fingers, else the forearm's
-
-
-def third(R):
-    """A third of a rotation."""
-    a = math.acos(max(-1, min(1, (np.trace(R) - 1) / 2)))
-    if a < 1e-6:
-        return np.eye(3)
-    axis = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(a))
-    return rot(axis, a / 3)
-
-
-def solve(joint, tip, p):
-    """Skinning matrices of one figure in one pose. `joint` are its resting joints."""
-    J = {n: joint[i] for n, i in B.items()}
-    leg = J["thigh_l"][1]
-    R, T = {}, {}
-
-    def hang(name, turn):
-        i = B[name]
-        parent = BONES[PARENT[i]]
-        T[name] = T[parent] + R[parent] @ (J[name] - J[parent])
-        R[name] = turn
-
-    R["pelvis"] = p.hips
-    T["pelvis"] = J["pelvis"] + np.array([p.side, -p.drop, p.shift]) * leg
-    step = third(p.spine)
-    hang("spine_01", R["pelvis"] @ step)
-    hang("spine_02", R["spine_01"] @ step)
-    hang("spine_03", R["spine_02"] @ step)
-    half = third(p.head)
-    hang("neck_01", R["spine_03"] @ half)
-    hang("head", R["neck_01"] @ half @ half)
-    for s in "lr":
-        hang("clavicle_" + s, R["spine_03"])
-        up, low, hand = "upperarm_" + s, "lowerarm_" + s, "hand_" + s
-        T[up] = T["clavicle_" + s] + R["clavicle_" + s] @ (J[up] - J["clavicle_" + s])
-        l1, l2 = np.linalg.norm(J[low] - J[up]), np.linalg.norm(J[hand] - J[low])
-        target = T[up] + R["spine_03"] @ (p.hand[s] * (l1 + l2))
-        if s in p.place:
-            target = p.place[s] * leg
-        elbow, wrist = bend(T[up], l1, l2, target, R["spine_03"] @ p.elbow[s])
-        R[up], T[low] = align(J[low] - J[up], elbow - T[up]), elbow
-        R[low], T[hand] = align(R[up] @ (J[hand] - J[low]), wrist - elbow) @ R[up], wrist
-        points = wrist - elbow if p.grip[s] is None else R["spine_03"] @ p.grip[s]
-        R[hand] = align(R[low] @ (tip[s] - J[hand]), points) @ R[low]
-
-        thigh, calf, foot, ball = (n + s for n in ("thigh_", "calf_", "foot_", "ball_"))
-        T[thigh] = T["pelvis"] + R["pelvis"] @ (J[thigh] - J["pelvis"])
-        l1, l2 = np.linalg.norm(J[calf] - J[thigh]), np.linalg.norm(J[foot] - J[calf])
-        # The ankle over a foot that may stand on its toes or heel.
-        want, tilt = p.foot[s] * leg, p.tilt[s]
-        turn = pitch(tilt)
-        pivot = J[ball] if tilt > 0 else np.array([J[foot][0], 0, J[foot][2] + .04])
-        ankle = np.array([want[0], want[1], want[2]]) + (pivot - [J[foot][0], 0, J[foot][2]]) + turn @ (J[foot] - pivot)
-        knee, end = bend(T[thigh], l1, l2, ankle, R["pelvis"] @ np.array([(.12 if s == "r" else -.12), 0, -1.0]))
-        R[thigh], T[calf] = align(J[calf] - J[thigh], knee - T[thigh]), knee
-        R[calf], T[foot] = align(R[thigh] @ (J[foot] - J[calf]), end - knee) @ R[thigh], end
-        R[foot] = turn
-        T[ball] = T[foot] + R[foot] @ (J[ball] - J[foot])
-        R[ball] = np.eye(3) if tilt > 0 else turn
-    out = np.zeros((len(BONES) + 1, 3, 4))
-    for n, i in B.items():
-        out[i, :, :3] = R[n]
-        out[i, :, 3] = T[n] - R[n] @ J[n]
-    # The fist is halfway to the fingertips; a shaft runs through both, or up from the right one.
-    fist = {s: T["hand_" + s] + R["hand_" + s] @ (tip[s] - J["hand_" + s]) * .8 for s in "lr"}
-    if p.shaft == "both":
-        along = fist["l"] - fist["r"]
-    elif p.shaft == "right":
-        fore = R["hand_r"] @ (tip["r"] - J["hand_r"])
-        along = np.cross(fore, R["spine_03"] @ np.array([-1.0, 0, 0]))
-    else:
-        out[-1, :, :3] = np.eye(3) * leg / .86
-        out[-1, 2, 3] = p.shift * leg
-        return out
-    up = along / np.linalg.norm(along)
-    ahead = R["pelvis"] @ np.array([0, 0, -1.0]) + np.array([0, -1.2, 0])
-    back = -(ahead - up * (up @ ahead))
-    back /= np.linalg.norm(back)
-    out[-1, :, :3] = np.stack([np.cross(up, back), up, back], 1)
-    out[-1, :, 3] = fist["r"]
-    return out
-
-
-def smooth(a, b, x):
-    t = min(max((x - a) / (b - a), 0), 1)
-    return t * t * (3 - 2 * t)
-
-
-# Metres of ground one cycle covers, for hips 1 metre high; figures.rs has the same.
-STRIDE = {"walk": 1.5, "run": 2.6, "weak": 0.8}
-
-
-def gait(t, stride, stance, lift, run=0.0, stoop=0.0):
-    p = Pose()
-    for s, off in (("l", 0.0), ("r", 0.5)):
-        u = (t + off) % 1
-        half = stride * stance / 2
-        x = -.075 if s == "l" else .075
-        if u < stance:
-            v = u / stance
-            z, y = -half + 2 * half * v, 0.0
-            tilt = -.32 * (1 - run) * (1 - smooth(0, .18, v)) + .75 * smooth(.68, 1, v)
-        else:
-            v = (u - stance) / (1 - stance)
-            e = v * v * (3 - 2 * v)
-            z = half - 2 * half * e
-            y = lift * math.sin(math.pi * v) * (1 - .35 * v) + run * .28 * math.sin(math.pi * min(v * 1.4, 1))
-            tilt = .75 * (1 - smooth(0, .45, v)) - .32 * (1 - run) * smooth(.6, 1, v)
-        p.foot[s], p.tilt[s] = np.array([x, y, z]), tilt
-    w = 2 * math.pi * t
-    bob = math.cos(2 * w - .5)
-    p.drop = .035 + .018 * bob + .06 * run + stoop * .05
-    p.side = -.018 * math.sin(w)
-    swing = math.cos(w)
-    p.hips = yaw_(.09 * swing) @ roll_(.035 * math.sin(w)) @ pitch(.03 + .12 * run)
-    p.spine = yaw_(-.20 * swing) @ pitch(.03 + .10 * run + stoop)
-    p.head = yaw_(.09 * swing) @ pitch(-.03 - .10 * run - .45 * stoop)
-    for s, sign in (("l", 1), ("r", -1)):
-        a = -sign * swing * (.36 + .5 * run) * (1 - stoop)
-        b = .16 + .95 * run + .12 * max(a, 0)
-        x = -.12 if s == "l" else .12
-        p.hand[s] = np.array([x * (1 + .2 * run), -math.cos(a) * (.96 - .30 * run) + b * .12, -math.sin(a) * .9 - .10 - .22 * run])
-        p.elbow[s] = np.array([-.35 if s == "l" else .35, -.3, 1])
-    return p
-
-
-def tool_hands(p, right, angle, gap):
-    """Both hands on a shaft that rises by `angle` ahead of the right one, the left `gap` further along."""
-    p.shaft = "both"
-    p.place["r"] = np.asarray(right, float)
-    p.place["l"] = p.place["r"] + gap * np.array([-.12, math.sin(angle), -math.cos(angle)])
-    for s, x in (("l", -1), ("r", 1)):
-        p.elbow[s] = np.array([.8 * x, -.7, .4])
-
-
-def stroke(t, up=.58):
-    """0 raised to 1 struck: slow up, a short wait, fast down."""
-    if t < up:
-        return 1 - smooth(0, up * .85, t)
-    return smooth(up + .02, up + .17, t)
-
-
-def clip(name, t):
-    w = 2 * math.pi * t
-    p = Pose()
-    breath = math.sin(w)
-    if name in ("walk", "run", "weak"):
-        if name == "walk":
-            return gait(t, STRIDE["walk"], .61, .055)
-        if name == "run":
-            return gait(t, STRIDE["run"], .38, .10, 1.0)
-        return gait(t, STRIDE["weak"], .70, .025, 0.0, .38)
-    if name in ("stand", "talk"):
-        p.side = .035 * math.sin(w) + .02
-        p.drop = .012
-        p.hips = roll_(-.04 * math.sin(w) - .02) @ yaw_(.05 * math.sin(w))
-        p.spine = pitch(.02 + .012 * math.sin(2 * w)) @ roll_(.05 * math.sin(w) + .02)
-        p.head = yaw_(.22 * math.sin(w + 1)) @ pitch(.05 + .04 * math.sin(2 * w + 1))
-        p.foot = {"l": np.array([-.12, 0, .05]), "r": np.array([.13, 0, -.05])}
-        if name == "stand":
-            p.hand["l"] = np.array([.10, -.72, -.40])
-            p.hand["r"] = np.array([-.10, -.70, -.42])
-        else:
-            beat = max(0, math.sin(w * 2)) * (math.sin(w) > -.3)
-            p.hand["r"] = np.array([.06, -.72 + .26 * beat, -.42 - .22 * beat + .04 * math.sin(w * 6) * beat])
-            p.hand["l"] = np.array([.02, -.74, -.36 - .05 * breath])
-            p.head = p.head @ pitch(.07 * math.sin(w * 3))
-        return p
-    if name in ("hoe", "chop", "hammer"):
-        s = stroke(t)
-        if name == "hoe":
-            p.drop, p.shift = .10 + .05 * s, .02
-            p.spine = pitch(.30 + .42 * s) @ yaw_(.18)
-            p.hips = pitch(.14 + .16 * s)
-            tool_hands(p, (.15, 1.0 - .05 * s, -.30 - .06 * s), .65 - 1.47 * s, .42)
-        elif name == "chop":
-            p.drop, p.shift = .06 + .13 * s, .02
-            p.spine = pitch(-.10 + .72 * s) @ yaw_(.55 * (1 - s) - .06)
-            p.hips = pitch(.05 + .28 * s) @ yaw_(.20 * (1 - s))
-            tool_hands(p, (.12 - .08 * s, 1.38 - .60 * s, -.36 - .22 * s), 1.9 - 2.2 * s, .28)
-        else:
-            p.drop, p.shaft = .05, "right"
-            p.spine = pitch(.30 + .10 * s)
-            p.hand["r"] = np.array([.02, .10 - .52 * s, -.50 - .20 * s])
-            p.elbow["r"] = np.array([.9, -.6, .5])
-            p.hand["l"] = np.array([.16, -.52, -.62])
-        p.head = pitch(-.02 + .10 * s)
-        p.foot = {"l": np.array([-.17, 0, -.20]), "r": np.array([.17, 0, .18])}
-        return p
-    if name == "sit":
-        # On a stool, forearms on the thighs.
-        p.drop, p.shift = .50, .10
-        p.hips = pitch(-.02)
-        p.spine = pitch(.24 + .015 * math.sin(2 * w))
-        p.head = yaw_(.25 * math.sin(w)) @ pitch(-.10)
-        p.foot = {"l": np.array([-.17, 0, -.40]), "r": np.array([.17, 0, -.44])}
-        p.hand["l"] = np.array([.08, -.62, -.52])
-        p.hand["r"] = np.array([-.08, -.62, -.55])
-        return p
-    # play: hopping along with loose arms
-    p = gait(t, 1.3, .46, .12, .45)
-    p.drop -= .06 + .09 * abs(math.sin(w))
-    for s, x in (("l", -1), ("r", 1)):
-        p.hand[s] = p.hand[s] + np.array([.22 * x, .18 + .12 * math.sin(2 * w), 0])
-        p.foot[s][1] += .09 * abs(math.sin(w))
-    return p
-
-
-def motions(joint, tip):
-    return np.array([[solve(joint, tip, clip(c, f / FRAMES)) for f in range(FRAMES)] for c in CLIPS])
+    out.write(tris.astype("<u2" if len(v) <= 65535 else "<u4").tobytes())
 
 
 # ---------------------------------------------------------------- props
@@ -1329,7 +297,7 @@ def slab(lo, hi, layer, tint):
 
 
 def prop(pieces):
-    """A thing in its own frame, moved by the prop bone; `tint` 255 is wood and 254 iron, see people.wesl."""
+    """A thing in its own frame, moved by the last bone."""
     rows, tris = [], []
     for at, uv, faces, layer, tint in pieces:
         at = np.array(at)
@@ -1338,25 +306,42 @@ def prop(pieces):
             n = np.cross(at[f[1]] - at[f[0]], at[f[2]] - at[f[0]])
             n = n / max(np.linalg.norm(n), 1e-9)
             start = len(rows)
-            rows += [(at[v], n, uv[v], (layer, tint, 230, 0)) for v in f]
+            rows += [(at[v], n, uv[v], (layer, tint, 0, 230, 0, 128)) for v in f]
             tris += [(start, start + i, start + i + 1) for i in range(1, len(f) - 1)]
-    v = np.zeros(len(rows), VERTEX)
-    for i, (a, n, u, l) in enumerate(rows):
-        v[i] = (a, n, u, l, (len(BONES), 0, 0, 0), (255, 0, 0, 0))
-    return v, np.array(tris, "<u4")
+    at, normal, uv, look = (np.array(c, float) for c in zip(*rows))
+    return pack_rows(at, normal, uv, look, np.tile([len(BONES), 0, 0, 0], (len(at), 1)), np.tile([255, 0, 0, 0], (len(at), 1)),
+                     np.zeros(len(at), int)), np.array(tris, int)
 
 
-WOOD, IRON = 255, 254
+def bowl(rings, sides, layer, tint):
+    """(radius, height) rings from the inside of the floor up, over the rim and down outside."""
+    at, uv, faces = [], [], []
+    for i, (r, y) in enumerate(rings):
+        for k in range(sides + 1):
+            t = 2 * math.pi * k / sides
+            at.append((r * math.cos(t), y, r * math.sin(t)))
+            uv.append((k / sides * 2.4, i * .16))
+    n = sides + 1
+    for i in range(len(rings) - 1):
+        faces += [(i * n + k, i * n + k + 1, (i + 1) * n + k + 1, (i + 1) * n + k) for k in range(sides)]
+    return at, uv, faces, layer, tint
 
 
 def props():
-    """Held where the shaft passes the right hand, blade along -z at the upper end; the stool on the ground."""
+    """Held where the shaft passes the right hand, blade along -z at the upper end; the stool on the ground;
+    the staff from where it stands, the basket about the middle between the hands."""
     hoe = [stick((0, -.25, 0), (0, 1.15, 0), .016, LEATHER, WOOD), slab((-.08, 1.08, -.20), (.08, 1.10, .02), LEATHER, IRON)]
     axe = [stick((0, -.10, 0), (0, .72, 0), .017, LEATHER, WOOD), slab((-.016, .60, -.17), (.016, .72, .04), LEATHER, IRON)]
     hammer = [stick((0, -.08, 0), (0, .30, 0), .014, LEATHER, WOOD), slab((-.022, .27, -.075), (.022, .32, .065), LEATHER, IRON)]
     stool = [slab((-.20, .37, -.17), (.20, .41, .17), LEATHER, WOOD)]
     stool += [stick((x * .15, .38, z * .12), (x * .19, 0, z * .16), .018, LEATHER, WOOD) for x in (-1, 1) for z in (-1, 1)]
-    return [prop(p) for p in (hoe, axe, hammer, stool)]
+    staff = [stick((0, 0, 0), (.02, .80, 0), .013, LEATHER, WOOD), stick((.02, .80, 0), (0, 1.62, .01), .014, LEATHER, WOOD)]
+    # The line hangs straight down from a rod held at about 30 degrees.
+    rod = [stick((0, -.35, 0), (0, 1.1, 0), .011, LEATHER, WOOD), stick((0, 1.1, 0), (0, 2.7, -.05), .006, LEATHER, WOOD),
+           stick((0, 2.7, -.05), (0, 2.7 - .479 * 2, -.05 - .878 * 2), .0012, LEATHER, WHITE)]
+    basket = [bowl([(.02, -.05), (.165, -.05), (.185, .03), (.20, .045), (.205, .03), (.19, -.07), (.15, -.17), (.02, -.175)], 20, STRAW, AS_IS)]
+    return [prop(p) for p in (hoe, axe, hammer, stool, staff, rod, basket)]
+
 
 
 # ---------------------------------------------------------------- pictures
@@ -1395,6 +380,7 @@ def grow(im):
 
 
 def ktx_array(ktx, pages, out, srgb):
+    out.parent.mkdir(parents=True, exist_ok=True)
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         names = []
@@ -1409,15 +395,197 @@ def ktx_array(ktx, pages, out, srgb):
     print(out.name, round(out.stat().st_size / 1e6, 1), "MB")
 
 
-# ---------------------------------------------------------------- all together
 
-def hair_texture(work, asset):
+def knitted(size=1024):
+    """Knitting, which Poly Haven has no scan of: rows of stitches, as colour and as normals."""
+    from PIL import Image
+    y, x = np.mgrid[0:size, 0:size] / size
+    many = 16
+    u, v = x * many, y * many * 1.25
+    v = np.round(many * 1.25) / (many * 1.25) * v
+    side = np.abs((u % 1) - .5) * 2
+    lean = (v + .55 * side) % 1
+    leg = np.clip(1 - np.abs(side - .5) / .48, 0, 1) ** .6
+    h = leg * (.55 + .45 * np.sin(math.pi * np.clip(lean, 0, 1)) ** .7)
+    rng = np.random.default_rng(2)
+    fuzz = rng.random((size, size))
+    fuzz = (fuzz + np.roll(fuzz, 1, 0) + np.roll(fuzz, 1, 1) + np.roll(fuzz, 2, 0)) / 4
+    grey = np.clip(150 * (.55 + .50 * h) + 46 * (fuzz - .5), 0, 255)
+    dy, dx = np.gradient(h)
+    n = np.stack([-dx * 14, -dy * 14, np.ones_like(h)], -1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    full = np.full_like(grey, 255)
+    colour = Image.fromarray(np.stack([grey] * 3 + [full], -1).astype("uint8"), "RGBA")
+    normal = Image.fromarray(np.dstack([(n * .5 + .5) * 255, full]).astype("uint8"), "RGBA")
+    return colour, normal
+
+
+def texture_of(work, asset, key="diffuseTexture"):
     folder = (work / "packs" / asset).parent
     for mat in sorted(folder.glob("*.mhmat")):
-        for line in mat.read_text().splitlines():
-            if line.startswith("diffuseTexture"):
+        for line in mat.read_text(errors="replace").splitlines():
+            if line.startswith(key):
                 return folder / line.split(None, 1)[1].strip()
     raise SystemExit(f"no texture for {asset}")
+
+
+def fringe_page(work):
+    """Brows and lashes on one page: two brows above each other on the left, the lashes on the right."""
+    from PIL import Image
+    page = np.zeros((1024, 1024, 4))
+    for asset, (x, y, w, h) in zip([*BROWS, LASHES], FRINGE_AT):
+        im = Image.open(texture_of(work, asset)).convert("RGBA").resize((w, h), Image.LANCZOS)
+        a = np.asarray(im, float)
+        lum = a[..., :3] @ [.3, .59, .11] / 255
+        own = np.random.default_rng(1).random((h, w))
+        page[y:y + h, x:x + w] = np.stack([np.clip(.55 + lum, 0, 1), own, np.full((h, w), .7), a[..., 3] / 255], -1) * 255
+    return Image.fromarray(page.astype("uint8"), "RGBA")
+
+
+FRINGE_AT = [(0, 0, 512, 512), (0, 512, 512, 512), (512, 0, 512, 512)]
+
+
+def fringe(body, asset, at, tint):
+    p = body.add(asset, "Eyebrows" if "brow" in asset else "Eyelashes", FRINGE, tint)
+    x, y, w, h = at
+    p.uv = (np.clip(p.uv, 0, 1) * [w, h] + [x, y]) / 1024
+    from scipy.spatial import cKDTree
+    show = np.nonzero(body.groups["body"] & body.is_in("head"))[0]
+    p.src = show[cKDTree(body.at[show]).query(p.at)[1]]
+    # A hair's breadth off the skin.
+    p.at[:, 1] -= .0008
+    return p
+
+
+# ---------------------------------------------------------------- all together
+
+def make_shapes(body):
+    """shapes.bin, and the number of each body vertex in it. The two eyes move as wholes and come last
+    among the heads."""
+    rows = shapes(body)
+    number = np.zeros(len(body.at) + 2, int)
+    (heads, h_move, h_turn), (hands, g_move, g_turn) = rows
+    eye = [body.groups[f"helper-{s}-eye"][heads] for s in "lr"]
+    h_move = np.concatenate([h_move, np.stack([h_move[:, e].mean(1) for e in eye], 1)], 1)
+    h_turn = np.concatenate([h_turn, np.zeros((len(h_turn), 2, 3))], 1)
+    number[heads] = 1 + np.arange(len(heads))
+    number[len(body.at):] = 1 + len(heads) + np.arange(2)
+    number[hands] = 3 + len(heads) + np.arange(len(hands))
+    out = [b"KSHP" + struct.pack("<4I", len(heads) + 2, len(SHAPES), len(hands), len(HAND_SHAPES))]
+    for move, turn in ((h_move, h_turn), (g_move, g_turn)):
+        move, turn = game(move).transpose(1, 0, 2), game(turn).transpose(1, 0, 2)
+        words = np.zeros((*move.shape[:2], 12), "u1")
+        words[..., :6] = np.clip(np.round(move / SHAPE_M * 32767), -32767, 32767).astype("<i2").view("u1").reshape(*move.shape[:2], 6)
+        words[..., 8:11] = np.clip(np.round(turn * 127), -127, 127).astype("i1").view("u1")
+        out.append(words.tobytes())
+    return b"".join(out), number
+
+
+def make_figure(work, spec, race, layout, number, grown, models):
+    """`models` are the valley's grown man and woman, on whom the clothes of all lands are hung."""
+    body = Body(work, spec, race)
+    scalp, beard = people_skin.masks(body, work)
+    model = models[spec["sex"]]
+    key = spec["land"], spec["sex"]
+    if key not in models:
+        models[key] = people_cloth.dress(model, work / "hung", spec["land"])
+    clothes = people_cloth.carried(models[key], model, body)
+    skin = people_skin.skin(body, layout, spec["forearm"])
+    head = skin.src
+    of_hand = body.is_in("hand", "lowerarm")[head]
+    # Head and hands apart, so that hands can be coarser.
+    split_ = lambda m: skin.keep([f for f in skin.faces if all(m[v] for v in f)])
+    face, hands = split_(~of_hand), split_(of_hand)
+    eyes = people_skin.eyes(body)
+    for i, e in enumerate(eyes):
+        e.src[:] = len(body.at) + i
+    man = spec["sex"] == 1
+    small = [fringe(body, BROWS[0 if man else 1], FRINGE_AT[0 if man else 1], HAIR), fringe(body, LASHES, FRINGE_AT[2], BOOTS)]
+    barber = people_hair.Barber(body, scalp, beard, face)
+    hair, shells = [], []
+    for name in spec["hair"]:
+        hair += barber.tufts(name)
+        suffix, off = name.split(":")[1], .012 if name.startswith(("cropped", "bald")) else .016
+        shells += [barber.shell(hair, f"{where}_{suffix}", off) for where in ("crown", "rim") if not (name.startswith("bald") and where == "crown")]
+    for w in spec["whiskers"]:
+        hair.append(barber.whiskers(w))
+    boots = body.add(BOOT.format("male" if man else "female"), "Clothes", LEATHER, BOOTS)
+    boots.uv = boots.uv * 2
+    boots.wear = np.clip(1 - (boots.at[:, 2] - boots.at[:, 2].min()) / .05, 0, 1)
+    fixed = [face, hands, *eyes, people_skin.teeth(body), boots]
+    ground = min(p.at[:, 2].min() for p in [boots])
+    shells = [s for s in shells if s is not None]
+    everything = [*clothes, *fixed, *small, *hair, *shells]
+    for p in everything:
+        p.at[:, 2] -= ground
+    size = lambda p: len(p.triangles())
+    heavy = sum(size(p) for p in clothes)
+    # The close level: hands and face as they are, hair in strips, and cloth takes the rest.
+    of = {id(hands): .55, id(boots): .40}
+    whole = [reduced(p, size(p) * of.get(id(p), 1)) for p in [*fixed, *small]]
+    spare = LEVELS[0] - sum(map(size, [*whole, *hair]))
+    first = [reduced(p, max(size(p) * spare / heavy, 60)) for p in clothes]
+    close = first + whole + hair
+    shaded(close)
+    levels = [close]
+    for want in LEVELS[1:]:
+        share = want / LEVELS[0]
+        far = share < .1
+        some = []
+        for p in first + whole:
+            n = size(p)
+            if p.layer in (FRINGE, EYE) and share < .05 or p.piece == "always" and p.layer == PLAIN:
+                continue
+            if n < 40 and share < .1 and p.piece != "always":
+                continue
+            keep = 1.9 if p.layer == SKIN else 1.0
+            some.append(reduced(p, max(n * share * keep, 10)))
+        for p in hair:
+            tail = p.piece.startswith("tail") or p.layer != HAIR_CARD
+            if not far:
+                # Every third strip, wider.
+                some.append(thinned(p, 3) if len(p.faces) > 400 else reduced(p, size(p) * .4))
+            elif tail or p.piece.startswith(("beard", "moustache")):
+                some.append(reduced(p, max(size(p) * share * .8, 8)))
+        if far:
+            some += [reduced(s, max(size(s) * (.30 if share > .03 else .10), 12)) for s in shells]
+        levels.append(some)
+    pieces = 0
+    for p in close:
+        pieces |= 1 << PIECE[p.piece]
+    joint = game(body.joint - [0, 0, ground])
+    tip = np.array([game(body.tip[s] - [0, 0, ground]) for s in "lr"])
+    head_m = body.crown[2] - body.joint[B["head"]][2]
+    hand_m = np.linalg.norm(body.tip["l"] - body.joint[B["hand_l"]])
+    grown = grown or (head_m, hand_m)
+    meshes = [pack(level, number) for level in levels]
+    print("  %.2f m, triangles %s, pieces %s" % (body.crown[2] - ground, [len(t) for _, t in meshes],
+                                               " ".join(n for i, n in enumerate(PIECES) if pieces >> i & 1)), flush=True)
+    header = joint.astype("<f4").tobytes() + tip.astype("<f4").tobytes() + struct.pack(
+        "<3fI", head_m / grown[0], hand_m / grown[1], body.crown[2] - ground, pieces)
+    return header, meshes, grown, (skin, scalp, beard)
+
+
+def thinned(part, every):
+    """Only every so-manieth strip of hair, and that wider."""
+    faces = part.faces
+    # Strips are runs of faces that share vertices.
+    strip, now, last = [], -1, None
+    for f in faces:
+        if last is None or not set(f) & set(last):
+            now += 1
+        strip.append(now)
+        last = f
+    keep = [f for f, s in zip(faces, strip) if s % every == 0]
+    out = part.keep(keep)
+    for f in {tuple(sorted(f)) for f in out.faces}:
+        pass
+    # Vertices come in pairs across the strip.
+    pairs = out.at.reshape(-1, 2, 3) if len(out.at) % 2 == 0 else None
+    if pairs is not None:
+        mid = pairs.mean(1, keepdims=True)
+        out.at = (mid + (pairs - mid) * every ** .8).reshape(-1, 3)
+    return out
 
 
 def main():
@@ -1426,75 +594,58 @@ def main():
     fetch(work)
     start_blender(work)
     asked = [a for a in sys.argv[3:] if a in PEOPLES]
-    for name, (race, figures) in PEOPLES.items():
+    # Shapes and the layout of the page are those of the valley's man, for all.
+    family, race, figures = PEOPLES["valley"]
+    models = {s["sex"]: Body(work, dict(s, land="valley"), race) for s in figures[1::-1]}
+    model = models[1]
+    data, number = make_shapes(model)
+    (OUT / "shapes.bin").write_bytes(data)
+    layout = people_skin.Layout(model)
+    print("shapes.bin", round(len(data) / 1e6, 2), "MB", flush=True)
+    faces = {}
+    for name, (family, race, figures) in PEOPLES.items():
         if asked and name not in asked:
             continue
-        make(ktx, work, name, race, figures, preview)
-
-
-def make(ktx, work, people, race, figures, preview):
-    folder = OUT / people
-    folder.mkdir(parents=True, exist_ok=True)
-    hairs = sorted(HAIRS[n] for n in HAIR_LAYERS) + [BEARD, BROWS]
-    fabrics = [*FABRICS, FOURTH.get(people, FURRY)]
-    pages = [page_of(work / f"dl/{n}_Diffuse.png", None if n == "thatch_roof_angled" else 150) for n in fabrics]
-    pages += [grow(page_of(hair_texture(work, h), 135)) for h in hairs]
-    first_skin = len(pages)
-    meshes, moves = [], []
-    for i, spec in enumerate(figures):
-        print(spec[0], flush=True)
-        body = Body(work, spec, race)
-        layer = first_skin + i
-        parts, _ = dress(body, spec)
-        bare, page = skin(body, spec, layer)
-        eye_strip(page, (62, 42, 28) if people == "desert" else [(74, 52, 34), (70, 86, 98), (88, 78, 50)][i % 3])
-        pages.append(page.convert("RGBA"))
-        parts += [bare, *eyes(body, layer)]
-        if not {"cap", "veil", "kerchief"} & set(spec[9].split()):
-            parts.append(body.add(HAIRS[spec[7]], "Hair", len(fabrics) + hairs.index(HAIRS[spec[7]]), HAIR))
-        parts.append(body.add(BROWS, "Eyebrows", len(fabrics) + hairs.index(BROWS), HAIR))
-        if spec[8]:
-            parts.append(body.add(BEARD, "Clothes", len(fabrics) + hairs.index(BEARD), HAIR))
-        boots = body.add(BOOT.format("male" if spec[1] else "female"), "Clothes", LEATHER, BOOTS)
-        boots.uv *= 2
-        parts.append(boots)
-        ground = min(p.at[:, 2].min() for p in parts)
-        for p in parts:
-            p.at[:, 2] -= ground
-        turn = lambda a: np.stack([-a[..., 0], a[..., 2], a[..., 1]], -1)
-        joint = turn(body.joint - [0, 0, ground])
-        tip = {s: turn(body.tip[s] - [0, 0, ground]) for s in "lr"}
-        total = sum(len(p.triangles()) for p in parts)
-        levels = []
-        for want in LEVELS:
-            share = want / total
-            # Faces, hair and hands lose detail later than cloth.
-            some = [reduced(p, min(1, share * (1.5 if p.layer >= len(fabrics) else .85))) for p in parts]
-            if want < 1000:
-                some = [p for p in some if len(p.triangles()) > 8]
-            levels.append(pack(some))
-        print("  height %.2f, triangles %s of %d" % (max(p.at[:, 2].max() for p in parts), [len(t) for _, t in levels], total), flush=True)
-        meshes.append(levels)
-        moves.append(motions(joint, tip))
-    with open(folder / "figures.bin", "wb") as out:
-        out.write(b"KFIG" + struct.pack("<5I", len(meshes), len(LEVELS), len(BONES) + 1, len(CLIPS), FRAMES))
-        for levels in meshes:
-            for v, t in levels:
+        grown, rows = None, []
+        for i, spec in enumerate(figures):
+            print(name, i, flush=True)
+            header, meshes, grown, face = make_figure(work, dict(spec, land=name), race, layout, number, grown, models)
+            rows.append((header, meshes))
+            faces.setdefault(spec["sex"], face)
+        folder = OUT / name
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "figures.bin", "wb") as out:
+            out.write(b"KFG2" + struct.pack("<3I", len(rows), len(LEVELS), len(BONES)))
+            for header, meshes in rows:
+                out.write(header)
+                for v, t in meshes:
+                    write_mesh(out, v, t)
+            things = props()
+            out.write(struct.pack("<I", len(things)))
+            for v, t in things:
                 write_mesh(out, v, t)
-        things = props()
-        out.write(struct.pack("<I", len(things)))
-        for v, t in things:
-            write_mesh(out, v, t)
-    moves = np.array(moves)
-    moves.astype("<f2").tofile(folder / "motions.bin")
-    np.savez(work / "last.npz", moves=moves)
-    for i, p in enumerate(pages):
-        p.save(work / f"page_{i:02}.png")
+        print(name, "figures.bin", round((folder / "figures.bin").stat().st_size / 1e6, 1), "MB", flush=True)
     if not preview:
-        ktx_array(ktx, pages, folder / "people_colour.ktx2", True)
-        normals = [page_of(work / f"dl/{n}_nor_gl.png") for n in fabrics]
-        ktx_array(ktx, normals, folder / "people_normal.ktx2", False)
-    print("layers", len(pages), "figures.bin", (folder / "figures.bin").stat().st_size, "motions", moves.shape)
+        pictures(ktx, work, layout, faces)
+
+
+def pictures(ktx, work, layout, faces):
+    from PIL import Image
+    growth = {sex: [people_skin.on_page(part, m) for m in (scalp, beard)] for sex, (part, scalp, beard) in faces.items()}
+    for family, scans in SKINS.items():
+        colour, normal = [], []
+        for i, scan in enumerate(scans):
+            sex = 1 if i < 3 else 0
+            page = people_skin.scan_page(work, layout, scan)
+            colour.append(page.convert("RGBA"))
+            normal.append(people_skin.relief(page, *growth[sex]))
+        ktx_array(ktx, colour, OUT / f"skin_{family}_colour.ktx2", True)
+        ktx_array(ktx, normal, OUT / f"skin_{family}_relief.ktx2", False)
+    knit = knitted()
+    cloth = [page_of(work / f"dl/{n}_Diffuse.png", None if n == "thatch_roof_angled" else 150) for n in FABRICS]
+    ktx_array(ktx, [*cloth, knit[0]], OUT / "cloth_colour.ktx2", True)
+    ktx_array(ktx, [*[page_of(work / f"dl/{n}_nor_gl.png") for n in FABRICS], knit[1]], OUT / "cloth_normal.ktx2", False)
+    ktx_array(ktx, [people_hair.strand_page(), fringe_page(work)], OUT / "hair_strands.ktx2", False)
 
 
 if __name__ == "__main__":
