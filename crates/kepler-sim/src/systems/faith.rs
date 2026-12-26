@@ -960,7 +960,7 @@ mod tests {
     fn what_one_god_does_costs_the_other_trust() {
         let mut w = world(Homeland::Valley, 1);
         all_hold(&mut w, (500, 0), (500, 0));
-        let held = w.gods.as_ref().expect("gods").faith[&w.residents[0]].clone();
+        let held = w.gods.as_ref().expect("gods").faith[&w.residents[0]];
         for good in [true, false] {
             for god in God::ALL {
                 let of_other = |hard| {
