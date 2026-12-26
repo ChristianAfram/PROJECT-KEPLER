@@ -725,6 +725,9 @@ impl<'a> Look<'a> {
             | Told::Founders { .. }
             | Told::WedAway { .. }
             | Told::WedHere { .. }
+            | Told::LoadsSent { .. }
+            | Told::LoadsCame { .. }
+            | Told::Bridge { .. }
             | Told::Over { .. }
             | Told::Lived { .. }
             | Told::Looked { .. }) => EventKind::Counted(told),

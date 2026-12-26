@@ -1,19 +1,25 @@
-//! Gates W1, a land that makes sense, and W2, villages found villages. The limits are
-//! those of `docs/GATES.md`; where it gives no number, the one used is a constant here.
+//! Gates W1, a land that makes sense, W2, villages found villages, and W6, roads help
+//! in years of hunger. The limits are those of `docs/GATES.md`; where it gives no
+//! number, the one used is a constant here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kepler_sim::Homeland;
 use kepler_sim::coarse::Counts;
+use kepler_sim::coarse::log::Told;
 use kepler_sim::continent::Continent;
+use kepler_sim::events::LeaveReason;
+use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
+use kepler_sim::planet::ways::Grade;
 use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
 use kepler_sim::settlements::{Life, Settlement};
+use kepler_sim::world::StoreBand;
 
 const SEEDS: u64 = 20;
 const MOST_SECONDS: f64 = 10.0;
@@ -570,10 +576,141 @@ fn counts(village: &Settlement) -> &Counts {
     }
 }
 
-/// How many are lived in at the end, and what is wrong with their foundings.
-fn found_villages(seed: u64) -> (usize, Vec<String>) {
+/// Gate W6. A year of hunger brings less than this share of what the ten years before
+/// it brought in the mean, and less than people need.
+const W6_SHARE: f64 = 0.75;
+const W6_YEARS: usize = 10;
+
+/// People in villages in years of hunger, and how many of them died or left for it in
+/// that year and the next.
+#[derive(Clone, Copy, Default)]
+struct Hungry {
+    years: usize,
+    heads: i64,
+    lost: i64,
+}
+
+impl Hungry {
+    fn add(&mut self, other: Self) {
+        self.years += other.years;
+        self.heads += other.heads;
+        self.lost += other.lost;
+    }
+
+    fn share(&self) -> f64 {
+        self.lost as f64 / self.heads as f64
+    }
+}
+
+/// One village, year by year.
+#[derive(Default)]
+struct Lived {
+    /// Entries of its history that were read, and food won until then.
+    read: usize,
+    won: i64,
+    of_year: Vec<i64>,
+    /// Heads and losses of a year of hunger that is not over, and whether a road led to
+    /// a full neighbour.
+    hungry: Option<(Hungry, bool)>,
+}
+
+/// Those who have a road all the way to a village whose store is full.
+fn with_full_neighbour(land: &Continent) -> BTreeSet<SettlementId> {
+    let at: BTreeMap<_, _> = land.living().map(|v| (v.site, v)).collect();
+    let full = |v: &Settlement| counts(v).market.band == StoreBand::Ample;
+    let mut all = BTreeSet::new();
+    for (a, b) in land.ways().history().routes.keys() {
+        let (Some(a), Some(b)) = (at.get(a), at.get(b)) else {
+            continue;
+        };
+        if land.joined(a.id, b.id, Grade::Road) {
+            all.extend(full(b).then_some(a.id));
+            all.extend(full(a).then_some(b.id));
+        }
+    }
+    all
+}
+
+/// At the end of a year. Adds to those with and those without such a road.
+fn look_for_hunger(land: &Continent, lived: &mut Vec<Lived>, sums: &mut [Hungry; 2]) {
+    lived.resize_with(land.villages().len(), Lived::default);
+    let near = with_full_neighbour(land);
+    for village in land.villages() {
+        let (counts, own) = (counts(village), &mut lived[village.id.index()]);
+        let entries = counts.log.entries();
+        let lost = entries[own.read..].iter().map(|e| match e.told {
+            Told::Starved { heads }
+            | Told::Left {
+                heads,
+                reason: LeaveReason::Hunger,
+            } => i64::from(heads),
+            _ => 0,
+        });
+        let lost: i64 = lost.sum();
+        own.read = entries.len();
+        if let Some((mut before, road)) = own.hungry.take() {
+            before.lost += lost;
+            sums[usize::from(road)].add(before);
+        }
+        if village.over.is_some() {
+            continue;
+        }
+        let won = counts.food.harvested + counts.food.won;
+        let year = won - std::mem::replace(&mut own.won, won);
+        let last = own.of_year.iter().rev().take(W6_YEARS);
+        let mean = last.sum::<i64>() as f64 / W6_YEARS as f64;
+        let is_hungry = own.of_year.len() >= W6_YEARS
+            && (year as f64) < W6_SHARE * mean
+            && year < 360 * counts.people_need();
+        own.of_year.push(year);
+        if is_hungry {
+            let hungry = Hungry {
+                years: 1,
+                heads: counts.heads() + lost,
+                lost,
+            };
+            own.hungry = Some((hungry, near.contains(&village.id)));
+        }
+    }
+}
+
+/// A thousand years of a continent.
+struct Run {
+    living: usize,
+    /// In years of hunger: without a road to a full neighbour, and with one.
+    hungry: [Hungry; 2],
+    wrong: Vec<String>,
+}
+
+/// Those of all seeds, which gates W2 and W6 share.
+fn runs() -> &'static [Run] {
+    static RUNS: OnceLock<Vec<Run>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        let next = AtomicU64::new(1);
+        let work = || {
+            let seeds = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
+            let seeds = seeds.take_while(|s| *s <= W2_SEEDS);
+            seeds.map(found_villages).collect::<Vec<_>>()
+        };
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        std::thread::scope(|scope| {
+            let others: Vec<_> = (0..cores).map(|_| scope.spawn(work)).collect();
+            let all = others.into_iter();
+            all.flat_map(|t| t.join().expect("the villages live"))
+                .collect()
+        })
+    })
+}
+
+/// What becomes of one continent, and what is wrong with its foundings and loads.
+fn found_villages(seed: u64) -> Run {
     let mut land = Continent::new(Planet::new(seed)).expect("room for four villages");
-    land.advance_years(W2_YEARS, 1);
+    let (mut lived, mut hungry) = (Vec::new(), [Hungry::default(); 2]);
+    for _ in 0..W2_YEARS {
+        land.advance_years(1, 1);
+        look_for_hunger(&land, &mut lived, &mut hungry);
+    }
+    // Every load is on both books, or the audit says so.
     let mut wrong = land.audit();
     let mut taken: BTreeMap<_, [i64; 3]> = BTreeMap::new();
     for village in &land.villages()[4..] {
@@ -610,30 +747,55 @@ fn found_villages(seed: u64) -> (usize, Vec<String>) {
     }
     let (living, all) = (land.living().count(), land.villages().len());
     let people: i64 = land.living().map(|v| v.life.residents()).sum();
-    println!("seed {seed}: {living} settlements with {people} people, {all} founded in all");
-    (living, wrong)
+    let loads: i64 = land.trade().dealt.values().map(|d| d.loads).sum();
+    if loads == 0 {
+        wrong.push("nobody sent any load".into());
+    }
+    let [without, with] = hungry;
+    println!(
+        "seed {seed}: {living} settlements with {people} people, {all} founded in all, \
+         {loads} loads; in years of hunger {:.1} % lost with a road ({}), {:.1} % without ({})",
+        100.0 * with.share(),
+        with.years,
+        100.0 * without.share(),
+        without.years
+    );
+    Run {
+        living,
+        hungry,
+        wrong,
+    }
 }
 
 #[test]
 fn w2_villages_found_villages() {
-    let next = AtomicU64::new(1);
-    let work = || {
-        let seeds = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
-        let seeds = seeds.take_while(|s| *s <= W2_SEEDS);
-        seeds.map(found_villages).collect::<Vec<_>>()
-    };
-    let all: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
-        let other = scope.spawn(work);
-        let mut mine = work();
-        mine.extend(other.join().expect("the villages live"));
-        mine
-    });
+    let all = runs();
     assert_eq!(all.len() as u64, W2_SEEDS);
-    let wrong: Vec<&String> = all.iter().flat_map(|(_, wrong)| wrong).collect();
+    let wrong: Vec<&String> = all.iter().flat_map(|run| &run.wrong).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
-    let enough = all.iter().filter(|(n, _)| *n >= W2_SETTLEMENTS).count();
+    let enough = all.iter().filter(|r| r.living >= W2_SETTLEMENTS).count();
     assert!(
         enough >= W2_OF_TEN,
         "{enough} of {W2_SEEDS} seeds have {W2_SETTLEMENTS} settlements"
     );
+}
+
+#[test]
+fn w6_a_road_to_a_full_neighbour_helps_in_years_of_hunger() {
+    let mut sums = [Hungry::default(); 2];
+    for run in runs() {
+        assert!(run.wrong.is_empty(), "{:#?}", run.wrong);
+        sums[0].add(run.hungry[0]);
+        sums[1].add(run.hungry[1]);
+    }
+    let [without, with] = sums;
+    println!(
+        "{:.2} % of {} lost with a road, {:.2} % of {} without",
+        100.0 * with.share(),
+        with.heads,
+        100.0 * without.share(),
+        without.heads
+    );
+    assert!(with.years > 1000 && without.years > 1000);
+    assert!(with.share() < without.share());
 }

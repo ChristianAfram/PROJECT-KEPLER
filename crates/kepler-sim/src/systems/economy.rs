@@ -113,7 +113,7 @@ const GLUT_FROM_DAYS: i64 = 240;
 /// Days beyond the horizon at which the price target bottoms out.
 const GLUT_FULL_DAYS: i64 = 480;
 const PRICE_MAX: i64 = 6 * BASE_PRICE;
-const PRICE_MIN: i64 = BASE_PRICE * 6 / 10;
+pub(crate) const PRICE_MIN: i64 = BASE_PRICE * 6 / 10;
 /// Daily price movement, percent of the price.
 const PRICE_STEP_PERCENT: i64 = 5;
 /// Price change worth an event, percent of the last logged price.
@@ -187,7 +187,7 @@ impl System for Economy {
             // The first would come without a hall to trade in.
             caravans::visit(world, lacking, nth > 0);
         }
-        let (days, covered) = lasting_days(world, need, horizon);
+        let (days, covered) = lasting_days(world, edible(world), need, horizon);
         world.livings.covered = covered;
         world.economy.days_of_food = i32::try_from(days).unwrap_or(i32::MAX);
         move_price(world, days, horizon);
@@ -299,8 +299,7 @@ fn checkpoints(horizon: i64) -> impl Iterator<Item = i64> {
 /// though nobody starves today for the sake of next year. The second number is
 /// the share of the need until then that is covered, permille: it says how deep
 /// they must cut into what they would rather leave alive.
-fn lasting_days(world: &World, need: i64, horizon: i64) -> (i64, i64) {
-    let held = edible(world);
+fn lasting_days(world: &World, held: i64, need: i64, horizon: i64) -> (i64, i64) {
     let outlook = |day: i64, haul: i64| {
         let food = held + haul + expected_grams(world, day);
         let over = food - day * need;
@@ -336,6 +335,13 @@ fn lacking(world: &World, need: i64, horizon: i64) -> i64 {
 /// The same as it stands now, for a caravan from another land.
 pub(crate) fn wanted(world: &World) -> i64 {
     lacking(world, mouths(world), horizon_days(world))
+}
+
+/// What food would come to cost if there were so much more of it in the store, or less.
+pub(crate) fn worth(world: &World, more: i64) -> i64 {
+    let (need, horizon) = (mouths(world), horizon_days(world));
+    let held = (edible(world) + more).max(0);
+    price_target(lasting_days(world, held, need, horizon).0, horizon)
 }
 
 /// Days the store has to last: until the next haul is in, by most the harvest.

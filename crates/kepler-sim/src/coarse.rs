@@ -29,6 +29,7 @@ pub mod log;
 pub mod look;
 mod numbers;
 pub mod sky;
+pub mod trade;
 mod ways;
 pub(crate) mod wed;
 
@@ -36,6 +37,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use self::trade::Loads;
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::Customs;
@@ -356,6 +358,8 @@ pub struct Counts {
     hands: [i64; 6],
     of_trade: [i64; 6],
 
+    #[serde(skip)]
+    pub(crate) loads: Loads,
     /// As in [`World::locale`].
     #[serde(skip)]
     locale: Option<Locale>,
@@ -509,6 +513,7 @@ impl Counts {
             need: 0,
             hands: [0; 6],
             of_trade: [0; 6],
+            loads: Loads::default(),
             locale: world.locale,
             belief: None,
         };
@@ -661,6 +666,9 @@ impl Counts {
         }
         if let Some(belief) = &self.belief {
             bytes = postcard::to_extend(belief, bytes).expect("state serialises");
+        }
+        if self.loads != Loads::default() {
+            bytes = postcard::to_extend(&self.loads, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }

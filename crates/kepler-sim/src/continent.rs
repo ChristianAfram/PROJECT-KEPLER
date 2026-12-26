@@ -7,8 +7,9 @@
 //! of what the village has. A village whose last people die or give up is over, and
 //! its place is free again.
 //!
-//! What happens within the year touches one village alone, so any thread may live it.
-//! What touches several is done here, once a year, in the order of their numbers.
+//! What happens within the month touches one village alone, so any thread may live it.
+//! What touches several is done here: loads of food at the end of each month
+//! ([`trade`]), all else once a year, in the order of their numbers.
 //!
 //! `approximate`: whoever leaves a village alone or in need is gone beyond what is
 //! simulated, though the next village may have room; strangers who come are of those
@@ -17,10 +18,13 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod trade;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::clock::{MONTH, Tick, YEAR};
+use self::trade::Trade;
+use crate::clock::{Tick, YEAR};
 use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
 use crate::gods::WithGods;
@@ -57,6 +61,7 @@ pub struct Continent {
     villages: Settlements,
     /// Who lives on which site.
     at: BTreeMap<SiteId, SettlementId>,
+    trade: Trade,
 }
 
 impl Continent {
@@ -81,6 +86,7 @@ impl Continent {
                 .zip((0..).map(SettlementId))
                 .collect(),
             ways,
+            trade: Trade::default(),
             planet,
         })
     }
@@ -117,6 +123,7 @@ impl Continent {
         let mut all = blake3::Hasher::new();
         all.update(&self.villages.hash().0);
         all.update(&self.ways.hash().0);
+        all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
         StateHash(*all.finalize().as_bytes())
     }
 
@@ -127,11 +134,11 @@ impl Continent {
     pub fn advance_months(&mut self, months: u32, threads: usize) {
         let mut left = months;
         while left > 0 {
-            let to_turn = (YEAR - self.tick().rem_euclid(YEAR)) / MONTH;
-            let step = left.min(to_turn as u32);
-            self.villages.advance_months(step, threads);
-            left -= step;
+            self.villages.advance_months(1, threads);
+            left -= 1;
+            self.send_loads();
             if self.tick() % YEAR == 0 {
+                self.turn_ways();
                 self.turn_of_the_year(threads);
             }
         }
@@ -358,6 +365,7 @@ impl Continent {
                 "the villages sent {sent:?} in all and founded {founded:?}"
             ));
         }
+        wrong.extend(self.audit_loads());
         let mut lived_in: Vec<SiteId> = self.living().map(|v| v.site).collect();
         lived_in.sort_unstable();
         if !self.ways.history().settled.keys().eq(&lived_in) {

@@ -12,9 +12,7 @@
 //! shared out evenly over the villages where anybody lives. The player can spend all of
 //! it in one. A god is forgotten when nobody anywhere has believed in it for a year.
 //!
-//! How they found each other is up to [`crate::continent`].
-//!
-//! `approximate`: no trade and no roads between them yet.
+//! How they found each other and trade is up to [`crate::continent`].
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +28,7 @@ use crate::coarse::look::{Unwatched, told_favour};
 use crate::coarse::wed::Seeker;
 use crate::coarse::{Counts, Hearths};
 use crate::commands::Command;
+use crate::continent::trade::Deal;
 use crate::events::{Event, EventKind};
 use crate::gods::{God, WithGods, price};
 use crate::homeland::Homeland;
@@ -39,6 +38,7 @@ use crate::locale::Locale;
 use crate::narrate;
 pub use crate::planet::SiteId;
 use crate::sim::Sim;
+use crate::systems::economy;
 use crate::world::{StateHash, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +151,13 @@ pub enum Life {
 }
 
 impl Life {
+    pub fn homeland(&self) -> Homeland {
+        match self {
+            Self::Full(sim) => sim.world().homeland,
+            Self::Coarse(far) => far.counts.homeland,
+        }
+    }
+
     pub fn residents(&self) -> i64 {
         match self {
             Self::Full(sim) => sim.world().residents.len() as i64,
@@ -204,6 +211,8 @@ pub struct Settlement {
     /// Of its events that are cited from elsewhere: where each is told now, by the
     /// number it was given.
     cited: Vec<Place>,
+    /// The numbers, by where it is told.
+    numbers: BTreeMap<Place, u32>,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -228,6 +237,7 @@ impl Settlement {
             numbered: 0,
             came: BTreeMap::new(),
             cited: Vec::new(),
+            numbers: BTreeMap::new(),
         }
     }
 
@@ -272,6 +282,9 @@ impl Settlement {
                 *place = Place::World(found.events[entry.index()]);
             }
         }
+        // Two entries can be one event from now on. Either number finds it.
+        let cited = self.cited.iter().copied();
+        self.numbers = cited.zip(0..).collect();
         self.life = Life::Full(Box::new(found.sim));
         true
     }
@@ -362,6 +375,72 @@ impl Settlement {
         if let Life::Coarse(far) = &mut self.life {
             far.counts.tell_weddings(went, came);
         }
+    }
+
+    // ---- loads -------------------------------------------------------------
+
+    pub(crate) fn treasury(&self) -> i64 {
+        match &self.life {
+            Life::Full(sim) => sim.world().money.balance(Money::Treasury),
+            Life::Coarse(far) => far.counts.treasury(),
+        }
+    }
+
+    /// What food would come to cost if there were so much more of it here, or less.
+    pub(crate) fn worth(&self, more: i64) -> i64 {
+        match &self.life {
+            Life::Full(sim) => economy::worth(sim.world(), more),
+            Life::Coarse(far) => far.counts.worth(more),
+        }
+    }
+
+    /// All that it could sell, grams.
+    pub(crate) fn edible(&self) -> i64 {
+        match &self.life {
+            Life::Full(sim) => economy::edible(sim.world()),
+            Life::Coarse(far) => far.counts.edible_store(),
+        }
+    }
+
+    /// Why it buys food. Who has nothing to tell yet has only just come there.
+    pub(crate) fn why_buy(&mut self) -> Cited {
+        let why = match &self.life {
+            Life::Full(sim) => sim.world().why_buy(),
+            Life::Coarse(far) => far.counts.why_buy(),
+        };
+        let beginning = self.beginning();
+        self.cite(why).unwrap_or_else(|| self.number(beginning))
+    }
+
+    pub(crate) fn sell(&mut self, deal: &Deal, called_by: Cited) -> Option<Cited> {
+        let event = match &mut self.life {
+            Life::Full(sim) => sim.tell(|world| world.sell_loads(deal, called_by)),
+            Life::Coarse(far) => far.counts.sell(deal, called_by),
+        };
+        self.cite(event)
+    }
+
+    pub(crate) fn buy(&mut self, deal: &Deal, sent: Cited) {
+        match &mut self.life {
+            Life::Full(sim) => sim.tell(|world| world.buy_loads(deal, sent)),
+            Life::Coarse(far) => far.counts.buy(deal, sent),
+        };
+    }
+
+    pub(crate) fn pay_bridge(&mut self, pence: i64) -> Option<Cited> {
+        let event = match &mut self.life {
+            Life::Full(sim) => sim.tell(|world| world.pay_bridge(pence)),
+            Life::Coarse(far) => far.counts.pay_bridge(pence),
+        };
+        self.cite(event)
+    }
+
+    /// Grams and pence of loads sent, then of those that came, by its own books. `None`
+    /// if somebody has looked: then they are in one sum with all else.
+    pub(crate) fn loads(&self) -> Option<[i64; 4]> {
+        let counts = self.counted().filter(|_| self.seen().is_none())?;
+        let l = &counts.loads;
+        Some([l.out_g, l.out_pence, l.in_g, l.in_pence])
     }
 
     // ---- its past ----------------------------------------------------------
@@ -519,13 +598,15 @@ impl Settlement {
         {
             return None;
         }
-        let known = self.cited.iter().rposition(|p| *p == place);
-        let nth = known.unwrap_or_else(|| {
+        Some(self.number(place))
+    }
+
+    fn number(&mut self, place: Place) -> Cited {
+        let nth = *self.numbers.entry(place).or_insert_with(|| {
             self.cited.push(place);
-            self.cited.len() - 1
+            self.cited.len() as u32 - 1
         });
-        let (home, nth) = (self.id, nth as u32);
-        Some(Cited { home, nth })
+        Cited { home: self.id, nth }
     }
 
     /// Where the event with this number is told now.
@@ -551,6 +632,7 @@ impl Settlement {
             self.over,
             self.numbered,
             &self.came,
+            &self.cited,
         );
         let mut all = blake3::Hasher::new();
         all.update(&postcard::to_stdvec(&(who, since)).expect("state serialises"));

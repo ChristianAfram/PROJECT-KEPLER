@@ -152,6 +152,20 @@ const fn hours(from: i64, to: i64) -> u32 {
     ((1 << to) - 1) & !((1 << from) - 1)
 }
 
+/// `systems::economy::price_target`.
+fn price_target(lasting: i64, horizon: i64) -> i64 {
+    let wanted = horizon + SPARE_DAYS;
+    let surplus = lasting - horizon;
+    if lasting < wanted {
+        BASE_PRICE + (e::PRICE_MAX - BASE_PRICE) * (wanted - lasting) / wanted
+    } else if surplus <= e::GLUT_FROM_DAYS {
+        BASE_PRICE
+    } else {
+        let depth = surplus.min(e::GLUT_FULL_DAYS) - e::GLUT_FROM_DAYS;
+        BASE_PRICE - (BASE_PRICE - e::PRICE_MIN) * depth / (e::GLUT_FULL_DAYS - e::GLUT_FROM_DAYS)
+    }
+}
+
 impl Counts {
     // ---- work --------------------------------------------------------------
 
@@ -260,7 +274,8 @@ impl Counts {
         ((f64::from(self.sky.now_mc) / 1000.0 - none) / (full - none)).clamp(0.0, 1.0)
     }
 
-    pub(super) fn people_need(&self) -> i64 {
+    /// Of all who live here, grams a day.
+    pub fn people_need(&self) -> i64 {
         self.need
     }
 
@@ -804,7 +819,7 @@ impl Counts {
         grams.reduce(|a, b| a + b)
     }
 
-    fn edible(&self, gains: &Gains) -> i64 {
+    pub(super) fn edible(&self, gains: &Gains) -> i64 {
         (self.market.store_g - self.seed_reserve(gains)).max(0)
     }
 
@@ -823,8 +838,7 @@ impl Counts {
     }
 
     /// `systems::economy::lasting_days`.
-    fn lasting_days(&self, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
-        let held = self.edible(gains);
+    fn lasting_days(&self, held: i64, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
         let next = self.herd_haul(gains, horizon);
         let ahead = self.ahead(gains, furthest(horizon, next));
         // Days that the food of `day` lasts, or, if it is enough, what is over.
@@ -856,7 +870,7 @@ impl Counts {
         (to_haul.min(foreseen), covered(to_haul.min(after)))
     }
 
-    fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
+    pub(super) fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
         let held = self.edible(gains);
         let spare = self.customs.spare_days();
         let next = self.herd_haul(gains, horizon);
@@ -890,7 +904,7 @@ impl Counts {
                 self.trade(self.lacking(gains, need, horizon));
             }
         }
-        let (lasting, covered) = self.lasting_days(gains, need, horizon);
+        let (lasting, covered) = self.lasting_days(self.edible(gains), gains, need, horizon);
         self.market.covered = covered;
         self.market.days_of_food = lasting;
         self.move_price(lasting, horizon);
@@ -923,18 +937,18 @@ impl Counts {
         self.live_through(Lived::TradersCame, self.market.band_event);
     }
 
+    /// What food would come to cost if there were so much more of it in the store, or
+    /// less.
+    pub(crate) fn worth(&self, more: i64) -> i64 {
+        let gains = self.works.gains();
+        let need = self.people_need().max(daily_need(18));
+        let horizon = self.horizon_days();
+        let held = (self.edible(&gains) + more).max(0);
+        price_target(self.lasting_days(held, &gains, need, horizon).0, horizon)
+    }
+
     fn move_price(&mut self, lasting: i64, horizon: i64) {
-        let wanted = horizon + SPARE_DAYS;
-        let surplus = lasting - horizon;
-        let target = if lasting < wanted {
-            BASE_PRICE + (e::PRICE_MAX - BASE_PRICE) * (wanted - lasting) / wanted
-        } else if surplus <= e::GLUT_FROM_DAYS {
-            BASE_PRICE
-        } else {
-            let depth = surplus.min(e::GLUT_FULL_DAYS) - e::GLUT_FROM_DAYS;
-            BASE_PRICE
-                - (BASE_PRICE - e::PRICE_MIN) * depth / (e::GLUT_FULL_DAYS - e::GLUT_FROM_DAYS)
-        };
+        let target = price_target(lasting, horizon);
         let price = self.market.price;
         let step = (price * e::PRICE_STEP_PERCENT / 100).max(1);
         self.market.price += (target - price).clamp(-step, step);
@@ -980,6 +994,11 @@ impl Counts {
         }
         let days = lasting.max(0) as u32;
         let mut because = vec![self.market.haul, self.market.band_event];
+        if band == StoreBand::Ample || old == StoreBand::Empty {
+            // What came from others in this need.
+            because.extend(self.loads.came.filter(|c| *c > self.market.band_event));
+            because.reverse();
+        }
         let (told, lesson) = match band {
             StoreBand::Empty => (Told::StoreEmpty, Lesson::StoreEmpty),
             StoreBand::Low => (Told::StoreLow { days }, Lesson::StoreLow),

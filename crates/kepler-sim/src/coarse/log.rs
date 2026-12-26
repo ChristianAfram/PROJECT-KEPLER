@@ -161,6 +161,21 @@ pub enum Told {
         heads: u16,
         first: u32,
     },
+    /// Sold to another village at so many pence a kilogram, the way included.
+    LoadsSent {
+        called_by: Cited,
+        kg: u32,
+        ask: u16,
+    },
+    LoadsCame {
+        sent: Cited,
+        kg: u32,
+        ask: u16,
+    },
+    /// The share in a bridge on a way that its loads go.
+    Bridge {
+        pence: u32,
+    },
     /// The village came to an end, and the last `heads` people left it.
     Over {
         heads: u16,
@@ -231,7 +246,11 @@ pub enum Told {
 impl Told {
     /// What led to it in another settlement, most important of all its causes.
     pub(crate) fn elsewhere(&self) -> Option<Cited> {
-        None
+        match *self {
+            Self::LoadsSent { called_by, .. } => Some(called_by),
+            Self::LoadsCame { sent, .. } => Some(sent),
+            _ => None,
+        }
     }
 
     /// The favour this moved, and whose, as `EventKind::favour`.
@@ -365,6 +384,20 @@ impl Told {
                 "since the last count {} came from other villages to marry",
                 people(heads.into())
             ),
+            Self::LoadsSent { called_by, kg, ask } => format!(
+                "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
+                tonnes(kg),
+                called_by.home
+            ),
+            Self::LoadsCame { sent, kg, ask } => format!(
+                "{} of food came from {}, for {ask} pence a kilogram",
+                tonnes(kg),
+                sent.home
+            ),
+            Self::Bridge { pence } => format!(
+                "the village gave {} for a bridge on the way its loads go",
+                pounds(pence)
+            ),
             Self::Over { heads: 0 } => "nobody was left, and the village fell empty".into(),
             Self::Over { heads } => format!(
                 "the last {} gave up and left the village empty",
@@ -439,6 +472,10 @@ impl Told {
         let (work, nth, source) = (WorkKind::Mill, 0, FoodSource::Fish);
         let (residents, homes, heads, kg) = (180, 1, 3, 1200);
         let (reason, first) = (ArriveReason::Work, 0);
+        let far = Cited {
+            home: SettlementId(4),
+            nth: 0,
+        };
         let mut all = vec![
             Self::Land,
             Self::TakenOver { residents, homes },
@@ -516,6 +553,17 @@ impl Told {
             },
             Self::WedAway { heads },
             Self::WedHere { heads: 1, first },
+            Self::LoadsSent {
+                called_by: far,
+                kg,
+                ask: 120,
+            },
+            Self::LoadsCame {
+                sent: far,
+                kg,
+                ask: 120,
+            },
+            Self::Bridge { pence: 250 },
             Self::Over { heads: 0 },
             Self::Over { heads },
             Self::Fever { ill: 9, died: 1 },
