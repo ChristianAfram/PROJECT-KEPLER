@@ -20,8 +20,8 @@ const AROUND: u32 = 24;
 const RING_M: f32 = 3.0;
 
 /// How far behind the middle, and to its side, whoever is lived in stands.
-const MINE_BACK_M: f32 = 2.6;
-const MINE_SIDE_M: f32 = 1.4;
+const MINE_BACK_M: f32 = 2.4;
+const MINE_SIDE_M: f32 = 2.3;
 /// The others: most in a row, between two of them, from row to row, and where the
 /// first row is.
 const IN_ROW: usize = 6;

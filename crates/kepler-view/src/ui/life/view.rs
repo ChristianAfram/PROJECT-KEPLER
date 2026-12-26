@@ -21,7 +21,7 @@ const SHEET_WIDTH: f32 = 560.0;
 /// Above the god's hidden panels, below the menus.
 const LAYER: i32 = 20;
 /// Above the head of whom the name is for, metres at true size.
-const HEAD_M: f32 = 2.05;
+const HEAD_M: f32 = 1.82;
 
 /// Everything built here.
 #[derive(Component)]

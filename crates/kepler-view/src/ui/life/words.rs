@@ -32,7 +32,7 @@ fn to_learn(trade: Occupation) -> &'static str {
 fn a_work(work: WorkKind) -> String {
     match work {
         WorkKind::Clearing => "clearing more land".into(),
-        _ => format!("building a {}", work.title()),
+        _ => format!("a {}", work.title()),
     }
 }
 
@@ -64,7 +64,7 @@ impl Names<'_> {
             Choice::Deny(_) => format!("Give {to}'s house none of your food"),
             Choice::Quarrel(_) => format!("Pick a quarrel with {to}"),
             Choice::Forgive(_) => format!("Offer {to} peace"),
-            Choice::SpeakForWork(work) => format!("Speak to {to} for {}", a_work(work)),
+            Choice::SpeakForWork(work) => format!("Ask {to} to back {}", a_work(work)),
             Choice::SpeakForCustom(form) => {
                 format!("Tell {to} you want a village that {}", form.practice())
             }
@@ -117,9 +117,7 @@ impl Names<'_> {
                 Choice::Court(_) => format!("{whom} said yes. You are promised to each other."),
                 Choice::Trade(t) => format!("{whom} agreed to teach you {}.", to_learn(t)),
                 Choice::Forgive(_) => format!("{whom} took your hand. There is peace."),
-                Choice::SpeakForWork(work) => {
-                    format!("{whom} agreed to stand by you on {}.", a_work(work))
-                }
+                Choice::SpeakForWork(work) => format!("{whom} will back {}.", a_work(work)),
                 _ => format!("{whom} agreed to stand by you."),
             });
         }
