@@ -1,4 +1,5 @@
-//! `bench --compare`: the coarse model against the full one, gates E2 and E2b.
+//! `bench --compare`: the coarse model against the full one, gates E2 and E2b; and with
+//! `--keep`, homes that stand for several against as many homes each for itself.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -19,9 +20,14 @@ const MEASURES: [&str; 3] = ["residents", "births", "hunger deaths"];
 /// Mean residents at the month ends, births and hunger deaths of one run.
 type Life = [f64; 3];
 
-/// Seeds 1 to `seeds` of every land, each lived by both models. Every pair is told on
-/// the error stream as it is done, for a long run.
-pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
+/// Seeds 1 to `seeds` of every land, each lived twice. Every pair is told on the error
+/// stream as it is done, for a long run.
+fn lives(
+    seeds: u32,
+    threads: u32,
+    names: [&str; 2],
+    both: impl Fn(Homeland, u64) -> [Life; 2] + Sync,
+) -> Vec<[Life; 2]> {
     let lands = Homeland::ALL;
     let jobs = seeds as usize * lands.len();
     let next = AtomicUsize::new(0);
@@ -36,22 +42,47 @@ pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
                     }
                     let land = lands[job % lands.len()];
                     let seed = (job / lands.len()) as u64 + 1;
-                    let both = [full(land, seed, years), coarse(land, seed, years)];
-                    eprintln!(
-                        "{land} {seed}: full {:.1?}, coarse {:.1?}",
-                        both[0], both[1]
-                    );
-                    done.lock().unwrap_or_else(PoisonError::into_inner)[job] = both;
+                    let [one, other] = both(land, seed);
+                    let [a, b] = names;
+                    eprintln!("{land} {seed}: {a} {one:.1?}, {b} {other:.1?}");
+                    done.lock().unwrap_or_else(PoisonError::into_inner)[job] = [one, other];
                 }
             });
         }
     });
-    let done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
 
-    let mut text = format!(
-        "coarse model against the full one: seeds 1 to {seeds}, {years} years\n\
-         mean and spread over the seeds; in brackets how far the coarse one is off\n"
+/// The coarse model against the full one.
+pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
+    let names = ["full", "coarse"];
+    let done = lives(seeds, threads, names, |land, seed| {
+        [full(land, seed, years), coarse(land, seed, years)]
+    });
+    let title = format!("coarse model against the full one: seeds 1 to {seeds}, {years} years\n");
+    table(&done, title, names)
+}
+
+/// A settlement as large as so many villages that keeps so many homes, against the same
+/// one with every home for itself. Per village.
+pub fn weighed(seeds: u32, years: i64, large: i64, keep: u32, threads: u32) -> Report {
+    let names = ["single", "weighed"];
+    let done = lives(seeds, threads, names, |land, seed| {
+        let founded = || Counts::of(Sim::found(land, seed).world()).as_large_as(large);
+        let all = [founded().one_by_one(), founded().keeping(keep as usize)];
+        all.map(|counts| count(counts, years).map(|n| n / large as f64))
+    });
+    let title = format!(
+        "{keep} homes that stand for others against each for itself, {large} villages in \
+         one: seeds 1 to {seeds}, {years} years, per village\n"
     );
+    table(&done, title, names)
+}
+
+fn table(done: &[[Life; 2]], title: String, [one, other]: [&str; 2]) -> Report {
+    let lands = Homeland::ALL;
+    let mut text = title
+        + &format!("mean and spread over the seeds; in brackets how far the {other} one is off\n");
     let mut passed = true;
     for (n, land) in lands.into_iter().enumerate() {
         let land = land.to_string();
@@ -66,8 +97,8 @@ pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
             let met = by.abs() <= MEAN_WITHIN && spread_by.abs() <= SPREAD_WITHIN;
             passed &= met;
             text += &format!(
-                "{land:6} {measure:13} full {mean:6.1} +- {spread:5.1}  \
-                 coarse {coarse_mean:6.1} +- {coarse_spread:5.1}  \
+                "{land:6} {measure:13} {one} {mean:6.1} +- {spread:5.1}  \
+                 {other} {coarse_mean:6.1} +- {coarse_spread:5.1}  \
                  ({by:+5.1} %, {spread_by:+5.1} %)  {}\n",
                 verdict(met)
             );
@@ -94,7 +125,10 @@ fn full(land: Homeland, seed: u64, years: i64) -> Life {
 }
 
 fn coarse(land: Homeland, seed: u64, years: i64) -> Life {
-    let mut counts = Counts::of(Sim::found(land, seed).world());
+    count(Counts::of(Sim::found(land, seed).world()), years)
+}
+
+fn count(mut counts: Counts, years: i64) -> Life {
     let end = years * kepler_sim::clock::YEAR;
     let mut residents = 0;
     while counts.tick < end {

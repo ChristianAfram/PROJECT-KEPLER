@@ -28,6 +28,8 @@ const LEAST_HOLD: Tick = 6 * YEAR;
 const SETTLING: Tick = 10 * YEAR;
 const BETWEEN_IDEAS: Tick = 7 * YEAR;
 const PATIENCE: Tick = 5 * YEAR;
+/// So often lightning is thrown for a large place, each stroke for its share of it.
+const STRIKES: i64 = 64;
 
 fn year(tick: Tick) -> i64 {
     tick.div_euclid(YEAR)
@@ -223,7 +225,7 @@ impl Counts {
         if self.market.band == StoreBand::Ample {
             return false;
         }
-        self.market.band == StoreBand::Empty || short * w::MANY_SHORT > self.homes.len()
+        self.market.band == StoreBand::Empty || short * w::MANY_SHORT > self.houses() as usize
     }
 
     /// What was done at the building sites today.
@@ -247,7 +249,7 @@ impl Counts {
             return;
         }
         let pressed = self.pressed(hearths.short);
-        let cared_for = hearths.heads / w::PEOPLE_PER_WORK as i64;
+        let cared_for = hearths.heads / (w::PEOPLE_PER_WORK as i64 * self.scale);
         let mut older = 0;
         for index in 0..self.works.built.len() {
             self.keep_up(index, pressed || older >= cared_for, pressed, &mut labour);
@@ -311,13 +313,13 @@ impl Counts {
                 condition -= points(w::WEAR_DAYS);
                 let most = (WHOLE - condition).min(w::MENDED_A_DAY);
                 let done = i64::from(most)
-                    .min(*labour / w::MEND_MINUTES)
-                    .min(self.market.treasury / w::MEND_PENCE)
+                    .min(*labour / (w::MEND_MINUTES * self.scale))
+                    .min(self.market.treasury / (w::MEND_PENCE * self.scale))
                     .max(0);
-                self.market.treasury -= done * w::MEND_PENCE;
-                self.money.spent += done * w::MEND_PENCE;
+                self.market.treasury -= done * w::MEND_PENCE * self.scale;
+                self.money.spent += done * w::MEND_PENCE * self.scale;
                 condition += done as i32;
-                *labour -= done * w::MEND_MINUTES;
+                *labour -= done * w::MEND_MINUTES * self.scale;
             }
         }
         let condition = condition.max(0);
@@ -431,13 +433,13 @@ impl Counts {
         let ruin = self.works.get(idea.kind, nth).is_some();
         let of_new = if ruin { w::RUIN_PERCENT } else { 100 };
         let Cost { pence, minutes } = idea.kind.cost();
-        let pence = pence * here.pence_percent * of_new / 10_000;
+        let pence = self.scale * (pence * here.pence_percent * of_new / 10_000);
         let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
         if !self.works.burnt.is_empty()
             || self.works.under_way().is_some()
             || self.builds_a_shrine()
-            || self.pressed(self.homes.iter().filter(|h| h.short).count())
-            || self.heads() < wanted as i64
+            || self.pressed(self.short_houses())
+            || self.heads() < wanted as i64 * self.scale
             || self.market.treasury < w::PURSES * pence
         {
             return;
@@ -457,7 +459,7 @@ impl Counts {
             since: self.tick,
             condition: WHOLE,
             done: 0,
-            wanted: minutes * here.toil_percent * of_new / 10_000,
+            wanted: self.scale * (minutes * here.toil_percent * of_new / 10_000),
             champion: None,
             begun: event,
             event,
@@ -522,21 +524,42 @@ impl Counts {
 
     fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId, hearths: &mut Hearths) {
         let chance = self.tinder(day.wet_hours & (1 << 23) != 0);
-        let n = dice.below(self.homes.len());
-        if !dice.chance(chance) || self.homes[n].souls.is_empty() {
-            // Nobody hurt, but everybody frightened.
-            self.happens(cause, Kind::Lightning, false, 600, 400);
-            return;
-        }
         let night = Night {
             toll: f::NIGHT_TOLL as i16,
             spared: super::numbers::demography::FRAIL_HEALTH as i16,
         };
-        self.food.burnt += hearths.burn(n, &self.homes[n], self.months(), night);
+        // One house for each village that this one is as large as.
+        let (mut plot, mut houses, all) = (None, 0, self.houses() as usize);
+        let strikes = self.scale.min(STRIKES);
+        for _ in 0..strikes {
+            let mut at = dice.below(all) as i64;
+            let behind = |h: &super::Home| {
+                at -= h.weight;
+                at < 0
+            };
+            let n = self.homes.iter().position(behind).unwrap_or(0);
+            let home = &self.homes[n];
+            if !dice.chance(chance) || home.souls.is_empty() {
+                continue;
+            }
+            // With it burn all it stands for, so much more rarely.
+            let share = self.scale as f64 / (strikes * home.weight) as f64;
+            if share < 1.0 && !dice.chance(share) {
+                continue;
+            }
+            self.food.burnt += hearths.burn(n, home, self.months(), night);
+            houses += home.weight;
+            plot = plot.or(Some(n as u32));
+        }
+        let Some(plot) = plot else {
+            // Nobody hurt, but everybody frightened.
+            self.happens(cause, Kind::Lightning, false, 600, 400);
+            return;
+        };
         let event = self.tell(Told::HouseBurned, &[cause]);
         self.works.burnt.push(Burnt {
-            plot: n as u32,
-            left: f::REBUILD_MINUTES,
+            plot,
+            left: houses * f::REBUILD_MINUTES,
             event,
         });
         self.happens(event, Kind::Lightning, false, 1000, 400);

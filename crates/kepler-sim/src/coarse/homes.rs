@@ -34,6 +34,8 @@ const PANTRY_DAYS: f64 = e::PANTRY_DAYS as f64;
 /// with homes that own nothing and need nothing.
 #[derive(Clone, Debug, Default)]
 struct Block {
+    /// How many homes each stands for.
+    weight: Row,
     need: Row,
     purse: Row,
     income: Row,
@@ -75,6 +77,7 @@ pub struct Hearths {
 
 /// A night in which a house burns: health it takes from everybody who has more than is
 /// spared.
+#[derive(Clone, Copy)]
 pub(super) struct Night {
     pub toll: i16,
     pub spared: i16,
@@ -197,7 +200,8 @@ impl Hearths {
         let full = homes.len().next_multiple_of(ABREAST);
         self.tables.resize(full, Table::BARE);
         self.heads = 0;
-        self.short = homes.iter().filter(|h| h.short).count();
+        let short = homes.iter().filter(|h| h.short);
+        self.short = short.map(|h| h.weight).sum::<i64>() as usize;
         for some in homes.chunks(ABREAST) {
             let mut block = Block {
                 settled: [1.0; ABREAST],
@@ -206,7 +210,8 @@ impl Hearths {
             };
             for (n, home) in some.iter().enumerate() {
                 assert!(home.purse < MOST && home.pantry < MOST && home.income < MOST);
-                self.heads += home.souls.len() as i64;
+                self.heads += home.weight * home.souls.len() as i64;
+                block.weight[n] = home.weight as f64;
                 block.need[n] = home.need as f64;
                 block.pantry[n] = home.pantry as f64;
                 block.purse[n] = home.purse as f64;
@@ -273,7 +278,7 @@ impl Hearths {
         }
         let block = &mut self.blocks[n / ABREAST];
         (block.settled[n % ABREAST], block.steady[n % ABREAST]) = (0.0, 0.0);
-        std::mem::take(&mut block.pantry[n % ABREAST]) as i64
+        (block.weight[n % ABREAST] * std::mem::take(&mut block.pantry[n % ABREAST])) as i64
     }
 }
 
@@ -346,7 +351,7 @@ impl Counts {
             let at_table = &mut seats[table.seats()];
             if let Some(hands) = block.eat(n, table, at_table) {
                 for (slot, sum) in self.hands.iter_mut().enumerate() {
-                    *sum += (hands[slot] - block.hands[slot][n]) as i64;
+                    *sum += (block.weight[n] * (hands[slot] - block.hands[slot][n])) as i64;
                 }
                 block.set_hands(n, hands);
             }
@@ -370,7 +375,7 @@ impl Counts {
             }
             for (n, left) in left.iter().enumerate() {
                 if *left != 0.0 {
-                    store -= block.live(n, &market, store, &mut sums);
+                    store -= block.live(n, &market, block.each(n, store), &mut sums);
                     if block.uneasy[n] != 0.0 {
                         dine(b, n, block, tables);
                     }
@@ -429,8 +434,8 @@ impl Block {
             let paid = |pay: &[f64]| makers[0] * pay[0] + makers[1] * pay[1];
             let wage = PENNIES.down(gathered[n] + paid(&wages_for[4..]));
             let sale = PENNIES.down(paid(sales_for));
-            wages[n] += wage;
-            sales[n] += sale;
+            wages[n] += self.weight[n] * wage;
+            sales[n] += self.weight[n] * sale;
             let earned = wage + sale;
             self.purse[n] += earned;
             // Rounded away from zero so the average can reach its target.
@@ -469,10 +474,11 @@ impl Block {
             let can = self.steady[n] * yes(rest >= 0.0);
             let goods = goods_for(rest, worth);
             self.purse[n] -= can * (pence + goods);
-            sums.taken[n] += can * need;
-            sums.eaten[n] += can * need;
-            sums.paid[n] += can * pence;
-            sums.spent[n] += can * goods;
+            let all = can * self.weight[n];
+            sums.taken[n] += all * need;
+            sums.eaten[n] += all * need;
+            sums.paid[n] += all * pence;
+            sums.spent[n] += all * goods;
             left[n] = 1.0 - can;
         }
         left.iter().sum()
@@ -485,8 +491,17 @@ impl Block {
         }
     }
 
-    /// Shop, eat and be judged for a day, with so much in the store. Returns what was
-    /// taken from it.
+    /// What there is of this for each of the homes behind one.
+    fn each(&self, n: usize, all: f64) -> f64 {
+        if self.weight[n] > 1.0 {
+            (all / self.weight[n]).floor()
+        } else {
+            all
+        }
+    }
+
+    /// Shop, eat and be judged for a day, with so much in the store for each. Returns
+    /// what was taken from it.
     #[inline(always)]
     fn live(&mut self, n: usize, market: &Market, store: f64, sums: &mut Sums) -> f64 {
         let (need, price) = (self.need[n], market.price);
@@ -522,13 +537,14 @@ impl Block {
         self.ate[n] = ate;
         self.uneasy[n] = most(yes(ate < need), 1.0 - self.settled[n]);
         self.look_after(n);
-        let taken = bought + given;
+        let homes = self.weight[n];
+        let taken = homes * (bought + given);
         sums.taken[n] += taken;
-        sums.paid[n] += paid;
-        sums.spent[n] += goods;
-        sums.eaten[n] += ate;
-        sums.short[n] += short - was_short;
-        sums.fell_short[n] += (1.0 - was_short) * short;
+        sums.paid[n] += homes * paid;
+        sums.spent[n] += homes * goods;
+        sums.eaten[n] += homes * ate;
+        sums.short[n] += homes * (short - was_short);
+        sums.fell_short[n] += homes * (1.0 - was_short) * short;
         taken
     }
 }

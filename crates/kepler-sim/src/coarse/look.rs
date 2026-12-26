@@ -1226,7 +1226,7 @@ impl<'a> Look<'a> {
             });
             let recent = Recent {
                 tick,
-                amount: i64::from(net.abs()),
+                amount: net.abs(),
                 event: told.next().map_or(self.looked, |(_, event)| event),
             };
             if more { &mut come } else { &mut gone }.push(recent);

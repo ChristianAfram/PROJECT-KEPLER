@@ -325,6 +325,13 @@ enum Action {
         /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
         #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
         compare: Option<u32>,
+        /// Hold a settlement that keeps at most so many homes, which stand for others,
+        /// against the same one with every home for itself. Without gods.
+        #[arg(long, requires = "compare", conflicts_with = "gods", value_parser = clap::value_parser!(u32).range(10..=100_000))]
+        keep: Option<u32>,
+        /// How many villages that settlement is as large as.
+        #[arg(long, default_value_t = 1, requires = "keep", value_parser = clap::value_parser!(u32).range(1..=1_000))]
+        villages: u32,
         /// Threads for `--settlements` and `--compare`. The result is the same on any
         /// number.
         #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
@@ -621,8 +628,14 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             settlements,
             gods,
             compare,
+            keep,
+            villages,
             threads,
         } => {
+            if let (Some(seeds), Some(keep)) = (compare, keep) {
+                let large = i64::from(*villages);
+                return Ok(compare::weighed(*seeds, *years, large, *keep, *threads));
+            }
             if let Some(seeds) = compare {
                 return Ok(match gods {
                     WithGods::Off => compare::bench(*seeds, *years, *threads),

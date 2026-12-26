@@ -20,7 +20,6 @@
 //! Somebody who was seen in full keeps their id here, and everybody else has a number
 //! by order of birth or arrival. [`look`] makes a full world of it all again.
 
-pub mod bands;
 pub mod belief;
 mod folk;
 pub mod food;
@@ -30,6 +29,7 @@ pub mod look;
 mod numbers;
 pub mod sky;
 mod ways;
+pub mod weigh;
 
 use serde::{Deserialize, Serialize};
 
@@ -155,6 +155,9 @@ impl Soul {
 pub struct Home {
     /// The `HouseholdId` of one that was seen in full, else `NOBODY`.
     house: u32,
+    /// For how many homes that fare like it this one stands: see [`weigh`].
+    #[serde(skip, default = "weigh::one")]
+    weight: i64,
     pub souls: Vec<Soul>,
     /// Grams, pence.
     pub pantry: i64,
@@ -180,6 +183,7 @@ impl Default for Home {
     fn default() -> Self {
         Self {
             house: NOBODY,
+            weight: 1,
             souls: Vec::new(),
             pantry: 0,
             purse: 0,
@@ -201,6 +205,8 @@ impl Default for Home {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gone {
     house: u32,
+    #[serde(skip, default = "weigh::one")]
+    weight: i64,
     pub since: i32,
     pub souls: Vec<Soul>,
     pub purse: i64,
@@ -226,10 +232,10 @@ pub struct Heads {
 /// What is told once a year.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Year {
-    born: u16,
-    died: u16,
-    wed: u16,
-    taken_in: u16,
+    born: u32,
+    died: u32,
+    wed: u32,
+    taken_in: u32,
     bought_g: i64,
     bought_pence: i64,
     eaten: i64,
@@ -240,8 +246,8 @@ struct Year {
 /// More mouths and fewer over the last three years, by the month.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Moves {
-    months: Vec<i16>,
-    now: i16,
+    months: Vec<i64>,
+    now: i64,
     arrival: Option<(EventId, Tick)>,
 }
 
@@ -249,11 +255,11 @@ impl Moves {
     const MONTHS: usize = 36;
 
     fn come(&mut self, heads: i64, _arrived: bool) {
-        self.now += heads as i16;
+        self.now += heads;
     }
 
     fn gone(&mut self, heads: i64) {
-        self.now -= heads as i16;
+        self.now -= heads;
     }
 
     fn close_month(&mut self) {
@@ -264,7 +270,7 @@ impl Moves {
     }
 
     fn net(&self) -> i64 {
-        self.months.iter().map(|m| i64::from(*m)).sum::<i64>() + i64::from(self.now)
+        self.months.iter().sum::<i64>() + self.now
     }
 
     fn latest_arrival(&self, now: Tick) -> Option<EventId> {
@@ -354,9 +360,19 @@ pub struct Counts {
     /// it is hashed apart.
     #[serde(skip)]
     belief: Option<Box<Belief>>,
-    /// Set for an experiment only.
+    /// How many homes are kept at most, whatever they stand for, and how many villages
+    /// this one is as large as. An experiment: see [`weigh`].
     #[serde(skip)]
-    bands: Option<(usize, bands::Shared)>,
+    keep: Option<usize>,
+    #[serde(skip, default = "weigh::one")]
+    scale: i64,
+    #[serde(skip)]
+    owed: weigh::Owed,
+}
+
+/// Heads as they are told.
+fn told(heads: impl TryInto<u16>) -> u16 {
+    heads.try_into().unwrap_or(u16::MAX)
 }
 
 impl Counts {
@@ -501,7 +517,9 @@ impl Counts {
             hands: [0; 6],
             of_trade: [0; 6],
             belief: None,
-            bands: None,
+            keep: None,
+            scale: 1,
+            owed: weigh::Owed::default(),
         };
         let gods = world.gods.as_ref();
         counts.belief = gods.map(|g| Box::new(Belief::counted(world, g, origin)));
@@ -523,6 +541,7 @@ impl Counts {
                 }),
                 HouseholdStatus::Away { since } => counts.away.push(Gone {
                     house: household.id.0,
+                    weight: 1,
                     since: (since / MONTH) as i32,
                     souls,
                     purse,
@@ -549,34 +568,43 @@ impl Counts {
     // ---- reading -----------------------------------------------------------
 
     pub fn heads(&self) -> i64 {
-        self.homes.iter().map(|h| h.souls.len() as i64).sum()
+        self.homes
+            .iter()
+            .map(|h| h.weight * h.souls.len() as i64)
+            .sum()
     }
 
     fn heads_away(&self) -> i64 {
-        self.away.iter().map(|g| g.souls.len() as i64).sum()
+        self.away
+            .iter()
+            .map(|g| g.weight * g.souls.len() as i64)
+            .sum()
     }
 
     /// Residents by age in years, women and men.
     pub fn by_age(&self) -> Vec<[u32; 2]> {
         let mut ages = Vec::new();
-        for soul in self.homes.iter().flat_map(|h| &h.souls) {
-            let age = soul.age(self.months()).max(0) as usize;
-            if ages.len() <= age {
-                ages.resize(age + 1, [0; 2]);
+        for home in &self.homes {
+            for soul in &home.souls {
+                let age = soul.age(self.months()).max(0) as usize;
+                if ages.len() <= age {
+                    ages.resize(age + 1, [0; 2]);
+                }
+                ages[age][usize::from(soul.sex == Sex::Male)] += home.weight as u32;
             }
-            ages[age][usize::from(soul.sex == Sex::Male)] += 1;
         }
         ages
     }
 
     fn food_here(&self) -> i64 {
-        self.market.store_g + self.homes.iter().map(|h| h.pantry).sum::<i64>()
+        let pantries = self.homes.iter().map(|h| h.weight * h.pantry);
+        self.market.store_g + pantries.sum::<i64>() + self.owed.food
     }
 
     fn money_here(&self) -> i64 {
-        let purses = self.homes.iter().map(|h| h.purse);
-        let away = self.away.iter().map(|g| g.purse);
-        self.market.treasury + purses.chain(away).sum::<i64>()
+        let purses = self.homes.iter().map(|h| h.weight * h.purse);
+        let away = self.away.iter().map(|g| g.weight * g.purse);
+        self.market.treasury + self.owed.money + purses.chain(away).sum::<i64>()
     }
 
     /// Violations of law 3. Empty when healthy.
@@ -673,15 +701,16 @@ impl Counts {
         }
         hearths.stow(&mut self.homes);
         self.month_of_people();
+        if let Some(keep) = self.keep {
+            self.thin(keep);
+            self.recount(false);
+        }
         self.month_of_works();
         self.month_of_customs();
         if self.tick % YEAR == 0 {
             self.close_year();
         }
         self.month_of_belief();
-        if let Some((bands, shared)) = self.bands {
-            self.even_out(bands, shared);
-        }
     }
 
     /// The number of the next one who is born or comes.
@@ -715,7 +744,8 @@ impl Counts {
         }
         let growing = self.fields.stage == crate::world::FieldStage::Growing;
         let watered = if growing {
-            self.fields.sown_m2 as f64 / 10_000.0
+            // The river is as large as for one village, but so is each part's share.
+            self.fields.sown_m2 as f64 / 10_000.0 / self.scale as f64
         } else {
             0.0
         };
@@ -746,16 +776,31 @@ impl Counts {
         let life = [self.origin];
         let food = [self.market.haul, self.market.band_event];
         if year.born > 0 {
-            self.tell(Told::Born { heads: year.born }, &life);
+            self.tell(
+                Told::Born {
+                    heads: told(year.born),
+                },
+                &life,
+            );
         }
         if year.died > 0 {
-            self.tell(Told::Died { heads: year.died }, &life);
+            self.tell(
+                Told::Died {
+                    heads: told(year.died),
+                },
+                &life,
+            );
         }
         if year.wed > 0 {
-            self.tell(Told::Wed { couples: year.wed }, &life);
+            self.tell(
+                Told::Wed {
+                    couples: told(year.wed),
+                },
+                &life,
+            );
         }
         if year.taken_in > 0 {
-            let heads = year.taken_in;
+            let heads = told(year.taken_in);
             self.tell(Told::TakenIn { heads }, &life);
         }
         if year.bought_g > 0 {
@@ -796,11 +841,11 @@ impl Counts {
                 home.recount(now);
             }
         }
-        self.need = self.homes.iter().map(|h| h.need).sum();
+        self.need = self.homes.iter().map(|h| h.weight * h.need).sum();
         let mut of_trade = [0; NO_TRADE + 1];
         for home in &self.homes {
             for soul in &home.souls {
-                of_trade[slot_of(soul.trade)] += 1;
+                of_trade[slot_of(soul.trade)] += home.weight;
             }
         }
         self.of_trade.copy_from_slice(&of_trade[..NO_TRADE]);
@@ -811,7 +856,7 @@ impl Counts {
         self.hands = [0; 6];
         for home in &self.homes {
             for (sum, hands) in self.hands.iter_mut().zip(home.hands) {
-                *sum += i64::from(hands);
+                *sum += home.weight * i64::from(hands);
             }
         }
     }
@@ -902,7 +947,7 @@ fn moves_of(world: &World, origin: EventId) -> Moves {
     for (moved, sign) in all {
         let ago = month(moved) as usize;
         if ago < Moves::MONTHS {
-            months[Moves::MONTHS - 1 - ago] += sign * moved.amount as i16;
+            months[Moves::MONTHS - 1 - ago] += sign * moved.amount;
         }
     }
     let arrived = |r: &&Recent| {

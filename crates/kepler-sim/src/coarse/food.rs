@@ -461,7 +461,7 @@ impl Counts {
         let gang = |ha: f64| ha * a::FIELD_MIN_PER_HA_DAY;
         let arable = self.arable_ha(gains);
         match self.fields.stage {
-            FieldStage::Fallow => a::FALLOW_MIN_PER_DAY,
+            FieldStage::Fallow => a::FALLOW_MIN_PER_DAY * self.scale,
             FieldStage::Sowing => {
                 let seeded = self.market.store_g as f64 / a::SEED_G_PER_HA;
                 let left = self.meant_ha(gains).min(seeded);
@@ -487,7 +487,7 @@ impl Counts {
         } else {
             1.0
         };
-        full_stock(living, &self.land) * cleared
+        full_stock(living, &self.land) * self.scale as f64 * cleared
     }
 
     /// A day of what lives and ripens. `minutes` by trade, of which the hunters turn
@@ -627,7 +627,8 @@ impl Counts {
     }
 
     fn judge(&mut self, n: usize, living: &Living, breeds: &Breeds) {
-        let share = self.stocks[n].grams as f64 / full_stock(living, &self.land);
+        let share =
+            self.stocks[n].grams as f64 / (full_stock(living, &self.land) * self.scale as f64);
         let permille = (share * 1000.0).round() as u16;
         let source = living.source;
         let weather = self.sky.regime_event;
@@ -711,7 +712,7 @@ impl Counts {
             return 0;
         };
         let purse = self.market.treasury * caravans.purse_percent / 100;
-        (purse * 1000 / caravans.price).min(caravans.load_g)
+        (purse * 1000 / caravans.price).min(caravans.load_g * self.scale)
     }
 
     /// What `systems::livings::expected` and the caravans of the months to come are
