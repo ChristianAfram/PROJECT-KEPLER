@@ -178,7 +178,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 103 | M8b design: village to megacity, gates C1 to C9 (ADR 0007, `BRIEF_CITIES.md`) | opus | high | done: unwatched places counted by quarter (0.05 ms a village and year wanted); cities come from people without work who move, not from more land (toy model only) |
 | 104 | M8b the experiment that could sink it: three bands for hunger (`m8/quarters`) | opus | high | **failed**: 5 of 12 lines (six bands 5 or 7), hunger deaths fall by 57 to 100 %; without bands 12 of 12, 40 lives of the full model run anew are identical. No averaged quarters |
 | 107 | M8b instead: homes that stand for many (weights, nothing averaged), measured before it is built | opus | high | running |
-| 105 | M8b four rules of growth with W5 (`m7/found`, package P3) | opus | high | after W6 |
+| 105 | M8b rules of growth with W5 (`m7/found`, package P3) | opus | high | climate and trade green on b347708 (W2: 9 of 10 and 8 of 10 unseen seeds; W6: 10.4 % against 12.5 % lost in hunger years, all 20 seeds the same way; 1.60 ms a settlement and year). **Rules 1 and 2 alone make no town**: largest 1.8 to 2.1 times the middle, because an outside buyer pays for craft everywhere alike. Next: craft paid by the fed, goods of three ranks that need 100, 2,000 and 20,000 customers |
 | 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | plans accepted by the orchestrator (20d4cc2: village to megacity, 339,289 houses in 2.1 s of processor time, from made-up histories); now woods, river, walls and centre, then the viewer |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the

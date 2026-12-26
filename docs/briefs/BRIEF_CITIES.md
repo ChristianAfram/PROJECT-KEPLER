@@ -2,7 +2,7 @@
 
 Extends `BRIEF_M8.md`; ADR 0007 binds. Nothing here is built. **[code]** read in `m7/found`, **[log]** measured by earlier runs, **[toy]** my Python toy (`scratchpad/cities/toy4.py`, not the simulation), **[est]** reckoned, **[hist]** real history from memory.
 
-**Section 2 (averaged quarters) failed its experiment on 26 December 2026** (hunger vanishes). Weighted homes take its place if they pass: a home stands for w homes, nothing is averaged. Rules of growth, falls, drawing and gates C3 to C9 stand.
+**Section 2 (averaged quarters) failed its experiment on 26 December 2026** (hunger vanishes). Weighted homes take its place if they pass: a home stands for w homes, nothing is averaged. Rules of growth, falls, drawing and gates C3 to C9 stand. **Rules 1 and 2 alone made no town** in the simulation (row 105 of `PROGRESS.md`): rule 3 now has goods of three ranks, which need about 100, 2,000 and 20,000 customers in reach.
 
 ## 1. What stops growth today, in the order it binds
 | Limit | Where | People |
