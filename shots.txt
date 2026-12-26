@@ -1,0 +1,20 @@
+light_b_noon25 --years 5 --month 6 --hour 12 --distance 25 --quality high
+light_b_noon90 --years 5 --month 6 --hour 12 --distance 90 --quality high
+light_b_noon60 --years 5 --month 6 --hour 12 --distance 60 --quality high
+light_b_clear60 --years 10 --month 7 --hour 13 --distance 60 --quality high
+light_b_shade15 --years 10 --month 7 --hour 15 --distance 14 --at -22,14 --turn 200 --pitch 8 --quality high
+light_b_face --years 5 --month 6 --hour 10 --distance 3 --at 3,-4 --pitch 6 --quality high
+light_b_morn --years 5 --month 9 --hour 7 --distance 60 --pitch 8 --quality high
+light_b_mist --years 5 --month 4 --hour 6 --distance 90 --pitch 7 --quality high
+light_b_sunset --years 5 --month 6 --hour 19 --distance 60 --quality high
+light_b_sunset300 --years 5 --month 10 --hour 17 --distance 300 --quality high
+light_b_dusk --years 10 --month 7 --hour 21 --distance 60 --quality high
+light_b_night --years 10 --month 7 --hour 22 --distance 60 --quality high
+light_b_night25 --years 10 --month 7 --hour 23 --distance 25 --quality high
+light_b_rain --years 1 --month 7 --hour 17 --rain --distance 60 --quality high
+light_b_rain14 --years 5 --month 10 --hour 10 --rain --distance 16 --pitch 10 --quality high
+light_b_rainnight --years 5 --month 10 --hour 21 --rain --distance 30 --pitch 10 --quality high
+light_b_river --years 5 --month 6 --hour 9 --distance 150 --at 0,350 --pitch 10 --quality high
+light_b_desert --land desert --years 5 --month 6 --hour 12 --distance 60 --quality high
+light_b_deserteve --land desert --years 5 --month 6 --hour 19 --distance 40 --quality high
+light_b_snow --land snow --years 3 --month 1 --hour 12 --distance 60 --quality high
