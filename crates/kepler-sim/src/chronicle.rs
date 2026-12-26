@@ -11,6 +11,8 @@
 //! [`Chronicler`] remembers how far it has read, and tells what a reading of the
 //! whole log would.
 
+mod faith;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Date, MONTH, Season, Tick, YEAR};
@@ -104,6 +106,19 @@ pub enum EntryKind {
     Ruin,
     /// What burned on one day.
     Fire,
+    /// A village going over to a god, or away from it. This and what follows only
+    /// in a world with gods.
+    Faith,
+    /// A shrine raised or fallen.
+    Shrine,
+    /// The first feast for a god.
+    Feast,
+    /// The rival answering the player.
+    Answer,
+    /// Thanks or blame that went to the wrong god.
+    Mistake,
+    /// A god nobody believes in any more.
+    Forgotten,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,8 +186,12 @@ impl Chronicler {
         let mut entries = Vec::new();
         for world in lands {
             if let Some(reading) = self.lands.get(&world.homeland) {
+                let from = entries.len();
                 entries.extend(reading.done.iter().cloned());
                 reading.open(world, &mut entries);
+                if world.gods.is_some() {
+                    faith::keep_the_telling(&mut entries, from);
+                }
                 entries.extend(founders_gone(world, lands, realm));
             }
         }
@@ -218,10 +237,14 @@ struct Spell {
     since: Tick,
     regime: Regime,
     title: Option<String>,
+    /// A god who held on to weather that had come by itself, and by what deed.
+    held: Option<(God, EventId)>,
 }
 
 #[derive(Clone, Debug)]
 struct Winter {
+    /// Whose cold it was, if a god's.
+    sent: Option<God>,
     came: EventId,
     since: Tick,
     deaths: Vec<EventId>,
@@ -347,6 +370,7 @@ struct Reading {
     /// Works finished and fallen since the last count.
     works: (usize, usize),
     fire: Option<Blaze>,
+    faith: faith::Faith,
 }
 
 impl Reading {
@@ -423,6 +447,7 @@ impl Reading {
             && let Some(hunger) = self.hunger.take()
             && let Some((until, _)) = hunger.over
             && hunger.title.is_some()
+            && !(world.gods.is_some() && faith::slight(&hunger))
         {
             self.done.push(hunger_entry(world, &hunger, until, false));
         }
@@ -431,7 +456,14 @@ impl Reading {
             && let Some(sickness) = self.sickness.take()
             && let Some((until, _)) = sickness.over
         {
-            self.done.push(fever_entry(world, &sickness, until, false));
+            let sent = faith::sent_by(world, &sickness.sent).is_some();
+            let deaths = sickness.deaths.len();
+            if self.fever_due(sent, sickness.since, deaths) {
+                if sent {
+                    self.fever_told(sickness.since, deaths);
+                }
+                self.done.push(fever_entry(world, &sickness, until, false));
+            }
         }
         let long = self
             .spell
@@ -458,24 +490,55 @@ impl Reading {
         while let Some(at) = self.orders.iter().position(|o| now > o.since + AFTERMATH) {
             let order = self.orders.remove(at);
             let until = order.since + AFTERMATH;
-            self.done.push(order_entry(world, &order, until, false));
+            self.done.extend(order_entry(world, &order, until, false));
         }
+    }
+
+    /// A god used a power. Where there are gods, powers are many, and not each is
+    /// a story.
+    fn order(&mut self, world: &World, event: &Event, god: God, command: Command) {
+        let held = match command {
+            Command::Drought { .. } => Some(Regime::Drought),
+            Command::Cold { .. } => Some(Regime::Cold),
+            _ => None,
+        };
+        if let Some(spell) = self.spell.as_mut()
+            && world.gods.is_some()
+            && held == Some(spell.regime)
+            && faith::author(world, spell.turn).is_none()
+        {
+            spell.held.get_or_insert((god, event.id));
+        }
+        let what = order_name(command);
+        if world.gods.is_some() && !self.worth_telling(god, what, command, event.tick) {
+            return;
+        }
+        let wanted = match god {
+            God::You => format!("{what}, year {}", year(event.tick)),
+            God::Rival => format!(
+                "The rival's {}, year {}",
+                deed_noun(command),
+                year(event.tick)
+            ),
+        };
+        let title = self.claim(wanted);
+        self.orders.push(Order {
+            event: event.id,
+            since: event.tick,
+            title,
+        });
     }
 
     fn event(&mut self, world: &World, event: &Event) {
         let (id, tick) = (event.id, event.tick);
         self.standing(world, event);
+        if world.gods.is_some() {
+            self.of_gods(world, event);
+        }
         match &event.kind {
             EventKind::Founding => self.founding(world, event),
-            EventKind::Command(command) => {
-                let wanted = format!("{}, year {}", order_name(*command), year(tick));
-                let title = self.claim(wanted);
-                self.orders.push(Order {
-                    event: id,
-                    since: tick,
-                    title,
-                });
-            }
+            EventKind::Command(command) => self.order(world, event, God::You, *command),
+            EventKind::RivalDeed(command) => self.order(world, event, God::Rival, *command),
             EventKind::WentHungry => {
                 self.hungry.extend(event.people.iter().copied());
                 let hungry = self.hungry.len();
@@ -514,7 +577,7 @@ impl Reading {
                         }
                         self.weigh_hunger();
                     }
-                    self.winter_death(id);
+                    self.winter_death(world, id);
                 }
                 self.fed(event);
                 for p in &event.people {
@@ -581,6 +644,7 @@ impl Reading {
             EventKind::WeatherTurned { regime } => self.weather(world, event, *regime),
             EventKind::WinterCame { .. } => {
                 self.winter = Some(Winter {
+                    sent: None,
                     came: id,
                     since: tick,
                     deaths: Vec::new(),
@@ -599,7 +663,7 @@ impl Reading {
                 self.finished(world, event, *work, *nth, *days);
             }
             EventKind::WorkRuined { work, nth } => self.ruined(world, event, *work, *nth),
-            EventKind::HouseBurned | EventKind::StoreBurned { .. } => self.burned(event),
+            EventKind::HouseBurned | EventKind::StoreBurned { .. } => self.burned(world, event),
             _ => {}
         }
     }
@@ -621,7 +685,12 @@ impl Reading {
         });
         let champion = begun.and_then(|b| b.people.first().copied());
         if let Some(who) = champion {
-            text += &format!(" It was the idea of {}.", world.person(who).name());
+            let idea = begun.and_then(|b| faith::author(world, *b.causes.first()?));
+            let given = idea.map_or(String::new(), |god| {
+                format!(", whispered by {}", faith::name(god))
+            });
+            let name = world.person(who).name();
+            text += &format!(" It was the idea of {name}{given}.");
         }
         let mut told = Told::of(world, EntryKind::FirstWork, event, title, text);
         if let Some(begun) = begun {
@@ -655,9 +724,15 @@ impl Reading {
     }
 
     /// Kept until the day is over, as one storm may light more than one roof.
-    fn burned(&mut self, event: &Event) {
+    fn burned(&mut self, world: &World, event: &Event) {
         if let Some(fire) = &mut self.fire {
             fire.events.push(event.id);
+            return;
+        }
+        if event.kind == EventKind::HouseBurned
+            && let Some(god) = faith::author(world, event.id)
+            && !self.worth_a_fire(god, event.tick)
+        {
             return;
         }
         let title = self.claim(format!("Fire, year {}", year(event.tick)));
@@ -744,10 +819,13 @@ impl Reading {
         }
     }
 
-    fn winter_death(&mut self, id: EventId) {
+    fn winter_death(&mut self, world: &World, id: EventId) {
+        let cold = self.spell.as_ref().filter(|s| s.regime == Regime::Cold);
+        let sent = cold.and_then(|s| faith::author(world, s.turn).or(s.held.map(|h| h.0)));
         let Some(winter) = &mut self.winter else {
             return;
         };
+        winter.sent = winter.sent.or(sent);
         winter.deaths.push(id);
         if winter.deaths.len() >= WINTER_DEATHS && winter.title.is_none() {
             let wanted = format!("The killing winter of year {}", year(winter.since));
@@ -774,6 +852,7 @@ impl Reading {
                 since: event.tick,
                 regime,
                 title: None,
+                held: None,
             });
         }
     }
@@ -1014,6 +1093,17 @@ impl Reading {
             "{} mm of rain fell in a month, more than in any month until then.",
             row.rain_um / 1000
         );
+        let mut text = text;
+        let month = since_tick(world, row.tick - MONTH).take_while(|e| e.tick <= row.tick);
+        let sent = month
+            .filter(|_| world.gods.is_some())
+            .find_map(|e| match e.kind.deed()? {
+                (god, Command::Rain { .. }) => Some(god),
+                _ => None,
+            });
+        if let Some(god) = sent {
+            text += &format!(" Some of it was sent by {}.", faith::name(god));
+        }
         let mut told = Told::of(world, EntryKind::Rain, rain, title, text);
         told.span.1 = row.tick;
         self.tell(world, told);
@@ -1145,6 +1235,11 @@ impl Reading {
             let many = "works fell to ruin";
             text += &format!(" {}.", plural(fallen, "work fell to ruin", many));
         }
+        if world.gods.is_some()
+            && let Some(line) = self.faith_line()
+        {
+            text += &format!(" {line}");
+        }
         let mut told = Told::of(world, EntryKind::Decade, last, title, text);
         told.span.1 = row.tick;
         told.causes.clear();
@@ -1190,7 +1285,13 @@ impl Reading {
     /// The stories that have not ended.
     fn open(&self, world: &World, entries: &mut Vec<Entry>) {
         let now = world.tick;
-        if let Some(hunger) = self.hunger.as_ref().filter(|h| h.title.is_some()) {
+        let worth = |h: &&Hunger| world.gods.is_none() || !faith::slight(h);
+        if let Some(hunger) = self
+            .hunger
+            .as_ref()
+            .filter(|h| h.title.is_some())
+            .filter(worth)
+        {
             // Fed again, but not for long enough to call it over.
             let until = hunger.over.map_or(now, |(at, _)| at);
             entries.push(hunger_entry(world, hunger, until, true));
@@ -1198,7 +1299,10 @@ impl Reading {
         if let Some(sickness) = &self.sickness {
             // Nobody is ill, but more may yet be struck.
             let until = sickness.over.map_or(now, |(at, _)| at);
-            entries.push(fever_entry(world, sickness, until, true));
+            let sent = faith::sent_by(world, &sickness.sent).is_some();
+            if self.fever_due(sent, sickness.since, sickness.deaths.len()) {
+                entries.push(fever_entry(world, sickness, until, true));
+            }
         }
         if let Some(spell) = self.spell.as_ref().filter(|s| s.title.is_some()) {
             entries.push(spell_entry(world, spell, now, None, true));
@@ -1210,7 +1314,7 @@ impl Reading {
             entries.push(fire_entry(world, fire, true));
         }
         for order in &self.orders {
-            entries.push(order_entry(world, order, now, true));
+            entries.extend(order_entry(world, order, now, true));
         }
     }
 }
@@ -1278,8 +1382,10 @@ fn behind(
 
 fn beginning(event: &Event) -> Option<(u8, &'static str)> {
     Some(match &event.kind {
-        EventKind::Command(Command::Drought { .. }) => (0, "the player ordered a drought"),
-        EventKind::Command(Command::Cold { .. }) => (0, "the player ordered a cold spell"),
+        EventKind::Command(Command::Drought { .. }) => (0, "you ordered a drought"),
+        EventKind::Command(Command::Cold { .. }) => (0, "you ordered a cold spell"),
+        EventKind::RivalDeed(Command::Drought { .. }) => (0, "the rival ordered a drought"),
+        EventKind::RivalDeed(Command::Cold { .. }) => (0, "the rival ordered a cold spell"),
         EventKind::WeatherTurned {
             regime: Regime::Drought,
         } => (1, "the rains failed"),
@@ -1316,9 +1422,12 @@ fn beginning(event: &Event) -> Option<(u8, &'static str)> {
 
 fn relief(event: &Event) -> Option<&'static str> {
     Some(match &event.kind {
-        EventKind::Command(Command::GiftGrain { .. }) => "with the player's gift of grain",
-        EventKind::Command(Command::OpenStores { .. }) => "thanks to the stores the player opened",
-        EventKind::Command(Command::GiftMoney { .. }) => "with the player's gift of silver",
+        EventKind::Command(Command::GiftGrain { .. }) => "with your gift of grain",
+        EventKind::Command(Command::OpenStores { .. }) => "thanks to the stores you opened",
+        EventKind::Command(Command::GiftMoney { .. }) => "with your gift of silver",
+        EventKind::RivalDeed(Command::GiftGrain { .. }) => "with the rival's gift of grain",
+        EventKind::RivalDeed(Command::OpenStores { .. }) => "thanks to the stores the rival opened",
+        EventKind::RivalDeed(Command::GiftMoney { .. }) => "with the rival's gift of silver",
         EventKind::CaravanSold { grams: 1.., .. } | EventKind::CaravanCame { .. } => {
             "when a caravan brought grain"
         }
@@ -1378,7 +1487,7 @@ fn ended_by(world: &World, end: &Event, since: Tick) -> Option<(EventId, &'stati
 /// are cited by whom they feed at the time. Anything else must have come lately,
 /// and food must not have been too little: then it is cited by trouble as well.
 fn helped(world: &World, relief: &Event, end: &Event) -> bool {
-    if matches!(relief.kind, EventKind::Command(Command::OpenStores { .. })) {
+    if matches!(relief.kind.deed(), Some((_, Command::OpenStores { .. }))) {
         return true;
     }
     let trouble = |e: &Event| {
@@ -1417,7 +1526,12 @@ fn hunger_entry(world: &World, hunger: &Hunger, until: Tick, going: bool) -> Ent
     let mut text = String::new();
     if let Some((event, words)) = behind(world, hunger.first, since - 2 * YEAR, beginning) {
         causes.push(here(world, event));
-        text = format!("It began after {words}. ");
+        let named = words.starts_with("you ") || words.starts_with("the rival");
+        let doing = faith::author(world, event).filter(|_| !named);
+        let doing = doing.map_or(String::new(), |god| {
+            format!(", which was {} doing", faith::whose(god))
+        });
+        text = format!("It began after {words}{doing}. ");
     }
     let named = deaths
         .first()
@@ -1504,6 +1618,9 @@ fn fever_entry(world: &World, sickness: &Sickness, until: Tick, going: bool) -> 
         span_words(until - sickness.since),
         plural(sickness.fell, "person", "people")
     );
+    if let Some(sent) = faith::sent_by(world, &sickness.sent) {
+        text += &format!(" {sent}");
+    }
     if going {
         text += " It is not over yet.";
     }
@@ -1542,7 +1659,28 @@ fn spell_entry(
         (true, false) => format!("The cold held for {lasted}."),
         (true, true) => format!("The cold has held for {lasted} now."),
     };
+    let text = match faith::author(world, spell.turn) {
+        None => text,
+        Some(god) => {
+            let who = capitalise(faith::name(god).into());
+            let has = if god == God::You { "have" } else { "has" };
+            match (cold, going) {
+                (false, false) => format!("{who} held back the rains for {lasted}."),
+                (false, true) => format!("{who} {has} held back the rains for {lasted} now."),
+                (true, false) => format!("{who} sent a cold that held for {lasted}."),
+                (true, true) => format!("{who} sent a cold that has held for {lasted} now."),
+            }
+        }
+    };
+    let text = match spell.held {
+        None => text,
+        Some((god, _)) => {
+            let who = capitalise(faith::name(god).into());
+            format!("{text} {who} made it last.")
+        }
+    };
     let mut events = vec![spell.turn];
+    events.extend(spell.held.map(|h| h.1));
     events.extend(end);
     let turn = world.events.get(spell.turn);
     Entry {
@@ -1578,6 +1716,10 @@ fn winter_entry(
         format!("{dead} have died of hunger since the frost set in, and it still holds.")
     } else {
         format!("{dead} died of hunger between the frost and the thaw.")
+    };
+    let text = match winter.sent {
+        Some(god) => format!("{text} The cold was {} doing.", faith::whose(god)),
+        None => text,
     };
     let mut events = vec![winter.came];
     events.extend(winter.deaths.iter().copied());
@@ -1635,6 +1777,13 @@ fn fire_entry(world: &World, fire: &Blaze, going: bool) -> Entry {
         }
         text += &format!("{} of the common store burned.", tonnes(grams));
     }
+    let lightning = causes.iter().find_map(|c| faith::author(world, c.event));
+    if let Some(god) = lightning {
+        text += &format!(
+            " {} lightning did it.",
+            capitalise(faith::whose(god).into())
+        );
+    }
     Entry {
         land: world.homeland,
         tick: fire.since,
@@ -1651,7 +1800,9 @@ fn fire_entry(world: &World, fire: &Blaze, going: bool) -> Entry {
 }
 
 /// What traces back to a command through the cause graph, in the years after it.
-fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry {
+///
+/// Where there are gods, one that helped and changed nothing is not told.
+fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Option<Entry> {
     let first = order.event.index();
     let mut of_it = vec![true];
     let (mut died, mut starved, mut left, mut fed, mut short) = (0, 0, 0, 0, 0);
@@ -1732,7 +1883,8 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
     if burned > 0 {
         came.push(format!("{} burning", plural(burned, "house", "houses")));
     }
-    if begun > 0 {
+    // Where there are gods, that something was begun says too little to be told.
+    if begun > 0 && world.gods.is_none() {
         let many = "works being begun";
         came.push(plural(begun, "work being begun", many));
     }
@@ -1763,6 +1915,13 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
         Some((last, [])) => Some(last.clone()),
         Some((last, rest)) => Some(format!("{} and {last}", rest.join(", "))),
     };
+    let harm = matches!(
+        world.events.get(order.event).and_then(|e| e.kind.deed()),
+        Some((_, Command::Drought { .. } | Command::Cold { .. }))
+    );
+    if world.gods.is_some() && came.is_none() && !harm {
+        return None;
+    }
     let after = match (came, going) {
         (Some(came), false) => format!("In the three years after, it played a part in {came}."),
         (Some(came), true) => format!("So far it has played a part in {came}."),
@@ -1776,7 +1935,7 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
         .events
         .get(order.event)
         .map_or_else(String::new, |e| describe(world, e));
-    Entry {
+    Some(Entry {
         land: world.homeland,
         tick: order.since,
         until,
@@ -1795,7 +1954,7 @@ fn order_entry(world: &World, order: &Order, until: Tick, going: bool) -> Entry 
         causes: Vec::new(),
         people: Vec::new(),
         weighty: false,
-    }
+    })
 }
 
 /// How many the village began with: everybody before the first who came later.
@@ -1909,6 +2068,24 @@ fn order_name(command: Command) -> &'static str {
         Command::Strike { .. } => "The lightning",
         Command::Heal { .. } => "The healing",
         Command::Inspire { .. } => "The whispered idea",
+    }
+}
+
+/// What a deed of the rival is called in a title.
+fn deed_noun(command: Command) -> &'static str {
+    match command {
+        Command::Drought { .. } => "drought",
+        Command::Rain { .. } => "rain",
+        Command::GiftGrain { .. } => "gift of grain",
+        Command::Cold { .. } => "cold",
+        Command::Fair { .. } => "fair weather",
+        Command::OpenStores { .. } => "open stores",
+        Command::GiftMoney { .. } => "gift of silver",
+        Command::Settlers { .. } => "settlers",
+        Command::Fever { .. } => "fever",
+        Command::Strike { .. } => "lightning",
+        Command::Heal { .. } => "healing",
+        Command::Inspire { .. } => "whispered idea",
     }
 }
 
