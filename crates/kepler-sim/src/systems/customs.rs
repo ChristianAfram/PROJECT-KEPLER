@@ -23,8 +23,9 @@
 //!   cites their arrival. So it takes many families, or lessons that point there
 //!   already.
 //!
-//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too. And
-//!   people listen to who shares their faith: what newcomers show counts twice if
+//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too, one
+//!   for each god, so that a village with one to thank and one to dread rests
+//!   otherwise than one with two to dread. And people listen to who shares their faith: what newcomers show counts twice if
 //!   they hold with a god that most of the village holds with, and the change cites
 //!   how the village came to stand to that god.
 //!
@@ -116,16 +117,17 @@ fn rule(kind: CustomKind) -> Rule {
         },
         CustomKind::Rest => Rule::Choice {
             forms: &[
-                // Who dreads a god keeps its day, and who has much to thank for feasts.
+                // Who dreads a god keeps its day, and who has much to thank for feasts,
+                // but one god's gifts do not outweigh what the land asks every year.
                 (
                     Form::WeeklyDay,
-                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
+                    &[(L::HungerKilled, 2), (L::StoreEmpty, 2), (L::Dreaded, 2)],
                 ),
-                (Form::MiddayRest, &[(L::Heat, 1)]),
-                (Form::Fireside, &[(L::Frost, 1)]),
-                (Form::Feast, &[(L::Refilled, 1), (L::Blessed, 2)]),
+                (Form::MiddayRest, &[(L::Heat, 2)]),
+                (Form::Fireside, &[(L::Frost, 2)]),
+                (Form::Feast, &[(L::Refilled, 2), (L::Blessed, 1)]),
             ],
-            needs: 4,
+            needs: 8,
         },
         CustomKind::Sparing => Rule::Graded {
             forms: &[Form::TakesFreely, Form::SparesSome, Form::SparesMuch],
@@ -182,9 +184,9 @@ fn hear(world: &mut World) {
 
 fn remember(world: &mut World, new: Memory) {
     let year = |m: &Memory| m.tick.div_euclid(YEAR);
-    let way = shown(world, &new);
-    let known =
-        |m: &Memory| m.lesson == new.lesson && year(m) == year(&new) && shown(world, m) == way;
+    let of = |m: &Memory| (m.lesson, year(m), shown(world, m), credited(world, m));
+    let this = of(&new);
+    let known = |m: &Memory| of(m) == this;
     if !world.customs.memories.iter().rev().any(known) {
         world.customs.memories.push(new);
     }
@@ -192,6 +194,14 @@ fn remember(world: &mut World, new: Memory) {
 
 /// A memory and what it counts for a step.
 type Weighed<'a> = (i64, &'a Memory);
+
+/// The god who was thanked or blamed, if that is what is remembered.
+fn credited(world: &World, memory: &Memory) -> Option<God> {
+    match world.events.get(memory.event)?.kind {
+        EventKind::Credited { god, .. } => Some(god),
+        _ => None,
+    }
+}
 
 /// The way that newcomers showed, if that is what is remembered.
 fn shown(world: &World, memory: &Memory) -> Option<Form> {
@@ -323,6 +333,11 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .iter()
         .filter(|m| m.tick > held.since)
         .collect();
+    // In the choice between unlike forms a year counts two, so that thanks can count one.
+    let year = match rule(kind) {
+        Rule::Graded { .. } => 1,
+        Rule::Choice { .. } => 2,
+    };
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
         let example = shown(world, m).is_some_and(|f| towards.contains(&f));
@@ -330,7 +345,7 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
             true => 1 + i64::from(shared_faith(world, m).is_some()),
             false => 0,
         };
-        weight_of(m.lesson, because) + example
+        weight_of(m.lesson, because) + example * year
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
@@ -402,9 +417,16 @@ fn turn(to: Form, mut counted: Vec<Weighed>) -> Turn {
     let of = |lesson| counted.iter().filter(move |(_, m)| m.lesson == lesson);
     let mut sums = [(0, 0); Lesson::COUNT];
     for (_, m) in &counted {
+        // Two gods in one year are two lessons and yet one year.
+        let of_gods = matches!(m.lesson, Lesson::Blessed | Lesson::Dreaded);
+        let mut last = None;
+        let mut another = |m: &Memory| {
+            let year = Some(m.tick.div_euclid(YEAR));
+            !of_gods || std::mem::replace(&mut last, year) != year
+        };
         sums[m.lesson as usize] = (
             of(m.lesson).map(|(weight, _)| weight).sum(),
-            of(m.lesson).count(),
+            of(m.lesson).map(|(_, m)| *m).filter(|m| another(m)).count(),
         );
     }
     counted.sort_by_key(|(_, m)| {
@@ -665,6 +687,70 @@ mod tests {
         }
         let told = w.gods.as_ref().expect("gods").of(God::You).told.2;
         (drawn_to(&w, CustomKind::Stores), told)
+    }
+
+    /// A valley world after so many years, in each of which most of the village thanked
+    /// or blamed these gods, and in which each summer was hot or none was.
+    fn rest_after(years: i64, credits: &[(God, Verdict)], hot: bool) -> Option<Turn> {
+        let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
+        let mut w = sim.into_world();
+        w.customs.memories.clear();
+        w.customs.held[CustomKind::Rest as usize].form = Form::Fireside;
+        w.customs.held[CustomKind::Rest as usize].since = 0;
+        for year in 1..=years {
+            w.tick = year * YEAR;
+            for (god, verdict) in credits {
+                let kind = EventKind::Credited {
+                    what: FOUNDING,
+                    god: *god,
+                    verdict: *verdict,
+                    right: true,
+                };
+                w.emit(kind.clone(), &[FOUNDING]);
+                // Told twice, it is still one lesson.
+                w.emit(kind, &[FOUNDING]);
+            }
+            if hot {
+                let tick = w.tick;
+                let event = w.emit(EventKind::WorkReturned, &[FOUNDING]);
+                let with = Some(FOUNDING);
+                let lesson = Lesson::Heat;
+                remember(
+                    &mut w,
+                    Memory {
+                        lesson,
+                        tick,
+                        event,
+                        with,
+                    },
+                );
+            }
+            hear(&mut w);
+        }
+        drawn_to(&w, CustomKind::Rest)
+    }
+
+    #[test]
+    fn each_god_is_a_lesson_of_its_own_and_one_does_not_outweigh_the_land() {
+        use Verdict::{Blame, Thanks};
+        let to = |t: Option<Turn>| t.map(|t| (t.to, t.years));
+        let both = |v| [(God::You, v), (God::Rival, v)];
+        // One to thank and one to dread is not the same as two to dread.
+        assert_eq!(
+            to(rest_after(3, &both(Blame), false)),
+            Some((Form::WeeklyDay, 3))
+        );
+        assert_eq!(to(rest_after(3, &[(God::You, Blame)], false)), None);
+        let mixed = [(God::You, Thanks), (God::Rival, Blame)];
+        assert_eq!(to(rest_after(3, &mixed, false)), None);
+        assert_eq!(
+            to(rest_after(8, &[(God::Rival, Thanks)], false)),
+            Some((Form::Feast, 8))
+        );
+        assert_eq!(
+            to(rest_after(8, &[(God::Rival, Thanks)], true)),
+            Some((Form::MiddayRest, 8))
+        );
     }
 
     #[test]

@@ -45,7 +45,8 @@ const IN_MEMORY: Tick = 5 * YEAR;
 const CRUEL: u32 = 400;
 const DREAD: i32 = 550;
 const SELDOM: u64 = 4;
-/// Where fewer than one in so many hold with the player, the rival has won.
+/// Where fewer than one in so many hold with the player, the rival has won. Once they
+/// have built for it too, it does no more than a deed a year.
 const OPPOSED: usize = 10;
 /// How long a deed of the player is still worth an answer.
 const ANSWERABLE: Tick = 2 * MONTH;
@@ -98,19 +99,19 @@ impl System for Rival {
         let now = world.tick;
         let Some(gods) = &world.gods else { return };
         let standing = gods.of(God::Rival);
-        let early = standing
-            .last_deed
-            .is_some_and(|(t, _)| now - t < BETWEEN_DEEDS);
-        if standing.lost.is_some() || early || world.residents.is_empty() {
+        if standing.lost.is_some() || world.residents.is_empty() {
             return;
         }
         // With hardly anybody left to win from the player, and a shrine of its own, it
-        // has all it wants and rests.
+        // has all it wants and only sees to it that they do not forget it.
         let heads = world.residents.len();
         let unopposed = gods.believers(God::You) * OPPOSED < heads;
         let honoured = |s: &Shrine| s.god == God::Rival && s.stage == Stage::Standing;
-        if unopposed && gods.believers(God::Rival) * 2 >= heads && gods.shrines.iter().any(honoured)
-        {
+        let content = unopposed
+            && gods.believers(God::Rival) * 2 >= heads
+            && gods.shrines.iter().any(honoured);
+        let pause = if content { YEAR } else { BETWEEN_DEEDS };
+        if standing.last_deed.is_some_and(|(t, _)| now - t < pause) {
             return;
         }
         let character = Character::of(world.seed);
@@ -899,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nobody_to_win_against_and_a_shrine_it_rests_while_the_village_is_its_own() {
+    fn with_nobody_to_win_against_and_a_shrine_it_only_keeps_what_it_has() {
         let hold = |yours: i32, its: i32, stage: Stage| {
             let mut w = world(1);
             give(&mut w, 1_000_000);
@@ -926,11 +927,11 @@ mod tests {
             }];
             days(&mut w, 3 * 360).len()
         };
-        assert!(hold(MAX, MAX, Stage::Standing) > 0);
-        assert_eq!(hold(0, MAX, Stage::Standing), 0);
-        assert!(hold(0, BELIEVES - 1, Stage::Standing) > 0);
+        assert!(hold(MAX, MAX, Stage::Standing) > 3);
+        assert!((1..=3).contains(&hold(0, MAX, Stage::Standing)));
+        assert!(hold(0, BELIEVES - 1, Stage::Standing) > 3);
         // It goes on until they build for it, and when that has fallen to ruin.
-        assert!(hold(0, MAX, Stage::Building) > 0);
-        assert!(hold(0, MAX, Stage::Ruined) > 0);
+        assert!(hold(0, MAX, Stage::Building) > 3);
+        assert!(hold(0, MAX, Stage::Ruined) > 3);
     }
 }
