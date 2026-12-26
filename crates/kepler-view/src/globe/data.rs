@@ -29,8 +29,54 @@ impl River {
     }
 }
 
+/// What grows and how wet it is, for the pictures.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Growth {
+    pub damp: f64,
+    pub wood: f64,
+    pub soil: f64,
+}
+
+/// Rings of cells of water that are told how the land beside them looks.
+const RINGS: usize = 4;
+
+/// The growth of every cell of land, carried on over the water beside it. The
+/// shore runs through triangles of cells of which some or all lie under water;
+/// their own bare values would draw those triangles on the land.
+fn growth(planet: &Planet) -> Vec<Growth> {
+    let sphere = &planet.sphere;
+    let own = |i: usize| Growth {
+        damp: planet.damp[i].min(2.5),
+        wood: planet.wood[i],
+        soil: planet.soil[i],
+    };
+    let mut out: Vec<Growth> = (0..sphere.len()).map(own).collect();
+    let mut told: Vec<bool> = sphere.cells().map(|c| planet.is_land(c)).collect();
+    for _ in 0..RINGS {
+        let before = told.clone();
+        for c in sphere.cells().filter(|c| !before[c.index()]) {
+            let near = sphere.neighbours(c).iter().map(|m| m.index());
+            let near: Vec<Growth> = near.filter(|i| before[*i]).map(|i| out[i]).collect();
+            if near.is_empty() {
+                continue;
+            }
+            let mean =
+                |of: fn(&Growth) -> f64| near.iter().map(of).sum::<f64>() / near.len() as f64;
+            out[c.index()] = Growth {
+                damp: mean(|g| g.damp),
+                wood: mean(|g| g.wood),
+                soil: mean(|g| g.soil),
+            };
+            told[c.index()] = true;
+        }
+    }
+    out
+}
+
 pub struct Terrain {
     pub planet: Arc<Planet>,
+    /// By cell; see [`growth`].
+    pub growth: Vec<Growth>,
     pub rivers: Vec<River>,
     /// The rivers whose valleys may reach into each cell.
     near: Vec<Vec<u32>>,
@@ -79,11 +125,23 @@ impl Terrain {
             }
         }
         Self {
+            growth: growth(&planet),
             planet,
             rivers,
             near,
             sampler,
         }
+    }
+
+    /// The ground before any water is put on it, and the level of the water that
+    /// reaches this far; see [`Planet::bare`].
+    pub fn bare(&self, p: DVec3) -> (f64, Option<f64>) {
+        self.planet.bare(sim(p))
+    }
+
+    /// Which way the land falls at large; see [`Planet::broad`].
+    pub fn broad(&self, p: DVec3) -> f64 {
+        self.planet.broad(sim(p))
     }
 
     /// Whether a river's valley can reach this point.

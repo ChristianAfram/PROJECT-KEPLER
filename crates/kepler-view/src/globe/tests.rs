@@ -206,7 +206,7 @@ fn a_square_has_its_skirt_and_all_its_pictures() {
     assert_eq!(indices.len() / 3, 2 * QUADS * QUADS + 8 * QUADS);
     assert!(indices.iter().all(|i| (*i as usize) < made.positions.len()));
     assert_eq!(made.positions.len(), made.uvs.len());
-    let (all, levels) = patch::with_mips(made.albedo, true);
+    let (all, levels) = patch::with_mips(made.albedo, patch::TEXELS, true);
     assert_eq!(levels, 8);
     let texels: usize = (0..levels).map(|l| (patch::TEXELS >> l).pow(2)).sum();
     assert_eq!(all.len(), 4 * texels);
@@ -245,7 +245,7 @@ fn arriving_looks_five_kilometres_down_on_the_site_and_its_ground() {
     let terrain = terrain();
     let site = terrain.planet.first_sites().expect("four villages")[0];
     let (view, ground) = arrival(&terrain.planet, &site);
-    assert_eq!(view.height_km, camera::NEAREST_KM);
+    assert_eq!(view.height_km, 5.0);
     assert!(view.target.distance(DVec3::from(site.place)) < 1e-9);
     assert_eq!(ground.place, site.place);
 }
@@ -284,9 +284,16 @@ fn a_close_view_is_built_by_three_workers() {
                     while let Some(key) = keys.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let patch = super::patch::build(&terrain, *key);
                         assert_eq!(patch.key, *key);
-                        super::patch::with_mips(patch.albedo, true);
-                        super::patch::with_mips(patch.normal, false);
-                        super::patch::with_mips(patch.climate, false);
+                        for (picture, srgb) in [
+                            (patch.albedo, true),
+                            (patch.normal, false),
+                            (patch.climate, false),
+                            (patch.fields, false),
+                            (patch.traits, false),
+                        ] {
+                            let side = (picture.len() / 4).isqrt();
+                            super::patch::with_mips(picture, side, srgb);
+                        }
                     }
                     Some(busy_seconds()? - before?)
                 })

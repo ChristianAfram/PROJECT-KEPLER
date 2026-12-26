@@ -72,28 +72,22 @@ impl Cells {
         let planet = &terrain.planet;
         let around = planet.sphere.around(sim(bent(dir, texel_km)));
         // Eased shares: no crease along the lines between cells.
-        // Near by, the sea has no say in what the land beside it looks like, or
-        // every shore is a wedge of dry sand shaped like the cells.
+        // Near by, a cell under water says what the land beside it says, or every
+        // shore is a wedge of dry sand shaped like the cells.
         let near = nearness(texel_km);
-        let eased = around.map(|(c, s)| {
-            let i = c.index();
-            let heard = if planet.sea[i] {
-                1.0 - 0.999 * near
-            } else {
-                1.0
-            };
-            (i, s * s * (3.0 - 2.0 * s) * heard + 1e-9)
-        });
+        let eased = around.map(|(c, s)| (c.index(), s * s * (3.0 - 2.0 * s) + 1e-9));
         let total: f64 = eased.iter().map(|a| a.1).sum();
         let mean = |of: &dyn Fn(usize) -> f64| -> f64 {
             eased.iter().map(|(i, s)| of(*i) * s).sum::<f64>() / total
         };
+        let grown = |own: f64, told: f64| own + (told - own) * near;
+        let told = &terrain.growth;
         Self {
             height: mean(&|i| planet.height[i].max(0.0)),
             warmth: [0, 1, 2, 3].map(|season| mean(&|i| planet.warmth[i][season])),
-            damp: mean(&|i| planet.damp[i].min(2.5)),
-            wood: mean(&|i| planet.wood[i]),
-            soil: mean(&|i| planet.soil[i]),
+            damp: mean(&|i| grown(planet.damp[i].min(2.5), told[i].damp)),
+            wood: mean(&|i| grown(planet.wood[i], told[i].wood)),
+            soil: mean(&|i| grown(planet.soil[i], told[i].soil)),
             steep: mean(&|i| planet.steep[i]),
             sandy: detail(dir, 60.0, 3, texel_km, 71),
             stony: detail(dir, 45.0, 4, texel_km, 72),
@@ -119,6 +113,28 @@ impl Cells {
             stony: mix(self.stony, other.stony),
             tones: self.tones.towards(&other.tones, t),
         }
+    }
+}
+
+impl Cells {
+    /// How much of the ground is a sea of sand: dry, sandy and flat.
+    fn dunes(&self) -> f64 {
+        let dry = smooth(0.16, 0.07, self.damp);
+        dry * smooth(0.02, 0.22, self.sandy) * smooth(9.0, 3.0, self.steep)
+    }
+
+    /// What the fragment shader draws hills and dunes from, each 0..=1: how
+    /// hilly, how much of a sand sea, how damp and how rocky.
+    pub fn traits(&self) -> [f64; 4] {
+        let hills = 0.10
+            + 0.55 * smooth(1.0, 34.0, self.steep)
+            + 0.35 * smooth(500.0, 3_000.0, self.height);
+        [
+            hills,
+            self.dunes(),
+            self.damp / 2.5,
+            smooth(8.0, 60.0, self.steep),
+        ]
     }
 }
 
@@ -261,7 +277,7 @@ impl Land {
 
         // Dunes: long sharp crests across a steady wind, on flat dry sand.
         let dry = smooth(0.16, 0.07, cells.damp);
-        let field = dry * smooth(0.02, 0.22, cells.sandy) * smooth(9.0, 3.0, cells.steep);
+        let field = cells.dunes();
         let shown = near * smooth(0.6, 0.3, texel_km) * field;
         let mut dune = 0.0;
         if shown > 0.01 {
@@ -310,6 +326,32 @@ impl Land {
         }
     }
 
+    /// The land without anything drawn on it: the shader does that near by.
+    pub fn plain(cells: &Cells, dir: DVec3, surface_m: f64, texel_km: f64) -> Self {
+        let colder = 0.0058 * (surface_m.max(0.0) - cells.height);
+        let warmth = cells.warmth.map(|t| t - colder);
+        Self {
+            dir,
+            height: surface_m,
+            warmth,
+            mean: warmth.iter().sum::<f64>() / 4.0,
+            hottest: warmth.into_iter().fold(f64::MIN, f64::max),
+            damp: cells.damp,
+            wood: cells.wood,
+            soil: cells.soil,
+            sandy: cells.sandy,
+            stony: cells.stony,
+            tones: cells.tones,
+            ridges: 0.0,
+            raised: 0.0,
+            exposed: 0.5,
+            near: 1.0,
+            dune: 0.0,
+            bed: 0.0,
+            texel_km,
+        }
+    }
+
     /// Half way between two points of the net.
     pub fn between(&self, other: &Self, dir: DVec3, surface_m: f64) -> Self {
         let half = |a: f64, b: f64| (a + b) / 2.0;
@@ -340,9 +382,20 @@ fn rgb(r: f64, g: f64, b: f64) -> DVec3 {
     DVec3::new(r, g, b)
 }
 
-/// Linear colour of dry ground without snow, and how much of it is wood.
-/// `steep` is rise over run, `banks` how much a river near by waters it.
-pub fn ground(land: &Land, steep: f64, banks: f64) -> (DVec3, f64) {
+/// The ground with nothing standing on it.
+struct Turf {
+    /// Linear.
+    colour: DVec3,
+    /// Where the patterns are read from, and those that others share.
+    p: DVec3,
+    broad: f64,
+    middle: f64,
+    fine: f64,
+    /// How much a river near by waters it.
+    banks: f64,
+}
+
+fn turf(land: &Land, banks: f64) -> Turf {
     let t = land.texel_km;
     let near = land.near;
     let tones = if t < READ_BELOW_KM {
@@ -401,6 +454,49 @@ pub fn ground(land: &Land, steep: f64, banks: f64) -> (DVec3, f64) {
     // Cold ground: moss, sedge and stones.
     let tundra = rgb(0.105, 0.090, 0.058).lerp(rgb(0.068, 0.072, 0.040), smooth(-0.2, 0.3, fine));
     colour = colour.lerp(tundra, smooth(12.0, 7.5, land.hottest + 2.0 * middle));
+    Turf {
+        colour,
+        p,
+        broad,
+        middle,
+        fine,
+        banks,
+    }
+}
+
+/// Linear colour of the open ground as the shader wants it, and how much it
+/// bears wood, about -1..=1: there is wood where this is above 0. The shader
+/// frays its edges with waves shorter than half a kilometre.
+pub fn open(land: &Land, banks: f64) -> (DVec3, f64) {
+    let Turf {
+        colour,
+        p,
+        middle,
+        fine,
+        banks,
+        ..
+    } = turf(land, 0.75 * banks);
+    let patch = land.wood + 1.1 * middle + 0.7 * fine - 0.57 + 0.35 * banks;
+    let patch = patch + 0.8 * detail(p, 2.4, 3, land.texel_km, 22);
+    // Where no tree grows at all no wave may bring one.
+    let ragged = (1.0 + 1.3 * middle + 0.9 * fine).max(0.0);
+    let most = (14.0 * land.wood * ragged).max(2.6 * banks) - 0.85;
+    (colour, patch.min(most).clamp(-1.0, 1.0))
+}
+
+/// Linear colour of dry ground without snow, and how much of it is wood.
+/// `steep` is rise over run, `banks` how much a river near by waters it.
+pub fn ground(land: &Land, steep: f64, banks: f64) -> (DVec3, f64) {
+    let t = land.texel_km;
+    let near = land.near;
+    let Turf {
+        mut colour,
+        p,
+        broad,
+        middle,
+        fine,
+        banks,
+    } = turf(land, banks);
 
     // Woods in patches, the more the sim's share of trees.
     let mut patch = land.wood + 1.1 * middle + 0.7 * fine - 0.5 + 0.35 * banks;
@@ -473,4 +569,67 @@ pub fn water(depth_m: f64, off_km: f64, p: DVec3, texel_km: f64) -> DVec3 {
 pub fn river(land: &Land) -> DVec3 {
     let muddy = smooth(0.6, 0.15, land.damp) * smooth(5.0, 18.0, land.mean);
     rgb(0.008, 0.030, 0.050).lerp(rgb(0.050, 0.055, 0.035), muddy * 0.7)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use kepler_sim::planet::{CellId, Planet};
+
+    use super::*;
+
+    /// Walks from the middle of one triangle of cells to that of the next, over
+    /// the side they share: how many there are on which dampness or wood changes
+    /// at all, on how many of them most of it changes within one kilometre, and
+    /// the largest share that does.
+    fn edges(terrain: &Terrain, texel_km: f64) -> (usize, usize, f64) {
+        let planet = &terrain.planet;
+        let sphere = &planet.sphere;
+        let centre = |c: CellId| DVec3::from(sphere.centre(c));
+        let sea = |c: &CellId| planet.sea[c.index()];
+        let (mut walks, mut sharp, mut worst) = (0, 0, 0.0_f64);
+        for a in sphere.cells().filter(|c| sea(c)) {
+            let ring = sphere.neighbours(a);
+            for (k, &b) in ring.iter().enumerate() {
+                let sides = [ring.len() - 1, 1].map(|off| ring[(k + off) % ring.len()]);
+                // Two cells of the sea with land on a side, each pair once.
+                if !sea(&b) || b < a || sides.iter().all(sea) {
+                    continue;
+                }
+                let [from, to] = sides.map(|c| (centre(a) + centre(b) + centre(c)).normalize());
+                let steps = (from.distance(to) * RADIUS_KM).ceil() as usize;
+                let seen: Vec<Cells> = (0..=steps)
+                    .map(|s| from.lerp(to, s as f64 / steps as f64).normalize())
+                    .map(|d| Cells::at(terrain, d, texel_km))
+                    .collect();
+                for of in [|c: &Cells| c.damp, |c: &Cells| c.wood] {
+                    let low = seen.iter().map(of).fold(f64::MAX, f64::min);
+                    let high = seen.iter().map(of).fold(f64::MIN, f64::max);
+                    if high - low < 0.1 {
+                        continue;
+                    }
+                    let step = |pair: &[Cells]| (of(&pair[0]) - of(&pair[1])).abs();
+                    let most = seen.windows(2).map(step).fold(0.0, f64::max) / (high - low);
+                    walks += 1;
+                    sharp += usize::from(most > 0.6);
+                    worst = worst.max(most);
+                }
+            }
+        }
+        (walks, sharp, worst)
+    }
+
+    /// Triangles of cells that all lie under water still hold land. Were it to
+    /// look as those cells do, it would end at the triangle's straight sides.
+    #[test]
+    fn no_straight_edge_runs_between_two_cells_of_the_sea() {
+        let terrain = Terrain::new(Arc::new(Planet::new(7)));
+        for texel_km in [0.024, 0.1, 0.38] {
+            let (walks, sharp, worst) = edges(&terrain, texel_km);
+            println!("texel {texel_km} km: {sharp} sharp edges of {walks}, the worst {worst:.2}");
+            assert!(walks > 300, "{walks}");
+            assert_eq!(sharp, 0, "{worst:.2} of a change lies within one kilometre");
+        }
+    }
 }

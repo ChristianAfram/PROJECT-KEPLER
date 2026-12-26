@@ -4,6 +4,9 @@
 //! The mesh lies on the sim's surface, water flat on its own level. A skirt
 //! hangs from its edge, so that a neighbour of another level leaves no gap.
 //!
+//! From [`NEAR_FROM`] on the pictures are those of `near.rs`; what follows here
+//! paints the squares seen from farther off.
+//!
 //! `approximate`: colour, snow and the drawing of rivers are made for the eye
 //! from the sim's cells and rivers; detail below a cell is noise. Shading
 //! makes slopes steeper than they are.
@@ -14,6 +17,7 @@ use kepler_sim::planet::{Flow, RADIUS_KM, Wet};
 use super::colour::{self, Cells, Land};
 use super::cube::{self, Key, sim};
 use super::data::{River, Terrain};
+use super::near::{self, NEAR_FROM, Pictures};
 
 /// Quads along one side of the mesh, and texels along one side of its pictures:
 /// every fourth texel lies on a vertex.
@@ -41,6 +45,16 @@ pub struct Patch {
     pub normal: Vec<u8>,
     /// Warmth of spring, summer, autumn and winter.
     pub climate: Vec<u8>,
+    /// From near these three hold what [`Pictures`] says, and there are two
+    /// more; else those are empty.
+    pub fields: Vec<u8>,
+    pub traits: Vec<u8>,
+}
+
+impl Patch {
+    pub fn is_near(&self) -> bool {
+        self.key.level >= NEAR_FROM
+    }
 }
 
 /// Depth of the skirt, kilometres: more than any level can differ by from
@@ -116,7 +130,24 @@ pub fn build(terrain: &Terrain, key: Key) -> Patch {
         positions.push(cube::render_f32(p - middle));
         uvs.push(uvs[v]);
     }
-    let (albedo, normal, climate) = paint(terrain, key, &heights);
+    let Pictures {
+        albedo,
+        normal,
+        climate,
+        fields,
+        traits,
+    } = if key.level >= NEAR_FROM {
+        near::paint(terrain, key)
+    } else {
+        let (albedo, normal, climate) = paint(terrain, key, &heights);
+        Pictures {
+            albedo,
+            normal,
+            climate,
+            fields: Vec::new(),
+            traits: Vec::new(),
+        }
+    };
     Patch {
         key,
         middle,
@@ -127,6 +158,8 @@ pub fn build(terrain: &Terrain, key: Key) -> Patch {
         albedo,
         normal,
         climate,
+        fields,
+        traits,
     }
 }
 
@@ -418,11 +451,11 @@ fn brush(out: &mut [Stroke], a: [f64; 2], b: [f64; 2], texel_km: f64, look: Brus
     }
 }
 
-fn byte(v: f64) -> u8 {
+pub(super) fn byte(v: f64) -> u8 {
     (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
-fn srgb(linear: f64) -> u8 {
+pub(super) fn srgb(linear: f64) -> u8 {
     let v = linear.clamp(0.0, 1.0);
     byte(if v <= 0.003_130_8 {
         12.92 * v
@@ -530,8 +563,9 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
     (albedo, normal, climate)
 }
 
-/// The picture and its smaller copies, one after the other, down to one texel.
-pub fn with_mips(picture: Vec<u8>, srgb_colour: bool) -> (Vec<u8>, u32) {
+/// The picture of `side` texels a side and its smaller copies, one after the
+/// other, down to one texel.
+pub fn with_mips(picture: Vec<u8>, side: usize, srgb_colour: bool) -> (Vec<u8>, u32) {
     let to_linear = |b: u8| {
         let v = f32::from(b) / 255.0;
         if srgb_colour { v.powf(2.2) } else { v }
@@ -541,7 +575,7 @@ pub fn with_mips(picture: Vec<u8>, srgb_colour: bool) -> (Vec<u8>, u32) {
         (v * 255.0 + 0.5) as u8
     };
     let mut all = picture;
-    let (mut size, mut start, mut levels) = (TEXELS, 0, 1);
+    let (mut size, mut start, mut levels) = (side, 0, 1);
     while size > 1 {
         let next = size / 2;
         let mut small = Vec::with_capacity(next * next * 4);

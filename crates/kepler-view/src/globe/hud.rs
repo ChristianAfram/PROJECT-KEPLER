@@ -291,7 +291,7 @@ fn account(
                 observe(
                     move |_: On<Activate>, world: Res<Atlas>, mut orbit: ResMut<Orbit>| {
                         if let Some(place) = world.places.get(k) {
-                            orbit.goal = GlobeView::over(place.at, super::NEAREST_KM);
+                            orbit.goal = GlobeView::over(place.at, super::ARRIVAL_KM);
                             orbit.soft = true;
                         }
                     }
