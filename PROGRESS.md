@@ -158,8 +158,13 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
 | 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | running |
 | 84 | Design of 2.1 Ages: brief and gates (`docs/briefs/BRIEF_M8.md`) | opus | high | done and accepted; gates A1 to A7 are in `docs/GATES.md`; needs W2 and W6 merged and W3 measured. Belief as a mean in counted villages is built already in 2.0 |
-| 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`BRIEF_M9.md`) | opus | high | running |
+| 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`docs/briefs/BRIEF_M9.md`) | opus | high | done and accepted; gates Y1 to Y4 and S1 to S5 are in `docs/GATES.md` |
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
+
+**Decided on the two designs, 26 December 2026.** Belief in counted villages is built once, as `coarse/belief.rs` (package R2 of milestone 9),
+by the engine agent when it is done with speed; milestone 8 uses it. Order after 2.0: R3 One life and R1 Tales before milestone 8 touches the same
+files. S2 is tried before any screen of a life is built. The first ship stays promised in `docs/PLAN.md`: it needs crafts later than iron and letters,
+which package R3 adds after 2.1; if that fails it is cut there and said so. Everything of 2.1 and 2.3 together aims at 0.1 ms a village and year.
