@@ -458,7 +458,10 @@ fn mark(
         };
         on_screen.0 = places.thin(pose.eye, size, chosen, project);
     }
-    if many.is_some() {
+    let sizes = many
+        .as_ref()
+        .map(|many| draw::Sizes::of(&many.snapshot.villages, height));
+    if let Some(sizes) = sizes {
         // No name half under a panel.
         let panels: Vec<Rect> = panels
             .iter()
@@ -467,16 +470,22 @@ fn mark(
                 Rect::from_center_size(at.translation * logical, node.size() * logical + 8.0)
             })
             .collect();
+        // Nor across another name: the ones that come first are kept.
+        let mut names: Vec<Rect> = Vec::new();
         for shown in &mut on_screen.0 {
-            let letters = places.get(shown.place).map_or(0, |p| p.name.len());
-            let low = shown.at + Vec2::new(8.0, -10.0);
+            let Some(place) = places.get(shown.place) else {
+                continue;
+            };
+            let letters = place.name.len();
+            let left = sizes.radius(place.size as u32) + 4.0;
+            let low = shown.at + Vec2::new(left, -10.0);
             let room = Rect::from_corners(low, low + Vec2::new(7.6 * letters as f32 + 8.0, 20.0));
-            shown.named &= !inside_panels(&panels, room);
+            shown.named &= !inside_panels(&panels, room) && !inside_panels(&names, room);
+            if shown.named {
+                names.push(room);
+            }
         }
     }
-    let sizes = many
-        .as_ref()
-        .map(|many| draw::Sizes::of(&many.snapshot.villages, height));
     let scale = scale.map_or(1.0, |s| s.0);
     let mut pool = vec![None; MOST_DOTS];
     for (entity, marker, _, _) in &markers {

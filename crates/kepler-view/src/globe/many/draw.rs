@@ -304,7 +304,14 @@ pub fn way_look(grade: Grade, height_km: f64) -> (f32, f32) {
         Grade::Road => (2.2, 0.95, 8_000.0, 30_000.0),
     };
     let there = ((far - height_km) / (far - near)).clamp(0.0, 1.0);
-    (width, strength * there as f32)
+    // From far off the lesser ways make one web: it must not hide the land.
+    let back = match grade {
+        Grade::Faint | Grade::Track => 0.55,
+        Grade::Path => 0.25,
+        Grade::Road => 0.0,
+    };
+    let off = ((height_km - 600.0) / 1_800.0).clamp(0.0, 1.0);
+    (width, strength * (there * (1.0 - back * off)) as f32)
 }
 
 /// Villages that keep a circle when a full land is seen from far off.
@@ -359,7 +366,7 @@ impl Sizes {
         let off = if people >= self.least {
             2.6 + 3.6 * share(self.most)
         } else {
-            0.8 + 0.9 * share(self.least)
+            1.0 + 0.9 * share(self.least)
         };
         near + (off - near) * self.far
     }
