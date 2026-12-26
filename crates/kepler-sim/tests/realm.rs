@@ -273,7 +273,7 @@ fn l3_nothing_is_lost_or_made_on_any_day() {
 
 #[test]
 fn l3_commands_and_absurd_amounts_lose_nothing_either() {
-    let mut realm = Realm::found(4, Tradition::Living, Roads::Open).gated();
+    let mut realm = Realm::found(4, Tradition::Living, Roads::Open).ordered();
     let mut watch = Watch::new(4, &realm);
     for day in 0..12 * 360 {
         match day {
@@ -727,7 +727,8 @@ fn l3_hunger_and_partners_come_along() {
 /// something has been brought in.
 #[test]
 fn l3_the_road_is_taken_for_a_reason_of_the_other_land() {
-    let gift = |k: &EventKind| matches!(k, EventKind::Command(Command::GiftGrain { .. }));
+    // Of either god.
+    let gift = |k: &EventKind| matches!(k.deed(), Some((_, Command::GiftGrain { .. })));
     let haul =
         |k: &EventKind| matches!(k, EventKind::HarvestDone { .. } | EventKind::FoodWon { .. });
     let want = |k: &EventKind| {

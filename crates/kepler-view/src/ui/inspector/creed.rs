@@ -279,6 +279,7 @@ mod tests {
             last_visit: 0,
             begun_by: EventId(0),
             event: EventId(0),
+            parted: None,
         });
         let page = shrine_page(&world, 0).expect("a page");
         assert_eq!(page.title, "Shrine of fear to the rival god");

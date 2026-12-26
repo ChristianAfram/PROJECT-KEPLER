@@ -7,6 +7,7 @@ mod common;
 
 use kepler_sim::clock::{DAY, YEAR};
 use kepler_sim::commands::Mark;
+use kepler_sim::gods::{God, did};
 use kepler_sim::ids::HouseholdId;
 use kepler_sim::ledger::Food;
 use kepler_sim::world::Regime;
@@ -215,10 +216,16 @@ fn storms_set_houses_alight_without_the_player_and_rarely() {
                         let cause = |n: usize| w.events.get(e.causes[n]).unwrap();
                         match e.kind {
                             EventKind::LightningStruck { .. } => assert!(
-                                matches!(cause(0).kind, EventKind::HeavyRain { .. }),
+                                matches!(
+                                    cause(0).kind,
+                                    EventKind::HeavyRain { .. } | EventKind::RivalDeed(_)
+                                ),
                                 "seed {seed}"
                             ),
-                            EventKind::HouseBurned => houses += 1,
+                            // Only storms are counted, not the rival where there is one.
+                            EventKind::HouseBurned if !did(&w.events, e.id, God::Rival) => {
+                                houses += 1
+                            }
                             _ => {}
                         }
                     }

@@ -852,10 +852,8 @@ fn check_chain(seed: u64, world: &World, effect: &Event) {
         .get(*chain.last().expect("non-empty chain"))
         .expect("chain id in log");
     assert!(
-        matches!(
-            root.kind,
-            EventKind::WeatherTurned { .. } | EventKind::Command(_)
-        ),
+        // Of either god: the rival has the same commands.
+        matches!(root.kind, EventKind::WeatherTurned { .. }) || root.kind.deed().is_some(),
         "{what}: chain ends in {:?}",
         root.kind
     );

@@ -577,7 +577,7 @@ fn a_save_with_gods_from_before_ties_keeps_its_gods() {
     let archive = Archive::from_bytes(old).expect("an older save loads");
     let loaded = archive.sim(TRUNK).expect("the trunk");
     // What that build said of it.
-    assert_eq!(loaded.hash().to_string(), "e401f9cb602d7e71");
+    assert_eq!(loaded.hash().to_string(), "e4abb1dee86b2e9b");
     let mut then = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
     then.advance_days(40);
     then.apply(Command::GiftGrain { tons: 5 });
@@ -596,7 +596,7 @@ fn a_realm_with_gods_from_before_ties_keeps_the_faith_of_travellers() {
     assert_eq!(old[8..12], 8_u32.to_le_bytes());
     let archive = RealmArchive::from_bytes(old).expect("an older save loads");
     let loaded = archive.sim(TRUNK).expect("the trunk");
-    assert_eq!(loaded.hash().to_string(), "606e31f915a55c99");
+    assert_eq!(loaded.hash().to_string(), "c5ff3a1468883713");
     let mut travellers = loaded.road().people();
     assert!(travellers.any(|t| loaded.beliefs_on_road(t.who).is_some()));
     let mut then = Realm::found_among(4, Tradition::Living, Roads::Open, WithGods::On);
