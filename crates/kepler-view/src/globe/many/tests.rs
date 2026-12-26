@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 
 use bevy::math::{DVec3, Vec2};
 use bevy::prelude::*;
+use kepler_sim::Command;
 use kepler_sim::clock::{MONTH, YEAR};
 use kepler_sim::continent::Continent;
 use kepler_sim::homeland::Homeland;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::RADIUS_KM;
 use kepler_sim::planet::ways::Grade;
+use kepler_sim::settlements::Life;
 
 use super::draw::{self, Lens};
 use super::living::{Living, Pace, Snapshot, Village, WAY_POINTS, Way, roomy};
@@ -361,4 +363,37 @@ fn the_thread_runs_on_its_own_and_does_as_asked() {
     std::thread::sleep(Duration::from_millis(300));
     many.take();
     assert_eq!(many.snapshot.tick, stopped);
+}
+
+#[test]
+fn world_what_is_done_in_a_village_is_done_in_the_world_and_nowhere_else() {
+    let (seed, continent) = begun();
+    let mut unseen = Living::new(seed, continent.clone(), 2);
+    let mut living = Living::new(seed, continent, 2);
+    unseen.months(30);
+    living.months(30);
+    let mut guest = living.open(1).expect("somebody lives there");
+    let ground = living.continent.ground_of(SettlementId(1));
+    assert_eq!(ground.expect("it is there").0, guest.sim.world().homeland);
+
+    let power = Command::GiftGrain { tons: 5 };
+    guest.sim.advance(5_000);
+    let minute = guest.sim.world().tick;
+    guest.sim.apply(power);
+    living.give(1, minute, power);
+    guest.sim.advance(700);
+    living.leave(1, guest.sim.world().tick);
+    let theirs = |living: &Living, n: usize| living.continent.villages()[n].hash();
+    let again = living.open(1).expect("still there");
+    assert_eq!(again.sim.hash(), guest.sim.hash(), "the minute it was left");
+    living.leave(1, again.sim.world().tick);
+
+    // When the month is over it is counted again, and nobody else noticed.
+    living.months(1);
+    unseen.months(1);
+    let life = &living.continent.villages()[1].life;
+    assert!(matches!(life, Life::Coarse(_)));
+    for n in [0, 2, 3] {
+        assert_eq!(theirs(&living, n), theirs(&unseen, n), "village {n}");
+    }
 }
