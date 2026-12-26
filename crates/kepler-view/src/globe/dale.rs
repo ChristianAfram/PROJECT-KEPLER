@@ -528,6 +528,12 @@ impl<'a> Round<'a> {
         Self { terrain, dales }
     }
 
+    /// Whether no valley reaches here.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.dales.is_empty()
+    }
+
     /// The nearest valley that reaches here, and how far the next one leaves it alone.
     fn lie(&self, d: DVec3) -> Option<Lie<'_>> {
         let (mut best, mut next): (Option<(&Dale, f64)>, f64) = (None, f64::MAX);
