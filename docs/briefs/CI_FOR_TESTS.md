@@ -16,7 +16,7 @@ Speed is still measured here (instruction counts or user time), pictures are sti
 Do not open or change pull requests; the orchestrator does.
 
 ## Pictures
-One viewer at a time on the machine, or the kernel kills them (15 GB for everybody): `flock -w 1500 /home/user/wt/.shot.lock <command>`; `rshot.sh` does it by itself.
+One viewer at a time on the machine, or the kernel kills them (15 GB for everybody): `flock -o -w 1500 /home/user/wt/.shot.lock <command>` (`-o`, or an orphan keeps the lock); `rshot.sh` does it by itself.
 
 ## Pictures by GitHub (13 minutes for any number up to about 40, nothing runs here)
 `/home/user/wt/shots.sh <set> <list>` from your worktree, in the background (`scripts/shots/` in the repository). Each line of the list: `name options of kepler-view`,
