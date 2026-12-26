@@ -1,4 +1,4 @@
-//! Gates T1 to T4: people mean something to each other because of what happened
+//! Gates T1 to T5: people mean something to each other because of what happened
 //! between them, and it changes what they do. The wording and the numbers are those
 //! of `docs/GATES.md`.
 
@@ -30,6 +30,8 @@ const RUNS_THAT_INHERIT: usize = 20;
 const STORIES: usize = 10;
 /// Well under the third that is allowed.
 const LOG_PERCENT: usize = 25;
+#[cfg(target_os = "linux")]
+const TIME_PERCENT: u64 = 130;
 
 struct Century {
     land: Homeland,
@@ -509,6 +511,38 @@ fn t5_ties_leave_room_in_the_log() {
     }
     println!("at most {} % more, in {}", most.0, most.1);
     assert!(most.0 <= LOG_PERCENT, "{} % in {}", most.0, most.1);
+}
+
+/// Time the processor has spent on this thread, hundredths of a second. A busy machine
+/// makes it wait longer, but not work more.
+#[cfg(target_os = "linux")]
+fn worked() -> u64 {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").expect("Linux has it");
+    // The name before it may hold anything, so count from its closing bracket.
+    let (_, stat) = stat.rsplit_once(')').expect("a name in brackets");
+    let user = stat.split_whitespace().nth(11).expect("user time");
+    user.parse().expect("a number")
+}
+
+/// A century in each land with ties and one without. They take turns, so that what
+/// slows the processor slows both.
+#[cfg(target_os = "linux")]
+#[test]
+fn t5_a_century_with_ties_takes_little_longer() {
+    let mut took = [0; 2];
+    for land in Homeland::ALL {
+        let mut sims = [Bonds::Off, Bonds::On].map(|b| Sim::found(land, 1).with_ties(b));
+        for _ in 0..YEARS / 2 {
+            for (sim, took) in sims.iter_mut().zip(&mut took) {
+                let before = worked();
+                sim.advance_years(2);
+                *took += worked() - before;
+            }
+        }
+    }
+    let [without, with] = took;
+    println!("{with} hundredths of a second with ties, {without} without");
+    assert!(with * 100 <= TIME_PERCENT * without, "{with} to {without}");
 }
 
 #[test]
