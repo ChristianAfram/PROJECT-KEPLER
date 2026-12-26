@@ -49,7 +49,19 @@ const WARP_M: f32 = 220.0;
 const BANKS_M: f32 = 9000.0;
 const MIST_STEPS: i32 = 4;
 const MIST_COVERS: f32 = 0.86;
+// Far off the red is lost last: how thick the haze is for each colour.
+const HAZE_HUES: vec3<f32> = vec3<f32>(0.84, 1.0, 1.24);
+// The heavier air that lies in the low ground beyond the near distance: from how
+// far, how high over the river it thins, and how much thicker it is.
+const LOW_AIR_FROM_M: f32 = 1200.0;
+const LOW_AIR_DEPTH_M: f32 = 55.0;
+const LOW_AIR: f32 = 1.8;
 const VIGNETTE: f32 = 0.26;
+// A moonlit cloud: how thin its body is against a day cloud, and the light on
+// its thin edges, all about and more towards the moon.
+const NIGHT_BODY: f32 = 0.55;
+const NIGHT_RIM: f32 = 1.1;
+const NIGHT_RIM_TOWARDS: f32 = 5.0;
 const DEEP_BLUE: vec3<f32> = vec3<f32>(0.68, 0.86, 1.08);
 // What is left of the moonlit sky.
 const NIGHT_SKY: vec3<f32> = vec3<f32>(0.3, 0.36, 0.5);
@@ -154,7 +166,7 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
         ambient *= mix(1.0 - 0.45 * air.weather.x, 1.0, smoothstep(0.0, 0.7, height));
         let shade = lit(p);
         let colour = air.sunlit.rgb * shade * phase + ambient;
-        let pass_ = exp(-d * stride * EXTINCTION);
+        let pass_ = exp(-d * stride * EXTINCTION * mix(NIGHT_BODY, 1.0, air.weather.y));
         light += through * (1.0 - pass_) * colour;
         through *= pass_;
         if through < 0.01 {
@@ -165,6 +177,11 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     // A sheet is heavier in some places than in others.
     let patch_ = map_at(ray.xz * (near + 300.0) * 1.7).g;
     light *= 1.0 + air.sun.w * (patch_ - 0.47) * 1.1;
+    // By night the thin edges take the moon's light and the bodies stay soft.
+    let cover = 1.0 - through;
+    let edge = 4.0 * cover * (1.0 - cover) * cover + cover * through;
+    light += air.sunlit.rgb * edge * (1.0 - air.weather.y)
+        * (NIGHT_RIM + NIGHT_RIM_TOWARDS * pow(max(towards, 0.0), 4.0));
     // Far clouds take the colour of the air.
     let veil = 1.0 - exp(-near / 24000.0);
     light = mix(light, air.haze.rgb * (1.0 - through), veil);
@@ -312,8 +329,12 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Haze: the depth of the valley.
-    let thickness = layer(air.eye.y, at.y, distance, 0.0, air.mist.w, air.haze.w);
-    let veil = 1.0 - exp(-thickness);
+    // It lies in layers, so that one ridge stands before the next.
+    let low_way = max(distance - LOW_AIR_FROM_M, 0.0);
+    let low_from = air.eye.y + ray.y * (distance - low_way);
+    let thickness = layer(air.eye.y, at.y, distance, 0.0, air.mist.w, air.haze.w)
+        + layer(low_from, at.y, low_way, air.mist.x, LOW_AIR_DEPTH_M, air.haze.w * LOW_AIR);
+    let veil = vec3<f32>(1.0) - exp(-thickness * HAZE_HUES);
     let towards = pow(max(dot(ray, air.sun.xyz), 0.0), 8.0);
     rgb = mix(rgb, air.haze.rgb + air.glow.rgb * towards, veil);
 
