@@ -28,10 +28,11 @@
 //!   close to, people call one a friend.
 //! - Feuds. A grudge deep enough is declared (`FeudBegan`) and is then a matter of
 //!   two houses, each in one feud at a time. When who carries it dies or leaves, a
-//!   child in the village takes it up, or a brother or sister if there is none. It ends by a wedding between the houses, unless
-//!   a stubborn parent casts the child out instead; by hunger or fire that struck both;
-//!   by help in need; and when nobody is left to carry it. The stubborn accept
-//!   neither help nor a common hardship as a reason.
+//!   grown child in the village takes it up, or a grown brother or sister if there is
+//!   none. It ends by a wedding between the houses, unless a stubborn parent casts the
+//!   child out instead; by hunger or fire that struck both; by help in need; when who
+//!   carries it moves into a house that has another; and when nobody is left to carry
+//!   it. The stubborn accept neither help nor a common hardship as a reason.
 //! - Fading. What nothing renews fades by two points a month.
 //!
 //! `approximate`: a feud is no violence. Who sleeps at another's after a fire is told
@@ -446,9 +447,25 @@ impl Village<'_> {
             self.ties.add(*guest, host, SHELTERED, event.id, now);
             self.ties.add(host, *guest, FEEDING, event.id, now);
         }
-        // Enemies under one roof.
-        if let Some(n) = self.ties.feud_between(self.world, home, home) {
-            self.make_peace(n, FeudEnd::Gift, &[event.id]);
+        self.one_feud(home, event, [FeudEnd::Gift, FeudEnd::HouseEnded]);
+    }
+
+    /// People have moved in together. Enemies under one roof make peace, and who comes
+    /// into a house that has a feud lets go of theirs.
+    fn one_feud(&mut self, home: HouseholdId, event: &Event, [own, other]: [FeudEnd; 2]) {
+        while let Some(n) = self.ties.feud_between(self.world, home, home) {
+            self.make_peace(n, own, &[event.id]);
+        }
+        let feuds = self.ties.feuds.iter().enumerate();
+        let mut of_house: Vec<(bool, usize)> = Vec::new();
+        for (n, feud) in feuds.filter(|(_, f)| f.is_open()) {
+            if let Some(head) = feud.heads.iter().find(|h| self.house(**h) == home) {
+                of_house.push((event.people.contains(head), n));
+            }
+        }
+        of_house.sort_unstable();
+        for (_, n) in of_house.into_iter().skip(1) {
+            self.make_peace(n, other, &[event.id]);
         }
     }
 
@@ -874,6 +891,7 @@ impl Village<'_> {
         if let Some(n) = across {
             self.wed_across(n, a, b, event.id);
         }
+        self.one_feud(home, event, [FeudEnd::Marriage; 2]);
     }
 
     /// Whether somebody is of the family of who carries a feud.
@@ -944,7 +962,34 @@ impl Village<'_> {
 
     // ---- feuds -------------------------------------------------------------
 
-    /// Somebody died or left. A child takes up the feud they carried.
+    /// Who takes up a feud: a child, or a brother or sister, who is grown and whose
+    /// house has no other.
+    fn heir(&self, gone: PersonId, other: PersonId, feud: usize) -> Option<PersonId> {
+        let home = self.house(gone);
+        let busy = |h: HouseholdId| {
+            let mut feuds = self.ties.feuds.iter().enumerate();
+            feuds.any(|(n, f)| {
+                n != feud && f.is_open() && f.heads.iter().any(|p| self.house(*p) == h)
+            })
+        };
+        let could = |p: &PersonId| {
+            let house = self.house(*p);
+            self.age(*p) >= GROWN && house != self.house(other) && !busy(house)
+        };
+        let gone = self.person(gone);
+        let heirs = self.world.residents.iter().copied().filter_map(|p| {
+            let person = self.person(p);
+            let child = demography::is_parent(gone, person);
+            (child || demography::are_siblings(gone, person)).then_some((!child, p))
+        });
+        let heirs = heirs.filter(|(_, p)| could(p));
+        let nearest = heirs.min_by_key(|(sibling, p)| {
+            (*sibling, self.house(*p) != home, self.person(*p).born, *p)
+        });
+        nearest.map(|(_, p)| p)
+    }
+
+    /// Somebody died or left. Their heir takes up the feud they carried.
     fn pass_on(&mut self, gone: PersonId, why: EventId) {
         let carried = |f: &Feud| f.is_open() && f.heads.contains(&gone);
         let carried: Vec<usize> = (0..self.ties.feuds.len())
@@ -954,24 +999,7 @@ impl Village<'_> {
             let Feud { heads, latest, .. } = self.ties.feuds[n];
             let side = usize::from(heads[1] == gone);
             let other = heads[1 - side];
-            let home = self.house(gone);
-            let children = self.world.residents.iter().copied().filter(|c| {
-                demography::is_parent(self.person(gone), self.person(*c))
-                    && self.house(*c) != self.house(other)
-            });
-            let heir = children.min_by_key(|c| {
-                let grown = self.age(*c) >= GROWN;
-                (!grown, self.house(*c) != home, self.person(*c).born, *c)
-            });
-            // Who has no child is avenged by a brother or a sister.
-            let heir = heir.or_else(|| {
-                let siblings = self.world.residents.iter().copied().filter(|s| {
-                    demography::are_siblings(self.person(gone), self.person(*s))
-                        && self.age(*s) >= GROWN
-                        && self.house(*s) != self.house(other)
-                });
-                siblings.min_by_key(|s| (self.house(*s) != home, self.person(*s).born, *s))
-            });
+            let heir = self.heir(gone, other, n);
             let Some(heir) = heir else {
                 self.make_peace(n, FeudEnd::HouseEnded, &[why]);
                 continue;
@@ -1196,6 +1224,96 @@ mod tests {
             assert!(causes.contains(&first), "{causes:?}");
             let kinds = [(a, b), (b, a)].map(|(x, y)| v.ties.get(x, y).expect("known").kind);
             assert_eq!(kinds, [TieKind::Love; 2]);
+        });
+    }
+
+    /// A parent of a small child, and the child.
+    fn parent_and_small_child(v: &Village) -> (PersonId, PersonId) {
+        let mut small = v.world.residents.iter().copied();
+        let child = small.find(|c| v.age(*c) < GROWN && v.person(*c).mother.is_some());
+        let child = child.expect("a small child");
+        (v.person(child).mother.expect("found by her"), child)
+    }
+
+    /// Everybody else whom a feud could go to is gone.
+    fn orphan(v: &mut Village, parent: PersonId, child: PersonId) {
+        for p in v.world.residents.clone() {
+            let (one, other) = (v.person(parent), v.person(p));
+            let heir = demography::is_parent(one, other) || demography::are_siblings(one, other);
+            if heir && p != child {
+                let person = &mut v.world.people[p.index()];
+                (person.mother, person.father) = (None, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_feud_goes_to_the_grown_and_not_to_a_small_child() {
+        with(&mut village(), |v| {
+            let (parent, child) = parent_and_small_child(v);
+            let far = |p: &PersonId| v.house(*p) != v.house(parent) && v.age(*p) >= ADULT_AGE;
+            let others = v.world.residents.iter().copied().filter(far);
+            let others: Vec<PersonId> = others.collect();
+            let (enemy, uncle) = (others[0], others[others.len() - 1]);
+            orphan(v, parent, child);
+            v.slight(parent, enemy, 1000, &[EventId(0)]);
+            let begun = v.ties.clone();
+            v.pass_on(parent, EventId(0));
+            assert!(!v.ties.feuds[0].is_open(), "a child has it");
+            // The same with a grown brother.
+            v.ties = begun;
+            v.world.people[uncle.index()].mother = Some(enemy);
+            v.world.people[parent.index()].mother = Some(enemy);
+            v.pass_on(parent, EventId(0));
+            assert!(v.ties.feuds[0].is_open());
+            assert_eq!(v.ties.feuds[0].heads[0], uncle);
+        });
+    }
+
+    #[test]
+    fn a_house_has_one_feud_at_a_time() {
+        with(&mut village(), |v| {
+            let homes: Vec<HouseholdId> = v.world.resident_households().map(|h| h.id).collect();
+            let head = |v: &Village, n: usize| v.head(homes[n]).expect("lived in");
+            let heads = [0, 4, 8, 12].map(|n| head(v, n));
+            let [a, b, c, d] = heads;
+            v.slight(a, c, 1000, &[EventId(0)]);
+            v.slight(b, d, 1000, &[EventId(0)]);
+            let open = |v: &Village| [0, 1].map(|n: usize| v.ties.feuds[n].is_open());
+            assert_eq!(open(v), [true, true]);
+            // B marries into the house of A: the feud of that house is theirs now.
+            v.world.people[b.index()].household = homes[0];
+            let married = v.log(EventKind::Married, &[EventId(0)], [a, b]);
+            let married = v.world.events.get(married).expect("logged").clone();
+            v.wedding(&married);
+            assert_eq!(open(v), [true, false]);
+            // A marries C, with whom they are at feud, and neither parent minds.
+            v.world.people[c.index()].household = homes[0];
+            let married = v.log(EventKind::Married, &[EventId(0)], [b, c]);
+            let married = v.world.events.get(married).expect("logged").clone();
+            v.wedding(&married);
+            assert_eq!(open(v), [false, false]);
+        });
+    }
+
+    /// Whoever has a feud already takes up no other.
+    #[test]
+    fn nobody_inherits_a_second_feud() {
+        with(&mut village(), |v| {
+            let homes: Vec<HouseholdId> = v.world.resident_households().map(|h| h.id).collect();
+            let [parent, heir, one, other] =
+                [0, 4, 8, 12].map(|n| v.head(homes[n]).expect("lived in"));
+            for p in v.world.residents.clone() {
+                let person = &mut v.world.people[p.index()];
+                (person.mother, person.father) = (None, None);
+            }
+            v.world.people[heir.index()].mother = Some(parent);
+            v.slight(parent, one, 1000, &[EventId(0)]);
+            v.slight(heir, other, 1000, &[EventId(0)]);
+            assert_eq!(v.ties.feuds.len(), 2);
+            v.pass_on(parent, EventId(0));
+            let open = [0, 1].map(|n: usize| v.ties.feuds[n].is_open());
+            assert_eq!(open, [false, true]);
         });
     }
 
