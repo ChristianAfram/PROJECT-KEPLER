@@ -438,8 +438,9 @@ impl Tales {
         self.facts.get(&tale.first)
     }
 
-    /// How many know the story in this seat.
-    pub fn knowing(&self, seat: u8) -> usize {
+    /// How many knew the story in this seat when the year's stories were told. Who left
+    /// since is still among them; [`Tales::known_to`] has those who are here.
+    pub(crate) fn knowing(&self, seat: u8) -> usize {
         self.known.with(seat)
     }
 

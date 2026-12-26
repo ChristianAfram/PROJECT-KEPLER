@@ -472,8 +472,16 @@ fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
         for (held, id, _, facts) in held(world) {
             counted.held += 1;
             let tales = world.tales.as_ref().expect("stories");
-            if tales.knowing(held.seat) > world.residents.len() {
-                let what = format!("{id} is known to more than live there");
+            // Families are seen off after the stories of the year were told.
+            let left_before = |p: &PersonId| {
+                let last = world.events.history(*p).last().copied();
+                let last = last.and_then(|e| world.events.get(e)).map(|e| e.tick);
+                !world.person(*p).is_resident() && last != Some(now)
+            };
+            let everybody = (0..world.people.len() as u32).map(PersonId);
+            let mut knowing = everybody.filter(|p| tales.knows(*p, held.seat));
+            if let Some(gone) = knowing.find(left_before) {
+                let what = format!("{id} is still known to {gone}, who is gone");
                 counted.wrong.push(what);
             }
             *counted.about.entry(kind_of(facts.about)).or_default() += 1;
