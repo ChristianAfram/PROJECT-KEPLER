@@ -1,5 +1,6 @@
 //! How much the picture costs: four levels and a governor that picks one from
 //! measured frame times. F5 cycles automatic and the four, F2 for a land by itself.
+//! Ultra is for whoever asks for it: the governor stops at high.
 //!
 //! [`Quality::levers`] is the one table of what a level sets; the camera, the
 //! sky and the grass read it from [`Setting`]. Nothing here touches the sim.
@@ -46,11 +47,16 @@ pub struct Levers {
     pub cascades: usize,
     /// Probes of bounced light along a side of the fine and the wide grid.
     pub bounce: Reach,
+    /// Whether the exposure follows what is in the picture.
+    pub adapts: bool,
+    /// Steps of a ray that looks for what wet ground mirrors; 0 is sky only.
+    pub mirror_steps: u32,
     /// Share of the full reach of the grass tiers.
     pub grass_reach: f32,
 }
 
-/// Low, medium, high, ultra. Ultra is the full picture.
+/// Low, medium, high, ultra. Ultra is the full picture whatever it costs, never
+/// chosen but by hand.
 const TABLE: [Levers; 4] = [
     Levers {
         cloud_steps: 12,
@@ -60,6 +66,8 @@ const TABLE: [Levers; 4] = [
         shadow_map: 1024,
         cascades: 2,
         bounce: Reach { fine: 0, wide: 48 },
+        adapts: false,
+        mirror_steps: 0,
         grass_reach: 0.7,
     },
     Levers {
@@ -70,6 +78,8 @@ const TABLE: [Levers; 4] = [
         shadow_map: 2048,
         cascades: 3,
         bounce: Reach { fine: 48, wide: 48 },
+        adapts: true,
+        mirror_steps: 12,
         grass_reach: 0.85,
     },
     Levers {
@@ -80,6 +90,8 @@ const TABLE: [Levers; 4] = [
         shadow_map: 2048,
         cascades: 4,
         bounce: Reach { fine: 64, wide: 64 },
+        adapts: true,
+        mirror_steps: 16,
         grass_reach: 1.0,
     },
     Levers {
@@ -90,6 +102,8 @@ const TABLE: [Levers; 4] = [
         shadow_map: 2048,
         cascades: 4,
         bounce: Reach { fine: 96, wide: 64 },
+        adapts: true,
+        mirror_steps: 28,
         grass_reach: 1.0,
     },
 ];
@@ -123,8 +137,7 @@ pub struct Setting {
     changes: u32,
 }
 
-/// Where the governor begins: it can still go up, and a weak card is not met
-/// with the dearest picture.
+/// Where the governor begins, and the highest it goes.
 const FIRST: Quality = Quality::High;
 
 impl Default for Setting {
@@ -169,6 +182,7 @@ impl Setting {
             self.set_level(higher);
         } else {
             self.auto = true;
+            self.set_level(FIRST);
         }
     }
 
@@ -315,7 +329,7 @@ impl Governor {
         if self.calm_s < self.up_wait_s * patience {
             return None;
         }
-        let higher = level.higher()?;
+        let higher = level.higher().filter(|up| *up <= FIRST)?;
         self.calm_s = 0.0;
         self.since_up_s = Some(0.0);
         self.settle(CHANGE_GRACE_S);
@@ -560,13 +574,24 @@ mod tests {
     #[test]
     fn a_fast_machine_climbs_to_the_top_and_stays() {
         let fast: Machine = |_| (16.7, Some(5.0));
-        let (level, changes) = run(&mut Governor::default(), Quality::High, 600.0, fast);
-        assert_eq!(level, Quality::Ultra);
+        let (level, changes) = run(&mut Governor::default(), Quality::Medium, 600.0, fast);
+        assert_eq!(level, Quality::High);
         assert_eq!(changes.len(), 1);
         // Without vsync the frame time alone shows the room.
         let unbound: Machine = |_| (6.0, None);
         let (level, changes) = run(&mut Governor::default(), Quality::Low, 600.0, unbound);
-        assert_eq!((level, changes.len()), (Quality::Ultra, 3));
+        assert_eq!((level, changes.len()), (Quality::High, 2));
+    }
+
+    #[test]
+    fn ultra_is_never_chosen_by_the_governor() {
+        let idle: Machine = |_| (4.0, Some(1.0));
+        for from in [Quality::Low, Quality::Medium, Quality::High] {
+            let (level, changes) = run(&mut Governor::default(), from, 7_200.0, idle);
+            assert_eq!(level, Quality::High);
+            assert!(changes.iter().all(|c| c.1 != Quality::Ultra));
+        }
+        assert_eq!(Setting::default().level(), Quality::High);
     }
 
     #[test]
@@ -603,21 +628,21 @@ mod tests {
 
     #[test]
     fn a_level_that_fails_is_tried_ever_more_rarely() {
-        // Ultra misses although High looks to have room to spare, and the same
+        // High misses although Medium looks to have room to spare, and the same
         // with a card that cannot time its passes.
         let timed: Machine = |level| match level {
-            Quality::Ultra => (33.3, Some(20.0)),
+            Quality::High => (33.3, Some(20.0)),
             _ => (16.7, Some(9.0)),
         };
         let blind: Machine = |level| match level {
-            Quality::Ultra => (33.3, None),
+            Quality::High => (33.3, None),
             _ => (16.7, None),
         };
         for machine in [timed, blind] {
-            let (_, changes) = run(&mut Governor::default(), Quality::High, 3_600.0, machine);
+            let (_, changes) = run(&mut Governor::default(), Quality::Medium, 3_600.0, machine);
             let ups: Vec<f32> = changes
                 .iter()
-                .filter(|c| c.1 == Quality::Ultra)
+                .filter(|c| c.1 == Quality::High)
                 .map(|c| c.0)
                 .collect();
             assert!(ups.len() >= 2 && ups.len() <= 12, "{ups:?}");
@@ -644,6 +669,10 @@ mod tests {
             assert!(low.contact_shadows <= high.contact_shadows);
             assert!(low.shadow_map <= high.shadow_map);
             assert!(low.cascades <= high.cascades);
+            assert!(low.bounce.fine <= high.bounce.fine);
+            assert!(low.bounce.wide <= high.bounce.wide);
+            assert!(low.adapts <= high.adapts);
+            assert!(low.mirror_steps <= high.mirror_steps);
             assert!(low.grass_reach <= high.grass_reach);
         }
     }
@@ -656,10 +685,7 @@ mod tests {
             setting.cycle();
             seen.push(setting.words());
         }
-        assert_eq!(
-            seen,
-            ["low", "medium", "high", "ultra", "automatic (ultra)"]
-        );
-        assert_eq!(setting.changes, 4);
+        assert_eq!(seen, ["low", "medium", "high", "ultra", "automatic (high)"]);
+        assert_eq!(setting.changes, 5);
     }
 }

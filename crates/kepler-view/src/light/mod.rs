@@ -10,6 +10,8 @@
 //!   `sky` shows.
 //! - [`stage`]: ground, houses and trees about the camera as blocks.
 //! - [`probes`]: rays from the corners of a grid through that stage.
+//! - [`mirror`]: what shiny things show of the picture itself.
+//! - [`grade`]: exposure, contrast and colour.
 //! - Two grids go with the camera, a fine one and one four times as wide; beyond
 //!   them the ground counts as open.
 //!
@@ -22,6 +24,8 @@
 
 pub mod dome;
 mod gather;
+pub mod grade;
+mod mirror;
 pub mod probes;
 pub mod stage;
 
@@ -324,11 +328,13 @@ fn spawn(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut bounce: ResMut<Bounce>,
+    mut sky: ResMut<mirror::Sky>,
     camera: Single<Entity, With<MainCamera>>,
 ) {
     let one = UVec3::ONE;
     bounce.voxels = [0; 3].map(|_| images.add(dark(one)));
     bounce.mirror = images.add(mirror_image(vec![0; (MIRROR * MIRROR * 48) as usize]));
+    sky.cube = bounce.mirror.clone();
     let kinds = [Volume::Fine, Volume::Wide, Volume::Open];
     for (kind, voxels) in kinds.into_iter().zip(bounce.voxels.clone()) {
         let falloff = match kind {
@@ -444,35 +450,30 @@ fn trace(lit: &Arc<Lit>, grid: Grid) -> Vec<Task<Found>> {
 }
 
 impl Job {
-    /// Go on as far as the threads have come, or to the end if `wait`.
-    fn go_on(mut self, wait: bool) -> Result<(Self, Arc<Lit>, Field), Self> {
+    /// Go on as far as the threads have come, or to the end if `wait`. The light
+    /// that was found, once the last round is through.
+    fn go_on(&mut self, wait: bool) -> Option<(Arc<Lit>, Field)> {
         loop {
-            self.work = match self.work {
-                Work::Staging(mut task) => {
+            self.work = match &mut self.work {
+                Work::Staging(task) => {
                     let done = if wait {
-                        Some(block_on(&mut task))
+                        Some(block_on(&mut *task))
                     } else {
-                        block_on(poll_once(&mut task))
+                        block_on(poll_once(&mut *task))
                     };
-                    let Some(lit) = done else {
-                        self.work = Work::Staging(task);
-                        return Err(self);
-                    };
+                    let lit = Arc::new(done?);
                     let rounds = if lit.before.is_some() { 1 } else { ROUNDS_NEW };
-                    let lit = Arc::new(lit);
                     let tasks = trace(&lit, self.grid);
                     Work::Tracing(lit, tasks, rounds)
                 }
                 Work::Tracing(lit, tasks, rounds) => {
                     if !wait && !tasks.iter().all(Task::is_finished) {
-                        self.work = Work::Tracing(lit, tasks, rounds);
-                        return Err(self);
+                        return None;
                     }
-                    let found = tasks.into_iter().flat_map(|t| block_on(t)).collect();
+                    let found = tasks.drain(..).flat_map(block_on).collect();
                     let field = probes::close(self.grid, found);
-                    if rounds <= 1 {
-                        self.work = Work::Tracing(lit.clone(), Vec::new(), 0);
-                        return Ok((self, lit, field));
+                    if *rounds <= 1 {
+                        return Some((lit.clone(), field));
                     }
                     let lit = Arc::new(Lit {
                         stage: lit.stage.clone(),
@@ -483,7 +484,7 @@ impl Job {
                         before: Some(Arc::new(field)),
                     });
                     let tasks = trace(&lit, self.grid);
-                    Work::Tracing(lit, tasks, rounds - 1)
+                    Work::Tracing(lit, tasks, *rounds - 1)
                 }
             };
         }
@@ -516,6 +517,7 @@ fn relight(
     mut images: ResMut<Assets<Image>>,
     mut volumes: Volumes,
     mut bounce: ResMut<Bounce>,
+    mut sky: ResMut<mirror::Sky>,
 ) {
     let bounce = &mut *bounce;
     let (eye, mirror) = camera.into_inner();
@@ -527,6 +529,7 @@ fn relight(
     let since = |of: &Daylight| (now / of.strength().max(1e-3)).clamp(0.02, 4.0);
     if let (Some(mut mirror), Some(shown)) = (mirror, &bounce.shown) {
         mirror.intensity = since(shown);
+        sky.strength = mirror.intensity;
     }
     for (kind, mut volume, ..) in &mut volumes {
         let of = match kind {
@@ -584,10 +587,10 @@ fn relight(
     }
 
     loop {
-        if let Some(job) = bounce.job.take() {
+        if let Some(mut job) = bounce.job.take() {
             match job.go_on(wait) {
-                Err(job) => bounce.job = Some(job),
-                Ok((job, lit, field)) => finish(bounce, job, lit, field, &mut images, &mut volumes),
+                None => bounce.job = Some(job),
+                Some((lit, field)) => finish(bounce, job, lit, field, &mut images, &mut volumes),
             }
         }
         if bounce.job.is_some() {
@@ -719,6 +722,7 @@ impl Plugin for LightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Daylight>()
             .init_resource::<Bounce>()
+            .add_plugins((grade::GradePlugin, mirror::MirrorPlugin))
             .add_systems(PostStartup, spawn)
             .add_systems(Leave, leave)
             .add_systems(Update, relight.in_set(Relight).in_set(Phase::Show));

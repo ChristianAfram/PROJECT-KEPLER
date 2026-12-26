@@ -206,7 +206,7 @@ enum Pass {
     Rain,
 }
 
-type Camera = (
+pub(crate) type Camera = (
     &'static ViewTarget,
     &'static ViewDepthStencilTexture,
     &'static Air,
@@ -215,7 +215,7 @@ type Camera = (
 
 /// What one pass needs of the render world.
 #[derive(bevy::ecs::system::SystemParam)]
-struct Shared<'w> {
+pub(crate) struct Shared<'w> {
     pipelines: Option<Res<'w, Pipelines>>,
     cache: Res<'w, PipelineCache>,
     uniforms: Res<'w, ComponentUniforms<Air>>,
@@ -293,7 +293,7 @@ fn draw(pass: Pass, view: ViewQuery<Camera>, shared: Shared, mut ctx: RenderCont
     span.end(&mut render_pass);
 }
 
-fn air_pass(view: ViewQuery<Camera>, shared: Shared, ctx: RenderContext) {
+pub(crate) fn air_pass(view: ViewQuery<Camera>, shared: Shared, ctx: RenderContext) {
     draw(Pass::Air, view, shared, ctx);
 }
 

@@ -13,6 +13,7 @@ import kepler_view::scans::meadow::{
     hash, noise, sloped, detail, lum, breadth, patches, turned, meadow, growth, turf,
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M, FOOT_SPAN_M,
 };
+import kepler_view::light::gloss::dullness;
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32 }
 
@@ -609,5 +610,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    out.color.a = dullness(pbr);
     return out;
 }

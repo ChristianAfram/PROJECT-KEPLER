@@ -31,8 +31,6 @@ const RACING_NIGHT_EV: f32 = 0.8;
 const OVERCAST: (f32, f32) = (0.45, 0.95);
 /// Share of the sun a full overcast takes away.
 const OVERCAST_LOSS: f32 = 0.93;
-/// Colour boost on a clear day.
-const SATURATION: f32 = 1.1;
 /// The sun before the air filters it, lux.
 const SUNLIGHT: f32 = 130_000.0;
 const MOONLIGHT: f32 = 75.0;
@@ -118,9 +116,8 @@ pub struct Look {
     pub day: f32,
     /// 1 in the golden hours.
     pub golden: f32,
-    /// Colour grading: boost and warmth.
-    pub saturation: f32,
-    pub temperature: f32,
+    /// 1 under a closed sky.
+    pub grey: f32,
 }
 
 /// `sun` points at the sun, `cloud` is 0..=1, `racing` 0..=1 for how fast time
@@ -146,11 +143,7 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
             - OVERCAST_EV * grey * day,
         sun_lux: SUNLIGHT * (1.0 - OVERCAST_LOSS * grey),
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
-        saturation: SATURATION
-            .lerp(0.94, golden)
-            .lerp(0.9, grey * day)
-            .lerp(0.6, night),
-        temperature: -0.025 * golden * (1.0 - grey) - 0.02 * grey * day,
+        grey,
         moon_lux: MOONLIGHT * night * (1.0 - 0.6 * grey),
         fill: NIGHT_FILL * night
             + day * (DAY_FILL + GOLDEN_FILL * golden).lerp(GREY_SKY * behind, grey),

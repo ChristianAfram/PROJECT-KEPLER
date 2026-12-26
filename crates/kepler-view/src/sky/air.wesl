@@ -330,7 +330,7 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         // Dust or thin cold air over the whole sky, thickest low down.
         let dust = air.weather.w * (0.3 + 0.7 * exp(-max(ray.y, 0.0) * 6.0));
         sky = mix(sky, air.haze.rgb * 1.08, dust);
-        return vec4<f32>(sky * vignette(ndc), colour.a);
+        return vec4<f32>(sky * vignette(ndc), 1.0);
     }
 
     let at = air.eye.xyz + through_pixel * (air.eye.w / depth);
@@ -367,7 +367,8 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let white = mix(air.haze.rgb, air.above.rgb + air.sunlit.rgb * 0.35, 0.65);
         rgb = mix(rgb, white + 1.6 * air.glow.rgb * towards, fog * MIST_COVERS);
     }
-    return vec4<f32>(rgb * vignette(ndc), colour.a);
+    // The alpha said how things shine, see light/gloss.wesl; no one asks now.
+    return vec4<f32>(rgb * vignette(ndc), 1.0);
 }
 
 // One curtain of falling water or snow, `away` metres off.

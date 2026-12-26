@@ -7,6 +7,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
 };
+import kepler_view::light::gloss::dullness;
 
 import kepler_view::scans::meadow::{noise, lum};
 
@@ -164,5 +165,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    out.color.a = dullness(pbr);
     return out;
 }

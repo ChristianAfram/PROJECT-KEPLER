@@ -23,6 +23,7 @@ mod noise;
 mod rain;
 pub mod sun;
 
+pub(crate) use air::air_pass;
 pub use rain::snowiness;
 pub use sun::sun_direction;
 
@@ -41,6 +42,7 @@ use kepler_sim::valley::Valley;
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::light::dome::Shine;
+use crate::light::grade::{self, grade};
 use crate::light::{Daylight, Relight};
 use crate::moving::{Leave, Visited, forget};
 use crate::quality::Setting;
@@ -51,14 +53,6 @@ use air::Air;
 use lightning::Flash;
 use sun::{Look, elevation_deg, smooth};
 
-/// A little contrast, as a photograph has over the flat AgX curve.
-const CONTRAST: f32 = 1.24;
-/// Gain of the darkest tones, so that deep shade reaches towards black.
-const SHADE: f32 = 0.82;
-/// Under rain the eye does not open as far as under a dry grey sky, in exposure
-/// steps, and the wet shows its darks: more contrast.
-const RAIN_EV: f32 = 0.55;
-const RAIN_CONTRAST: f32 = 0.14;
 /// A faint light behind what is looked at, at night only, so that people and
 /// roofs stand out against the dark by their edges: its strength in lux, how far
 /// to the side of the far end of the view it stands (radians) and how high.
@@ -283,13 +277,10 @@ fn light(
     });
 
     let (mut exposure, mut grading) = camera.into_inner();
-    grading.global.exposure = -DARK_EV * (1.0 - rig.light());
     let wet = rain::share(mood.rain_um_h) * look.day;
-    grading.midtones.contrast = CONTRAST + RAIN_CONTRAST * wet;
-    grading.shadows.gain = SHADE;
-    grading.global.post_saturation = look.saturation;
-    grading.global.temperature = look.temperature;
-    exposure.ev100 = look.ev100 + RAIN_EV * wet;
+    *grading = grade(&look, wet);
+    grading.global.exposure = -DARK_EV * (1.0 - rig.light());
+    exposure.ev100 = grade::exposure(&look, wet);
 }
 
 /// Light on the clouds, from the sky on their tops and on their bases.

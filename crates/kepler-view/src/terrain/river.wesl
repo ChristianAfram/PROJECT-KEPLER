@@ -10,6 +10,8 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+import kepler_view::light::across::across;
+
 struct Stream {
     // Colour of deep water, and how fast it swallows the bed, per metre.
     deep: vec3<f32>,
@@ -148,19 +150,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.N = normalize(mix(stones, surface, water));
     let seen = mix(mix(stream.deep, land, clear), vec3(0.55, 0.58, 0.58), foam);
     pbr.material.base_color = vec4(mix(land, seen, water), 1.0);
-    // The bank and what grows on it stand mirrored along the edge. Its line is
-    // broken by the same bays as the shore's.
-    let low = 1.0 - smoothstep(0.05, 0.45, pbr.V.y);
-    let banked = water * low * (0.35 + 0.65 * smoothstep(-0.3, 0.2, waves(vec2(in.uv.x * 0.045, sign(in.uv.y) * 3.7)).z))
-        * smoothstep(-9.0, -0.5, beyond + 3.0 * waves(flow * vec2(0.11, 0.3)).z);
     let smooth_ = mix(mix(0.06, 0.22, smoothstep(60.0, 1500.0, away)), 0.7, foam);
     pbr.material.perceptual_roughness = mix(mix(0.92, 0.45, wet), smooth_, water);
     pbr.material.reflectance = vec3(0.35);
     pbr.material.metallic = 0.0;
-    // Seen from above, water hardly mirrors. Fading that out also hides the seam
-    // where the top face of the sky's cube map begins (at 0.58 to 0.71).
-    let mirrored = reflect(-pbr.V, pbr.N).y;
-    pbr.specular_occlusion *= mix(1.0, 1.0 - smoothstep(0.30, 0.57, mirrored), water) * (1.0 - 0.8 * banked);
+    // Asked for so that the opaque picture can be read here; it lets no light
+    // through of its own.
+    pbr.material.specular_transmission = 0.0;
+    // Banks, trees and houses stand mirrored where the picture shows them, the
+    // sky everywhere else. The mirror itself is calmer than the ripples, or what
+    // it shows would fall to pieces.
+    let calm = normalize(vec3(-tilt.x * 0.45, 1.0, -tilt.y * 0.45));
+    let bounced = reflect(-pbr.V, calm);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(pbr.V, calm), 0.0), 5.0);
+    let shine = water * (1.0 - foam) * fresnel;
+    var bank = vec4(0.0);
+    if shine > 0.02 && bounced.y > 0.0 {
+        let reach = clamp(away * 0.9, 25.0, 400.0);
+        bank = across(in.world_position.xyz + vec3(0.0, 0.05, 0.0), bounced, reach, in.position.xy);
+    }
+    pbr.specular_occlusion *= 1.0 - bank.a * water;
 
     let shore = 1.0 - smoothstep(SHORE_ENDS_M.x, SHORE_ENDS_M.y, beyond + 2.2 * fray);
     // Never as far as the rim of the ribbon.
@@ -173,6 +182,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4(apply_pbr_lighting(pbr).rgb, 1.0));
-    out.color = vec4(out.color.rgb, alpha);
+    out.color = vec4(out.color.rgb + bank.rgb * bank.a * shine, alpha);
     return out;
 }

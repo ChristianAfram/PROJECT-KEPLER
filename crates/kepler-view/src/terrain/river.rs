@@ -16,6 +16,7 @@ use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
+use crate::quality::Setting;
 use crate::scans::biome::{Biome, Shore};
 use crate::space;
 
@@ -317,11 +318,36 @@ fn follow(
     }
 }
 
+/// Bevy hands the picture so far only to what claims to let light through.
+const READS_PICTURE: f32 = 0.01;
+
+/// Whether water mirrors the land, which costs a copy of the picture.
+fn mirror(setting: Res<Setting>, mut waters: ResMut<Assets<Water>>) {
+    let wanted = if setting.levers().mirror_steps > 0 {
+        READS_PICTURE
+    } else {
+        0.0
+    };
+    let other: Vec<_> = waters
+        .iter()
+        .filter(|(_, w)| w.base.specular_transmission != wanted)
+        .map(|(id, _)| id)
+        .collect();
+    for id in other {
+        if let Some(mut water) = waters.get_mut(id) {
+            water.base.specular_transmission = wanted;
+        }
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "river.wesl");
     on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Water>::default())
-        .add_systems(Update, follow.run_if(hour_passed).in_set(Phase::Show));
+        .add_systems(
+            Update,
+            (follow.run_if(hour_passed), mirror).in_set(Phase::Show),
+        );
 }
 
 #[cfg(test)]
