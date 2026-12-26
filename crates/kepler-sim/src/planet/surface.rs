@@ -14,6 +14,8 @@ use super::water::{Flow, Water, width_m};
 /// times they are halved (down to 200 m).
 const HILLS: f64 = 34.0;
 const HALVINGS: u32 = 8;
+/// How many of them are left in [`Planet::broad`].
+const BROAD: u32 = 4;
 /// How far a cell's height is heard. Less than the distance to a cell that is no
 /// neighbour of the nearest one, more than to the farthest point between cells.
 const HEARD_KM: f64 = 20.0;
@@ -118,7 +120,7 @@ impl Surface {
         for c in sphere.cells() {
             let i = c.index();
             let p = sphere.centre(c);
-            surface.base[i] = height[i] - surface.hill(p, surface.rough[i]);
+            surface.base[i] = height[i] - surface.hill(p, surface.rough[i], HALVINGS);
             let ring = sphere.neighbours(c);
             let sum = ring.iter().fold([0.0; 3], |s, m| {
                 let way = sub(sphere.centre(*m), p);
@@ -134,15 +136,15 @@ impl Surface {
         surface
     }
 
-    fn hill(&self, p: Dir, rough: f64) -> f64 {
-        let soft = self.hills.rough(p, HILLS, HALVINGS);
-        let sharp = 0.6 * self.hills.crests(p, HILLS * 0.7, HALVINGS);
+    fn hill(&self, p: Dir, rough: f64, halvings: u32) -> f64 {
+        let soft = self.hills.rough(p, HILLS, halvings);
+        let sharp = 0.6 * self.hills.crests(p, HILLS * 0.7, halvings);
         rough * (soft + (sharp - soft) * smooth(120.0, 420.0, rough))
     }
 
     /// Every cell near by says how the ground would run on from its centre, and
     /// is heard the more the nearer it is; at a centre nobody else is.
-    fn at(&self, sphere: &Sphere, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
+    fn at(&self, sphere: &Sphere, p: Dir, around: &[(CellId, f64); 3], halvings: u32) -> f64 {
         let (mut sum, mut weights) = (0.0, 0.0);
         let mut hear = |c: CellId| {
             let i = c.index();
@@ -160,7 +162,7 @@ impl Surface {
         let rough = around
             .iter()
             .map(|(c, share)| share * self.rough[c.index()]);
-        sum / weights + self.hill(p, rough.sum())
+        sum / weights + self.hill(p, rough.sum(), halvings)
     }
 }
 
@@ -195,8 +197,28 @@ impl Planet {
         self.wet(self.uncut(p, &around), &around)
     }
 
+    /// The ground of [`Planet::relief`] before any water is put on it, metres
+    /// above the sea, and the level to which a sea or lake reaching this far
+    /// covers it. It is wet where the first is below the second, and both run on
+    /// smoothly across the shore.
+    pub fn bare(&self, p: Dir) -> (f64, Option<f64>) {
+        let around = self.sphere.around(p);
+        let sea = around.iter().any(|a| self.sea[a.0.index()]);
+        let lakes = around.iter().filter_map(|a| self.lake[a.0.index()]);
+        let levels = lakes.map(|l| self.lakes[usize::from(l)].level);
+        let level = levels.chain(sea.then_some(0.0)).reduce(f64::max);
+        (self.uncut(p, &around), level)
+    }
+
+    /// The land without its hills of less than some three kilometres, metres
+    /// above the sea: which way it falls at large.
+    pub fn broad(&self, p: Dir) -> f64 {
+        self.surface
+            .at(&self.sphere, p, &self.sphere.around(p), BROAD)
+    }
+
     fn uncut(&self, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
-        self.surface.at(&self.sphere, p, around)
+        self.surface.at(&self.sphere, p, around, HALVINGS)
     }
 
     fn wet(&self, height: f64, around: &[(CellId, f64); 3]) -> Spot {
@@ -422,6 +444,24 @@ fn nearest_on(way: &[(Dir, f64)], p: Dir) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bare_ground_is_wet_where_the_relief_is() {
+        let planet = Planet::new(7);
+        let mut wet = 0;
+        for k in 0..20_000 {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 20_000.0;
+            let turn = 2.399_963 * f64::from(k);
+            let r = (1.0 - z * z).sqrt();
+            let p = [r * turn.cos(), r * turn.sin(), z];
+            let ((height, level), spot) = (planet.bare(p), planet.relief(p));
+            let under = level.is_some_and(|l| height < l);
+            assert_eq!(under, spot.wet != Wet::Dry, "at {p:?}");
+            assert!(spot.wet == Wet::Dry || spot.height == height);
+            wet += usize::from(under);
+        }
+        assert!((4_000..18_000).contains(&wet), "{wet}");
+    }
 
     #[test]
     fn the_sampler_says_what_spot_says() {
