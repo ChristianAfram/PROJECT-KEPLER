@@ -23,7 +23,10 @@
 //!   cites their arrival. So it takes many families, or lessons that point there
 //!   already.
 //!
-//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
+//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too. And
+//!   people listen to who shares their faith: what newcomers show counts twice if
+//!   they hold with a god that most of the village holds with, and the change cites
+//!   how the village came to stand to that god.
 //!
 //! No rule asks for the homeland. Peoples differ because different things happen
 //! to them, and no dice are thrown.
@@ -33,7 +36,7 @@ use std::cmp::Reverse;
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::events::{DeathReason, Event, EventKind, LeaveReason, StockBand};
-use crate::gods::Verdict;
+use crate::gods::{God, Verdict};
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::systems::{System, weather};
@@ -323,7 +326,11 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
         let example = shown(world, m).is_some_and(|f| towards.contains(&f));
-        weight_of(m.lesson, because) + i64::from(example)
+        let example = match example {
+            true => 1 + i64::from(shared_faith(world, m).is_some()),
+            false => 0,
+        };
+        weight_of(m.lesson, because) + example
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
@@ -360,7 +367,25 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         }
     }
     let (_, to, counted) = best?;
-    Some(turn(to, counted))
+    let shown = counted.iter().map(|(_, m)| *m);
+    let faith = shown.rev().find_map(|m| shared_faith(world, m));
+    let mut turn = turn(to, counted);
+    turn.causes.extend(faith);
+    Some(turn)
+}
+
+/// If newcomers who showed a way hold with a god that at least half of those who live
+/// here hold with: how the village was last told to stand to it.
+fn shared_faith(world: &World, memory: &Memory) -> Option<EventId> {
+    shown(world, memory)?;
+    let gods = world.gods.as_ref()?;
+    let came = world.events.get(memory.with?)?;
+    let ours = |god: &God| gods.believers(*god) * 2 >= world.residents.len();
+    let shared = God::ALL.into_iter().filter(ours).find(|god| {
+        let mut held = came.people.iter().filter_map(|p| gods.faith(*p, *god));
+        held.any(|faith| faith.believes())
+    });
+    shared.map(|god| gods.of(god).told.2)
 }
 
 fn weight_of(lesson: Lesson, reasons: Reasons) -> i64 {
@@ -421,9 +446,11 @@ fn change(world: &mut World, kind: CustomKind, turn: &Turn) {
 mod tests {
     use super::*;
     use crate::clock::{DAY, Date, HOUR};
+    use crate::gods::{Feeling, WithGods};
     use crate::homeland::Homeland;
+    use crate::ids::HouseholdId;
     use crate::ledger::Food;
-    use crate::people::Activity;
+    use crate::people::{Activity, MAX};
     use crate::sim::Sim;
 
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
@@ -594,5 +621,58 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "too little effect: {failed:?}");
+    }
+
+    /// Three years in which a family of the village's own faith, or not, kept to deeper
+    /// stores for all to see.
+    fn after_three_families(shares: bool) -> (Option<Turn>, EventId) {
+        let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
+        let mut w = sim.into_world();
+        let holds = |w: &mut World, p, trust| {
+            for (feeling, by) in [(Feeling::Fear, -MAX), (Feeling::Trust, -MAX)] {
+                w.sway(p, God::You, feeling, by, FOUNDING);
+                w.sway(p, God::Rival, feeling, by, FOUNDING);
+            }
+            w.sway(p, God::You, Feeling::Trust, trust, FOUNDING);
+        };
+        for p in w.residents.clone() {
+            holds(&mut w, p, MAX);
+        }
+        w.customs.memories.clear();
+        for year in 1..=3 {
+            w.tick = year * YEAR;
+            let home = HouseholdId(year as u32);
+            let came = w.emit_household(EventKind::HouseholdFed, &[FOUNDING], home);
+            for p in w.household(home).members.clone() {
+                holds(&mut w, p, if shares { MAX } else { 0 });
+            }
+            let custom = Custom {
+                form: Form::DeepStores,
+                since: 0,
+                event: FOUNDING,
+            };
+            w.show_custom(Homeland::Snow, &custom, came);
+            let way = w.events.len() as u32 - 1;
+            remember(
+                &mut w,
+                Memory {
+                    lesson: Lesson::Shown,
+                    tick: year * YEAR,
+                    event: EventId(way),
+                    with: Some(came),
+                },
+            );
+        }
+        let told = w.gods.as_ref().expect("gods").of(God::You).told.2;
+        (drawn_to(&w, CustomKind::Stores), told)
+    }
+
+    #[test]
+    fn who_shares_the_faith_of_the_village_is_listened_to() {
+        let (turn, told) = after_three_families(true);
+        let turn = turn.expect("three times two are more than five");
+        assert_eq!((turn.to, turn.lesson), (Form::DeepStores, Lesson::Shown));
+        assert!(turn.causes.contains(&told));
+        assert!(after_three_families(false).0.is_none());
     }
 }

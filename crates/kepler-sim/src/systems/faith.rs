@@ -664,7 +664,7 @@ mod tests {
     use crate::commands::{Command, Mark, act};
     use crate::customs::Tradition;
     use crate::events::DeathReason;
-    use crate::gods::WithGods;
+    use crate::gods::{WithGods, price};
     use crate::homeland::Homeland;
     use crate::ledger::Food;
     use crate::people::{Activity, Place};
@@ -745,7 +745,9 @@ mod tests {
         let (mut paid, mut got) = (0, 0);
         for event in new {
             match event.kind {
-                EventKind::PowerPaid { god: by, favour } if by == god => paid += favour,
+                EventKind::Command(command) | EventKind::RivalDeed(command) => {
+                    paid += price(&command);
+                }
                 EventKind::Thanked {
                     god: to, favour, ..
                 } if to == god => got += favour,

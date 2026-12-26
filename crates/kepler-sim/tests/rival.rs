@@ -3,6 +3,7 @@
 
 use kepler_sim::clock::{DAY, YEAR};
 use kepler_sim::gods::{God, price};
+use kepler_sim::ledger::Favour;
 use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World};
 
 /// What the rival did: when and what.
@@ -29,15 +30,13 @@ fn fair(world: &World, at: &str) {
                 let walked = world.events.chain_to_origin(event.id);
                 assert!(walked.is_some(), "{at}: no why for {command}");
             }
-            EventKind::PowerPaid {
-                god: God::Rival,
-                favour,
-            } => paid -= favour,
             EventKind::GodForgotten { god: God::Rival } => last = Some(i64::MAX / 2),
             _ => {}
         }
     }
-    assert_eq!(paid, 0, "{at}: not at the table's price");
+    let gods = world.gods.as_ref().expect("gods");
+    let took = gods.of(God::Rival).favour.volume(Favour::Powers);
+    assert_eq!(paid, took, "{at}: not at the table's price");
     assert_eq!(world.audit(), Vec::<String>::new(), "{at}");
 }
 

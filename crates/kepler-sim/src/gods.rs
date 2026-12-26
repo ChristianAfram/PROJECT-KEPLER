@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::commands::Command;
@@ -265,6 +265,67 @@ pub(crate) struct Change {
 
 /// What one person holds of both gods, in the order of `God::ALL`.
 pub type Beliefs = [Faith; 2];
+
+/// What versions of saves before 9 held of a [`Faith`]: not by how much a loss outweighs
+/// what faded since.
+#[derive(Deserialize)]
+struct OldFaith {
+    trust: i32,
+    fear: i32,
+    trust_why: Far,
+    fear_why: Far,
+    lost: [Option<Far>; 2],
+    ended: [Option<Far>; 2],
+}
+
+impl From<OldFaith> for Faith {
+    fn from(old: OldFaith) -> Self {
+        Self {
+            trust: old.trust,
+            fear: old.fear,
+            trust_why: old.trust_why,
+            fear_why: old.fear_why,
+            lost: old.lost,
+            // Nobody wrote down how much it was: it stays why until the year fades.
+            outweighs: old.lost.map(|lost| i32::from(lost.is_some())),
+            ended: old.ended,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OldGods {
+    standing: [Standing; 2],
+    faith: BTreeMap<PersonId, [OldFaith; 2]>,
+    shrines: Vec<Shrine>,
+    judged: u32,
+}
+
+/// Read the gods of a land as version 8 of saves wrote them.
+pub(crate) fn read_old<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Gods>, D::Error> {
+    let old = Option::<OldGods>::deserialize(from)?;
+    Ok(old.map(|old| Gods {
+        standing: old.standing,
+        faith: brought_up(old.faith),
+        shrines: old.shrines,
+        judged: old.judged,
+    }))
+}
+
+/// The same for what travellers hold.
+pub(crate) fn read_old_beliefs<'de, K, D>(from: D) -> Result<BTreeMap<K, Beliefs>, D::Error>
+where
+    K: Ord + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    BTreeMap::deserialize(from).map(brought_up)
+}
+
+fn brought_up<K: Ord>(old: BTreeMap<K, [OldFaith; 2]>) -> BTreeMap<K, Beliefs> {
+    let held = old.into_iter();
+    held.map(|(who, held)| (who, held.map(Faith::from)))
+        .collect()
+}
 
 /// How one god stands in one land.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -668,7 +729,7 @@ impl World {
         household: Option<HouseholdId>,
     ) -> Option<EventId> {
         let gods = self.gods.as_mut()?;
-        let (god, amount) = kind.favour().expect("an event of favour");
+        let (god, amount) = kind.cost().or(kind.favour()).expect("an event of favour");
         let book = &mut gods.of_mut(god).favour;
         let account = match kind {
             EventKind::Prayed { .. } => Favour::Prayer,

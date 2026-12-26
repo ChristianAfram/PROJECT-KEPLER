@@ -12,7 +12,7 @@ use kepler_sim::gods::{
     BELIEVES, Beliefs, Faith, Feeling, God, Gods, HAND_FELT, Verdict, did, price,
 };
 use kepler_sim::ids::{EventId, PersonId};
-use kepler_sim::ledger::Food;
+use kepler_sim::ledger::{Favour, Food};
 use kepler_sim::narrate::describe;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World};
@@ -30,9 +30,14 @@ fn held(world: &World, god: God) -> i64 {
     world.gods.as_ref().expect("gods").of(god).held()
 }
 
+/// What powers took from its account.
+fn spent(world: &World, god: God) -> i64 {
+    gods(world).of(god).favour.volume(Favour::Powers)
+}
+
 /// What the log says a god must have, and how much of it went out.
 fn logged(world: &World, god: God) -> (i64, i64) {
-    let moved = world.events.iter().filter_map(|e| e.kind.favour());
+    let moved = world.events.iter().filter_map(|e| world.events.favour(e));
     let moved = moved.filter(|(of, _)| *of == god).map(|(_, n)| n);
     let (into, out): (Vec<i64>, Vec<i64>) = moved.partition(|n| *n > 0);
     let (into, out) = (into.iter().sum::<i64>(), -out.iter().sum::<i64>());
@@ -145,12 +150,9 @@ fn b1_a_power_without_favour_is_refused_logged_and_does_nothing() {
     assert_eq!(held(w, God::You), yours - 40);
     assert_eq!(held(w, God::Rival), rivals);
     assert!(did(&w.events, event, God::You) && !did(&w.events, event, God::Rival));
-    let cost = w.events.iter().next_back().expect("an event");
-    let paid = EventKind::PowerPaid {
-        god: God::You,
-        favour: 40,
-    };
-    assert_eq!((&cost.kind, &cost.causes[..]), (&paid, &[event][..]));
+    let deed = w.events.get(event).expect("logged");
+    assert_eq!(w.events.favour(deed), Some((God::You, -40)));
+    assert_eq!(spent(w, God::You), 40);
 }
 
 /// Hashes after 20 years by the commit before there were gods, 2a9e1e3: the lands
@@ -350,6 +352,8 @@ struct Lived {
     /// Believers in the player at the end, and in the rival.
     believers: usize,
     of_rival: usize,
+    /// Whether the rival is feared more than trusted at the end.
+    dreads_rival: bool,
     credited: Credits,
     /// When which god did what, and how long the log is after `years`.
     deeds: Vec<(Tick, God, Command)>,
@@ -364,6 +368,7 @@ struct Credits {
 }
 
 struct Mood {
+    residents: usize,
     trust: i32,
     fear: i32,
     stands: Vec<String>,
@@ -421,6 +426,10 @@ fn live_through(player: Player, land: Homeland, seed: u64, years: i64) -> Lived 
         then,
         believers: gods(world).believers(God::You),
         of_rival: gods(world).believers(God::Rival),
+        dreads_rival: {
+            let (trust, fear) = gods(world).mean(God::Rival);
+            fear > trust
+        },
         credited: {
             worship_has_reasons(world);
             marked_as_it_is(world)
@@ -441,6 +450,7 @@ fn mood(world: &World) -> Mood {
     let shrines = gods(world).shrines.iter().filter(|s| s.stands());
     let shrines = shrines.map(|s| format!("{:?} {:?}", s.god, s.built_of));
     Mood {
+        residents: world.residents.len(),
         trust,
         fear,
         stands: shrines.collect(),
@@ -595,11 +605,7 @@ fn deeds_paid(world: &World) -> Vec<(Tick, God, Command)> {
         .collect();
     for god in God::ALL {
         let cost = done.iter().filter(|d| d.1 == god).map(|d| price(&d.2));
-        let paid = world.events.iter().filter_map(|e| match e.kind {
-            EventKind::PowerPaid { god: by, favour } if by == god => Some(favour),
-            _ => None,
-        });
-        assert_eq!(cost.sum::<i64>(), paid.sum::<i64>(), "{god:?}");
+        assert_eq!(cost.sum::<i64>(), spent(world, god), "{god:?}");
     }
     done
 }
@@ -734,6 +740,40 @@ fn b5_the_rival_is_a_match_for_a_kind_player() {
     println!("the rival has more in {} of 40: {ahead:?}", ahead.len());
     assert_eq!(kind().len(), 40);
     assert!((12..=28).contains(&ahead.len()), "{} of 40", ahead.len());
+}
+
+/// What rivals of ten characters do in forty centuries. Some would rather be feared.
+#[test]
+fn the_rival_has_more_than_one_idea() {
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let deeds = kind().iter().flat_map(|r| &r.deeds);
+    for (_, _, command) in deeds.filter(|d| d.1 == God::Rival) {
+        let shown = format!("{command:?}");
+        let name = shown.split(' ').next().unwrap_or_default();
+        *kinds.entry(name.into()).or_default() += 1;
+    }
+    let all: usize = kinds.values().sum();
+    let most = kinds.values().max().copied().unwrap_or(0);
+    let dreaded = kind().iter().filter(|r| r.dreads_rival).count();
+    println!("{all} deeds: {kinds:?}; it is feared more than trusted in {dreaded} of 40");
+    assert!(
+        all > 0 && most * 10 <= all * 6,
+        "{most} of {all} are one kind"
+    );
+    assert!((1..20).contains(&dreaded), "feared in {dreaded} of 40");
+}
+
+/// Cruelty wins believers, but people who live in dread go sooner and strangers stay
+/// away (`systems::migration`).
+#[test]
+fn a_cruel_god_has_a_smaller_village() {
+    let residents = |runs: &[Lived]| -> usize {
+        let then = runs.iter().filter_map(|r| r.then.as_ref());
+        then.map(|m| m.residents).sum()
+    };
+    let (kind, cruel) = (residents(kind()), residents(cruel()));
+    println!("{kind} residents with a kind player, {cruel} with a cruel one");
+    assert!(cruel * 10 < kind * 9, "{cruel} against {kind}");
 }
 
 /// The deeds of both gods on the same days in a world that knows of none, to tell what

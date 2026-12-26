@@ -4,9 +4,10 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use kepler_sim::clock::{MONTH, Tick, YEAR};
+use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::customs::Tradition;
-use kepler_sim::events::FeudEnd;
+use kepler_sim::events::{Far, FeudEnd};
+use kepler_sim::gods::{Beliefs, Feeling, God};
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, life_of, stories, ties_of};
 use kepler_sim::ties::{Tie, TieKind, Ties};
@@ -568,40 +569,96 @@ fn a_save_from_before_ties_has_none() {
     assert!(loaded.world().ties.is_none());
 }
 
+/// What a land holds of its gods, as version 1.2 itself said of these two files: the
+/// favour and the believers of either god, the sums of all trust, fear, ids of reasons
+/// and ids (from 1) of losses, and how many events there are.
+type Said = ([i64; 2], [usize; 2], [i64; 4], usize);
+
+fn sums<'a>(held: impl Iterator<Item = &'a Beliefs>) -> [i64; 4] {
+    let id = |far: Far| i64::from(far.event.0);
+    held.flatten().fold([0; 4], |sum, faith| {
+        let losses = Feeling::ALL.map(|f| [faith.lost(f), faith.ended(f)]);
+        let losses = losses.into_iter().flatten().flatten().map(|l| id(l) + 1);
+        [
+            sum[0] + i64::from(faith.trust),
+            sum[1] + i64::from(faith.fear),
+            sum[2] + faith.reasons().map(id).sum::<i64>(),
+            sum[3] + losses.sum::<i64>(),
+        ]
+    })
+}
+
+fn said(world: &World) -> Said {
+    let gods = world.gods.as_ref().expect("gods");
+    (
+        God::ALL.map(|god| gods.of(god).held()),
+        God::ALL.map(|god| gods.believers(god)),
+        sums(gods.faith.values()),
+        world.events.len(),
+    )
+}
+
 /// `new --seed 3 --land woods --gods on`, `run --days 40`, `do gift-grain 5`,
-/// `run --days 25` by the build that wrote version 8.
+/// `run --days 25` by version 1.2, whose rival had other rules and whose log tells of
+/// a price apart from the deed. So it is not lived again, but lives on.
 #[test]
 fn a_save_with_gods_from_before_ties_keeps_its_gods() {
     let old = include_bytes!("data/woods.v8");
     assert_eq!(old[8..12], 8_u32.to_le_bytes());
     let archive = Archive::from_bytes(old).expect("an older save loads");
-    let loaded = archive.sim(TRUNK).expect("the trunk");
-    // What that build said of it.
-    assert_eq!(loaded.hash().to_string(), "dacb3c2aa1738e9e");
-    let mut then = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
-    then.advance_days(40);
-    then.apply(Command::GiftGrain { tons: 5 });
-    then.advance_days(25);
-    assert_eq!(loaded, then);
-    assert!(loaded.world().gods.is_some() && loaded.world().ties.is_none());
+    let mut loaded = archive.sim(TRUNK).expect("the trunk");
+    let then = ([300, 147], [76, 129], [115_253, 29_228, 6_302, 4_240], 21);
+    assert_eq!(said(loaded.world()), then);
+    assert_eq!(loaded.world().tick, 65 * DAY);
+    assert!(loaded.world().ties.is_none());
+    // The price of the gift was paid once.
+    assert_eq!(loaded.world().audit(), Vec::<String>::new());
     let again = Archive::from_bytes(&archive.to_bytes()).expect("a newer save");
     assert_eq!(again, archive);
+    loaded.advance_years(2);
+    assert_eq!(loaded.world().audit(), Vec::<String>::new());
 }
 
-/// `new --seed 4 --land all --gods on`, `run --days 780` by the same build. A family
+/// `new --seed 4 --land all --gods on`, `run --days 780` by the same version. A family
 /// is on the road, and what they believe with them.
 #[test]
 fn a_realm_with_gods_from_before_ties_keeps_the_faith_of_travellers() {
     let old = include_bytes!("data/realm.v8");
     assert_eq!(old[8..12], 8_u32.to_le_bytes());
     let archive = RealmArchive::from_bytes(old).expect("an older save loads");
-    let loaded = archive.sim(TRUNK).expect("the trunk");
-    assert_eq!(loaded.hash().to_string(), "e6693f21f455877e");
-    let mut travellers = loaded.road().people();
-    assert!(travellers.any(|t| loaded.beliefs_on_road(t.who).is_some()));
-    let mut then = Realm::found_among(4, Tradition::Living, Roads::Open, WithGods::On);
-    then.advance_days(780);
-    assert!(loaded == then);
+    let mut loaded = archive.sim(TRUNK).expect("the trunk");
+    let then: [Said; 4] = [
+        (
+            [518, 174],
+            [56, 185],
+            [161_462, 26_972, 70_607, 46_560],
+            133,
+        ),
+        (
+            [494, 159],
+            [63, 193],
+            [169_992, 28_025, 56_570, 36_922],
+            102,
+        ),
+        ([482, 132], [51, 156], [133_384, 22_995, 41_355, 26_125], 98),
+        (
+            [497, 154],
+            [56, 181],
+            [151_816, 28_802, 77_050, 47_459],
+            134,
+        ),
+    ];
+    let lands: Vec<Said> = loaded.lands().iter().map(said).collect();
+    assert_eq!(lands, then);
+    let road = loaded.road();
+    let travellers = road.people().filter_map(|t| loaded.beliefs_on_road(t.who));
+    let travellers: Vec<&Beliefs> = travellers.collect();
+    assert_eq!(travellers.len(), 5);
+    assert_eq!(sums(travellers.into_iter()), [4_578, 581, 2_110, 1_394]);
     let again = RealmArchive::from_bytes(&archive.to_bytes()).expect("a newer save");
     assert!(again == archive);
+    loaded.advance_years(2);
+    for world in loaded.lands() {
+        assert_eq!(world.audit(), Vec::<String>::new(), "{}", world.homeland);
+    }
 }
