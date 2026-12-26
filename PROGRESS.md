@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 to 4 are done (version 1.1, on `main`). Under way at the same time: 5 Faith (`kepler/m5`), 6 Blood (`m6/both`, `m6/view2`), 7 World (`kepler/engine`, `m7/*`), 9 Myth (`m9/tales`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
-**Next action:** PR #10 (version 1.2, `kepler/m5`) is open as a draft: merge it when CI and the last local runs (`faith` log size, `gates`, `realm`) are green. Then `m6/both` with `m6/view2` and `m6/look` (T1 to T5 and the old gates with gods and ties on), then milestone 7. No release in between: everything is published at once at the end (the human, 25 December 2026).
+**Milestone:** 0 to 5 are done and on `main` (1.2 Faith merged on 26 December 2026, PR #10, dacc460, every CI job green on that commit). Under way at the same time: 6 Blood (`kepler/m6`, draft PR #11, fed by `m6/both` and `m6/look`), 7 World (`m7/found`, `m7/belief`, `m7/globe`, `m7/map`), 9 Myth and lives (`m9/tales`, `m9/life`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
+**Next action:** collect the balance (row 76) and the realism round (row 93) into `kepler/m6`, independent review, T1 to T5, merge. Then `kepler/m7` from the four `m7/*` branches. Long test runs go to GitHub (`docs/briefs/CI_FOR_TESTS.md`): 26 minutes there, hours here. No release in between: everything is published at once at the end (the human, 25 December 2026).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
