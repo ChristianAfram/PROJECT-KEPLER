@@ -279,7 +279,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let kinds = noise(at + 6.0, 1.6, 7, pixel);
     let clumps = noise(at + 8.0, 0.11, 4, pixel);
     // None on the sand or in the water.
-    let dry_land = smoothstep(0.05, 0.13, shore) * smoothstep(0.0, 0.012, river - half_wide);
+    let dry_land = smoothstep(0.05, 0.13, shore) * mix(1.0, smoothstep(0.0, 0.012, river - half_wide), clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0));
     let stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
         - 0.35 * bare + riparian - 0.25 * channel - 3.0 * dunes - 1.5 * (1.0 - dry_land);
     // Here a wood ends at a line, there it thins out over half a kilometre.
@@ -374,7 +374,8 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
         // Now on the one side, now on the other.
         let bend = noise(at + 15.0, 1.1, 3, pixel).w + 0.4 * noise(at + 15.0, 0.12, 4, pixel).w;
         let bar = smoothstep(0.12, 0.34, bend * (told.a * 2.0 - 1.0) * 2.2) * smoothstep(0.004, 0.012, half_wide) * smoothstep(0.10, 0.95 * TOLD_KM, shore);
-        let strand = smoothstep(0.012 + 0.7 * half_wide, 0.0, off) * clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0);
+        let strand = smoothstep(0.012 + 0.7 * half_wide, 0.0, off) * clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0)
+            * clamp(0.30 + 1.8 * noise(at + 18.0, 0.33, 4, pixel).w + bar, 0.0, 1.0);
         base = mix(base, vec3<f32>(0.255, 0.215, 0.150) * (1.0 + 0.3 * small.w), strand * mix(0.45, 0.95, bar) * (1.0 - 0.5 * cover) * (1.0 - lying));
         // Never thinner than a pixel, but fainter for it.
         let thick = max(half_wide, 0.55 * pixel);
