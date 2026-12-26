@@ -298,7 +298,7 @@ pub(super) fn dress(
         tint: Biome::of(timeline.world().homeland).tint(look.month),
         dry: f32::from(look.dry) / 8.0,
         snow: f32::from(look.snow) / 8.0,
-        wet: smooth(0.0, 1_500.0, timeline.world().weather.rain_um_h as f32),
+        wet: wetness(timeline.world().weather.rain_um_h as f32),
         plain: f32::from(setting.level() == Quality::Low),
     };
     if lands
@@ -326,6 +326,16 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .in_set(Phase::Show),
         );
+}
+
+/// How wet the ground and roofs look. Any rain at all soaks the face of
+/// things; a downpour only fills what is left.
+fn wetness(rain_um_h: f32) -> f32 {
+    if rain_um_h > 0.0 {
+        0.65 + 0.35 * smooth(0.0, 1_500.0, rain_um_h)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -423,5 +433,13 @@ mod tests {
             assert_eq!((season.snow, season.dry), (1.0, 0.5));
             assert_eq!(season.tint, Biome::of(Homeland::Valley).tint(1));
         }
+    }
+
+    #[test]
+    fn any_rain_wets_the_ground_and_more_rain_no_less() {
+        assert_eq!(wetness(0.0), 0.0);
+        assert!(wetness(1.0) >= 0.65);
+        assert!(wetness(400.0) <= wetness(900.0));
+        assert_eq!(wetness(5_000.0), 1.0);
     }
 }
