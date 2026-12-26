@@ -271,7 +271,14 @@ pub fn open_with<'e>(
 
 // ---- death and the heir ----------------------------------------------------
 
-/// "Ada Holm died of old age at 72." Only their own history is read.
+fn she(world: &World, person: PersonId) -> (&'static str, &'static str) {
+    match world.person(person).sex {
+        Sex::Female => ("She", "her"),
+        Sex::Male => ("He", "his"),
+    }
+}
+
+/// "She died of old age at 72." Only their own history is read.
 pub fn death(world: &World, dead: PersonId) -> String {
     let person = world.person(dead);
     let log = world.events.history(dead).iter().rev();
@@ -282,7 +289,7 @@ pub fn death(world: &World, dead: PersonId) -> String {
             _ => None,
         });
     let Some((reason, age)) = died else {
-        return format!("{} has died.", person.name());
+        return format!("{} has died.", she(world, dead).0);
     };
     let how = match reason {
         DeathReason::Starvation => "starved",
@@ -291,7 +298,7 @@ pub fn death(world: &World, dead: PersonId) -> String {
         DeathReason::Misfortune => "died of misfortune",
         DeathReason::Fever => "died of the fever",
     };
-    format!("{} {how} at {age}.", person.name())
+    format!("{} {how} at {age}.", she(world, dead).0)
 }
 
 fn child_of(world: &World, child: PersonId, parent: PersonId) -> bool {
@@ -310,24 +317,31 @@ pub fn leaves(world: &World, dead: PersonId) -> String {
         .filter(|p| child_of(world, p.id, dead) && lives(p))
         .map(|p| format!("{} ({})", p.given, p.age(world.tick)))
         .collect();
+    let (she, her) = she(world, dead);
     let mut all = Vec::new();
     if let Some(partner) = partner {
         let what = match partner.sex {
-            Sex::Female => "a wife",
-            Sex::Male => "a husband",
+            Sex::Female => "wife",
+            Sex::Male => "husband",
         };
-        all.push(format!("{what}, {}", partner.given));
+        all.push(format!("{her} {what} {}", partner.given));
     }
     match children.len() {
         0 => {}
         1 => all.push(format!("a child, {}", children[0])),
-        n => all.push(format!("{n} children, {}", listed(&children))),
+        n => all.push(format!("{} children, {}", count(n), listed(&children))),
     }
     if all.is_empty() {
-        "They leave no husband, wife or child.".into()
+        format!("{she} leaves no husband, wife or child.")
     } else {
-        format!("They leave {}.", all.join("; and "))
+        format!("{she} leaves {}.", all.join(" and "))
     }
+}
+
+fn count(n: usize) -> String {
+    const WORDS: [&str; 7] = ["two", "three", "four", "five", "six", "seven", "eight"];
+    let word = n.checked_sub(2).and_then(|at| WORDS.get(at));
+    word.map_or_else(|| n.to_string(), |w| (*w).into())
 }
 
 /// What the heir was to the dead.

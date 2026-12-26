@@ -338,7 +338,7 @@ fn death_is_told_quietly_and_the_heir_goes_on_by_mouse() {
     assert_eq!(life(&app).stage(), Stage::Over);
     let shown = page::page(life(&app), world(&app));
     let sheet = shown.sheet.expect("a page");
-    assert!(sheet.lines[0].contains(&world(&app).person(old).name()));
+    assert_eq!(sheet.title, world(&app).person(old).name());
     assert!(sheet.lines[0].contains("at "), "{:?}", sheet.lines);
     assert!(shown.strip.is_none() && shown.people.is_empty());
     nothing_of_the_gods(&mut app, "after the death");
