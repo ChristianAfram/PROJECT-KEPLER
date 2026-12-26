@@ -1,0 +1,3 @@
+keep_m_young --many 400 --seed 7 --place 9 --width 1280 --height 720
+keep_m_page --many 400 --seed 7 --place 0 --width 1600 --height 900
+keep_m_open --world keep_shot.many --place 1 --width 1600 --height 900
