@@ -8,8 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::belief::Kind;
 use super::log::Told;
-use super::numbers::{agriculture as a, economy as e, people as p};
+use super::numbers::{agriculture as a, economy as e, people as p, seen as s};
 use super::{Counts, Hearths, Lived, trade_slot};
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
@@ -203,6 +204,7 @@ impl Counts {
     /// which trades.
     fn crew(&self, month: u8, short: usize) -> (i64, [bool; 6]) {
         let one_in = match self.works.sites() {
+            Sites::Upkeep | Sites::Quiet if self.builds_a_shrine() => 4,
             Sites::Homes | Sites::Building => 4,
             Sites::Upkeep => 12,
             Sites::Quiet => 0,
@@ -411,7 +413,9 @@ impl Counts {
         because.reverse();
         because.sort_by_key(|c| !self.hindered(*c));
         because.push(self.market.haul);
+        let before = self.fields.harvested_at.and_then(|_| self.last_harvest());
         let event = self.tell(told, &because);
+        self.judge_harvest(event, (share * 1000.0).round() as i32, before);
         self.fields.stage = FieldStage::Fallow;
         self.fields.standing_g = 0;
         self.fields.harvested_at = Some(self.tick);
@@ -421,6 +425,29 @@ impl Counts {
         {
             self.market.haul = event;
         }
+    }
+
+    /// How good the last one was, permille, if anybody wants to know.
+    fn last_harvest(&self) -> Option<i32> {
+        self.belief.as_ref()?;
+        let mut told = self.log.entries().iter().rev();
+        told.find_map(|e| match e.told {
+            Told::Harvest { permille, .. } => Some(i32::from(permille)),
+            _ => None,
+        })
+    }
+
+    fn judge_harvest(&mut self, event: EventId, now: i32, before: Option<i32>) {
+        let (good, hard, odd) = if now < s::POOR_HARVEST {
+            (false, 300 + s::POOR_HARVEST - now, 400)
+        } else if before.is_some_and(|b| b < s::POOR_HARVEST) {
+            (true, 500, 400)
+        } else if now >= s::RICH_HARVEST {
+            (true, 250, 200)
+        } else {
+            return;
+        };
+        self.happens(event, Kind::Harvest, good, hard, odd);
     }
 
     fn hindered(&self, cause: EventId) -> bool {
@@ -949,6 +976,11 @@ impl Counts {
         self.learn(lesson, event);
         if crowd.is_some() && band == StoreBand::Low {
             self.learn(Lesson::Crowded, event);
+        }
+        match band {
+            StoreBand::Empty => self.happens(event, Kind::StoreEmpty, false, 500, 250),
+            StoreBand::Ample => self.happens(event, Kind::StoreFilled, true, 300, 300),
+            StoreBand::Low => {}
         }
     }
 

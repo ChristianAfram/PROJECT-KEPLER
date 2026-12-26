@@ -49,6 +49,11 @@ impl Sim {
         &self.world
     }
 
+    /// For who moves things between worlds.
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
     pub fn hash(&self) -> StateHash {
         self.world.hash()
     }

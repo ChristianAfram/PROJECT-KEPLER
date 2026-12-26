@@ -268,6 +268,96 @@ pub(super) mod customs {
     }
 }
 
+pub(super) mod faith {
+    use crate::clock::{DAY, Tick};
+    use crate::gods::Feeling;
+    pub(crate) const FADES: [(Feeling, i32); 2] = [(Feeling::Trust, 60), (Feeling::Fear, 135)];
+    pub(crate) const THANKFUL: i32 = 210;
+    pub(crate) const AFRAID: i32 = 420;
+    pub(crate) const FORSAKEN: i32 = 350;
+    pub(crate) const CALMED: i32 = 200;
+    pub(crate) const WON_OVER: i32 = 60;
+    pub(crate) const CLEAR: usize = 67;
+    pub(crate) const HOLD_OUT: usize = 20;
+    pub(crate) const USED_TO: i32 = 4;
+    pub(crate) const PLEASED: i32 = 350;
+    pub(crate) const ALARMED: i32 = 550;
+    pub(crate) const PRAYER_LASTS: Tick = 12 * DAY;
+    pub(crate) const PRAYED: i32 = 1500;
+    pub(crate) const AIMED: i32 = 1300;
+    pub(crate) const KNOWN_FOR: i32 = 800;
+    pub(crate) const KNOWN_BY: usize = 4;
+    pub(crate) const DREADED: i32 = 250;
+    pub(crate) const UNKNOWN: i32 = 60;
+}
+
+pub(super) mod worship {
+    pub(crate) const PRAYER: i64 = 10;
+    pub(crate) const PLEA: i64 = 3;
+    pub(crate) const THANKS: i64 = 4;
+    pub(crate) const HELP: i32 = 750;
+    pub(crate) const LEAST: i64 = 3;
+    pub(crate) const SATED: i64 = 600;
+    pub(crate) const UNHEARD: i32 = 50;
+    pub(crate) const OFFERING: i64 = 6;
+    pub(crate) const GIVES_DAYS: i64 = 1;
+    pub(crate) const KEEPS_DAYS: i64 = 2;
+}
+
+pub(super) mod seen {
+    pub(crate) const POOR_HARVEST: i32 = 600;
+    pub(crate) const RICH_HARVEST: i32 = 800;
+    pub(crate) const NOTICED: i32 = 60;
+    pub(crate) const HARD_WINTER_DAYS: i32 = 12;
+}
+
+pub(super) mod fever {
+    pub(crate) const COURSE_DAYS: (usize, usize) = (14, 15);
+    pub(crate) const SHARE: [f64; 3] = [0.25, 0.45, 0.65];
+    pub(crate) const TOLL: [i32; 3] = [12, 20, 30];
+    pub(crate) const RISK: [f64; 3] = [0.001_6, 0.003_0, 0.006_0];
+    pub(crate) const RISK_BY_AGE: [(i32, f64); 5] =
+        [(2, 10.0), (5, 7.0), (10, 2.5), (50, 0.8), (60, 3.0)];
+    pub(crate) const RISK_OF_THE_OLD: f64 = 10.0;
+    pub(crate) const RISK_OF_THE_STARVED: f64 = 3.0;
+}
+
+pub(super) mod shrines {
+    use crate::clock::{Tick, YEAR};
+    pub(crate) const DEVOUT: i32 = 400;
+    pub(crate) const DEVOUT_PERCENT: usize = 45;
+    pub(crate) const FOR_A_SHRINE: usize = 20;
+    pub(crate) const FEWEST: usize = 30;
+    pub(crate) const WORK_DAYS: i64 = 1_500;
+    pub(crate) const WORKING_DAY: i64 = 540;
+    pub(crate) const RUIN_PERCENT: i64 = 60;
+    pub(crate) const MOURNED: Tick = YEAR;
+    pub(crate) const VISITED_PERCENT: usize = 10;
+    pub(crate) const TENDED_A_DAY: i32 = 2;
+    pub(crate) const MENDED: i32 = 750;
+    pub(crate) const SITE_DECAY: i32 = 2;
+    pub(crate) const GIVEN_UP: Tick = 5 * YEAR;
+}
+
+pub(super) mod rival {
+    pub(crate) const URGENT: u32 = 700;
+    pub(crate) const ANSWERING: f64 = 0.08;
+    pub(crate) const FOR_A_PRAYER: i64 = 100;
+    pub(crate) const RICH: i64 = 400;
+    pub(crate) const PLENTY: i64 = 2;
+    pub(crate) const SMALL: usize = 250;
+    pub(crate) const FRIGHTENED: usize = 60;
+    pub(crate) const FEVERED: usize = 150;
+    pub(crate) const FAVOUR_PER_TONNE: i64 = 8;
+    pub(crate) const POUNDS_PER_FAVOUR: i64 = 5;
+    pub(crate) const RELIEF_DAYS: i64 = 30;
+    pub(crate) const LEAST_GIFT: i64 = 48;
+    pub(crate) const MOST_GRAIN: i64 = 12;
+    pub(crate) const MOST_SILVER: i64 = 500;
+    pub(crate) const PRESENT_DAYS: i64 = 16;
+    pub(crate) const SILVER_EACH: i64 = 1;
+}
+
 pub(super) mod works {
     pub use crate::systems::works::Lived;
 
@@ -331,7 +421,7 @@ pub(super) mod works {
 
 #[cfg(test)]
 mod tests {
-    const SYSTEMS: [(&str, &str); 9] = [
+    const SYSTEMS: [(&str, &str); 15] = [
         ("weather", include_str!("../systems/weather.rs")),
         ("hydrology", include_str!("../systems/hydrology.rs")),
         ("agriculture", include_str!("../systems/agriculture.rs")),
@@ -341,6 +431,12 @@ mod tests {
         ("migration", include_str!("../systems/migration.rs")),
         ("fire", include_str!("../systems/fire.rs")),
         ("customs", include_str!("../systems/customs.rs")),
+        ("faith", include_str!("../systems/faith.rs")),
+        ("worship", include_str!("../systems/faith/worship.rs")),
+        ("seen", include_str!("../systems/faith/seen.rs")),
+        ("fever", include_str!("../systems/fever.rs")),
+        ("shrines", include_str!("../systems/shrines.rs")),
+        ("rival", include_str!("../systems/rival.rs")),
     ];
     const WORKS: (&str, &str) = ("works", include_str!("../systems/works.rs"));
 

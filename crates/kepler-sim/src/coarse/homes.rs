@@ -304,11 +304,14 @@ impl Counts {
     pub(super) fn feed_homes(&mut self, ration: i64, hearths: &mut Hearths) {
         let relief = self.customs.relief();
         let ample = self.market.band == StoreBand::Ample;
-        let relief = if ample {
+        let mut relief = if ample {
             [e::RELIEF_KEPT, relief.ample]
         } else {
             [relief.workerless, relief.scarce]
         };
+        if self.belief.as_ref().is_some_and(|b| b.open_stores > 0) {
+            relief = relief.map(|share| share.max(e::RELIEF_KEPT));
+        }
         let price = self.market.price as f64;
         let market = Market {
             price,

@@ -5,11 +5,15 @@ use std::sync::Mutex;
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::coarse::look::Unwatched;
-use kepler_sim::ids::{EventId, SettlementId};
+use kepler_sim::commands::Mark;
+use kepler_sim::customs::Tradition;
+use kepler_sim::gods::{BELIEVES, Feeling, God, Shrine, WithGods, price};
+use kepler_sim::ids::{EventId, PersonId, SettlementId};
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Person, Status};
 use kepler_sim::settlements::{Cited, Life, Order, Settlement, Settlements, SiteId};
+use kepler_sim::works::WorkKind;
 use kepler_sim::world::MonthRow;
 use kepler_sim::{Command, EventKind, Homeland, Sim, World, clock};
 
@@ -218,6 +222,7 @@ fn same_sums(world: &World, counts: &Counts, at: &str) {
     let abroad: i64 = counts.away.iter().map(|g| g.purse).sum();
     let pantries: i64 = homes().map(|h| h.pantry).sum();
     let w = &counts.waters;
+    let on_its_way = counts.belief().map_or(0, |b| i64::from(b.rain_mm) * 1000);
     let sums = [
         (world.food.balance(Food::Granary), counts.market.store_g),
         (world.food.in_stock(), counts.market.store_g + pantries),
@@ -228,7 +233,7 @@ fn same_sums(world: &World, counts: &Counts, at: &str) {
         ),
         (
             world.water.in_stock(),
-            w.soil_um + w.ground_um + w.river_um + w.snow_um,
+            w.soil_um + w.ground_um + w.river_um + w.snow_um + on_its_way,
         ),
     ];
     for (full, counted) in sums {
@@ -246,25 +251,115 @@ fn same_sums(world: &World, counts: &Counts, at: &str) {
     assert_eq!(owned[0], owned[1], "{at}");
 }
 
+/// As many believe in each god out of trust and out of fear as were counted, each for a
+/// reason that is told, and it holds as much favour.
+fn same_beliefs(world: &World, counts: &Counts, at: &str) {
+    let (Some(gods), Some(belief)) = (&world.gods, counts.belief()) else {
+        assert!(world.gods.is_none() && counts.belief().is_none());
+        return;
+    };
+    let heads = world.residents.len() as f64;
+    assert!(gods.faith.keys().eq(world.residents.iter()), "{at}");
+    let again = Counts::of(world);
+    let again = again.belief().expect("gods");
+    for god in God::ALL {
+        for feeling in Feeling::ALL {
+            let held = gods.faith.values().map(|b| b[god as usize].of(feeling));
+            let believing = held.filter(|h| *h >= BELIEVES).count() as f64;
+            for counted in [belief, again] {
+                let share = counted.of(god).mood(feeling).at_least(BELIEVES);
+                assert_eq!(
+                    (share * heads).round(),
+                    believing,
+                    "{at}, {god}, {feeling:?}"
+                );
+            }
+        }
+        let held = gods.of(god).held();
+        assert_eq!(held, i64::from(belief.of(god).hand), "{at}, {god}");
+        assert_eq!(gods.of(god).lost.is_some(), belief.of(god).is_lost());
+    }
+    for faith in gods.faith.values().flatten() {
+        for why in faith.reasons() {
+            assert_eq!(why.land, world.homeland);
+            let told = world.events.get(why.event).expect("a reason is told");
+            assert!(told.tick <= world.tick);
+            assert!(!describe(world, told).is_empty());
+        }
+    }
+    let shrines = |all: &[Shrine]| -> Vec<_> {
+        let each = all
+            .iter()
+            .map(|s| (s.god, s.built_of, s.stage, s.condition, s.done));
+        each.collect()
+    };
+    assert_eq!(shrines(&gods.shrines), shrines(belief.shrines()), "{at}");
+    for shrine in &gods.shrines {
+        for event in [shrine.begun_by, shrine.event] {
+            let told = world.events.get(event).expect("it is told").kind.clone();
+            assert!(format!("{told:?}").starts_with("Shrine"), "{at}: {told:?}");
+        }
+    }
+}
+
 /// Gate E3: a hundred times full, a month, coarse, a year, full again.
 #[test]
 fn e3_people_become_counts_and_people_again() {
-    const ROUNDS: usize = 25;
+    come_and_go(WithGods::Off, 25);
+}
+
+/// And in a world with gods, who do something every time while nobody looks.
+#[test]
+fn e3_what_people_believe_is_counted_and_believed_again() {
+    come_and_go(WithGods::On, DEEDS.len());
+}
+
+const DEEDS: [Command; 12] = [
+    Command::GiftGrain { tons: 2 },
+    Command::Strike { at: Mark::Home(3) },
+    Command::Rain { mm: 30 },
+    Command::Fever { severity: 1 },
+    Command::GiftMoney { pounds: 90 },
+    Command::Cold { years: 1 },
+    Command::OpenStores { months: 4 },
+    Command::Strike { at: Mark::Store },
+    Command::Heal {
+        person: PersonId(4),
+    },
+    Command::Settlers { households: 1 },
+    Command::Drought { years: 1 },
+    Command::Inspire {
+        person: PersonId(5),
+        work: WorkKind::Barn,
+    },
+];
+
+fn come_and_go(gods: WithGods, rounds: usize) {
+    let mut used = 0;
     let (mut first_seen, mut no_parents, mut died_unseen) = (0, 0, 0);
     for land in Homeland::ALL {
-        let mut sim = Sim::found(land, 11);
-        for round in 0..ROUNDS {
+        let mut sim = Sim::found_among(land, 11, Tradition::Living, gods);
+        for round in 0..rounds {
             let at = format!("{land}, round {round}");
             sim.advance(clock::MONTH);
             let before = sim.world().clone();
             let mut far = Unwatched::leave(sim);
             assert_eq!(far.counts.heads(), before.residents.len() as i64);
-            far.counts.step_years(1);
+            for month in 0..12 {
+                let deed = DEEDS[(round + month / 6) % DEEDS.len()];
+                far.counts.step();
+                // Some of it at the very end, so that it is still going on.
+                if month % 6 == 0 || month == 11 {
+                    used += i64::from(far.counts.act(God::You, deed, &[]));
+                }
+            }
+            used += i64::from(far.counts.act(God::You, DEEDS[round % DEEDS.len()], &[]));
             let counts = far.counts.clone();
             assert_eq!(counts.audit(), Vec::<String>::new());
             sim = far.look();
             let world = sim.world();
             same_sums(world, &counts, &at);
+            same_beliefs(world, &counts, &at);
 
             let census = &counts.census;
             let births = world.census.births() - before.census.births();
@@ -328,7 +423,13 @@ fn e3_people_become_counts_and_people_again() {
         "{first_seen} people were first seen when somebody looked again, {no_parents} of them \
          without a mother on record; {died_unseen} who had been seen died unseen"
     );
-    assert!(first_seen > 200 && died_unseen > 200);
+    match gods {
+        WithGods::Off => {
+            assert_eq!(used, 0);
+            assert!(first_seen > 200 && died_unseen > 200);
+        }
+        WithGods::On => assert!(used > 24 && first_seen > 100 && died_unseen > 100, "{used}"),
+    }
 }
 
 /// Long after: hardly anybody is left whom the founders' register names.
@@ -563,4 +664,123 @@ fn what_is_cited_from_elsewhere_is_found_however_often_somebody_looks() {
     }
     let (first, _) = known[0];
     assert_eq!(first.to_string().parse(), Ok(first));
+}
+
+// ---- the gods know all of them ---------------------------------------------
+
+fn founded_with_gods(seed: u64, how_many: u32) -> Settlements {
+    let lands = Homeland::ALL.iter().cycle();
+    let sites = (0..how_many).map(SiteId).zip(lands.copied());
+    Settlements::found_among(seed, &sites.collect::<Vec<_>>(), WithGods::On)
+}
+
+/// Six villages for eight years. The player looks here and there, and uses powers where
+/// nobody looks as well.
+fn meddled_with(threads: usize) -> Settlements {
+    let grain = Command::GiftGrain { tons: 30 };
+    let at = Mark::Home(2);
+    let script = [
+        (4, Order::Give(SettlementId(1), grain)),
+        (9, Order::Look(SettlementId(2))),
+        (
+            9,
+            Order::Give(SettlementId(2), Command::GiftMoney { pounds: 200 }),
+        ),
+        (13, Order::Give(SettlementId(3), Command::Strike { at })),
+        (13, Order::Look(SettlementId(3))),
+        (22, Order::LookAway(SettlementId(3))),
+        (22, Order::Give(SettlementId(3), Command::Rain { mm: 30 })),
+        (22, Order::Look(SettlementId(3))),
+        (30, Order::LookAway(SettlementId(2))),
+        (
+            41,
+            Order::Give(SettlementId(0), Command::Drought { years: 1 }),
+        ),
+        (47, Order::Look(SettlementId(0))),
+    ];
+    let mut all = founded_with_gods(31, 6);
+    for (month, order) in script {
+        let passed = all.tick() / clock::MONTH;
+        for _ in passed..month {
+            all.advance_months(1, threads);
+            assert_eq!(all.audit(), Vec::<String>::new(), "before month {month}");
+        }
+        assert!(all.apply(order), "{order:?}");
+        assert_eq!(all.audit(), Vec::<String>::new(), "after {order:?}");
+    }
+    all.advance_months(49, threads);
+    assert_eq!(all.audit(), Vec::<String>::new());
+    all
+}
+
+/// Gates E4 and B1: what a god holds is what people gave it anywhere, less what it paid,
+/// to the last one, whoever looks at whom.
+#[test]
+fn e4_a_god_has_one_ledger_over_all_villages() {
+    let seen = meddled_with(1);
+    assert_eq!(seen.hash(), meddled_with(3).hash(), "threads");
+    let again = founded_with_gods(31, 6).replay(seen.orders(), seen.tick(), 2);
+    assert_eq!(seen.hash(), again.hash(), "replayed");
+    let hands = |god| seen.all().iter().filter_map(move |s| s.hand(god));
+    for god in God::ALL {
+        let first = hands(god).next();
+        assert!(hands(god).all(|h| Some(h) == first), "shared out evenly");
+    }
+}
+
+#[test]
+fn all_favour_can_be_spent_in_one_village_and_no_more_than_that() {
+    let mut all = founded_with_gods(32, 5);
+    let own = |all: &Settlements| all.all()[3].hand(God::You).expect("not lost");
+    let dear = Command::GiftGrain { tons: 100 };
+    let (before, costs) = (all.favour(God::You), price(&dear));
+    assert!(own(&all) < costs && costs <= before);
+    assert!(all.apply(Order::Give(SettlementId(3), dear)));
+    let thanks = all.favour(God::You) - (before - costs);
+    assert!((0..costs).contains(&thanks), "{thanks} for {costs}");
+    assert_eq!(all.audit(), Vec::<String>::new());
+    // Now and then it is all gone.
+    let mut deeds = 1;
+    while all.apply(Order::Give(SettlementId(2), dear)) {
+        deeds += 1;
+    }
+    assert!(all.favour(God::You) < costs && deeds < 10);
+    assert_eq!(
+        all.orders().len(),
+        deeds,
+        "what nobody could pay is not logged"
+    );
+    assert_eq!(all.audit(), Vec::<String>::new());
+}
+
+/// The player does nothing. As long as one village believes, no other forgets.
+#[test]
+fn a_god_is_forgotten_everywhere_at_once() {
+    let mut all = founded_with_gods(33, 4);
+    assert!(all.apply(Order::Look(SettlementId(1))));
+    let lost = |all: &Settlements| {
+        let lost = all.all().iter().filter(|s| s.hand(God::You).is_none());
+        lost.count()
+    };
+    while lost(&all) == 0 {
+        assert!(all.tick() < 60 * clock::YEAR, "somebody always believes");
+        all.advance_months(1, 2);
+    }
+    assert_eq!(lost(&all), 4);
+    assert!(all.tick() > 2 * clock::YEAR);
+    assert!(!all.apply(Order::Give(SettlementId(0), Command::Rain { mm: 1 })));
+    let told = all.all().iter().filter(|s| match &s.life {
+        Life::Full(sim) => {
+            let is_it =
+                |e: &kepler_sim::Event| matches!(e.kind, EventKind::GodForgotten { god: God::You });
+            sim.world().events.iter().any(is_it)
+        }
+        Life::Coarse(far) => {
+            let told = far.counts.log.entries().iter().map(|e| e.told);
+            told.into_iter()
+                .any(|t| t == Told::Forgotten { god: God::You })
+        }
+    });
+    assert_eq!(told.count(), 4);
+    assert_eq!(all.audit(), Vec::<String>::new());
 }

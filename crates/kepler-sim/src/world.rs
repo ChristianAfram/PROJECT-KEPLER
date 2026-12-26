@@ -13,7 +13,7 @@ use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason}
 use crate::gods::{God, Gods};
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
-use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::ledger::{Book, Census, Favour, Food, Money, Water};
 use crate::names::Names;
 use crate::people::{
     Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
@@ -579,7 +579,8 @@ impl World {
                 let moved = self.events.iter().filter_map(|e| e.kind.favour());
                 let logged: i64 = moved.filter(|(of, _)| *of == god).map(|(_, n)| n).sum();
                 let of_god = gods.of(god);
-                let (held, error) = (of_god.held(), of_god.favour.error());
+                let lent = -of_god.favour.balance(Favour::Elsewhere);
+                let (held, error) = (of_god.held() - lent, of_god.favour.error());
                 check(
                     held == logged && error == 0,
                     format!("favour of {god} is {held}, the log says {logged}, off by {error}"),

@@ -5,11 +5,12 @@
 //! on the same days as there. `approximate`: it never leaps from house to house, and
 //! nobody freezes for want of a house.
 
+use super::belief::Kind;
 use super::homes::Night;
 use super::log::Told;
 use super::numbers::customs::{Rule, rule};
 use super::numbers::works::{self as w, Lived, reasons};
-use super::numbers::{customs as c, fire as f};
+use super::numbers::{customs as c, fire as f, seen as s};
 use super::sky::{Day, warmth};
 use super::{Counts, Hearths, food};
 use crate::clock::{DAY, Date, Tick, YEAR};
@@ -62,7 +63,8 @@ impl Counts {
     }
 
     /// What the weather of the day teaches.
-    pub(super) fn notice_ground(&mut self, soil: bool, river: bool) {
+    pub(super) fn notice_ground(&mut self, was: SoilBand, river: bool) {
+        let soil = was != self.waters.soil_band;
         self.flooded = river && self.waters.river_band == crate::world::RiverBand::Flood;
         let drinks = self.homeland.profile().crop.drinks;
         let dry = match drinks {
@@ -74,6 +76,15 @@ impl Counts {
         if dry {
             self.live_through(Lived::Drought, self.sky.regime_event);
         }
+        let why = self.sky.regime_event;
+        match self.waters.soil_band {
+            _ if !soil => {}
+            SoilBand::Parched => self.happens(why, Kind::Ground, false, 300, 200),
+            SoilBand::Dry | SoilBand::Good if was == SoilBand::Parched => {
+                self.happens(why, Kind::Ground, true, 400, 300);
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn winter_turned(&mut self, days_late: i32) {
@@ -84,6 +95,14 @@ impl Counts {
         };
         if harsh >= w::HARD_WINTER_DAYS {
             self.live_through(Lived::Cold, self.sky.regime_event);
+        }
+        if harsh >= s::HARD_WINTER_DAYS {
+            let kind = if self.sky.frozen {
+                Kind::WinterCame
+            } else {
+                Kind::WinterEnded
+            };
+            self.happens(self.sky.regime_event, kind, false, 300, 250);
         }
     }
 
@@ -220,7 +239,11 @@ impl Counts {
                 self.works.burnt.remove(0);
             }
         }
-        if !self.builds() || self.works.built.is_empty() {
+        if !self.builds() {
+            return;
+        }
+        if self.works.built.is_empty() {
+            self.build_shrine(labour);
             return;
         }
         let pressed = self.pressed(hearths.short);
@@ -236,6 +259,7 @@ impl Counts {
             .iter_mut()
             .find(|w| w.stage == Stage::Building)
         else {
+            self.build_shrine(labour);
             return;
         };
         work.done += labour;
@@ -254,6 +278,13 @@ impl Counts {
         let event = self.tell(told, &[begun]);
         if let Some(work) = self.works.built.iter_mut().find(|w| w.begun == begun) {
             work.event = event;
+        }
+        self.happens(event, Kind::Work, true, 400, 400);
+    }
+
+    fn build_shrine(&mut self, labour: i64) {
+        if let Some(belief) = &mut self.belief {
+            belief.build(labour);
         }
     }
 
@@ -321,11 +352,16 @@ impl Counts {
         ruin.or_else(|| (0..kind.most()).find(can))
     }
 
+    pub(super) fn can_have(&self, kind: WorkKind) -> bool {
+        self.next_of(kind).is_some()
+    }
+
     fn think(&mut self) {
         let now = self.tick;
         let latest = self.thought_of.iter().copied().max().unwrap_or(-1);
         if self.works.idea.is_some()
             || self.works.under_way().is_some()
+            || self.builds_a_shrine()
             || !self.works.burnt.is_empty()
             || now < SETTLING
             || (latest >= 0 && now - latest < BETWEEN_IDEAS)
@@ -394,6 +430,7 @@ impl Counts {
         let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
         if !self.works.burnt.is_empty()
             || self.works.under_way().is_some()
+            || self.builds_a_shrine()
             || self.pressed(self.homes.iter().filter(|h| h.short).count())
             || self.heads() < wanted as i64
             || self.market.treasury < w::PURSES * pence
@@ -451,28 +488,39 @@ impl Counts {
             && standing.next().is_some()
         {
             self.strike_work(&mut dice);
+            self.happens(cause, Kind::Lightning, false, 700, 400);
         } else {
-            let percent = f::STORE_LOSS.0 + dice.below(f::STORE_LOSS.1) as i64;
-            let grams = self.market.store_g * percent / 100;
-            self.market.store_g -= grams;
-            self.food.burnt += grams;
-            let kg = (grams / 1000) as u32;
-            self.tell(Told::StoreBurned { kg }, &[cause]);
+            let event = self.burn_store(cause, &mut dice);
+            self.happens(event, Kind::Lightning, false, 900, 400);
         }
     }
 
-    fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId, hearths: &mut Hearths) {
-        let mut chance = match (self.sky.regime, self.waters.soil_band) {
+    pub(super) fn burn_store(&mut self, cause: EventId, dice: &mut Dice) -> EventId {
+        let percent = f::STORE_LOSS.0 + dice.below(f::STORE_LOSS.1) as i64;
+        let grams = self.market.store_g * percent / 100;
+        self.market.store_g -= grams;
+        self.food.burnt += grams;
+        let kg = (grams / 1000) as u32;
+        self.tell(Told::StoreBurned { kg }, &[cause])
+    }
+
+    /// Chance that a struck house catches fire.
+    pub(super) fn tinder(&self, raining: bool) -> f64 {
+        let chance = match (self.sky.regime, self.waters.soil_band) {
             (Regime::Drought, _) => f::IN_DROUGHT,
             (_, SoilBand::Parched | SoilBand::Dry) | (Regime::Dry, _) => f::IN_DRY_SPELL,
             (_, SoilBand::Waterlogged) => f::WHEN_SODDEN,
             (_, SoilBand::Good) => f::USUALLY,
         };
-        if day.wet_hours & (1 << 23) != 0 {
-            chance *= f::DAMPED;
-        }
+        if raining { chance * f::DAMPED } else { chance }
+    }
+
+    fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId, hearths: &mut Hearths) {
+        let chance = self.tinder(day.wet_hours & (1 << 23) != 0);
         let n = dice.below(self.homes.len());
         if !dice.chance(chance) || self.homes[n].souls.is_empty() {
+            // Nobody hurt, but everybody frightened.
+            self.happens(cause, Kind::Lightning, false, 600, 400);
             return;
         }
         let night = Night {
@@ -486,13 +534,23 @@ impl Counts {
             left: f::REBUILD_MINUTES,
             event,
         });
+        self.happens(event, Kind::Lightning, false, 1000, 400);
     }
 
     fn strike_work(&mut self, dice: &mut Dice) {
         let standing: Vec<usize> = (0..self.works.built.len())
             .filter(|n| self.works.built[*n].stage != Stage::Ruined)
             .collect();
-        let work = &mut self.works.built[*dice.pick(&standing)];
+        self.damage(*dice.pick(&standing), dice);
+    }
+
+    pub(super) fn can_be_struck(&self, work: usize) -> bool {
+        let work = self.works.built.get(work);
+        work.is_some_and(|w| w.stage != Stage::Ruined)
+    }
+
+    pub(super) fn damage(&mut self, work: usize, dice: &mut Dice) {
+        let work = &mut self.works.built[work];
         let lost = f::DAMAGE.0 + dice.below(f::DAMAGE.1) as i32;
         if work.stage == Stage::Building {
             work.done -= work.done * i64::from(lost) / 1000;

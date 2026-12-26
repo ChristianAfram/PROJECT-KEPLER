@@ -20,6 +20,7 @@
 //! Somebody who was seen in full keeps their id here, and everybody else has a number
 //! by order of birth or arrival. [`look`] makes a full world of it all again.
 
+pub mod belief;
 mod folk;
 pub mod food;
 mod homes;
@@ -42,6 +43,7 @@ use crate::ledger::{Food, Money, Water};
 use crate::people::{HouseholdStatus, Occupation, Sex};
 use crate::works::{WorkKind, Works};
 use crate::world::{Land, StateHash, World};
+use belief::Belief;
 use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 pub use homes::Hearths;
 use log::{Log, Told};
@@ -120,6 +122,11 @@ impl Soul {
 
     pub fn age(&self, month: i32) -> i32 {
         (month - self.born).div_euclid(12)
+    }
+
+    /// Whom a power can point at while they are counted.
+    pub fn person(&self) -> PersonId {
+        PersonId(self.id)
     }
 
     fn was_seen(&self) -> bool {
@@ -325,6 +332,11 @@ pub struct Counts {
     need: i64,
     hands: [i64; 6],
     of_trade: [i64; 6],
+
+    /// What they believe, in a world with gods. Not part of the state of others, so
+    /// it is hashed apart.
+    #[serde(skip)]
+    belief: Option<Box<Belief>>,
 }
 
 impl Counts {
@@ -332,7 +344,6 @@ impl Counts {
     /// twelve years go on being remembered, but what they were is told no more.
     pub fn of(world: &World) -> Self {
         assert_eq!(world.tick % DAY, 0, "a settlement is counted at midnight");
-        assert!(world.gods.is_none(), "what people believe is not counted");
         let mut log = Log::default();
         let land = log.push(0, Told::Land, &[]);
         let residents = world.residents.len() as u32;
@@ -469,7 +480,10 @@ impl Counts {
             need: 0,
             hands: [0; 6],
             of_trade: [0; 6],
+            belief: None,
         };
+        let gods = world.gods.as_ref();
+        counts.belief = gods.map(|g| Box::new(Belief::counted(world, g, origin)));
         for household in &world.households {
             let purse = opening(world.money.balance(Money::Purse(household.id)));
             let souls = souls_of(world, &household.members);
@@ -580,7 +594,10 @@ impl Counts {
 
     /// Hash of the complete state, history included.
     pub fn hash(&self) -> StateHash {
-        let bytes = postcard::to_stdvec(self).expect("state serialises");
+        let mut bytes = postcard::to_stdvec(self).expect("state serialises");
+        if let Some(belief) = &self.belief {
+            bytes = postcard::to_extend(belief, bytes).expect("state serialises");
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -601,7 +618,23 @@ impl Counts {
         self.month(&mut Hearths::default());
     }
 
+    /// What they believe. `None` where there are no gods.
+    pub fn belief(&self) -> Option<&Belief> {
+        self.belief.as_deref()
+    }
+
+    pub(crate) fn belief_mut(&mut self) -> Option<&mut Belief> {
+        self.belief.as_deref_mut()
+    }
+
+    fn builds_a_shrine(&self) -> bool {
+        self.belief.as_ref().is_some_and(|b| b.builds())
+    }
+
     fn month(&mut self, hearths: &mut Hearths) {
+        if let Some(belief) = &mut self.belief {
+            belief.next_month(self.tick / MONTH);
+        }
         hearths.load(&self.homes);
         hearths.worth(&self.works);
         loop {
@@ -624,6 +657,7 @@ impl Counts {
         if self.tick % YEAR == 0 {
             self.close_year();
         }
+        self.month_of_belief();
     }
 
     /// The number of the next one who is born or comes.
@@ -637,7 +671,10 @@ impl Counts {
         let start = self.tick;
         if let Some((regime, command)) = self.sky.turn(climate, self.seed, start) {
             self.sky.regime = regime;
-            let because = command.map(|_| self.origin);
+            let because = command.map(|c| match c.0 ^ sky::HERE {
+                here if here < sky::HERE => EventId(here),
+                _ => self.origin,
+            });
             self.sky.forced_by = command;
             self.sky.regime_event = self.tell(Told::Weather { regime }, because.as_slice());
             if food::is_cold(regime) {
@@ -646,6 +683,8 @@ impl Counts {
         }
         let day = Day::draw(climate, self.seed, start, self.sky.regime);
         self.tick += DAY;
+        let sent = self.belief.as_mut().map(|b| std::mem::take(&mut b.rain_mm));
+        let rain_um = day.rain_um + i64::from(sent.unwrap_or(0)) * 1000;
         self.sky.pass(climate, self.tick, &day);
         if let Some(days_late) = self.sky.season_turned(climate, self.tick) {
             self.winter_turned(days_late);
@@ -656,16 +695,11 @@ impl Counts {
         } else {
             0.0
         };
-        self.waters.pass(
-            profile,
-            &self.land,
-            &self.sky,
-            self.tick,
-            day.rain_um,
-            watered,
-        );
-        let (soil, river) = self.waters.turn();
-        self.notice_ground(soil, river);
+        self.waters
+            .pass(profile, &self.land, &self.sky, self.tick, rain_um, watered);
+        let was = self.waters.soil_band;
+        let (_, river) = self.waters.turn();
+        self.notice_ground(was, river);
 
         let mut minutes = self.work(
             day.downpour(numbers::people::HEAVY_RAIN_UM_H),
@@ -677,6 +711,9 @@ impl Counts {
         minutes[0] = self.till(minutes[0], gains);
         self.gather(&mut minutes, gains);
         self.storm(&day, hearths);
+        if self.belief.is_some() {
+            self.pray_today();
+        }
     }
 
     fn close_year(&mut self) {

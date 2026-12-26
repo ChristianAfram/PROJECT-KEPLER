@@ -159,7 +159,7 @@ pub struct Faith {
 
 impl Faith {
     /// Somebody who begins with this.
-    fn new(trust: i32, fear: i32, why: Far) -> Self {
+    pub(crate) fn new(trust: i32, fear: i32, why: Far) -> Self {
         Self {
             trust,
             fear,
@@ -168,6 +168,32 @@ impl Faith {
             lost: [None; 2],
             ended: [None; 2],
         }
+    }
+
+    /// What somebody holds by now, of whom only that was counted. `before` is what they
+    /// held when last seen. `raised` and `lowered` are what moved it since, if anything
+    /// did.
+    pub(crate) fn counted(
+        before: Self,
+        held: [i32; 2],
+        raised: [Option<Far>; 2],
+        lowered: [Option<Far>; 2],
+    ) -> Self {
+        let mut now = before;
+        [now.trust, now.fear] = held;
+        now.trust_why = raised[0].unwrap_or(now.trust_why);
+        now.fear_why = raised[1].unwrap_or(now.fear_why);
+        for (n, feeling) in Feeling::ALL.into_iter().enumerate() {
+            if raised[n].is_some() || lowered[n].is_some() {
+                now.lost[n] = lowered[n];
+            }
+            if held[n] >= BELIEVES {
+                now.ended[n] = None;
+            } else if before.of(feeling) >= BELIEVES {
+                now.ended[n] = now.lost[n];
+            }
+        }
+        now
     }
 
     pub fn of(&self, feeling: Feeling) -> i32 {
@@ -336,6 +362,10 @@ pub struct Gods {
     pub shrines: Vec<Shrine>,
     /// Events from this number on have not been judged by `systems::faith` yet.
     pub judged: u32,
+    /// Whether they know other villages, see [`crate::settlements`]: then nobody here
+    /// can tell that a god is forgotten.
+    #[serde(skip)]
+    pub(crate) one_of_many: bool,
 }
 
 impl Gods {
@@ -482,7 +512,7 @@ pub fn did(events: &EventLog, what: EventId, god: God) -> bool {
 }
 
 /// How long a power goes on by itself.
-fn lasts(command: &Command) -> Tick {
+pub(crate) fn lasts(command: &Command) -> Tick {
     match command.bounded() {
         Command::Drought { years } | Command::Cold { years } | Command::Fair { years } => {
             Tick::from(years) * YEAR
@@ -528,6 +558,7 @@ impl World {
             faith: faith.collect(),
             shrines: Vec::new(),
             judged: self.events.len() as u32,
+            one_of_many: false,
         };
         for god in God::ALL {
             let (trust, fear) = gods.mean(god);
@@ -624,6 +655,16 @@ impl World {
 }
 
 impl Standing {
+    /// Let it have so much to spend here, at the cost of the other villages it knows.
+    pub(crate) fn hand(&mut self, favour: i64) {
+        let more = favour - self.held();
+        if more > 0 {
+            self.favour.transfer(Favour::Elsewhere, Favour::Held, more);
+        } else if more < 0 {
+            self.favour.transfer(Favour::Held, Favour::Elsewhere, -more);
+        }
+    }
+
     pub(crate) fn is_forgotten(&self, now: Tick) -> bool {
         self.lost.is_none() && now - self.last_believed >= FORGOTTEN_AFTER
     }

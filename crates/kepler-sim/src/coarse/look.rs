@@ -16,17 +16,20 @@ use std::collections::BTreeMap;
 
 use super::folk::{MAX_AWAY, of_age_or_mishap, yearly_risk};
 use super::log::{Entry, Told};
+use super::numbers::faith::CLEAR;
+use super::sky::HERE;
 use super::{Counts, Death, Gone, Home, Lived, NOBODY, Soul, UNSEEN};
 use crate::clock::{DAY, MONTH, Tick, YEAR};
-use crate::commands::Recent;
-use crate::customs::CustomKind;
+use crate::commands::{Command, Mark, OpenStores, PENCE_PER_POUND, Recent};
+use crate::customs::{CustomKind, Tradition};
 use crate::dice::Dice;
-use crate::events::{Event, EventKind, StockBand};
+use crate::events::{Event, EventKind, Far, StockBand};
+use crate::gods::{FIRST_FAVOUR, Faith, Feeling, God, WithGods, price};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
-use crate::ledger::{Food, Money, Water};
+use crate::ledger::{Favour, Food, Money, Water};
 use crate::names::Names;
-use crate::people::{Activity, HouseholdStatus, Occupation, Person, Place, Sex, Status};
+use crate::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status};
 use crate::sim::Sim;
 use crate::works::Idea;
 use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, World};
@@ -47,8 +50,16 @@ impl Unwatched {
         }
     }
 
-    /// Stop watching, at the end of a day. Not for a world with gods or with roads:
-    /// what people believe and who is on the way is not counted.
+    /// The same, with or without gods who live on what people believe.
+    pub fn founded_among(land: Homeland, seed: u64, gods: WithGods) -> Self {
+        Self {
+            counts: Counts::of(Sim::found_among(land, seed, Tradition::Living, gods).world()),
+            left: None,
+        }
+    }
+
+    /// Stop watching, at the end of a day. Not for a world with roads: who is on the
+    /// way is not counted.
     pub fn leave(sim: Sim) -> Self {
         let world = sim.into_world();
         Self {
@@ -75,24 +86,67 @@ impl Unwatched {
     /// Watch again. By entry of the counted history, the event that it is from now on.
     pub(crate) fn look_and_find(self) -> (Sim, Vec<EventId>) {
         let Self { mut counts, left } = self;
-        let world = left.map_or_else(
-            || Sim::found(counts.homeland, counts.seed).into_world(),
+        let mut world = left.map_or_else(
+            || {
+                let gods = match counts.belief() {
+                    Some(_) => WithGods::On,
+                    None => WithGods::Off,
+                };
+                let sim = Sim::found_among(counts.homeland, counts.seed, Tradition::Living, gods);
+                sim.into_world()
+            },
             |world| *world,
         );
-        if counts.tick > counts.since {
+        // Powers can be used on it the moment it is left.
+        let used = counts.log.entries().len() > counts.origin.index() + 2;
+        if counts.tick > counts.since || used {
             counts.close_the_books();
             let look = Look::at(&counts, world);
             return (Sim::from_world(look.world), look.events);
         }
         // Only what stood there already was told: the land, the taking over, the weather.
         let events = vec![EventId(0), EventId(0), world.weather.regime_event];
+        if let (Some(gods), Some(belief)) = (&mut world.gods, counts.belief()) {
+            gods.one_of_many = belief.one_of_many;
+            for god in God::ALL {
+                gods.of_mut(god).hand(belief.of(god).hand.into());
+            }
+        }
         (Sim::from_world(world), events)
+    }
+
+    /// All the favour that the log says this god got here, less what it paid.
+    pub(crate) fn told_favour(&self, god: God) -> i64 {
+        let before = match &self.left {
+            Some(world) => told_favour(world, god),
+            None => FIRST_FAVOUR,
+        };
+        let told = self
+            .counts
+            .log
+            .entries()
+            .iter()
+            .filter_map(|e| e.told.favour());
+        let since: i64 = told
+            .filter(|(whose, _)| *whose == god)
+            .map(|(_, f)| f)
+            .sum();
+        let belief = self.counts.belief();
+        before + since + belief.map_or(0, |b| b.of(god).untold())
     }
 
     /// An event from before the counting began.
     pub(crate) fn known(&self, event: EventId) -> Option<&Event> {
         self.left.as_ref()?.events.get(event)
     }
+}
+
+/// The same of a full world.
+pub(crate) fn told_favour(world: &World, god: God) -> i64 {
+    let told = world.events.iter().filter_map(|e| e.kind.favour());
+    told.filter(|(whose, _)| *whose == god)
+        .map(|(_, f)| f)
+        .sum()
 }
 
 impl Counts {
@@ -106,6 +160,7 @@ impl Counts {
         if self.tick % YEAR != 0 {
             self.close_year();
         }
+        self.tell_gifts();
     }
 }
 
@@ -126,6 +181,54 @@ struct Late {
     told: Vec<EventId>,
     known: Vec<EventId>,
     person: Option<PersonId>,
+}
+
+/// What the gods gave and took while nobody looked, by the log.
+#[derive(Default)]
+struct Given {
+    grams: i64,
+    pence: i64,
+    rain_um: i64,
+    /// Food put out for them, grams.
+    offered: i64,
+    /// By god: out of prayers, thanks and offerings, and what powers cost.
+    favour: [[i64; 4]; 2],
+}
+
+impl Given {
+    fn by(counts: &Counts) -> Self {
+        let mut sum = Self::default();
+        for entry in counts.log.entries() {
+            match entry.told {
+                Told::Deed { god, command } => {
+                    sum.favour[god as usize][3] += price(&command);
+                    match command {
+                        Command::GiftGrain { tons } => sum.grams += i64::from(tons) * 1_000_000,
+                        Command::GiftMoney { pounds } => {
+                            sum.pence += i64::from(pounds) * PENCE_PER_POUND;
+                        }
+                        Command::Rain { mm } => sum.rain_um += i64::from(mm) * 1000,
+                        _ => {}
+                    }
+                }
+                Told::Gave {
+                    god,
+                    prayed,
+                    thanked,
+                    offered,
+                    kg,
+                } => {
+                    let gave = [prayed, thanked, offered].map(i64::from);
+                    for (all, more) in sum.favour[god as usize].iter_mut().zip(gave) {
+                        *all += more;
+                    }
+                    sum.offered += i64::from(kg) * 1000;
+                }
+                _ => {}
+            }
+        }
+        sum
+    }
 }
 
 struct Look<'a> {
@@ -162,6 +265,7 @@ impl<'a> Look<'a> {
         look.land();
         look.village(&homes);
         look.trouble();
+        look.believe();
         look.world.customs.heard = look.world.events.len();
         look.world.begin_month();
         look
@@ -322,7 +426,7 @@ impl<'a> Look<'a> {
                 return self.world.weather.regime_event;
             }
             Told::Weather { regime } => {
-                if !causes.is_empty() {
+                if entry.causes().next() == Some(self.counts.origin) {
                     let mut held = self.world.weather.held.iter();
                     causes.clear();
                     causes.extend(held.find(|h| h.until >= tick).map(|h| h.event));
@@ -410,7 +514,59 @@ impl<'a> Look<'a> {
             },
             Told::HouseBurned => EventKind::HouseBurned,
             Told::StoreBurned { kg } if kg > 0 => EventKind::StoreBurned { grams: grams(kg) },
+            Told::Deed { god, command } => {
+                // Whom or what it was aimed at only the counts know, if nobody saw them.
+                let known = match command {
+                    Command::Heal { person } | Command::Inspire { person, .. } => person.0 < UNSEEN,
+                    Command::Strike { at } => !matches!(at, Mark::Home(_)),
+                    _ => true,
+                };
+                match god {
+                    _ if !known => EventKind::Counted(entry.told),
+                    God::You => EventKind::Command(command),
+                    God::Rival => EventKind::RivalDeed(command),
+                }
+            }
+            Told::Credited {
+                god,
+                verdict,
+                right,
+                percent,
+            } if usize::from(percent) >= CLEAR => EventKind::Credited {
+                what: causes[0],
+                god,
+                verdict,
+                right,
+            },
+            Told::ShrineBegun { nth, god, built_of } => EventKind::ShrineBegun {
+                shrine: nth.into(),
+                god,
+                built_of,
+            },
+            Told::ShrineFinished { nth, god, built_of } => {
+                let begun = self.world.events.get(causes[0]);
+                EventKind::ShrineFinished {
+                    shrine: nth.into(),
+                    god,
+                    built_of,
+                    days: begun.map_or(0, |b| (tick - b.tick) / DAY) as i32,
+                }
+            }
+            Told::ShrineWorn { nth, god, built_of } => EventKind::ShrineWorn {
+                shrine: nth.into(),
+                god,
+                built_of,
+            },
+            Told::ShrineRuined { nth, god, built_of } => EventKind::ShrineRuined {
+                shrine: nth.into(),
+                god,
+                built_of,
+            },
+            Told::Forgotten { god } => EventKind::GodForgotten { god },
             told @ (Told::StoreBurned { .. }
+            | Told::Credited { .. }
+            | Told::Gave { .. }
+            | Told::Fever { .. }
             | Told::TakenOver { .. }
             | Told::Traders { .. }
             | Told::Kept { .. }
@@ -424,7 +580,12 @@ impl<'a> Look<'a> {
             | Told::Lived { .. }
             | Told::Looked { .. }) => EventKind::Counted(told),
         };
-        self.push(tick, kind, &causes)
+        let event = self.push(tick, kind.clone(), &causes);
+        if let (Some((god, command)), None) = (kind.deed(), kind.favour()) {
+            let favour = price(&command);
+            self.push(tick, EventKind::PowerPaid { god, favour }, &[event]);
+        }
+        event
     }
 
     // ---- the books ---------------------------------------------------------
@@ -440,6 +601,7 @@ impl<'a> Look<'a> {
             world.money.transfer(purse, Money::Treasury, i64::MAX);
         }
 
+        let given = Given::by(counts);
         let food = &counts.food;
         let livings = counts.homeland.profile().livings.iter();
         let won = livings.zip(&counts.stocks);
@@ -447,7 +609,8 @@ impl<'a> Look<'a> {
         let came = [
             (Food::Harvest, food.harvested),
             (Food::Bought, food.bought),
-            (Food::CarriedIn, food.carried_in),
+            (Food::CarriedIn, food.carried_in - given.grams),
+            (Food::Gift, given.grams),
         ];
         for (source, grams) in came.into_iter().chain(won) {
             world.food.transfer(source, Food::Granary, grams);
@@ -457,7 +620,8 @@ impl<'a> Look<'a> {
             (Food::Spoiled, food.spoiled),
             (Food::Sown, food.sown),
             (Food::Exported, food.sold),
-            (Food::CarriedOut, food.carried_out),
+            (Food::CarriedOut, food.carried_out - given.offered),
+            (Food::Offered, given.offered),
             (Food::Burnt, food.burnt),
         ];
         for (sink, grams) in went {
@@ -466,7 +630,12 @@ impl<'a> Look<'a> {
 
         let money = &counts.money;
         let beyond = Money::Hinterland;
-        world.money.transfer(beyond, Money::Treasury, money.earned);
+        world
+            .money
+            .transfer(beyond, Money::Treasury, money.earned - given.pence);
+        world
+            .money
+            .transfer(Money::Gift, Money::Treasury, given.pence);
         world.money.transfer(Money::Treasury, beyond, money.spent);
 
         let waters = &counts.waters;
@@ -479,8 +648,12 @@ impl<'a> Look<'a> {
         ] {
             world.water.transfer(store, all, i64::MAX);
         }
-        let rain = waters.came_um - world.water.in_stock() - waters.streams_um;
+        // The last of it falls only tomorrow.
+        let falling = counts.belief().map_or(0, |b| i64::from(b.rain_mm) * 1000);
+        let sent = given.rain_um - falling;
+        let rain = waters.came_um - world.water.in_stock() - waters.streams_um - sent;
         world.water.transfer(Water::Sky, all, rain);
+        world.water.transfer(Water::Summoned, all, sent);
         world
             .water
             .transfer(Water::Mountains, all, waters.streams_um);
@@ -493,6 +666,30 @@ impl<'a> Look<'a> {
             (Water::Snowpack, waters.snow_um),
         ] {
             world.water.transfer(all, store, um);
+        }
+        world
+            .water
+            .transfer(Water::Summoned, Water::Falling, falling);
+        self.keep_favour(&given);
+    }
+
+    fn keep_favour(&mut self, given: &Given) {
+        let (Some(belief), Some(gods)) = (self.counts.belief(), &mut self.world.gods) else {
+            return;
+        };
+        for god in God::ALL {
+            let [prayed, thanked, offered, paid] = given.favour[god as usize];
+            let standing = gods.of_mut(god);
+            let book = &mut standing.favour;
+            let hand = i64::from(belief.of(god).hand);
+            // Held never falls below nothing: first what was lent, then the rest.
+            let lent = hand - (book.balance(Favour::Held) + prayed + thanked + offered - paid);
+            book.transfer(Favour::Prayer, Favour::Held, prayed);
+            book.transfer(Favour::Thanks, Favour::Held, thanked);
+            book.transfer(Favour::Offering, Favour::Held, offered);
+            book.transfer(Favour::Elsewhere, Favour::Held, lent.max(0));
+            book.transfer(Favour::Held, Favour::Powers, paid);
+            book.transfer(Favour::Held, Favour::Elsewhere, (-lent).max(0));
         }
     }
 
@@ -812,7 +1009,13 @@ impl<'a> Look<'a> {
         weather.mean_c = f64::from(sky.mean_mc) / 1000.0;
         (weather.rain_um_h, weather.rain_today_um) = (0, 0);
         weather.held.clone_from(&sky.held);
+        for held in &mut weather.held {
+            if held.event.0 >= HERE {
+                held.event = self.events[(held.event.0 - HERE) as usize];
+            }
+        }
         weather.held_until = weather.held_until.filter(|_| sky.forced_by.is_some());
+        weather.held_until = sky.held.last().map(|h| h.until).or(weather.held_until);
         weather.last_cold = last_cold.or(weather.last_cold);
         weather.winter_event = winter;
 
@@ -970,6 +1173,7 @@ impl<'a> Look<'a> {
         economy.mouths_gone.extend(gone);
 
         self.ways(homes);
+        self.sacred();
     }
 
     /// More mouths and fewer since the counting began, each month's told by the next
@@ -1045,6 +1249,136 @@ impl<'a> Look<'a> {
         let works = &mut self.world.works;
         (works.built, works.idea) = (built, idea);
         works.labour = 0;
+    }
+
+    // ---- the gods ----------------------------------------------------------
+
+    /// What still stands open, and the shrines.
+    fn sacred(&mut self) {
+        let Some(belief) = self.counts.belief() else {
+            return;
+        };
+        let now = self.counts.tick;
+        let opened = self.entries().rev().find_map(|(entry, event)| {
+            let opens = |c: &Command| matches!(c, Command::OpenStores { .. });
+            matches!(&entry.told, Told::Deed { command, .. } if opens(command)).then_some(event)
+        });
+        if let Some(event) = opened {
+            self.world.powers.open_stores.clear();
+            if belief.open_stores > 0 {
+                self.world.powers.open_stores.push(OpenStores {
+                    until: now + Tick::from(belief.open_stores) * MONTH,
+                    given: 0,
+                    event,
+                });
+            }
+        }
+        let mut shrines = belief.shrines().to_vec();
+        for shrine in &mut shrines {
+            let gods = self.world.gods.as_ref();
+            let known = gods.and_then(|g| g.shrine(shrine.god, shrine.built_of));
+            let known = known.map(|(_, s)| (s.begun_by, s.event));
+            let (begun, event) = known.unwrap_or((self.looked, self.looked));
+            shrine.begun_by = self.event(shrine.begun_by, begun);
+            shrine.event = self.event(shrine.event, event);
+        }
+        let deeds: Vec<(God, Tick, EventId)> = self
+            .entries()
+            .filter_map(|(entry, event)| match entry.told {
+                Told::Deed { god, .. } => Some((god, entry.tick(), event)),
+                _ => None,
+            })
+            .collect();
+        let forgotten: Vec<(God, EventId)> = self
+            .entries()
+            .filter_map(|(entry, event)| match entry.told {
+                Told::Forgotten { god } => Some((god, event)),
+                _ => None,
+            })
+            .collect();
+        let lowered = God::ALL.map(|god| {
+            let own = belief.of(god);
+            let last = own.trust.lowered.max(own.fear.lowered);
+            (last != self.counts.origin).then(|| self.events[last.index()])
+        });
+        let Some(gods) = &mut self.world.gods else {
+            return;
+        };
+        gods.one_of_many = belief.one_of_many;
+        gods.shrines = shrines;
+        for god in God::ALL {
+            let standing = gods.of_mut(god);
+            let deed = deeds.iter().rev().find(|d| d.0 == god);
+            standing.last_deed = deed.map(|d| (d.1, d.2)).or(standing.last_deed);
+            let lost = forgotten.iter().find(|f| f.0 == god);
+            standing.lost = lost.map(|f| f.1).or(standing.lost);
+            standing.last_loss = lowered[god as usize].unwrap_or(standing.last_loss);
+            if let Some(months) = belief.of(god).empty_months() {
+                standing.last_believed = now - Tick::from(months) * MONTH;
+            }
+        }
+    }
+
+    /// Everybody holds so much of each god that the village holds what was counted, and
+    /// whoever held more than others still does. Why somebody holds it is what last
+    /// moved the village, unless that was before they came.
+    fn believe(&mut self) {
+        let Some(belief) = self.counts.belief() else {
+            return;
+        };
+        let Some(mut gods) = self.world.gods.take() else {
+            return;
+        };
+        let land = self.counts.homeland;
+        let world = &self.world;
+        let residents = &world.residents;
+        let mut dice = self.dice("what they hold", self.counts.tick);
+        let mut held = vec![[[0; 2]; 2]; residents.len()];
+        for god in God::ALL {
+            for feeling in Feeling::ALL {
+                let mut ranks: Vec<(i32, usize)> = residents
+                    .iter()
+                    .enumerate()
+                    .map(|(n, person)| {
+                        let luck = dice.below(MAX as usize + 1) as i32;
+                        let before = gods.faith(*person, god).map(|f| f.of(feeling));
+                        (before.unwrap_or(luck), n)
+                    })
+                    .collect();
+                ranks.sort_unstable();
+                let drawn = belief.of(god).mood(feeling).drawn(residents.len());
+                for ((_, n), much) in ranks.into_iter().zip(drawn) {
+                    held[n][god as usize][feeling as usize] = much;
+                }
+            }
+        }
+        let far = |event: EventId| Far { land, event };
+        let since = |entry: EventId, came: EventId| {
+            let event = self.events[entry.index()];
+            (entry != self.counts.origin && event > came).then_some(far(event))
+        };
+        let believe = |(n, person): (usize, &PersonId)| {
+            let origin = world.person(*person).origin;
+            let before = gods.faith.get(person).copied();
+            let before = before.unwrap_or([Faith::new(0, 0, far(origin)); 2]);
+            let now = God::ALL.map(|god| {
+                let own = belief.of(god);
+                let moods = Feeling::ALL.map(|of| own.mood(of));
+                let raised = moods.map(|m| since(m.raised, origin));
+                let lowered =
+                    moods.map(|m| since(m.lowered, origin).filter(|_| m.lowered > m.raised));
+                let held = held[n][god as usize];
+                Faith::counted(before[god as usize], held, raised, lowered)
+            });
+            (*person, now)
+        };
+        gods.faith = residents.iter().enumerate().map(believe).collect();
+        for god in God::ALL {
+            let (trust, fear) = gods.mean(god);
+            gods.of_mut(god).told = (trust, fear, self.looked);
+        }
+        gods.judged = world.events.len() as u32;
+        self.world.gods = Some(gods);
     }
 
     // ---- what is found -----------------------------------------------------
