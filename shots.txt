@@ -1,0 +1,14 @@
+tree_after_cwillow --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at -575,246 --quality high
+tree_after_cwillowoct --years 5 --month 10 --hour 16 --distance 40 --pitch 6 --at -575,246 --quality high
+tree_after_cpoplar --years 5 --month 6 --hour 10 --distance 70 --pitch 6 --at -550,598 --quality high
+tree_after_cpoplarjan --years 5 --month 1 --hour 12 --distance 70 --pitch 6 --at -550,598 --quality high
+tree_after_cbirch --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at -495,568 --quality high
+tree_after_cbirchoct --years 5 --month 10 --hour 16 --distance 40 --pitch 6 --at -495,568 --quality high
+tree_after_coak --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at -421,-9 --quality high
+tree_after_coakoct --years 5 --month 10 --hour 16 --distance 40 --pitch 6 --at -421,-9 --quality high
+tree_after_coakjan --years 5 --month 1 --hour 12 --distance 40 --pitch 6 --at -421,-9 --quality high
+tree_after_chedgec --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at 104,-345 --quality high
+tree_after_coldoak --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at 148,-121 --quality high
+tree_after_capple --years 5 --month 6 --hour 10 --distance 40 --pitch 6 --at -40,-6 --quality high
+tree_after_eyeoak --years 5 --month 6 --hour 12 --distance 14 --pitch 2 --at -421,-9 --quality high
+tree_after_eyehedge --years 5 --month 6 --hour 18 --distance 14 --pitch 3 --at 104,-345 --turn 45 --quality high
