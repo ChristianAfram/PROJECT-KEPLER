@@ -198,7 +198,7 @@ impl System for Economy {
             let need = world.household_need(home);
             let shop = shop(world, home, need, ration);
             buy_goods(world, home, need);
-            judge_food(world, home, shop);
+            judge_food(world, home, need, shop);
             judge_work(world, home, need);
         }
     }
@@ -545,7 +545,7 @@ fn buy_goods(world: &mut World, home: HouseholdId, need: i64) {
     }
 }
 
-fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
+fn judge_food(world: &mut World, home: HouseholdId, need: i64, shop: Shop) {
     let house = &mut world.households[home.index()];
     let open = house.short;
     if shop.obtained < SHORT_BELOW {
@@ -566,6 +566,8 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
             causes.extend(burnt_pantry(world, home));
+            let missing = need * (SHORT_BELOW - shop.obtained) / 1000;
+            causes.extend(gifts_missed(world, home, missing));
             causes.extend(meagre_since(world, store));
             if world.customs.relief().workerless < SHORT_BELOW && !has_worker(world, home) {
                 // The founders would have fed them like everybody else.
@@ -608,6 +610,39 @@ fn burnt_pantry(world: &World, home: HouseholdId) -> Option<EventId> {
             && day_before.contains(&e.tick)
     });
     fire.map(|e| e.id)
+}
+
+/// What this household gave to others while food was scarce, if today they would have
+/// enough with it. As long as the store is ample a pantry fills up again, and on the
+/// smallest ration a full one is gone after `LASTS`.
+fn gifts_missed(world: &World, home: HouseholdId, missing: i64) -> Vec<EventId> {
+    const LASTS: Tick = PANTRY_DAYS * 1000 / (1000 - RATION_FLOOR) * DAY;
+    if world.ties.is_none() || world.economy.store_band == StoreBand::Ample {
+        return Vec::new();
+    }
+    let since = world.economy.store_event;
+    let mut gifts: Vec<EventId> = Vec::new();
+    let mut given = 0;
+    for giver in &world.household(home).members {
+        let log = world.events.history(*giver).iter().rev();
+        let log = log.filter_map(|e| world.events.get(*e));
+        // What they gave before they moved here was from another pantry.
+        let log = log.take_while(|e| !matches!(e.kind, EventKind::Married | EventKind::TakenIn));
+        for event in log.take_while(|e| e.id > since && world.tick - e.tick <= LASTS) {
+            if let EventKind::FoodShared { grams } = event.kind
+                && event.people.first() == Some(giver)
+                && event.household != Some(home)
+            {
+                gifts.push(event.id);
+                given += grams;
+            }
+        }
+    }
+    if given < missing {
+        return Vec::new();
+    }
+    gifts.sort_unstable();
+    gifts
 }
 
 fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
@@ -1314,5 +1349,49 @@ mod tests {
         let home = burnt_out.expect("somebody's house");
         world.tick += DAY;
         assert_eq!(burnt_pantry(&world, home), None);
+    }
+    /// The store is empty and every pantry full. One home gives half a week of it away
+    /// and goes short sooner; another gives a mouthful, which changes nothing.
+    #[test]
+    fn who_goes_short_because_they_gave_says_so() {
+        let mut world = Sim::new(3).world().clone();
+        world.bind(crate::Bonds::On);
+        let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+        for &home in &homes {
+            let full = PANTRY_DAYS * world.household_need(home);
+            let missing = (full - world.food.balance(Food::Pantry(home))).max(0);
+            let pantry = Food::Pantry(home);
+            world.food.transfer(Food::Granary, pantry, missing);
+        }
+        world.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        world.tick += DAY;
+        Economy::run(&mut world);
+        let [much, little, to] = [homes[0], homes[1], homes[2]];
+        let gave = [(much, 7 * world.household_need(much) / 2), (little, 1)];
+        let gave = gave.map(|(home, grams)| {
+            let people = [home, to].map(|h| world.household(h).members[0]);
+            let (from, pantry) = (Food::Pantry(home), Food::Pantry(to));
+            world.food.transfer(from, pantry, grams);
+            let kind = EventKind::FoodShared { grams };
+            let tick = world.tick;
+            world
+                .events
+                .push(tick, kind, &[FOUNDING], &people, Some(to), false)
+        });
+        for _ in 0..12 {
+            world.tick += DAY;
+            Economy::run(&mut world);
+            eat(&mut world);
+        }
+        let short = |home: HouseholdId| {
+            let event = world.household(home).short.expect("short");
+            world.events.get(event).expect("logged")
+        };
+        assert!(short(much).tick < short(little).tick);
+        assert!(short(much).causes.contains(&gave[0]));
+        for home in [little, to] {
+            let causes = &short(home).causes;
+            assert!(!gave.iter().any(|g| causes.contains(g)), "{causes:?}");
+        }
     }
 }

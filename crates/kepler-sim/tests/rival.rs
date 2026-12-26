@@ -1,6 +1,9 @@
 //! The rival in worlds left to themselves. What it does when faith is set by hand
 //! is tested in `systems::rival`, which alone can set it.
 
+mod common;
+
+use common::Gated;
 use kepler_sim::clock::{DAY, YEAR};
 use kepler_sim::gods::{God, price};
 use kepler_sim::ledger::Favour;
@@ -44,7 +47,7 @@ fn fair(world: &World, at: &str) {
 fn it_acts_in_at_least_18_of_20_worlds_of_20_years_and_no_two_alike() {
     let lived = |seed: u64| {
         let land = Homeland::ALL[seed as usize % 4];
-        let mut sim = Sim::found_among(land, seed, Tradition::Living, WithGods::On);
+        let mut sim = Sim::found_among(land, seed, Tradition::Living, WithGods::On).ordered();
         sim.advance(20 * YEAR);
         fair(sim.world(), &format!("{land} seed {seed}"));
         deeds(sim.world())
@@ -63,7 +66,8 @@ fn it_acts_in_at_least_18_of_20_worlds_of_20_years_and_no_two_alike() {
 #[test]
 fn the_same_seed_gives_the_same_rival_on_one_thread_and_four() {
     let lived = |threads: usize| {
-        let mut realm = Realm::found_among(7, Tradition::Living, Roads::Open, WithGods::On);
+        let mut realm =
+            Realm::found_among(7, Tradition::Living, Roads::Open, WithGods::On).ordered();
         realm.advance_on(threads, 8 * YEAR);
         let deeds: Vec<_> = realm.lands().iter().map(deeds).collect();
         for land in realm.lands() {

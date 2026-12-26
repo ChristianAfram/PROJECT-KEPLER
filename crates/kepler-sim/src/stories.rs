@@ -3,8 +3,10 @@
 //!
 //! Everything here is a function of the state; nothing is stored in the world. A
 //! [`Story`] is four to six events of the log, at least four of them about the same
-//! people or houses, over at least two years, one of which is its turn. Each sentence is about one of them and
-//! says only what the log and the register know. No event is in two stories of a world.
+//! people or houses, over at least two years. One of them is its turn, and at least four
+//! hang together with it as causes and what came of them. Each sentence is about one
+//! event and says only what the log and the register know. No event is in two stories of
+//! a world.
 //!
 //! How one is found: a feud, a love, a lover who was passed over, help that was given
 //! or refused, an idea that was not listened to, and a family that hunger struck each
@@ -166,14 +168,34 @@ struct Plot {
 const KEY: i32 = 10;
 
 impl Plot {
+    /// The events that are told, of those found, which are sorted by worth: the turn
+    /// and what is bound to it by causes, as many as a story takes, then whatever is
+    /// worth most. `None` if too few hang together.
+    fn chosen(&self, world: &World) -> Option<Vec<EventId>> {
+        let causes = |e: &EventId| world.events.get(*e).map_or(&[][..], |e| &e.causes);
+        let bound = |a: &EventId, b: &EventId| causes(a).contains(b) || causes(b).contains(a);
+        let mut found = self.events.iter().map(|(_, e)| *e);
+        let mut chosen = vec![found.find(|e| *e == self.turn)?];
+        while chosen.len() < FEWEST {
+            let mut found = self.events.iter().map(|(_, e)| *e);
+            let next = found.find(|e| !chosen.contains(e) && chosen.iter().any(|c| bound(c, e)));
+            chosen.push(next?);
+        }
+        for (_, event) in &self.events {
+            if chosen.len() < MOST && !chosen.contains(event) {
+                chosen.push(*event);
+            }
+        }
+        Some(chosen)
+    }
+
     fn story(mut self, world: &World) -> Option<Story> {
         self.events.sort_unstable_by_key(|(worth, e)| (-worth, *e));
         self.events.dedup_by_key(|(_, e)| *e);
         // The same event twice with unlike worth.
         let mut seen = BTreeSet::new();
         self.events.retain(|(_, e)| seen.insert(*e));
-        self.events.truncate(MOST);
-        let mut events: Vec<EventId> = self.events.iter().map(|(_, e)| *e).collect();
+        let mut events = self.chosen(world)?;
         events.sort_unstable();
         let tick = |e: &EventId| world.events.get(*e).map(|e| e.tick);
         let (from, until) = (tick(events.first()?)?, tick(events.last()?)?);
@@ -185,10 +207,8 @@ impl Plot {
                 .iter()
                 .any(|p| e.people.contains(p) || at_home(p))
         });
-        let whole = about_them.count() >= FEWEST
-            && until - from >= LEAST_SPAN
-            && events.contains(&self.turn)
-            && events[0] != self.turn;
+        let whole =
+            about_them.count() >= FEWEST && until - from >= LEAST_SPAN && events[0] != self.turn;
         if !whole {
             return None;
         }
@@ -399,12 +419,17 @@ impl<'w> Finder<'w> {
         };
         let mut events = vec![(KEY, married.id)];
         let mut weight = 10;
-        let loved = self.cause(married, |k| matches!(k, EventKind::FellInLove { .. }));
+        // Not whom one of them would not have instead.
+        let between = |is: fn(&EventKind) -> bool| {
+            let named = self.cause(married, is);
+            named.filter(|e| e.people.contains(&a) && e.people.contains(&b))
+        };
+        let loved = between(|k| matches!(k, EventKind::FellInLove { .. }));
         if let Some(love) = loved {
             events.push((KEY - 1, love.id));
             events.extend(self.first_met(love));
             weight += 15;
-        } else if let Some(friends) = self.cause(married, |k| *k == EventKind::Befriended) {
+        } else if let Some(friends) = between(|k| *k == EventKind::Befriended) {
             events.push((KEY - 2, friends.id));
             weight += 5;
         }
@@ -562,11 +587,13 @@ impl<'w> Finder<'w> {
                 && (gave(e) || refused(e))
                 && (e.people.first() == Some(&asker) || gave(e) != gave(first))
         });
-        let (turn, mut weight) = match turn {
-            Some(turn) if turn.people.first() == Some(&asker) => (turn.id, 75),
-            Some(turn) => (turn.id, 60),
-            None => (first.id, 35),
+        let turn = turn?;
+        let mut weight = if turn.people.first() == Some(&asker) {
+            75
+        } else {
+            60
         };
+        let turn = turn.id;
         let mut events: Vec<(i32, EventId)> = Vec::new();
         for event in between {
             let worth = if event.id == first.id || event.id == turn {
@@ -861,7 +888,8 @@ impl<'a> Teller<'a> {
             (EventKind::FellOut, Some(a), Some(b)) => {
                 let cause = event.causes.first().and_then(|c| self.world.events.get(*c));
                 let other = self.world.person(b);
-                let child = other.mother == Some(a) || other.father == Some(a);
+                let married = cause.is_some_and(|c| c.kind == EventKind::Married);
+                let child = married && (other.mother == Some(a) || other.father == Some(a));
                 let died = cause.is_some_and(|c| matches!(c.kind, EventKind::Died { .. }));
                 let (a, b) = (self.who(a, t), self.whom(b, t));
                 if child {
@@ -914,7 +942,7 @@ impl<'a> Teller<'a> {
             (EventKind::IdeaPassedOver { work }, Some(a), Some(b)) => {
                 let (a, b) = (self.who(a, t), self.whom(b, t));
                 format!(
-                    "{a} spoke for {} too, but the village listened to {b}",
+                    "{a} would have spoken for {}, but the village listened to {b}",
                     one_work(*work)
                 )
             }
@@ -1189,7 +1217,7 @@ pub(crate) fn between(world: &World, event: &Event) -> String {
         }
         EventKind::IdeaPassedOver { work } => {
             let work = one_work(work);
-            format!("{one}, spoke for {work} too, but the village listened to {other}")
+            format!("{one}, would have spoken for {work}, but the village listened to {other}")
         }
         _ => format!("{one}, met {other}"),
     }
@@ -1225,5 +1253,93 @@ fn fell_out(world: &World, event: &Event, other: &str) -> String {
             one_work(*work)
         ),
         _ => format!("fell out with {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::customs::Tradition;
+    use crate::ties::Bonds;
+    use crate::valley::Valley;
+    use crate::works::WorkKind;
+
+    fn village() -> World {
+        let valley = Valley::generate_in(crate::Homeland::Valley, 1);
+        let mut world = World::found(1, &valley, Tradition::Living);
+        world.bind(Bonds::On);
+        world
+    }
+
+    fn log(
+        world: &mut World,
+        tick: Tick,
+        kind: EventKind,
+        causes: &[EventId],
+        people: &[PersonId],
+    ) -> EventId {
+        world.events.push(tick, kind, causes, people, None, false)
+    }
+
+    /// The last sentence of a story of these events.
+    fn told(world: &World, people: &[PersonId], events: &[EventId]) -> String {
+        let plot = Plot {
+            kind: StoryKind::Feud,
+            title: String::new(),
+            people: people.to_vec(),
+            events: Vec::new(),
+            turn: events[0],
+            ended: true,
+            weight: 0,
+        };
+        let told = Teller::new(world, &plot, events).tell();
+        told.last().expect("told").text.clone()
+    }
+
+    #[test]
+    fn who_was_not_asked_did_not_speak() {
+        let mut world = village();
+        let [a, b] = [0, 9].map(PersonId);
+        let work = WorkKind::Mill;
+        let kind = EventKind::IdeaPassedOver { work };
+        let event = log(&mut world, 0, kind, &[EventId(0)], &[a, b]);
+        let told = [
+            told(&world, &[a, b], &[event]),
+            describe(&world, world.events.get(event).expect("logged")),
+        ];
+        for told in told {
+            assert!(told.contains("would have spoken for a mill"), "{told}");
+        }
+    }
+
+    /// A parent casts a child out for whom it married. Any other quarrel between
+    /// them is one like others have.
+    #[test]
+    fn only_a_wedding_makes_an_outcast() {
+        let mut world = village();
+        let child = world.people.iter().find(|p| p.mother.is_some());
+        let child = child.expect("a child").id;
+        let parent = world.person(child).mother.expect("found by her");
+        let other = world
+            .people
+            .iter()
+            .find(|p| p.mother.is_none() && p.id != parent);
+        let other = other.expect("somebody else").id;
+        let married = [child, other];
+        for (cause, people, cast_out) in [
+            (EventKind::Married, married, true),
+            (EventKind::FoodRefused, [child, parent], false),
+        ] {
+            let cause = log(&mut world, 0, cause, &[EventId(0)], &people);
+            let event = log(
+                &mut world,
+                0,
+                EventKind::FellOut,
+                &[cause],
+                &[parent, child],
+            );
+            let told = told(&world, &[parent, child], &[event]);
+            assert_eq!(told.contains("cast out"), cast_out, "{told}");
+        }
     }
 }

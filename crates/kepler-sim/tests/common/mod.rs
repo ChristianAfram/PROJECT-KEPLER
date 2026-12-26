@@ -2,7 +2,8 @@
 //!
 //! `KEPLER_GODS=on KEPLER_TIES=on cargo test --release` founds the worlds of these
 //! gates with gods and with ties; without them they are as they were. What is cheap
-//! goes through [`BOTH`] every time.
+//! goes through [`BOTH`] every time. The gates of belief, which are younger than gods,
+//! choose their gods themselves and take only the ties from here.
 
 #![allow(dead_code)]
 
@@ -15,7 +16,8 @@ pub trait Gated: Sized {
     fn gated(self) -> Self;
     /// The same for a gate about powers that have to be carried out: without gods
     /// whatever is asked, because where there are gods powers cost favour, and at the
-    /// founding no god has enough for a drought. Payment and refusal are gate B1.
+    /// founding no god has enough for a drought. Payment and refusal are gate B1. Also
+    /// for a founding that has its gods, or none, by itself.
     fn ordered(self) -> Self;
 }
 

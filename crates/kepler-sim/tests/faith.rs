@@ -1,11 +1,13 @@
 //! Milestone 5: gates B1 to B5 and the hash part of B7, and what all of faith rests on.
 //! The wording and the numbers are those of `docs/GATES.md`.
 
+mod common;
 mod players;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use common::Gated;
 use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::Far;
 use kepler_sim::gods::{
@@ -19,11 +21,11 @@ use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, Wit
 use players::Player;
 
 fn sim(land: Homeland, seed: u64) -> Sim {
-    Sim::found_among(land, seed, Tradition::Living, WithGods::On)
+    Sim::found_among(land, seed, Tradition::Living, WithGods::On).ordered()
 }
 
 fn realm(seed: u64) -> Realm {
-    Realm::found_among(seed, Tradition::Living, Roads::Open, WithGods::On)
+    Realm::found_among(seed, Tradition::Living, Roads::Open, WithGods::On).ordered()
 }
 
 fn held(world: &World, god: God) -> i64 {
@@ -226,7 +228,7 @@ fn gods_survive_saving_and_the_past_can_be_lived_again() {
     }
     assert_eq!(loaded.hash(), sim.hash());
     // A world without gods is another world.
-    let without = Sim::found(Homeland::Woods, 5);
+    let without = Sim::found(Homeland::Woods, 5).ordered();
     assert!(archive.put(TRUNK, without).is_err());
 }
 
@@ -782,7 +784,7 @@ fn a_cruel_god_has_a_smaller_village() {
 #[test]
 fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
     let without = |run: &Lived, rival: bool| {
-        let mut sim = Sim::found(run.land, run.seed);
+        let mut sim = Sim::found(run.land, run.seed).ordered();
         for (tick, _, command) in run.deeds.iter().filter(|d| rival || d.1 == God::You) {
             sim.advance(tick - sim.world().tick);
             sim.apply(*command);
