@@ -99,6 +99,11 @@ pub struct FoodBook {
     pub sold: i64,
     pub carried_out: i64,
     pub burnt: i64,
+    /// With those who founded another settlement.
+    pub founders: i64,
+    /// To another settlement, and from one.
+    pub sent: i64,
+    pub received: i64,
 }
 
 impl FoodBook {
@@ -110,6 +115,9 @@ impl FoodBook {
             - self.sold
             - self.carried_out
             - self.burnt
+            - self.founders
+            - self.sent
+            + self.received
     }
 }
 
@@ -121,6 +129,11 @@ pub struct MoneyBook {
     pub earned: i64,
     /// Beyond the map: for goods, grain, stone and iron, and in leavers' purses.
     pub spent: i64,
+    /// With those who founded another settlement.
+    pub founders: i64,
+    /// To another settlement, and from one.
+    pub sent: i64,
+    pub received: i64,
 }
 
 fn on_curve(curve: &[(f64, f64)], x: f64) -> f64 {

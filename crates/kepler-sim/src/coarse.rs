@@ -22,12 +22,16 @@
 
 mod folk;
 pub mod food;
+pub mod found;
 mod homes;
 pub mod log;
 pub mod look;
 mod numbers;
 pub mod sky;
 mod ways;
+pub(crate) mod wed;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +41,7 @@ use crate::customs::Customs;
 use crate::dice::Dice;
 use crate::events::{DeathReason, Event, EventKind};
 use crate::homeland::{Drinks, Homeland};
-use crate::ids::{EventId, PersonId};
+use crate::ids::{EventId, PersonId, Who};
 use crate::ledger::{Food, Money, Water};
 use crate::people::{HouseholdStatus, Occupation, Sex};
 use crate::works::{WorkKind, Works};
@@ -125,6 +129,12 @@ impl Soul {
     fn was_seen(&self) -> bool {
         self.id < UNSEEN
     }
+
+    /// Whose surname they bear: the father's, else the mother's, else one of their own.
+    fn elder(&self) -> u32 {
+        let elders = [self.father, self.mother];
+        elders.into_iter().find(|n| *n != NOBODY).unwrap_or(self.id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +207,11 @@ pub struct Heads {
     pub away_died: i64,
     /// Gone for good.
     pub away_lost: i64,
+    /// Went to found another settlement.
+    pub founders: i64,
+    /// Went to live in another, and came from one.
+    pub sent: i64,
+    pub received: i64,
 }
 
 /// What is told once a year.
@@ -268,6 +283,8 @@ struct Fates {
     ended: Vec<(u32, Tick)>,
     /// Away for longer than anybody comes back from.
     lost: Vec<Gone>,
+    /// Went to live in another settlement: who, when, and in what land.
+    moved: Vec<(u32, Tick, Homeland)>,
 }
 
 impl Fates {
@@ -314,6 +331,10 @@ pub struct Counts {
     since: Tick,
     /// How many were born or came since, which numbers them.
     numbered: u32,
+    /// Nameless people beyond the land, of whom strangers come.
+    nameless: i64,
+    /// Who came from other settlements and lives, by number.
+    incomers: BTreeMap<u32, wed::Incomer>,
     fates: Fates,
 
     /// By trade, what each worked today for the common store and at their own craft,
@@ -334,7 +355,8 @@ impl Counts {
         assert_eq!(world.tick % DAY, 0, "a settlement is counted at midnight");
         assert!(world.gods.is_none(), "what people believe is not counted");
         let mut log = Log::default();
-        let land = log.push(0, Told::Land, &[]);
+        let founded = world.events.get(EventId(0)).map_or(0, |e| e.tick);
+        let land = log.push(founded, Told::Land, &[]);
         let residents = world.residents.len() as u32;
         let homes = world.resident_households().count() as u32;
         let taken = Told::TakenOver { residents, homes };
@@ -463,6 +485,8 @@ impl Counts {
             flooded: false,
             since: world.tick,
             numbered: 0,
+            nameless: world.census.hinterland_pool(),
+            incomers: BTreeMap::new(),
             fates: Fates::default(),
             hours: [[0; 2]; 6],
             site_minutes: 0,
@@ -517,6 +541,28 @@ impl Counts {
         self.homes.iter().map(|h| h.souls.len() as i64).sum()
     }
 
+    /// Who somebody is who came from another settlement.
+    pub(crate) fn incomer(&self, number: u32) -> Option<Who> {
+        self.incomers.get(&number).map(|i| i.who)
+    }
+
+    pub(crate) fn incomers(&self) -> impl Iterator<Item = (u32, Who)> {
+        self.incomers.iter().map(|(n, i)| (*n, i.who))
+    }
+
+    /// Of everybody who is followed, and of their parents, by number.
+    pub(crate) fn numbers_and_parents(&self) -> impl Iterator<Item = u32> {
+        let away = self.away.iter().flat_map(|g| &g.souls);
+        let all = self.homes.iter().flat_map(|h| &h.souls).chain(away);
+        let numbers = all.flat_map(|s| [s.id, s.mother, s.father]);
+        numbers.filter(|n| *n != NOBODY)
+    }
+
+    /// Who lives here, by number.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> {
+        self.homes.iter().flat_map(|h| &h.souls).map(|s| s.id)
+    }
+
     fn heads_away(&self) -> i64 {
         self.away.iter().map(|g| g.souls.len() as i64).sum()
     }
@@ -551,12 +597,21 @@ impl Counts {
             ("food", self.food_here() - self.food.held()),
             (
                 "money",
-                self.money_here() - self.money.opening - self.money.earned + self.money.spent,
+                self.money_here() - self.money.opening - self.money.earned
+                    + self.money.spent
+                    + self.money.founders
+                    + self.money.sent
+                    - self.money.received,
             ),
             ("water", self.waters.error()),
             (
                 "people",
-                self.heads() - c.opening - c.born - c.came - c.returned + c.died + c.left,
+                self.heads() - c.opening - c.born - c.came - c.returned
+                    + c.died
+                    + c.left
+                    + c.founders
+                    + c.sent
+                    - c.received,
             ),
             (
                 "people away",
@@ -716,6 +771,16 @@ impl Counts {
     }
 
     // ---- plumbing ----------------------------------------------------------
+
+    /// Numbers go on from those given before somebody looked, so that nobody ever gets
+    /// that of another.
+    pub(crate) fn number_from(&mut self, given: u32) {
+        self.numbered = given;
+    }
+
+    pub(crate) fn numbers_given(&self) -> u32 {
+        self.numbered
+    }
 
     fn tell(&mut self, told: Told, because: &[EventId]) -> EventId {
         self.log.push(self.tick, told, because)

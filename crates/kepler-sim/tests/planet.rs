@@ -1,14 +1,19 @@
-//! Gate W1: a land that makes sense. The limits are those of `docs/GATES.md`;
-//! where it gives no number, the one used is a constant here.
+//! Gates W1, a land that makes sense, and W2, villages found villages. The limits are
+//! those of `docs/GATES.md`; where it gives no number, the one used is a constant here.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kepler_sim::Homeland;
+use kepler_sim::coarse::Counts;
+use kepler_sim::continent::Continent;
 use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
 use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
+use kepler_sim::settlements::{Life, Settlement};
 
 const SEEDS: u64 = 20;
 const MOST_SECONDS: f64 = 10.0;
@@ -550,4 +555,85 @@ fn every_site_knows_the_climate_of_its_place_by_its_own_seasons() {
         );
     }
     assert!(north > 500 && south > 500, "{north} {south}");
+}
+
+/// Gate W2.
+const W2_SEEDS: u64 = 10;
+const W2_YEARS: u32 = 1000;
+const W2_SETTLEMENTS: usize = 300;
+const W2_OF_TEN: usize = 8;
+
+fn counts(village: &Settlement) -> &Counts {
+    match &village.life {
+        Life::Coarse(far) => &far.counts,
+        Life::Full(_) => panic!("nobody looked at {}", village.id),
+    }
+}
+
+/// How many are lived in at the end, and what is wrong with their foundings.
+fn found_villages(seed: u64) -> (usize, Vec<String>) {
+    let mut land = Continent::new(Planet::new(seed)).expect("room for four villages");
+    land.advance_years(W2_YEARS, 1);
+    let mut wrong = land.audit();
+    let mut taken: BTreeMap<_, [i64; 3]> = BTreeMap::new();
+    for village in &land.villages()[4..] {
+        let founding = village.founded.as_ref().expect("founded by somebody");
+        let all = [
+            founding.people().count() as i64,
+            founding.food(),
+            founding.money(),
+        ];
+        // The books of the daughter begin with what her founders brought.
+        let counts = counts(village);
+        let brought = [all[0], counts.food.opening, counts.money.opening];
+        if brought != all || all.contains(&0) {
+            wrong.push(format!("{}: {all:?} went, {brought:?} came", village.id));
+        }
+        let sums = taken.entry(founding.mother).or_default();
+        sums.iter_mut()
+            .zip(all)
+            .for_each(|(sum, more)| *sum += more);
+        // The founding, those who set out, and at least one reason for it.
+        let chain = land.how_founded(village.id);
+        let from_mother = chain.get(1).is_some_and(|c| c.village == founding.mother);
+        if chain.len() < 3 || !from_mother {
+            wrong.push(format!("{}: founded without a cause", village.id));
+        }
+    }
+    for village in land.villages() {
+        let counts = counts(village);
+        let (heads, food) = (counts.census.founders, counts.food.founders);
+        let gave = [heads, food, counts.money.founders];
+        if gave != taken.remove(&village.id).unwrap_or_default() {
+            wrong.push(format!("{}: gave {gave:?}, not what they took", village.id));
+        }
+    }
+    let (living, all) = (land.living().count(), land.villages().len());
+    let people: i64 = land.living().map(|v| v.life.residents()).sum();
+    println!("seed {seed}: {living} settlements with {people} people, {all} founded in all");
+    (living, wrong)
+}
+
+#[test]
+fn w2_villages_found_villages() {
+    let next = AtomicU64::new(1);
+    let work = || {
+        let seeds = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
+        let seeds = seeds.take_while(|s| *s <= W2_SEEDS);
+        seeds.map(found_villages).collect::<Vec<_>>()
+    };
+    let all: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+        let other = scope.spawn(work);
+        let mut mine = work();
+        mine.extend(other.join().expect("the villages live"));
+        mine
+    });
+    assert_eq!(all.len() as u64, W2_SEEDS);
+    let wrong: Vec<&String> = all.iter().flat_map(|(_, wrong)| wrong).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let enough = all.iter().filter(|(n, _)| *n >= W2_SETTLEMENTS).count();
+    assert!(
+        enough >= W2_OF_TEN,
+        "{enough} of {W2_SEEDS} seeds have {W2_SETTLEMENTS} settlements"
+    );
 }

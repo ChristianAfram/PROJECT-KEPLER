@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, Date, MONTH, Season, Tick};
+use crate::coarse::log::Told;
 use crate::commands::Recent;
 use crate::customs::{Custom, CustomKind};
 use crate::events::EventKind;
@@ -644,6 +645,10 @@ impl World {
         let net = self.events.iter().map(|e| match e.kind {
             EventKind::SetOut { .. } => -(e.people.len() as i64),
             EventKind::Settled { .. } | EventKind::TurnedAway { .. } => e.people.len() as i64,
+            EventKind::Counted(Told::Founders { heads, .. } | Told::WedAway { heads }) => {
+                -i64::from(heads)
+            }
+            EventKind::Counted(Told::WedHere { heads, .. }) => i64::from(heads),
             _ => 0,
         });
         net.sum()

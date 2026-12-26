@@ -277,8 +277,9 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5, or many far settlements against gate E1, or
-    /// hold the coarse model against the full one.
+    /// Time a fresh world against gate G5, many far settlements against gate E1 or the
+    /// villages of a planet against gate W3, or hold the coarse model against the full
+    /// one.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -295,8 +296,11 @@ enum Action {
         /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
         #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
         compare: Option<u32>,
-        /// Threads for `--settlements` and `--compare`. The result is the same on any
-        /// number.
+        /// Time the villages that found each other on the planet of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land")]
+        world: bool,
+        /// Threads for `--settlements`, `--compare` and `--world`. The result is the
+        /// same on any number.
         #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
@@ -586,8 +590,12 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             land,
             settlements,
             compare,
+            world,
             threads,
         } => {
+            if *world {
+                return many::world(*years, *seed, *threads);
+            }
             if let Some(seeds) = compare {
                 return Ok(compare::bench(*seeds, *years, *threads));
             }

@@ -8,10 +8,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::Lived;
+use super::found::Why;
 use crate::clock::Tick;
 use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
-use crate::ids::EventId;
+use crate::ids::{EventId, SettlementId};
 use crate::works::WorkKind;
 use crate::world::Regime;
 
@@ -138,6 +139,29 @@ pub enum Told {
     StoreBurned {
         kg: u32,
     },
+    /// Every plot for a house was taken, and there were some who waited for one.
+    NoPlotLeft {
+        homes: u32,
+    },
+    /// These went away to found another village.
+    Founders {
+        village: SettlementId,
+        heads: u16,
+        why: Why,
+    },
+    /// Married into another settlement, in a year.
+    WedAway {
+        heads: u16,
+    },
+    /// Came to marry here, in a year, numbered from `first` on.
+    WedHere {
+        heads: u16,
+        first: u32,
+    },
+    /// The village came to an end, and the last `heads` people left it.
+    Over {
+        heads: u16,
+    },
     // Only told to a full world, by `look`:
     /// What speaks for a work, once a year each.
     Lived {
@@ -240,6 +264,28 @@ impl Told {
             Self::Ruined { work, .. } => format!("a {} fell to ruin", work.title()),
             Self::HouseBurned => "a house burned down".into(),
             Self::StoreBurned { .. } => "a little of the common store burned".into(),
+            Self::NoPlotLeft { homes: n } => format!(
+                "there was no plot left for another house beside those of {}",
+                homes(n)
+            ),
+            Self::Founders { heads, why, .. } => format!(
+                "{} set out to found a village of their own, {}",
+                people(heads.into()),
+                why.because()
+            ),
+            Self::WedAway { heads } => format!(
+                "since the last count {} left to marry in another village",
+                people(heads.into())
+            ),
+            Self::WedHere { heads, .. } => format!(
+                "since the last count {} came from other villages to marry",
+                people(heads.into())
+            ),
+            Self::Over { heads: 0 } => "nobody was left, and the village fell empty".into(),
+            Self::Over { heads } => format!(
+                "the last {} gave up and left the village empty",
+                people(heads.into())
+            ),
             Self::Lived { what } => match what {
                 Lived::Learnt(lesson) => format!("a year passed {}", lesson.lived()),
                 Lived::Drought => "the fields went dry".into(),
@@ -327,6 +373,16 @@ impl Told {
             Self::Ruined { work, nth },
             Self::HouseBurned,
             Self::StoreBurned { kg: 0 },
+            Self::NoPlotLeft { homes },
+            Self::Founders {
+                village: SettlementId(4),
+                heads,
+                why: Why::NoPlot,
+            },
+            Self::WedAway { heads },
+            Self::WedHere { heads: 1, first },
+            Self::Over { heads: 0 },
+            Self::Over { heads },
         ];
         let lived = [
             Lived::Learnt(Lesson::Glut),
@@ -347,7 +403,7 @@ fn were(n: u16, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-const MAX_CAUSES: usize = 3;
+pub(super) const MAX_CAUSES: usize = 3;
 const NONE: EventId = EventId(u32::MAX);
 /// Room is made for so many entries at a time, so that a thousand long histories
 /// do not hold twice what they need.

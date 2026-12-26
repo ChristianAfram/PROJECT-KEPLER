@@ -94,7 +94,7 @@ impl Counts {
         self.moves.close_month();
     }
 
-    fn forget_empty_homes(&mut self) {
+    pub(super) fn forget_empty_homes(&mut self) {
         let (fates, now) = (&mut self.fates, self.tick);
         self.homes.retain(|h| {
             if h.souls.is_empty() {
@@ -202,15 +202,23 @@ impl Counts {
             // Who never comes back is still somewhere, but no longer followed, and what
             // they own stays beyond the map.
             let followed = |g: &mut Gone| now - g.since <= MAX_AWAY && !g.souls.is_empty();
-            for gone in self.away.extract_if(.., |g| !followed(g)) {
-                self.census.away_lost += gone.souls.len() as i64;
-                self.money.spent += gone.purse;
-                if gone.souls.is_empty() {
-                    fates.end(gone.house, tick);
-                } else if gone.souls.iter().any(Soul::was_seen) {
-                    fates.lost.push(gone);
-                }
+            let lost: Vec<Gone> = self.away.extract_if(.., |g| !followed(g)).collect();
+            for gone in lost {
+                self.lose_sight(gone);
             }
+        }
+    }
+
+    pub(super) fn lose_sight(&mut self, gone: Gone) {
+        let heads = gone.souls.len() as i64;
+        self.census.away_lost += heads;
+        self.money.spent += gone.purse;
+        if gone.souls.is_empty() {
+            self.fates.end(gone.house, self.tick);
+        } else if gone.souls.iter().any(Soul::was_seen) {
+            self.fates.lost.push(gone);
+        } else {
+            self.nameless += heads;
         }
     }
 
@@ -433,7 +441,12 @@ impl Counts {
     }
 
     /// They live under the roof of one of them, or in a home of their own.
-    fn marry(&mut self, groom: (usize, usize), bride: (usize, usize), roof: Option<usize>) {
+    pub(super) fn marry(
+        &mut self,
+        groom: (usize, usize),
+        bride: (usize, usize),
+        roof: Option<usize>,
+    ) {
         let to = roof.unwrap_or_else(|| {
             self.homes.push(Home::default());
             self.homes.len() - 1
@@ -599,7 +612,7 @@ impl Counts {
         ((m::ENOUGH_SHARE - share) / (m::ENOUGH_SHARE - m::HOPELESS_SHARE)).clamp(0.0, 1.0)
     }
 
-    fn depart(&mut self, h: usize, who: &[usize], now: i32) -> u16 {
+    pub(super) fn depart(&mut self, h: usize, who: &[usize], now: i32) -> u16 {
         let mut party = self.homes[h].split(who);
         self.food.carried_out += party.pantry;
         for soul in &mut party.souls {
@@ -650,7 +663,7 @@ impl Counts {
         self.welcome(reason, dice, now)
     }
 
-    fn idle_land(&self) -> f64 {
+    pub(super) fn idle_land(&self) -> f64 {
         let profile = self.homeland.profile();
         let gains = self.works.gains();
         let livings = profile.livings.iter();
@@ -697,18 +710,21 @@ impl Counts {
                     purse: gone.purse,
                     ..Home::default()
                 };
-                for soul in &mut home.souls {
-                    soul.hunger = 0;
-                    soul.health = soul.health.max((MAX * 3 / 4) as i16);
-                }
+                home.souls.iter_mut().for_each(Soul::come_home);
                 self.census.returned += home.souls.len() as i64;
                 (home, true)
             }
             Some(_) => return false,
             None if !self.homes.is_empty() && !self.customs.takes_strangers() => return false,
+            None if self.nameless
+                < 2 + self.homeland.profile().founding.newcomer_children as i64 =>
+            {
+                return false;
+            }
             None if room => {
                 let home = self.strangers(dice, now);
                 self.census.came += home.souls.len() as i64;
+                self.nameless -= home.souls.len() as i64;
                 (home, false)
             }
             None => return false,
@@ -805,6 +821,14 @@ impl Fates {
     }
 }
 
+impl Soul {
+    /// Conditions beyond the land are not followed.
+    pub(super) fn come_home(&mut self) {
+        self.hunger = 0;
+        self.health = self.health.max((MAX * 3 / 4) as i16);
+    }
+}
+
 impl Home {
     pub(super) fn works(&self) -> bool {
         self.workers > 0
@@ -829,7 +853,7 @@ impl Home {
     }
 
     /// Their own children, then themselves.
-    fn movers(&self, who: usize) -> Vec<usize> {
+    pub(super) fn movers(&self, who: usize) -> Vec<usize> {
         let family = self.souls[who].family;
         let child = |n: &usize| {
             *n != who
@@ -843,7 +867,7 @@ impl Home {
     }
 
     /// These move out, each with an equal share of what the home has.
-    fn split(&mut self, who: &[usize]) -> Home {
+    pub(super) fn split(&mut self, who: &[usize]) -> Home {
         let mut party = Home::default();
         let mut stay = Vec::with_capacity(self.souls.len() + 1);
         let heads = self.souls.len() as i64;
@@ -890,7 +914,7 @@ impl Home {
     }
 
     /// An adult goes along, and any child who stays still has one.
-    fn may_travel(&self, who: &[usize], now: i32) -> bool {
+    pub(super) fn may_travel(&self, who: &[usize], now: i32) -> bool {
         let age = |n: &usize| self.souls[*n].age(now);
         let stay = || (0..self.souls.len()).filter(|n| !who.contains(n));
         who.iter().any(|n| age(n) >= m::ADULT_AGE)

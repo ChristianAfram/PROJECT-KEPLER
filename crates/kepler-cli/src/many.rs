@@ -1,14 +1,17 @@
-//! `bench --settlements`: many far settlements at once, against gate E1.
+//! `bench --settlements`: many far settlements at once, against gate E1, and `bench
+//! --world`: villages that found each other on a planet, against gate W3.
 
 use std::time::Instant;
 
 use kepler_sim::Homeland;
 use kepler_sim::coarse::{Counts, hash_all};
-use kepler_sim::settlements::{Life, Settlements, SiteId};
+use kepler_sim::continent::Continent;
+use kepler_sim::planet::Planet;
+use kepler_sim::settlements::{Life, Settlement, Settlements, SiteId};
 
 use crate::{Report, cpu_model};
 
-/// Gate E1: a thousand settlements for a thousand years in ten minutes and 2 GB.
+/// Gates E1 and W3: a thousand settlements for a thousand years in ten minutes and 2 GB.
 const LIMIT_S: f64 = 600.0;
 const SETTLEMENT_YEARS: f64 = 1_000_000.0;
 const LIMIT_KB: u64 = 2_000_000;
@@ -27,11 +30,7 @@ pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
 
     let work = f64::from(settlements) * years as f64;
     let limit = LIMIT_S * work / SETTLEMENT_YEARS;
-    let counts = world.all().iter().filter_map(|s| match &s.life {
-        Life::Coarse(far) => Some(&far.counts),
-        Life::Full(_) => None,
-    });
-    let all: Vec<&Counts> = counts.collect();
+    let all: Vec<&Counts> = world.all().iter().filter_map(counts).collect();
     let wrong: Vec<String> = all.iter().flat_map(|c| c.audit()).collect();
     let residents: i64 = all.iter().map(|c| c.heads()).sum();
     let told: usize = all.iter().map(|c| c.log.entries().len()).sum();
@@ -66,6 +65,79 @@ pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
         LIMIT_KB / 1000,
     );
     Report { text, passed }
+}
+
+fn counts(settlement: &Settlement) -> Option<&Counts> {
+    match &settlement.life {
+        Life::Coarse(far) => Some(&far.counts),
+        Life::Full(_) => None,
+    }
+}
+
+/// The land fills only with time, so the limit is that for the years which were lived.
+pub fn world(years: i64, seed: u64, threads: u32) -> Result<Report, String> {
+    let threads = threads as usize;
+    let planet = Planet::new(seed);
+    let mut land = Continent::new(planet).ok_or("no continent has room for four villages")?;
+    let (started, cpu_before) = (Instant::now(), cpu_seconds());
+    let (mut lived, mut between) = (0, 0.0);
+    for _ in 0..years {
+        lived += land.living().count();
+        let january = cpu_seconds();
+        land.advance_months(11, threads);
+        let december = cpu_seconds();
+        land.advance_months(1, threads);
+        // What the last month takes longer than others is the turn of the year.
+        if let (Some(from), Some(to), Some(end)) = (january, december, cpu_seconds()) {
+            between += (end - to) - (to - from) / 11.0;
+        }
+    }
+    let wall = started.elapsed().as_secs_f64();
+    let (peak_kb, cpu) = (peak_kb(), cpu_seconds());
+    let cpu = cpu.zip(cpu_before).map(|(all, before)| all - before);
+
+    let (living, all) = (land.living().count(), land.villages().len());
+    let mut heads: Vec<i64> = land.living().map(|v| v.life.residents()).collect();
+    heads.sort_unstable();
+    let histories = land.villages().iter().filter_map(counts);
+    let told: usize = histories.map(|c| c.log.entries().len()).sum();
+    let wrong = land.audit();
+    let limit = LIMIT_S * lived as f64 / SETTLEMENT_YEARS;
+    let passed = wall <= limit && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
+    let text = format!(
+        "planet: seed {seed}\n\
+         years: {years}\n\
+         threads: {threads}\n\
+         settlements: {living} at the end, {all} founded in all, {lived} years lived in them\n\
+         residents at the end: {}, {} in the middle settlement, {} in the largest\n\
+         wall time: {wall:.2} s\n\
+         CPU time: {}\n\
+         founding and weddings: {between:.2} s of it\n\
+         peak memory: {}\n\
+         history: {told} entries\n\
+         audit: {}\n\
+         CPU: {}\n\
+         state hash: {}\n\
+         {}: limit {limit:.1} s (600 s for 1000 settlements and 1000 years) and {} MB\n",
+        heads.iter().sum::<i64>(),
+        heads.get(heads.len() / 2).unwrap_or(&0),
+        heads.last().unwrap_or(&0),
+        cpu.map_or("unknown".into(), |s| {
+            let each = s * 1000.0 / lived.max(1) as f64;
+            format!("{s:.2} s, {each:.2} ms per settlement and year")
+        }),
+        peak_kb.map_or("unknown".into(), |kb| format!("{} MB", kb / 1000)),
+        if wrong.is_empty() {
+            "clean".into()
+        } else {
+            wrong.join("; ")
+        },
+        cpu_model().unwrap_or_else(|| "unknown".into()),
+        land.hash(),
+        if passed { "PASS" } else { "FAIL" },
+        LIMIT_KB / 1000,
+    );
+    Ok(Report { text, passed })
 }
 
 /// The most memory this process ever held, where the system tells.

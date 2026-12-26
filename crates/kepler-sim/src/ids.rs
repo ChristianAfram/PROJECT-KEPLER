@@ -36,3 +36,11 @@ id!(PersonId, "p");
 id!(HouseholdId, "h");
 id!(EventId, "e");
 id!(SettlementId, "v");
+
+/// Somebody, for life and wherever they live: the settlement where they were first
+/// entered, and the number they had there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Who {
+    pub village: SettlementId,
+    pub number: u32,
+}
