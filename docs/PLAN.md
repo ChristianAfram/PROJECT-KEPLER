@@ -10,6 +10,7 @@ You are a god who lives off belief, on a planet that remembers everything. 1000x
 | 1.3 Blood | Follow love, grudges, ambition, leaders and feuds that children inherit | 10 stories a world and century, each with its causes; feuds change votes, marriages and who shares food |
 | 2.0 World | One continent: villages found villages, move and become towns; sea, rivers, roads | 1,000 settlements, 1,000 years in 10 minutes; nobody lost when you zoom |
 | 2.1 Ages | Inventions born of need, cities, states, laws, trade, war, collapse | 10 seeds: no two with the same order of ages; every fall of a state has its causes |
+| 2.1b Cities | Watch a village become a town, a city, a megacity or a capital, and fall again; machines, sewers, railways (ADR 0007) | Gates C, to be written before any code |
 | 2.2 Planet | Orbit to face without a cut; climate, ice ages, volcanoes, species that adapt and die out | 10,000 settlements, 10,000 years in an evening; 60 fps on the target machine (`needs-human`) |
 | 2.3 Myth | Religions that grew from what happened; ruins that later peoples dig up and misread | Every holy story leads back to a true event, or says that there is none |
 | 3.0 Flesh and stars | Live as one person; put two histories side by side; a film of your world; the end, or the first ship | A life changes what happens 500 years on, and `why` proves it |
