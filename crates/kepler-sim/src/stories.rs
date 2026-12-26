@@ -866,7 +866,8 @@ impl<'a> Teller<'a> {
             (EventKind::FellOut, Some(a), Some(b)) => {
                 let cause = event.causes.first().and_then(|c| self.world.events.get(*c));
                 let other = self.world.person(b);
-                let child = other.mother == Some(a) || other.father == Some(a);
+                let married = cause.is_some_and(|c| c.kind == EventKind::Married);
+                let child = married && (other.mother == Some(a) || other.father == Some(a));
                 let died = cause.is_some_and(|c| matches!(c.kind, EventKind::Died { .. }));
                 let (a, b) = (self.who(a, t), self.whom(b, t));
                 if child {
@@ -919,7 +920,7 @@ impl<'a> Teller<'a> {
             (EventKind::IdeaPassedOver { work }, Some(a), Some(b)) => {
                 let (a, b) = (self.who(a, t), self.whom(b, t));
                 format!(
-                    "{a} spoke for {} too, but the village listened to {b}",
+                    "{a} would have spoken for {}, but the village listened to {b}",
                     one_work(*work)
                 )
             }
@@ -1194,7 +1195,7 @@ pub(crate) fn between(world: &World, event: &Event) -> String {
         }
         EventKind::IdeaPassedOver { work } => {
             let work = one_work(work);
-            format!("{one}, spoke for {work} too, but the village listened to {other}")
+            format!("{one}, would have spoken for {work}, but the village listened to {other}")
         }
         _ => format!("{one}, met {other}"),
     }
@@ -1230,5 +1231,84 @@ fn fell_out(world: &World, event: &Event, other: &str) -> String {
             one_work(*work)
         ),
         _ => format!("fell out with {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::customs::Tradition;
+    use crate::ties::Bonds;
+    use crate::valley::Valley;
+    use crate::works::WorkKind;
+
+    fn village() -> World {
+        let valley = Valley::generate_in(crate::Homeland::Valley, 1);
+        let mut world = World::found(1, &valley, Tradition::Living);
+        world.bind(Bonds::On);
+        world
+    }
+
+    fn log(
+        world: &mut World,
+        tick: Tick,
+        kind: EventKind,
+        causes: &[EventId],
+        people: &[PersonId],
+    ) -> EventId {
+        world.events.push(tick, kind, causes, people, None, false)
+    }
+
+    /// The last sentence of a story of these events.
+    fn told(world: &World, people: &[PersonId], events: &[EventId]) -> String {
+        let plot = Plot {
+            kind: StoryKind::Feud,
+            title: String::new(),
+            people: people.to_vec(),
+            events: Vec::new(),
+            turn: events[0],
+            ended: true,
+            weight: 0,
+        };
+        let told = Teller::new(world, &plot, events).tell();
+        told.last().expect("told").text.clone()
+    }
+
+    #[test]
+    fn who_was_not_asked_did_not_speak() {
+        let mut world = village();
+        let [a, b] = [0, 9].map(PersonId);
+        let work = WorkKind::Mill;
+        let kind = EventKind::IdeaPassedOver { work };
+        let event = log(&mut world, 0, kind, &[EventId(0)], &[a, b]);
+        let told = [
+            told(&world, &[a, b], &[event]),
+            describe(&world, world.events.get(event).expect("logged")),
+        ];
+        for told in told {
+            assert!(told.contains("would have spoken for a mill"), "{told}");
+        }
+    }
+
+    /// A parent casts a child out for whom it married. Any other quarrel between
+    /// them is one like others have.
+    #[test]
+    fn only_a_wedding_makes_an_outcast() {
+        let mut world = village();
+        let child = world.people.iter().find(|p| p.mother.is_some());
+        let child = child.expect("a child").id;
+        let parent = world.person(child).mother.expect("found by her");
+        let other = world.people.iter().find(|p| p.mother.is_none() && p.id != parent);
+        let other = other.expect("somebody else").id;
+        let married = [child, other];
+        for (cause, people, cast_out) in [
+            (EventKind::Married, married, true),
+            (EventKind::FoodRefused, [child, parent], false),
+        ] {
+            let cause = log(&mut world, 0, cause, &[EventId(0)], &people);
+            let event = log(&mut world, 0, EventKind::FellOut, &[cause], &[parent, child]);
+            let told = told(&world, &[parent, child], &[event]);
+            assert_eq!(told.contains("cast out"), cast_out, "{told}");
+        }
     }
 }
