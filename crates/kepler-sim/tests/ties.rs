@@ -91,6 +91,9 @@ fn centuries() -> &'static [Century] {
                         wrong.push(format!("{land} seed {seed}: {tie:?} {what}"));
                     }
                 }
+                if let Err(what) = feuds_are_sound(world) {
+                    wrong.push(format!("{land} seed {seed}: {what}"));
+                }
             }
             Century {
                 land,
@@ -154,6 +157,23 @@ fn has_its_reason(world: &World, tie: &Tie) -> Result<(), String> {
     let named = matches!(tie.kind, TieKind::Friend | TieKind::Love | TieKind::Grudge);
     if named && !(why.people.contains(&tie.from) && why.people.contains(&tie.to)) {
         return Err(format!("is not about {:?}", why.people));
+    }
+    Ok(())
+}
+
+/// Whether every open feud is between two people who live here and are no children, and
+/// no house has more than one.
+fn feuds_are_sound(world: &World) -> Result<(), String> {
+    let mut homes = BTreeSet::new();
+    for feud in ties(world).feuds.iter().filter(|f| f.is_open()) {
+        for head in feud.heads.map(|h| world.person(h)) {
+            if !head.is_resident() || head.age(world.tick) < 14 {
+                return Err(format!("{} carries {feud:?}", head.name()));
+            }
+            if !homes.insert(head.household) {
+                return Err(format!("{} has a second feud: {feud:?}", head.household));
+            }
+        }
     }
     Ok(())
 }
@@ -370,14 +390,18 @@ fn t3_feuds_are_inherited_and_end() {
     let mut ways = [0; 4];
     for run in centuries() {
         let world = run.world();
-        let gone = |p: PersonId, by: Tick| !lived_here(world, p, by);
+        let dead = |p: PersonId, by: Tick| {
+            let log = world.events.history(p).iter();
+            let mut log = log.filter_map(|e| world.events.get(*e));
+            log.any(|e| matches!(e.kind, EventKind::Died { .. }) && e.tick < by)
+        };
         let mut outlived = 0;
         for feud in &ties(world).feuds {
             begun += 1;
             let end = feud.ended.map(|e| world.events.get(e).expect("logged"));
             let last_day = end.map_or(world.tick, |e| e.tick);
-            // Dead or gone for good, not only out of the feud.
-            outlived += usize::from(feud.first.iter().all(|p| gone(*p, last_day)));
+            // Dead, not only gone or out of the feud.
+            outlived += usize::from(feud.first.iter().all(|p| dead(*p, last_day)));
             if let Some(end) = end {
                 ended += 1;
                 let EventKind::FeudEnded { by, .. } = end.kind else {
@@ -395,7 +419,11 @@ fn t3_feuds_are_inherited_and_end() {
                         EventKind::FoodShared { .. } | EventKind::Sheltered | EventKind::TakenIn
                     ),
                     FeudEnd::HouseEnded => {
-                        matches!(k, EventKind::Died { .. } | EventKind::Left { .. })
+                        // Or who carried it was taken into a house that has another.
+                        matches!(
+                            k,
+                            EventKind::Died { .. } | EventKind::Left { .. } | EventKind::TakenIn
+                        )
                     }
                 };
                 assert!(causes.any(|c| fits(&c.kind)), "{}: {end:?}", run.at());
