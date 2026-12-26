@@ -118,10 +118,13 @@ impl GlobeView {
         if eye.length() < lowest {
             eye = eye.normalize() * lowest;
         }
+        let forward = (at - eye).normalize();
+        // Still square to the way it looks if the ground has raised the eye.
+        let upward = ahead * cos + up * sin;
         Pose {
             eye,
-            forward: (at - eye).normalize(),
-            up: ahead * cos + up * sin,
+            forward,
+            up: (upward - forward * upward.dot(forward)).normalize(),
         }
     }
 

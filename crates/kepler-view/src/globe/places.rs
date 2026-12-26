@@ -96,9 +96,8 @@ impl Places {
                 continue;
             }
             let cell = (at / APART_PX).floor().as_ivec2();
-            let crowded = (-1..=1).any(|dx| {
-                (-1..=1).any(|dy| taken.contains(&(cell.x + dx, cell.y + dy)))
-            });
+            let crowded =
+                (-1..=1).any(|dx| (-1..=1).any(|dy| taken.contains(&(cell.x + dx, cell.y + dy))));
             if crowded && Some(k) != keep {
                 continue;
             }
@@ -169,7 +168,10 @@ pub fn account(terrain: &Terrain, site: &Site) -> Vec<(&'static str, Vec<(String
         .map(|(r, points)| line(reason_words(r), format!("+{points}")))
         .collect();
     let around = planet.sphere.around(site.place);
-    let steep: f64 = around.iter().map(|(c, s)| s * planet.steep[c.index()]).sum();
+    let steep: f64 = around
+        .iter()
+        .map(|(c, s)| s * planet.steep[c.index()])
+        .sum();
     let spot = planet.spot(site.place);
     let shape = match steep {
         s if s < 4.0 => "Flat",
@@ -191,10 +193,19 @@ pub fn account(terrain: &Terrain, site: &Site) -> Vec<(&'static str, Vec<(String
         .to_string()
     };
     let land = vec![
-        line("Ground", format!("{shape}, {:.0} m up", spot.height.max(0.0))),
-        line("Grows", plants_words(planet.plants_at(site.place)).to_string()),
+        line(
+            "Ground",
+            format!("{shape}, {:.0} m up", spot.height.max(0.0)),
+        ),
+        line(
+            "Grows",
+            plants_words(planet.plants_at(site.place)).to_string(),
+        ),
         line("Water", water),
-        line("Trees", format!("{:.0} % of the land", planet.wood[c] * 100.0)),
+        line(
+            "Trees",
+            format!("{:.0} % of the land", planet.wood[c] * 100.0),
+        ),
     ];
     let warmth = planet.warmth[c];
     let warmest = warmth.into_iter().fold(f64::MIN, f64::max);
@@ -202,7 +213,10 @@ pub fn account(terrain: &Terrain, site: &Site) -> Vec<(&'static str, Vec<(String
     let climate = vec![
         line("Warmest season", degrees(warmest)),
         line("Coldest season", degrees(coldest)),
-        line("Rain in a year", format!("{:.0} mm", planet.year_rain(site.cell))),
+        line(
+            "Rain in a year",
+            format!("{:.0} mm", planet.year_rain(site.cell)),
+        ),
     ];
     vec![
         ("What speaks for it", speaks),
@@ -261,7 +275,10 @@ mod tests {
 
     /// Seen from far along x, flat.
     fn project(p: DVec3) -> Option<Vec2> {
-        Some(Vec2::new(800.0 + p.y as f32 * 0.4, 450.0 - p.z as f32 * 0.4))
+        Some(Vec2::new(
+            800.0 + p.y as f32 * 0.4,
+            450.0 - p.z as f32 * 0.4,
+        ))
     }
 
     #[test]
@@ -275,7 +292,10 @@ mod tests {
             shown = places.thin(eye, screen, None, project);
         }
         let each = start.elapsed().as_secs_f64() * 1_000.0 / 20.0;
-        println!("thinning 10,000 places: {each:.2} ms, {} shown", shown.len());
+        println!(
+            "thinning 10,000 places: {each:.2} ms, {} shown",
+            shown.len()
+        );
         assert!(each < 5.0, "{each} ms");
         assert!(shown.len() > 100 && shown.len() <= MOST_DOTS);
         assert!(shown.iter().filter(|s| s.named).count() <= MOST_NAMES);
@@ -287,8 +307,14 @@ mod tests {
             }
         }
         // The weightiest in sight is never crowded out, the chosen one neither.
-        assert_eq!(shown[0].place, (0..100).find(|k| places.all[*k].at.x > 0.34).unwrap());
-        let small = (0..10_000).rev().find(|k| places.all[*k].at.x > 0.9).unwrap();
+        assert_eq!(
+            shown[0].place,
+            (0..100).find(|k| places.all[*k].at.x > 0.34).unwrap()
+        );
+        let small = (0..10_000)
+            .rev()
+            .find(|k| places.all[*k].at.x > 0.9)
+            .unwrap();
         let with = places.thin(eye, screen, Some(small), project);
         assert!(with[0].place == small && with[0].named);
     }

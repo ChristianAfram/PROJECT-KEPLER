@@ -1,7 +1,7 @@
 // A thin layer of cloud that turns slowly. Where it stands is baked in
 // clouds.rs from the sim's rain; the shapes are decoration.
 
-import package::render::{
+import bevy_pbr::render::{
     mesh_functions,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
@@ -39,8 +39,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let at = up * (GROUND + CLOUD_HEIGHT);
     let sun = sun_way();
     let eye = at - view.world_position;
-    let far = length(eye);
-    let way = eye / far;
+    let off = length(eye);
+    let way = eye / off;
     let pixel = max(length(fwidth(in.world)) * 0.7, 1e-4);
     let turn = turned(up, globals.time);
     let here = textureSample(clouds, smoothly, turn);
@@ -58,7 +58,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let sky = vec3<f32>(0.16, 0.24, 0.40) * smoothstep(-0.2, 0.3, noon);
     let white = 0.62 + 0.16 * here.g + 0.08 * ragged;
     let light = white * (direct * shaded * 0.82 + sky * 0.9) + vec3<f32>(0.002, 0.003, 0.005);
-    let air: Air = scatter(view.world_position, way, far);
+    let air: Air = scatter(view.world_position, way, off);
     let seen = light * air.through + air.light;
     let alpha = cover * 0.93;
     return vec4<f32>(develop(seen, in.position.xy) * alpha, alpha);

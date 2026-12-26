@@ -2,18 +2,18 @@
 // molecules and haze, the sun's light weakened on its way in. Lengths are
 // kilometres, the planet's middle is the origin, y is north.
 
-import package::render::mesh_view_bindings::lights;
+import bevy_pbr::render::mesh_view_bindings::lights;
 
 const GROUND: f32 = 1000.0;
-const TOP: f32 = 1070.0;
+const TOP: f32 = 1055.0;
 // The height in which air and haze thin to a third.
-const AIR_H: f32 = 9.0;
+const AIR_H: f32 = 7.0;
 const HAZE_H: f32 = 2.2;
 // What is scattered per kilometre at sea level.
-const AIR: vec3<f32> = vec3<f32>(0.0049, 0.0114, 0.0270);
-const HAZE: f32 = 0.0045;
+const AIR: vec3<f32> = vec3<f32>(0.0035, 0.0082, 0.0200);
+const HAZE: f32 = 0.0026;
 // Sunlight above the air, in the picture's own units.
-const SUN: f32 = 3.4;
+const SUN: f32 = 3.0;
 const PI: f32 = 3.14159265;
 
 struct Air {
@@ -27,10 +27,10 @@ fn sun_way() -> vec3<f32> {
 
 // Where a ray enters and leaves a ball about the middle; the second is below
 // the first if it misses.
-fn hit(from: vec3<f32>, way: vec3<f32>, radius: f32) -> vec2<f32> {
-    let b = dot(from, way);
+fn hit(origin: vec3<f32>, way: vec3<f32>, radius: f32) -> vec2<f32> {
+    let b = dot(origin, way);
     // Written so that nothing large is taken from nothing large.
-    let off = from - b * way;
+    let off = origin - b * way;
     let under = radius * radius - dot(off, off);
     if under < 0.0 {
         return vec2<f32>(1.0, -1.0);
@@ -74,7 +74,7 @@ struct Sum {
 // From `near` to `far` along the ray, in steps that grow: give the denser end
 // as `near`. `before` is the optical depth between the eye and `near` when the
 // steps go away from the eye.
-fn walk(sum: ptr<function, Sum>, from: vec3<f32>, way: vec3<f32>, near: f32, far: f32, away: bool) {
+fn walk(sum: ptr<function, Sum>, origin: vec3<f32>, way: vec3<f32>, low_end: f32, high_end: f32, away: bool) {
     let steps = 9;
     let start_air = (*sum).depth_air;
     let start_haze = (*sum).depth_haze;
@@ -84,9 +84,9 @@ fn walk(sum: ptr<function, Sum>, from: vec3<f32>, way: vec3<f32>, near: f32, far
         for (var i = 0; i < steps; i++) {
             let a = f32(i) / f32(steps);
             let b = f32(i + 1) / f32(steps);
-            let t = mix(near, far, (a * a + b * b) * 0.5);
-            let d = abs(far - near) * (b * b - a * a);
-            let h = max(length(from + way * t) - GROUND, 0.0);
+            let t = mix(low_end, high_end, (a * a + b * b) * 0.5);
+            let d = abs(high_end - low_end) * (b * b - a * a);
+            let h = max(length(origin + way * t) - GROUND, 0.0);
             whole_air += exp(-h / AIR_H) * d;
             whole_haze += exp(-h / HAZE_H) * d;
         }
@@ -96,9 +96,9 @@ fn walk(sum: ptr<function, Sum>, from: vec3<f32>, way: vec3<f32>, near: f32, far
     for (var i = 0; i < steps; i++) {
         let a = f32(i) / f32(steps);
         let b = f32(i + 1) / f32(steps);
-        let t = mix(near, far, (a * a + b * b) * 0.5);
-        let d = abs(far - near) * (b * b - a * a);
-        let at = from + way * t;
+        let t = mix(low_end, high_end, (a * a + b * b) * 0.5);
+        let d = abs(high_end - low_end) * (b * b - a * a);
+        let at = origin + way * t;
         let h = max(length(at) - GROUND, 0.0);
         let air = exp(-h / AIR_H) * d;
         let haze = exp(-h / HAZE_H) * d;
@@ -121,8 +121,8 @@ fn walk(sum: ptr<function, Sum>, from: vec3<f32>, way: vec3<f32>, near: f32, far
 
 // Light the air adds along a ray up to `most` kilometres, and what it lets
 // through from there.
-fn scatter(from: vec3<f32>, way: vec3<f32>, most: f32) -> Air {
-    let span = hit(from, way, TOP);
+fn scatter(origin: vec3<f32>, way: vec3<f32>, most: f32) -> Air {
+    let span = hit(origin, way, TOP);
     let start = max(span.x, 0.0);
     let end = min(span.y, most);
     if end <= start {
@@ -130,12 +130,12 @@ fn scatter(from: vec3<f32>, way: vec3<f32>, most: f32) -> Air {
     }
     var sum = Sum(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0);
     // The thickest of the air is where the ray comes lowest.
-    let lowest = clamp(-dot(from, way), start, end);
+    let lowest = clamp(-dot(origin, way), start, end);
     if lowest > start {
-        walk(&sum, from, way, lowest, start, false);
+        walk(&sum, origin, way, lowest, start, false);
     }
     if end > lowest {
-        walk(&sum, from, way, lowest, end, true);
+        walk(&sum, origin, way, lowest, end, true);
     }
     let mu = dot(way, sun_way());
     let molecules = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
@@ -151,8 +151,11 @@ fn scatter(from: vec3<f32>, way: vec3<f32>, most: f32) -> Air {
 
 // A film's curve, so that snow and glint do not clip.
 fn develop(colour: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
-    let x = colour * 1.05;
-    let curve = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    let x = colour * 0.70;
+    var curve = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    // Deeper colour, as film has it.
+    let grey = dot(curve, vec3<f32>(0.2126, 0.7152, 0.0722));
+    curve = mix(vec3<f32>(grey), curve, 1.12);
     let grain = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
     return max(clamp(curve, vec3<f32>(0.0), vec3<f32>(1.0)) + grain / 700.0, vec3<f32>(0.0));
 }

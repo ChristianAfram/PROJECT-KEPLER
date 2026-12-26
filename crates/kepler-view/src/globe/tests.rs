@@ -4,7 +4,6 @@
 use std::sync::{Arc, OnceLock};
 
 use bevy::math::DVec3;
-use bevy::prelude::*;
 use kepler_sim::planet::sphere::from_lat_lon;
 use kepler_sim::planet::{Planet, RADIUS_KM};
 
@@ -45,9 +44,9 @@ fn on_edge(edge: &[DVec3], d: DVec3) -> Option<f64> {
         let (a, b) = (pair[0], pair[1]);
         let (along, to) = (b - a, d * a.length() - a);
         let share = to.dot(along) / along.length_squared();
-        (-1e-6..=1.0 + 1e-6).contains(&share).then(|| {
-            a.lerp(b, share.clamp(0.0, 1.0)).length() - RADIUS_KM
-        })
+        (-1e-6..=1.0 + 1e-6)
+            .contains(&share)
+            .then(|| a.lerp(b, share.clamp(0.0, 1.0)).length() - RADIUS_KM)
     })
 }
 
@@ -168,7 +167,9 @@ fn every_point_of_the_ground_lies_on_the_sims_surface() {
         }
     }
     let mean = between / count;
-    println!("at vertices {most_fine:.2} m; between {mean:.1} m on average, {most_between:.0} m at most");
+    println!(
+        "at vertices {most_fine:.2} m; between {mean:.1} m on average, {most_between:.0} m at most"
+    );
     assert!(most_fine < 1.0, "{most_fine}");
     assert!(mean < 8.0 && most_between < 90.0, "{mean} {most_between}");
 }
@@ -176,7 +177,13 @@ fn every_point_of_the_ground_lies_on_the_sims_surface() {
 #[test]
 fn the_poles_and_the_date_line_are_ground_like_any_other() {
     let terrain = terrain();
-    for (lat, lon) in [(90.0, 0.0), (-90.0, 0.0), (0.0, 180.0), (45.0, -180.0), (-60.0, 179.999)] {
+    for (lat, lon) in [
+        (90.0, 0.0),
+        (-90.0, 0.0),
+        (0.0, 180.0),
+        (45.0, -180.0),
+        (-60.0, 179.999),
+    ] {
         let d = DVec3::from(from_lat_lon(lat, lon));
         for level in [0, 3, DEEPEST] {
             let made = patch::build(&terrain, holding(d, level));
@@ -207,10 +214,7 @@ fn going_to_the_planet_wakes_its_eye_and_leaving_gives_the_village_back() {
     app.init_resource::<Settled>()
         .insert_resource(Screen::Playing)
         .add_systems(Update, open_close);
-    let village = app
-        .world_mut()
-        .spawn((MainCamera, Camera::default()))
-        .id();
+    let village = app.world_mut().spawn((MainCamera, Camera::default())).id();
     let active = |app: &mut App| app.world().get::<Camera>(village).expect("kept").is_active;
     let globes = |app: &mut App| {
         let world = app.world_mut();

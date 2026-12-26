@@ -1,7 +1,7 @@
 // Space behind the planet: the air's rim, the stars and the sun's glare. Drawn
 // wherever nothing else was.
 
-import package::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::view;
 import kepler_view::globe::air::{develop, hash3, hit, scatter, sun_way, Air, GROUND};
 
 struct Vertex {
@@ -43,19 +43,19 @@ fn stars(way: vec3<f32>, cells: f32, share: f32) -> vec3<f32> {
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let way = normalize(in.way);
-    let from = view.world_position;
-    let ground = hit(from, way, GROUND);
+    let origin = view.world_position;
+    let ground = hit(origin, way, GROUND);
     var light = vec3<f32>(0.0);
     var through = vec3<f32>(1.0);
     var reach = 1.0e7;
     if ground.y > ground.x && ground.x > 0.0 {
         reach = ground.x;
     }
-    let air: Air = scatter(from, way, reach);
+    let air: Air = scatter(origin, way, reach);
     light = air.light;
     through = air.through;
     if reach == 1.0e7 {
-        let space = stars(way, 190.0, 0.05) * 0.55 + stars(way, 420.0, 0.06) * 0.22;
+        let space = stars(way, 190.0, 0.022) * 0.45 + stars(way, 420.0, 0.02) * 0.16;
         // A glowing sky drowns them, as it does for a camera.
         let drowned = clamp(1.0 - 6.0 * dot(light, vec3<f32>(0.33)), 0.0, 1.0);
         let towards = max(dot(way, sun_way()), 0.0);

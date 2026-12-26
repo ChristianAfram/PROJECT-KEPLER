@@ -104,7 +104,11 @@ fn loading(
             children![
                 capitals("The planet", 40.0, theme::INK),
                 thread(260.0, true),
-                label("Making the land, the sea and the sky", theme::BODY, theme::QUIET),
+                label(
+                    "Making the land, the sea and the sky",
+                    theme::BODY,
+                    theme::QUIET
+                ),
             ],
         ));
     }
@@ -171,13 +175,18 @@ fn overlay_on(commands: &mut Commands) {
                 },
                 Pickable::IGNORE,
                 children![(
-                    label(
+                    Node {
+                        padding: UiRect::axes(px(12), px(4)),
+                        border_radius: BorderRadius::all(px(9)),
+                        ..default()
+                    },
+                    BackgroundColor(theme::PANEL.with_alpha(0.55)),
+                    children![label(
                         "Drag to turn the planet, right drag to tilt, wheel to come closer. \
                          Click a place.",
                         theme::SMALL,
-                        theme::SOFT,
-                    ),
-                    on_picture(),
+                        theme::INK,
+                    )],
                 )],
             ),
         ],
@@ -239,7 +248,10 @@ fn account(
         .id();
     commands.spawn((label(place.name.clone(), 22.0, theme::INK), ChildOf(card)));
     if let Some(site) = site {
-        let lands = format!("A good place for people of {}", site.homeland.profile().place);
+        let lands = format!(
+            "A good place for people of {}",
+            site.homeland.profile().place
+        );
         commands.spawn((label(lands, theme::SMALL, theme::QUIET), ChildOf(card)));
         for (heading, lines) in places::account(&world.terrain, site) {
             commands.spawn((
@@ -401,7 +413,11 @@ fn mark(
         }
         visibility.set_if_neq(Visibility::Inherited);
     }
-    let shown_by = |child: &ChildOf, markers: &Query<(Entity, &Marker, &mut Node, &mut Visibility), Without<MarkerDot>>| {
+    let shown_by = |child: &ChildOf,
+                    markers: &Query<
+        (Entity, &Marker, &mut Node, &mut Visibility),
+        Without<MarkerDot>,
+    >| {
         let (_, marker, _, _) = markers.get(child.parent()).ok()?;
         on_screen.0.get(marker.0).copied()
     };
@@ -422,7 +438,10 @@ fn mark(
         let Some(shown) = shown_by(child, &markers) else {
             continue;
         };
-        let name = world.places.get(shown.place).map_or("", |p| p.name.as_str());
+        let name = world
+            .places
+            .get(shown.place)
+            .map_or("", |p| p.name.as_str());
         if text.0 != name {
             text.0 = name.to_string();
         }
@@ -597,7 +616,10 @@ impl Plugin for HudPlugin {
                     steer
                         .run_if(|screen: Option<Res<Screen>>| up(screen))
                         .in_set(Phase::Time),
-                    (clear, (loading, account, mark).run_if(|screen: Option<Res<Screen>>| up(screen)))
+                    (
+                        clear,
+                        (loading, account, mark).run_if(|screen: Option<Res<Screen>>| up(screen)),
+                    )
                         .after(Phase::Show),
                 ),
             );

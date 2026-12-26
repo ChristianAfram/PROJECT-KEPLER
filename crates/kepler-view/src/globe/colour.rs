@@ -20,6 +20,10 @@ pub struct Land {
     pub damp: f64,
     pub wood: f64,
     pub soil: f64,
+    /// Ridges and gullies finer than the cells, -1..=1: for shading alone.
+    pub ridges: f64,
+    /// How high they stand in the shading, metres.
+    pub relief_m: f64,
     pub texel_km: f64,
 }
 
@@ -36,6 +40,26 @@ fn detail(p: DVec3, first_km: f64, most: u32, texel_km: f64, salt: u64) -> f64 {
         return 0.0;
     }
     rough(p * (RADIUS_KM / first_km), octaves, salt)
+}
+
+/// Sharp ridges with gullies between them, branching as they get finer: the
+/// look of ground that water has worked.
+fn ridges(p: DVec3, texel_km: f64) -> f64 {
+    let push = |salt| detail(p, 26.0, 3, texel_km, salt);
+    let q = p + DVec3::new(push(41), push(42), push(43)) * (7.0 / RADIUS_KM);
+    let (mut sum, mut weight, mut wave, mut held) = (0.0, 0.55, 24.0, 1.0);
+    for octave in 0..7u64 {
+        if wave < 2.5 * texel_km {
+            break;
+        }
+        let crest = 1.0 - 2.0 * gradient(q * (RADIUS_KM / wave), 50 + octave).abs();
+        // The finer ones gather on the ridges and leave the floors smooth.
+        sum += weight * held * crest;
+        held = (0.55 + 0.6 * crest).clamp(0.15, 1.0);
+        weight *= 0.58;
+        wave *= 0.47;
+    }
+    sum
 }
 
 /// Bends a direction, so that what follows the cells has no straight edges.
@@ -55,7 +79,10 @@ impl Land {
             eased.iter().map(|(i, s)| of(*i) * s).sum::<f64>() / total
         };
         let cells_height = mean(&|i| planet.height[i].max(0.0));
-        let colder = 0.0058 * (surface_m.max(0.0) - cells_height);
+        // The ridges stand colder than the valleys, so the snow finds them.
+        let relief_m = (100.0 + 34.0 * mean(&|i| planet.steep[i])).min(1_600.0);
+        let worn = ridges(dir, texel_km);
+        let colder = 0.0058 * (surface_m.max(0.0) + worn * relief_m - cells_height);
         let warmth = [0, 1, 2, 3].map(|season| mean(&|i| planet.warmth[i][season]) - colder);
         Self {
             dir,
@@ -66,6 +93,8 @@ impl Land {
             damp: mean(&|i| planet.damp[i].min(2.5)),
             wood: mean(&|i| planet.wood[i]),
             soil: mean(&|i| planet.soil[i]),
+            ridges: worn,
+            relief_m,
             texel_km,
         }
     }
@@ -78,21 +107,26 @@ fn rgb(r: f64, g: f64, b: f64) -> DVec3 {
 /// Linear colour of dry ground without snow. `steep` is rise over run, `banks`
 /// how much a river near by waters the ground.
 pub fn ground(land: &Land, steep: f64, banks: f64) -> DVec3 {
-    let (p, t) = (land.dir, land.texel_km);
+    let t = land.texel_km;
+    // Pushed about, so that the patches of colour are drawn out and folded.
+    let push = |salt| detail(land.dir, 70.0, 5, t, salt);
+    let p = (land.dir + DVec3::new(push(61), push(62), push(63)) * (13.0 / RADIUS_KM)).normalize();
     // Three sizes of variation: regions, hillsides, copses.
     let broad = detail(p, 110.0, 4, t, 11);
     let middle = detail(p, 22.0, 4, t, 12);
     let fine = detail(p, 5.0, 4, t, 13);
+    let ragged = 1.0 + 1.1 * middle + 0.9 * fine;
+    let banks = (banks * ragged).clamp(0.0, 1.0);
     let damp = land.damp * (1.0 + 0.45 * broad + 0.3 * middle) + 0.9 * banks;
 
     // Bare earth and rock under everything: pale sand, ochre, red, grey.
-    let sand = rgb(0.47, 0.33, 0.17);
-    let ochre = rgb(0.33, 0.19, 0.085);
-    let red = rgb(0.24, 0.10, 0.05);
-    let stony = rgb(0.17, 0.13, 0.095);
+    let sand = rgb(0.32, 0.205, 0.100);
+    let ochre = rgb(0.24, 0.132, 0.058);
+    let red = rgb(0.24, 0.105, 0.048);
+    let stony = rgb(0.13, 0.095, 0.068);
     let mut desert = sand.lerp(ochre, smooth(-0.25, 0.35, broad + 0.4 * middle));
-    desert = desert.lerp(red, smooth(0.12, 0.45, detail(p, 60.0, 4, t, 14)));
-    desert = desert.lerp(stony, smooth(0.05, 0.40, detail(p, 35.0, 5, t, 15)));
+    desert = desert.lerp(red, 0.75 * smooth(0.12, 0.5, detail(p, 60.0, 5, t, 14)));
+    desert = desert.lerp(stony, 0.85 * smooth(0.08, 0.42, detail(p, 35.0, 5, t, 15)));
     // Dry water courses, dark threads through the sand.
     let gullies = 1.0 - detail(p, 14.0, 4, t, 16).abs() * 5.0;
     desert *= 1.0 - 0.22 * gullies.max(0.0);
@@ -131,14 +165,20 @@ pub fn ground(land: &Land, steep: f64, banks: f64) -> DVec3 {
 
     // Steep and high ground shows its rock.
     let rock = rgb(0.115, 0.098, 0.082).lerp(rgb(0.19, 0.16, 0.125), smooth(-0.2, 0.3, fine));
-    let bare = smooth(0.09, 0.24, steep + 0.05 * middle)
-        .max(smooth(2_300.0, 3_600.0, land.height + 700.0 * middle));
+    let bare = smooth(0.09, 0.24, steep + 0.05 * middle).max(smooth(
+        2_300.0,
+        3_600.0,
+        land.height + 700.0 * middle,
+    ));
     colour = colour.lerp(rock, bare * 0.9);
 
     // A pale strand where low ground meets water.
-    let strand = smooth(14.0, 2.0, land.height) * smooth(1.2, 0.2, t) * smooth(-2.0, 6.0, land.mean);
+    let strand =
+        smooth(14.0, 2.0, land.height) * smooth(1.2, 0.2, t) * smooth(-2.0, 6.0, land.mean);
     colour = colour.lerp(rgb(0.34, 0.27, 0.17), strand * 0.75);
-    colour * (1.0 + 0.16 * fine + 0.10 * detail(p, 1.2, 3, t, 20))
+    // Gullies lie darker than the ridges beside them.
+    let worn = 1.0 + 0.26 * land.ridges.clamp(-0.8, 0.8);
+    colour * worn * (1.0 + 0.13 * fine + 0.08 * detail(p, 1.2, 3, t, 20))
 }
 
 /// Linear colour of water over so many metres of bed.

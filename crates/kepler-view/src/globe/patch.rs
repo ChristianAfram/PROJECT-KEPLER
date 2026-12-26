@@ -323,12 +323,26 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
         let t: &Texel = &texels[k];
         t.dir * (RADIUS_KM + steep * t.surface / 1_000.0)
     };
+    let lands: Vec<Land> = texels
+        .iter()
+        .map(|t| Land::at(terrain, t.dir, t.surface, texel_km))
+        .collect();
+    // For the shading alone: ridges and gullies on dry ground.
+    let worked = |k: usize| {
+        let (t, land) = (&texels[k], &lands[k]);
+        let ridge = if t.wet {
+            0.0
+        } else {
+            land.ridges * land.relief_m
+        };
+        t.dir * (RADIUS_KM + (STEEPER * t.surface + ridge) / 1_000.0)
+    };
     for row in 1..=TEXELS {
         for column in 1..=TEXELS {
             let k = row * WIDE + column;
             let here = texels[k];
-            let across = raised(k + 1, STEEPER) - raised(k - 1, STEEPER);
-            let up = raised(k + WIDE, STEEPER) - raised(k - WIDE, STEEPER);
+            let across = worked(k + 1) - worked(k - 1);
+            let up = worked(k + WIDE) - worked(k - WIDE);
             let slope = across.cross(up).normalize();
             let rise = |a: usize, b: usize| (texels[a].surface - texels[b].surface) / 1_000.0;
             let span = (raised(k + 1, 0.0) - raised(k - 1, 0.0)).length();
@@ -341,15 +355,15 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
                 wet += weight * (line[0] + 2.0 * line[1] + line[2]) / 16.0;
             }
             let stroke = strokes[(row - 1) * TEXELS + column - 1];
-            let land = Land::at(terrain, here.dir, here.surface, texel_km);
+            let land = &lands[k];
             let water = wet.max(f64::from(stroke.water));
-            let ground = colour::ground(&land, steep, f64::from(stroke.banks));
+            let ground = colour::ground(land, steep, f64::from(stroke.banks));
             let depth = if here.wet { here.depth } else { 0.0 };
             // A shore belongs to the sea or lake beside it, not to a river.
             let under = if here.wet || wet > f64::from(stroke.water) {
                 colour::water(depth, here.dir, texel_km)
             } else {
-                colour::river(&land)
+                colour::river(land)
             };
             let seen = ground.lerp(under, water.clamp(0.0, 1.0));
             albedo.extend([srgb(seen.x), srgb(seen.y), srgb(seen.z), byte(water)]);
@@ -371,11 +385,7 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
 pub fn with_mips(picture: Vec<u8>, srgb_colour: bool) -> (Vec<u8>, u32) {
     let to_linear = |b: u8| {
         let v = f32::from(b) / 255.0;
-        if srgb_colour {
-            v.powf(2.2)
-        } else {
-            v
-        }
+        if srgb_colour { v.powf(2.2) } else { v }
     };
     let from_linear = |v: f32| {
         let v = if srgb_colour { v.powf(1.0 / 2.2) } else { v };

@@ -60,18 +60,17 @@ fn at(planet: &Planet, storms: &[Storm], season: usize, seed: u64, p: DVec3) -> 
             continue;
         }
         let near = 1.0 - away / storm.far;
-        let turn = storm.spin * 5.5 * near * near;
+        let turn = storm.spin * 3.6 * near * near;
         let middle = storm.middle;
         let (sin, cos) = turn.sin_cos();
-        wound = wound * cos
-            + middle.cross(wound) * sin
-            + middle * middle.dot(wound) * (1.0 - cos);
+        wound = wound * cos + middle.cross(wound) * sin + middle * middle.dot(wound) * (1.0 - cos);
         // Arms, seen in the unwound air.
         let east = DVec3::Z.cross(middle).normalize_or(DVec3::X);
         let north = middle.cross(east);
         let bearing = (p - middle).dot(north).atan2((p - middle).dot(east));
-        let arm = (2.0 * bearing - storm.spin * 9.0 * (away / storm.far)).cos();
-        eye = eye.max(smooth(0.0, 0.8, near) * (0.55 + 0.45 * arm));
+        let ragged = 2.2 * rough(p * 14.0, 4, 77);
+        let arm = (2.0 * bearing - storm.spin * 6.0 * (away / storm.far) + ragged).cos();
+        eye = eye.max(smooth(0.0, 0.8, near) * (0.65 + 0.35 * arm));
     }
     // Drawn out along the parallels, and pushed about.
     let push = |salt| rough(wound * 3.1, 4, salt);
@@ -84,8 +83,16 @@ fn at(planet: &Planet, storms: &[Storm], season: usize, seed: u64, p: DVec3) -> 
     let lat = p.z.asin().abs();
     let belts = 0.16 * smooth(0.22, 0.0, lat) - 0.16 * smooth(0.28, 0.0, (lat - 0.42).abs())
         + 0.12 * smooth(0.45, 0.0, (lat - 0.95).abs());
-    let weight = body * 0.95 + wisps * 0.45 + (wet - 0.45) * 0.55 + belts + eye * 0.5 - 0.18;
-    let cover = smooth(-0.02, 0.62, weight) * (0.82 + 0.5 * puffs).min(1.0);
+    // Broad decks of cloud and clear skies between them.
+    let decks = rough(warped * 2.3, 4, seed + 40);
+    let weight = body * 0.8
+        + decks * 0.55
+        + wisps * 0.4
+        + (wet - 0.45) * 0.55
+        + belts
+        + eye * (0.34 + 0.6 * body)
+        - 0.14;
+    let cover = smooth(-0.04, 0.66, weight) * (0.80 + 0.6 * puffs + 0.5 * wisps).clamp(0.0, 1.0);
     let thick = smooth(0.2, 0.85, weight + 0.3 * puffs);
     [cover, thick]
 }

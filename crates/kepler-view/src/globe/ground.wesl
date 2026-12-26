@@ -1,6 +1,6 @@
 // The ground and the water of the planet. Its pictures are made in patch.rs.
 
-import package::render::{
+import bevy_pbr::render::{
     mesh_functions,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
@@ -52,8 +52,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let up = normalize(in.world);
     let sun = sun_way();
     let eye = in.world - view.world_position;
-    let far = length(eye);
-    let view_way = eye / far;
+    let off = length(eye);
+    let view_way = eye / off;
     // Kilometres a pixel covers on the ground.
     let pixel = max(length(fwidth(in.world)) * 0.7, 1e-4);
     let water = smoothstep(0.3, 0.7, colour.a);
@@ -68,16 +68,27 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         grain(in.world + vec3<f32>(0.0, 47.0, 0.0), 3.0, pixel),
         grain(in.world + vec3<f32>(0.0, 0.0, 59.0), 3.0, pixel),
     );
-    normal = normalize(normal + (bump - up * dot(bump, up)) * 0.22 * (1.0 - water));
+    normal = normalize(normal + (bump - up * dot(bump, up)) * 0.14 * (1.0 - water));
 
     // Snow by today's warmth; it holds less on steep sides.
     let warm = dot(warmth, ground.season);
     let steep = 1.0 - dot(normal, up);
     let ragged = grain(in.world, 34.0, pixel);
-    let lying = smoothstep(0.5, -4.5, warm + 4.0 * ragged + 3.0 * fine - 14.0 * steep);
+    let lying = smoothstep(0.5, -4.5, warm + 4.0 * ragged + 3.0 * fine - 45.0 * steep);
     let ice = smoothstep(-3.5, -9.0, warm + 7.0 * ragged + 3.0 * fine) * water;
     let snow = lying * (1.0 - water);
-    let white = vec3<f32>(0.72, 0.75, 0.79) * (1.0 + 0.07 * fine + 0.06 * finer);
+    let drifts = grain(in.world, 150.0, pixel);
+    let folds = grain(in.world + vec3<f32>(71.0), 40.0, pixel);
+    let white = vec3<f32>(0.66, 0.70, 0.76)
+        * (1.0 + 0.09 * drifts + 0.08 * folds + 0.07 * fine + 0.06 * finer);
+    // Ice and drifts have a shape of their own.
+    let swells = vec3<f32>(
+        noise3(in.world / 23.0),
+        noise3(in.world / 23.0 + vec3<f32>(5.0)),
+        noise3(in.world / 23.0 + vec3<f32>(11.0)),
+    );
+    let frozen = max(lying * (1.0 - water), smoothstep(-3.5, -9.0, warm) * water);
+    normal = normalize(normal + (swells - up * dot(swells, up)) * 0.05 * frozen);
     base = mix(base, white, snow * 0.94);
     // Pack ice with dark leads between the floes.
     let lead = smoothstep(0.05, 0.0, abs(grain(in.world, 45.0, pixel)));
@@ -90,7 +101,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let cover = textureSample(clouds, smoothly, turned(normalize(behind), globals.time)).r;
     let shade = 1.0 - 0.55 * cover * smoothstep(20.0, 60.0, length(view.world_position) - GROUND);
     let direct = sunlight(up * (GROUND + 0.5)) * SUN * shade;
-    let sky = vec3<f32>(0.10, 0.17, 0.30) * smoothstep(-0.18, 0.35, noon) * (0.7 + 0.3 * shade);
+    let sky = vec3<f32>(0.14, 0.18, 0.27) * smoothstep(-0.18, 0.35, noon) * (0.7 + 0.3 * shade);
     let towards = max(dot(normal, sun), 0.0) * smoothstep(-0.05, 0.08, noon);
     var light = base * (direct * towards * 0.82 + sky);
     // The night side by moon and stars, so that the lands are still there.
@@ -105,7 +116,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         ) * 0.035 + bump * 0.05;
         let face = normalize(up + swell - up * dot(swell, up));
         let half = normalize(sun - view_way);
-        let rough = 0.20 + 0.07 * grain(in.world, 130.0, pixel);
+        let rough = 0.24 + 0.09 * grain(in.world, 130.0, pixel) + 0.05 * grain(in.world, 17.0, pixel);
         let a2 = rough * rough * rough * rough;
         let nh = max(dot(face, half), 0.0);
         let spread = nh * nh * (a2 - 1.0) + 1.0;
@@ -114,10 +125,10 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let mirror = 0.02 + 0.98 * pow(1.0 - max(dot(half, -view_way), 0.0), 5.0);
         let glint = direct * lobe * mirror / (4.0 * nv) * smoothstep(0.0, 0.1, noon);
         let back = 0.02 + 0.55 * pow(1.0 - max(dot(up, -view_way), 0.0), 5.0);
-        light += (min(glint, vec3<f32>(6.0)) + sky * back * 1.3) * open;
+        light += (min(glint, vec3<f32>(1.7)) * 0.75 + sky * back * 1.3) * open;
     }
 
-    let air: Air = scatter(view.world_position, view_way, far);
+    let air: Air = scatter(view.world_position, view_way, off);
     let seen = light * air.through + air.light;
     return vec4<f32>(develop(seen, in.position.xy), 1.0);
 }

@@ -10,7 +10,7 @@ use super::cube::{DEEPEST, Key, render};
 use super::patch::TEXELS;
 
 /// A square is split when one of its texels would cover more pixels than this.
-const TEXEL_PX: f64 = 1.7;
+const TEXEL_PX: f64 = 2.0;
 /// No mountain stands higher, kilometres.
 const HIGHEST: f64 = 9.0;
 
@@ -42,8 +42,8 @@ impl Sight {
         let angle = key.angle();
         let far = self.eye.length();
         // Over the horizon, mountains and all.
-        let horizon = (RADIUS_KM / far).min(1.0).acos()
-            + (RADIUS_KM / (RADIUS_KM + HIGHEST)).acos();
+        let horizon =
+            (RADIUS_KM / far).min(1.0).acos() + (RADIUS_KM / (RADIUS_KM + HIGHEST)).acos();
         if (self.eye / far).angle_between(middle) > horizon + angle {
             return false;
         }
@@ -71,8 +71,12 @@ impl Sight {
     }
 
     fn wants_quarters(&self, key: Key) -> bool {
-        let pixel = 2.0 * (self.fov / 2.0).tan() / self.pixels * self.distance(key);
-        key.level < DEEPEST && key.side_km() / (TEXELS - 1) as f64 > TEXEL_PX * pixel
+        let distance = self.distance(key);
+        let pixel = 2.0 * (self.fov / 2.0).tan() / self.pixels * distance;
+        // Ground seen at a slant is squeezed: it needs less.
+        let slant = ((self.eye.length() - RADIUS_KM) / distance).clamp(0.08, 1.0);
+        let texel = key.side_km() / (TEXELS - 1) as f64 * slant.sqrt();
+        key.level < DEEPEST && texel > TEXEL_PX * pixel
     }
 }
 
@@ -102,7 +106,11 @@ pub fn choose(sight: &Sight, made: impl Fn(Key) -> bool) -> Choice {
     while let Some(key) = open.pop() {
         choice.used.push(key);
         if sight.wants_quarters(key) {
-            let seen: Vec<Key> = key.children().into_iter().filter(|c| sight.sees(*c)).collect();
+            let seen: Vec<Key> = key
+                .children()
+                .into_iter()
+                .filter(|c| sight.sees(*c))
+                .collect();
             let missing: Vec<Key> = seen.iter().copied().filter(|c| !made(*c)).collect();
             if missing.is_empty() && !seen.is_empty() {
                 open.extend(seen);
@@ -134,7 +142,12 @@ mod tests {
     use crate::globe::camera::GlobeView;
 
     fn sight(view: GlobeView) -> Sight {
-        Sight::of(&view.pose(|_| 0.0), 1600.0, 900.0, crate::globe::camera::LENS)
+        Sight::of(
+            &view.pose(|_| 0.0),
+            1600.0,
+            900.0,
+            crate::globe::camera::LENS,
+        )
     }
 
     /// Makes what is asked for until nothing is, as the game does over frames.
@@ -151,14 +164,35 @@ mod tests {
 
     #[test]
     fn few_squares_cover_the_planet_from_far_and_fine_ones_the_ground_from_near() {
-        for (height, finest) in [(2_000.0, 3), (200.0, 6), (30.0, 8), (5.0, 9)] {
+        for (height, finest) in [(2_000.0, 3), (200.0, 6), (30.0, 9), (5.0, 9)] {
             for target in [DVec3::X, DVec3::Z, DVec3::new(-1.0, 0.0, 0.0)] {
                 let (choice, made) = settle(&sight(GlobeView::over(target, height)));
                 let deepest = choice.show.iter().map(|k| k.level).max().unwrap_or(0);
-                assert!(deepest <= finest && deepest + 2 >= finest, "{height}: {deepest}");
+                assert!(
+                    deepest <= finest && deepest + 2 >= finest,
+                    "{height}: {deepest}"
+                );
                 assert!(choice.show.len() < 230, "{height}: {}", choice.show.len());
                 assert!(made < 330, "{height}: {made}");
             }
+        }
+    }
+
+    #[test]
+    fn looking_along_the_ground_asks_for_no_more_than_the_card_can_hold() {
+        for (height, tilt) in [(5.0, 1.27), (30.0, 1.08), (150.0, 0.85)] {
+            let mut view = GlobeView::over(DVec3::new(1.0, 0.4, 0.3), height);
+            view.tilt = tilt;
+            let (choice, made) = settle(&sight(view));
+            let mut levels = [0; 10];
+            for key in &choice.show {
+                levels[usize::from(key.level)] += 1;
+            }
+            println!(
+                "{height} km: {} shown {levels:?}, {made} made",
+                choice.show.len()
+            );
+            assert!(choice.show.len() < 230 && made < 330, "{height}");
         }
     }
 

@@ -16,7 +16,8 @@ use std::sync::Arc;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::light::AtmosphereEnvironmentMapLight;
 use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -58,7 +59,7 @@ const CLOUD_HEIGHT_KM: f64 = 14.0;
 /// Squares kept once made, shown or not.
 const KEPT: usize = 420;
 /// Squares handed to the graphics card in one frame at most.
-const UPLOADS: usize = 4;
+const UPLOADS: usize = 6;
 
 /// The way from the planet to a village: the view five kilometres over a site,
 /// and the ground there. Joining it to the village's own picture comes later.
@@ -166,7 +167,7 @@ fn open_close(
     mut commands: Commands,
     screen: Option<Res<Screen>>,
     cameras: Query<Entity, With<GlobeCamera>>,
-    mut village: Query<&mut Camera, With<MainCamera>>,
+    mut village: Query<(Entity, &mut Camera), With<MainCamera>>,
     all: Query<Entity, With<OfGlobe>>,
     mut settled: ResMut<Settled>,
 ) {
@@ -175,8 +176,19 @@ fn open_close(
     if wanted == is_up {
         return;
     }
-    for mut camera in &mut village {
+    for (entity, mut camera) in &mut village {
         camera.is_active = !wanted;
+        // Bevy 0.20.1 crashes on a sky's light probe while no camera draws
+        // that sky: it sleeps with its camera.
+        if wanted {
+            commands
+                .entity(entity)
+                .remove::<AtmosphereEnvironmentMapLight>();
+        } else {
+            commands
+                .entity(entity)
+                .insert(AtmosphereEnvironmentMapLight::default());
+        }
     }
     settled.0 = !wanted;
     if !wanted {
@@ -204,6 +216,7 @@ fn open_close(
         }),
         Msaa::Sample4,
         Tonemapping::None,
+        DebandDither::Disabled,
         IsDefaultUiCamera,
         RenderLayers::layer(LAYER),
     ));
@@ -241,7 +254,7 @@ fn prepare(
     else {
         return;
     };
-    let seed = timeline.as_ref().map_or(7, |t| t.world().seed);
+    let seed = timeline.as_ref().map_or(7, |t| t.seed());
     let now = minutes(timeline.as_deref());
     let shares = sun::seasons(now);
     let season = (0..4)
@@ -347,10 +360,12 @@ fn fly(
 }
 
 fn mesh_of(patch: &patch::Patch, indices: Vec<u32>) -> (Mesh, Aabb) {
-    let (low, high) = patch.positions.iter().fold(
-        (Vec3::MAX, Vec3::MIN),
-        |(low, high), p| (low.min(*p), high.max(*p)),
-    );
+    let (low, high) = patch
+        .positions
+        .iter()
+        .fold((Vec3::MAX, Vec3::MIN), |(low, high), p| {
+            (low.min(*p), high.max(*p))
+        });
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -455,9 +470,10 @@ fn stream(
     }
 
     // One made this frame is not yet there to be shown.
-    let choice = lod::choose(&sight, |k| {
-        matches!(scene.squares.get(&k), Some(Square::Ready { entity, .. }) if visible.contains(*entity))
-    });
+    let choice = lod::choose(
+        &sight,
+        |k| matches!(scene.squares.get(&k), Some(Square::Ready { entity, .. }) if visible.contains(*entity)),
+    );
     for key in &choice.used {
         if let Some(Square::Ready { used, .. }) = scene.squares.get_mut(key) {
             *used = frame;
@@ -466,7 +482,7 @@ fn stream(
 
     // Start on the most wanted, a few at a time.
     let pool = AsyncComputeTaskPool::get();
-    let most = 2 * pool.thread_num().max(1);
+    let most = (4 * pool.thread_num()).max(8);
     let mut busy = scene
         .squares
         .values()
@@ -485,10 +501,17 @@ fn stream(
     }
     let done = choice.want.is_empty() && busy == 0 && uploads == 0;
     if done && !settled.0 {
-        info!("the planet: {} squares shown, {} kept", choice.show.len(), scene.squares.len());
+        info!(
+            "the planet: {} squares shown, {} kept",
+            choice.show.len(),
+            scene.squares.len()
+        );
     }
     if frame.is_multiple_of(10) {
-        debug!("frame {frame}: {} wanted, {busy} being made", choice.want.len());
+        debug!(
+            "frame {frame}: {} wanted, {busy} being made",
+            choice.want.len()
+        );
     }
     settled.0 = done;
 
@@ -564,4 +587,3 @@ impl Plugin for GlobePicturePlugin {
         app.add_plugins(material::GlobeMaterialsPlugin);
     }
 }
-
