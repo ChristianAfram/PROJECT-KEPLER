@@ -175,7 +175,10 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 100 | M9 the screens of a life, without "What became of it" (`m9/lifeview`) | sonnet | medium | running |
 | 101 | M6 stories bound by causes, but more of them (`m6/fix`) | opus | high | running |
 | 102 | M7 counted villages with gods and ties, faster (`m7/belief` 274e7ab) | opus | high | done, green without gods and ties; **2.27 ms a village and year, target 1.6 missed**, W3 then has 1.85 ms left of 2.4: answered by a third level counted by year of birth (ADR 0007, row 103). Ties are worked out only when somebody looks. Gods add 49 % people in the full model too |
-| 103 | M8 design: village to megacity, gates C (`docs/adr/0007`) | opus | high | running |
+| 103 | M8b design: village to megacity, gates C1 to C9 (ADR 0007, `BRIEF_CITIES.md`) | opus | high | done: unwatched places counted by quarter (0.05 ms a village and year wanted); cities come from people without work who move, not from more land (toy model only) |
+| 104 | M8b the experiment that could sink it: three bands for hunger (`m8/quarters`) | opus | high | running |
+| 105 | M8b four rules of growth with W5 (`m7/found`, package P3) | opus | high | after W6 |
+| 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
