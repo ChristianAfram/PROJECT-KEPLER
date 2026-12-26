@@ -50,6 +50,10 @@ const FELLING_M: f32 = 260.0;
 /// Where one level of detail gives way to the next, metres from the eye, with
 /// the width of the dithered change on either side.
 const CHANGES_M: [(f32, f32); LODS] = [(60.0, 4.0), (250.0, 9.0), (900.0, 25.0)];
+/// How far a hedge strays from a straight line, and how far from the water the
+/// thickets of the bank reach beyond the first of them, metres.
+const HEDGE_WANDER_M: f32 = 1.4;
+const BACK_M: f32 = 90.0;
 /// No tree stands closer to the middle of the river than this, metres.
 const BANK_M: f32 = 75.0;
 
@@ -344,21 +348,30 @@ fn hedges(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
             let (a, b) = (corner(side), corner(side + 1));
             let count = (a.distance(b) / HEDGE_M).round() as i32;
             for k in 0..count {
-                let local = a.lerp(b, (k as f32 + 0.5) / count as f32);
-                let p = (Vec2::from(field.centre) + turn.rotate(local)).to_array();
                 let cell = (n * 4 + side, k);
+                let local = a.lerp(b, (k as f32 + 0.5) / count as f32);
+                // No hedge was planted by a ruler: it wanders, and here and
+                // there a length of it is gone.
+                let across = (b - a).perp().normalize_or_zero();
+                let local =
+                    local + across * HEDGE_WANDER_M * (hash(cell.0, cell.1, 81) - 0.5) * 2.0;
+                let p = (Vec2::from(field.centre) + turn.rotate(local)).to_array();
                 let chance = hash(cell.0, cell.1, 72);
-                if chance > 0.9 || !open(valley, river, p) || !lanes.clear(p, 2.0) {
+                let gone = chance > 0.94 || noise(p, 23.0, 87) < -0.45;
+                if gone || !open(valley, river, p) || !lanes.clear(p, 2.0) {
                     continue;
                 }
                 let kind = hash(cell.0, cell.1, 73);
                 let mut piece = tree(p, cell, pick(&[V::HedgeA, V::HedgeB], kind), 1.0);
-                piece.size = 0.85 + 0.3 * hash(cell.0, cell.1, 78);
+                // Thick and tall in one reach, laid low in the next.
+                piece.size =
+                    0.9 + 0.45 * noise(p, 31.0, 88) + 0.25 * (hash(cell.0, cell.1, 78) - 0.5);
                 piece.turn = field.angle + FRAC_PI_2 * side as f32;
                 out.push(piece);
-                if kind > 0.91 && lanes.clear(p, 5.0) {
+                if kind > 0.87 && lanes.clear(p, 5.0) {
                     let standard = pick(&[V::OakA, V::Ash, V::OakB], hash(cell.0, cell.1, 79));
-                    out.push(tree(p, cell, standard, 0.75));
+                    let size = 0.45 + 0.65 * hash(cell.0, cell.1, 89);
+                    out.push(tree(p, cell, standard, size));
                 }
             }
         }
@@ -429,8 +442,14 @@ fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> 
     out.truncate(MOST_LOOSE * 3 / 8);
     out.extend(hedges(valley, river, lanes));
     out.truncate(MOST_LOOSE * 3 / 4);
-    let groves = jittered(valley.square, 1_900.0, 160.0)
+    // In no order of place: the budget runs out before the groves do, and
+    // must not leave one side of the village bare.
+    let mut spots: Vec<_> = jittered(valley.square, 1_900.0, 160.0)
         .filter(|(cell, _)| hash(cell.0, cell.1, 74) < 0.3)
+        .collect();
+    spots.sort_by(|a, b| hash(a.0.0, a.0.1, 91).total_cmp(&hash(b.0.0, b.0.1, 91)));
+    let groves = spots
+        .into_iter()
         .flat_map(|(cell, centre)| {
             (0..3 + (hash(cell.0, cell.1, 75) * 7.0) as i32).map(move |k| {
                 let angle = TAU * hash(cell.0 + k * 101, cell.1, 76);
@@ -476,28 +495,26 @@ fn riverside(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
             }
             for bank in [-1, 1] {
                 let cell = (n, bank);
-                let p = at + side * bank as f32 * (BANK_M + 1.0 + 26.0 * hash(n, bank, 82).powi(2));
+                // Mostly by the water, some well back from it, and never in file.
+                let back = BANK_M + 1.0 + BACK_M * hash(n, bank, 82).powi(3);
+                let slide = (b - a).normalize_or_zero() * 9.0 * (hash(n, bank, 86) - 0.5);
+                let p = at + slide + side * bank as f32 * back;
                 let p = p.to_array();
                 // Stands a stone's throw long, and gaps as wide.
-                let stand = noise(p, 95.0, 83) + 0.7 * (hash(n, bank, 84) - 0.5);
+                let stand =
+                    noise(p, 95.0, 83) + 0.5 * noise(p, 37.0, 90) + 0.7 * (hash(n, bank, 84) - 0.5);
                 if stand < 0.12 || !open(valley, river, p) || !lanes.clear(p, 9.0) {
                     continue;
                 }
                 let kind = hash(n, bank, 85);
-                out.push(if kind < 0.62 {
-                    tree(
-                        p,
-                        cell,
-                        pick(&[V::Hazel, V::Scrub, V::Hawthorn], kind / 0.62),
-                        1.15,
-                    )
+                // Tall in the heart of a stand, low at its ends.
+                let size = 0.55 + smooth(0.1, 0.9, stand) * 0.6;
+                out.push(if kind < 0.6 {
+                    let bush = pick(&[V::Hazel, V::Scrub, V::Hawthorn], kind / 0.6);
+                    tree(p, cell, bush, size + 0.25)
                 } else {
-                    tree(
-                        p,
-                        cell,
-                        pick(&[V::Ash, V::OakB, V::Ash], (kind - 0.62) / 0.38),
-                        0.7,
-                    )
+                    let tall = pick(&[V::Ash, V::OakB, V::OakA, V::BeechB], (kind - 0.6) / 0.4);
+                    tree(p, cell, tall, size)
                 });
             }
         }

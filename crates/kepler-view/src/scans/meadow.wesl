@@ -38,6 +38,9 @@ fn sloped(p: vec2<f32>) -> vec3<f32> {
                 du * (vec2(b - a, c - a) + twist * u.yx));
 }
 
+// The span of the map of what stands on the ground, as in settlement/contact.rs.
+const FOOT_SPAN_M: f32 = 1024.0;
+
 fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 // How the meadow varies from the size of a garden to that of a farm.
@@ -101,9 +104,12 @@ fn growth(c: vec3<f32>, at: vec2<f32>, steep: f32, damp: f32, f: f32, tint: vec3
     let heath_colour = mix(vec3(0.100, 0.072, 0.048), vec3(0.135, 0.100, 0.038), noise(at / 131.0));
     let ridge = smoothstep(0.48, 0.88, noise(at / 470.0 + 19.0) + 0.3 * rag);
     let rush = smoothstep(0.56, 0.88, noise(at / 180.0 + 37.0) + 0.35 * rag + damp * 0.3);
-    var out = mix(c, vec3(0.215, 0.180, 0.075) * tint, ridge * 0.6 * far_out);
-    out = mix(out, vec3(0.055, 0.075, 0.032), rush * 0.7 * far_out);
-    return mix(out, heath_colour, heath * 0.65 * far_out);
+    // From very far the patches melt into one another, or they look like
+    // camouflage.
+    let calm = 1.0 - 0.45 * smoothstep(3.0, 14.0, f);
+    var out = mix(c, vec3(0.215, 0.180, 0.075) * tint, ridge * 0.6 * far_out * calm);
+    out = mix(out, vec3(0.055, 0.075, 0.032), rush * 0.7 * far_out * calm);
+    return mix(out, heath_colour, heath * 0.65 * far_out * calm);
 }
 
 // What a homeland makes of open ground: the valley's and nothing else is 0,
