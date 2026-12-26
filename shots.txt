@@ -1,0 +1,8 @@
+c_vil_dusk @grown village 400 {out} --distance 110 --hour 20 --pitch 16 --frames 9
+c_town300 @grown town 800 {out} --distance 300 --hour 11 --month 7 --frames 9
+c_city2k @grown city 1240 {out} --distance 2000 --hour 10 --pitch 30 --month 8 --frames 9
+c_mega_day @grown mega 1880 {out} --distance 10000 --hour 10 --pitch 30 --month 8 --frames 9
+c_mega_night @grown mega 1880 {out} --distance 10000 --hour 21 --pitch 30 --month 8 --frames 9
+c_street_city @grown city 1240 {out} --distance 14 --at 163,-14 --turn -108 --pitch 6 --hour 15 --month 8 --frames 9
+c_mega_snight @grown mega 1880 {out} --distance 300 --at -264,875 --turn -1 --pitch 20 --hour 21 --month 8 --frames 9
+c_mega_nstreet @grown mega 1880 {out} --distance 18 --at 391,250 --turn -69 --pitch 7 --hour 20 --month 8 --frames 9

@@ -23,15 +23,18 @@ use kepler_sim::growth::{Era, Growth};
 use kepler_sim::people::Activity;
 use kepler_sim::valley::Valley;
 
-use super::draw::Cells;
+use super::draw::{Cells, Drawn};
 use super::geo::{P, number, p};
 use super::picture::{Picture, Settlement, tile};
 use super::pieces::{Cover, NOTHING, Piece, Shape, Use};
 use super::plan::Site;
 use super::woods;
+use super::{clutter, lights, passers};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
 use crate::capture::Capture;
+use crate::crowd::Guests;
+use crate::figures::Figures;
 use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
 use crate::scans::{Built, Land, Scans, Season};
 use crate::settlement::plan::{self as village, Shape as Cottage};
@@ -63,8 +66,8 @@ const BARE: [f32; 12] = [
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct Hour {
     /// How dark it is, and the share of people in and awake, 0 to 1.
-    dark: f32,
-    awake: f32,
+    pub(super) dark: f32,
+    pub(super) awake: f32,
     autumn: f32,
     bare: f32,
 }
@@ -137,17 +140,21 @@ type Streets = ExtendedMaterial<StandardMaterial, Paved>;
 
 /// Meshes and materials of every settlement of the shown land.
 #[derive(Resource)]
-struct Stock {
+pub(super) struct Stock {
     houses: Handle<Houses>,
     streets: Handle<Streets>,
     meshes: BTreeMap<(u8, usize), Handle<Mesh>>,
-    glass: Handle<StandardMaterial>,
+    pub(super) glass: Handle<StandardMaterial>,
+    pub(super) haze: Handle<StandardMaterial>,
     smoke: Handle<StandardMaterial>,
+    /// What the materials were last told.
+    season: Season,
+    pub(super) hour: Hour,
 }
 
 /// Everything of the settlement that is spawned anew with it.
 #[derive(Component)]
-struct Part;
+pub(super) struct Part;
 
 #[derive(Component)]
 struct Wisp(usize);
@@ -169,6 +176,9 @@ pub struct Works {
     of: Option<(Arc<Growth>, u32, usize)>,
     cottages: BTreeMap<(i32, i32), Vec<(u32, Piece)>>,
     near: BTreeMap<u32, Entity>,
+    pub(super) parts: Vec<Arc<Drawn>>,
+    /// Counts the layouts, for what stands by them.
+    pub(super) revision: u32,
     smoke: Vec<Vec3>,
     machines: bool,
 }
@@ -189,7 +199,7 @@ impl Works {
 #[derive(Resource)]
 pub struct Cleared {
     cells: Cells,
-    site: Arc<Site>,
+    pub(super) site: Arc<Site>,
     farmed: f64,
     square: [f32; 2],
 }
@@ -272,6 +282,14 @@ fn setup(
         reflectance: 0.6,
         ..default()
     });
+    let haze = plain.add(StandardMaterial {
+        base_color: Color::BLACK,
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
     let smoke = plain.add(StandardMaterial {
         base_color: Color::NONE,
         base_color_texture: Some(images.add(puff())),
@@ -286,7 +304,10 @@ fn setup(
         streets,
         meshes: BTreeMap::new(),
         glass,
+        haze,
         smoke,
+        season,
+        hour: Hour::default(),
     });
 }
 
@@ -450,8 +471,9 @@ fn build(
     for part in &picture.parts {
         cells.join(&part.cells);
         works.smoke.extend(&part.smoke);
-        for (line, half) in &part.streets {
-            lines.push((line.iter().map(|at| on_map(*at)).collect(), *half as f32));
+        for road in &part.streets {
+            let line = road.line.iter().map(|at| on_map(*at)).collect();
+            lines.push((line, road.half as f32));
         }
         feet.extend(part.feet.iter().map(|(at, r)| (on_map(*at), *r as f32)));
         for piece in part.near.iter().filter(|piece| piece.is_cottage) {
@@ -461,6 +483,19 @@ fn build(
         }
     }
     works.smoke.truncate(SMOKING);
+    let site = work.settlement.site();
+    if let Some(mesh) = site.and_then(|site| lights::haze(&picture.parts, site)) {
+        commands.spawn((
+            Part,
+            of,
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(stock.haze.clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
+    works.parts = picture.parts;
+    works.revision += 1;
     worn.set_city(lines, feet);
     let plots = works.of.as_ref().map_or(0, |of| of.2);
     worn.follow(timeline.valley(), plots, &mut images);
@@ -495,13 +530,12 @@ fn build(
 /// The hour and the season, for whatever looks different by them.
 fn follow_time(
     timeline: Res<Timeline>,
-    stock: Res<Stock>,
+    mut stock: ResMut<Stock>,
     scans: Res<Scans>,
     lands: Res<Assets<Land>>,
     mut houses: ResMut<Assets<Houses>>,
     mut streets: ResMut<Assets<Streets>>,
     mut plain: ResMut<Assets<StandardMaterial>>,
-    mut last: Local<Option<(Season, Hour)>>,
 ) {
     let world = timeline.world();
     let season = lands
@@ -521,10 +555,10 @@ fn follow_time(
         autumn: AUTUMN[month],
         bare: BARE[month],
     };
-    if *last == Some((season, hour)) {
+    if (stock.season, stock.hour) == (season, hour) {
         return;
     }
-    *last = Some((season, hour));
+    (stock.season, stock.hour) = (season, hour);
     if let Some(mut material) = houses.get_mut(&stock.houses) {
         (material.extension.season, material.extension.hour) = (season, hour);
     }
@@ -709,7 +743,10 @@ fn smoke(
 }
 
 fn leave(mut commands: Commands, mut works: ResMut<Works>) {
-    *works = Works::default();
+    *works = Works {
+        revision: works.revision + 1,
+        ..default()
+    };
     commands.remove_resource::<Cleared>();
 }
 
@@ -729,10 +766,27 @@ impl Plugin for CityPlugin {
         on_arrival(app, setup.in_set(ArriveSet::Build));
         app.add_systems(
             Update,
-            (plan, build, follow_time, stand_near, smoke)
+            (
+                plan,
+                build,
+                follow_time,
+                stand_near,
+                clutter::put_out,
+                lights::stand,
+                smoke,
+            )
                 .chain()
                 .run_if(resource_exists::<Stock>)
                 .in_set(Phase::Show),
+        );
+        app.add_systems(
+            Update,
+            (passers::come, ApplyDeferred, passers::walk)
+                .chain()
+                .after(build)
+                .after(follow_time)
+                .run_if(resource_exists::<Stock>.and_then(resource_exists::<Figures>))
+                .in_set(Guests),
         );
     }
 }

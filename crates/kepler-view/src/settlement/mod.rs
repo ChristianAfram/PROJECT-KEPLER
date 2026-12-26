@@ -26,7 +26,7 @@ mod lands;
 mod mesh;
 pub mod plan;
 pub mod projects;
-mod props;
+pub(crate) mod props;
 mod roof;
 pub mod shrine;
 pub mod shrines;
@@ -34,7 +34,7 @@ mod smoke;
 mod snow;
 mod wall;
 mod woods;
-mod works;
+pub(crate) mod works;
 mod yard;
 
 pub use lands::{Ways, ways};
