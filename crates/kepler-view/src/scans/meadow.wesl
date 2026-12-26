@@ -93,6 +93,11 @@ fn meadow(at: vec2<f32>, f: f32, broad: f32, patchy: f32, tint: vec3<f32>, dry: 
     c *= mix(vec3(1.0), vec3(0.76, 0.90, 0.74), smoothstep(0.53, 0.70, ground));
     c = mix(c, vec3(0.220, 0.198, 0.104), 0.5 * smoothstep(0.46, 0.30, ground));
     c *= tint;
+    // In autumn the grass stays green in places and dies brown in others.
+    let autumn = smoothstep(1.06, 1.14, tint.x / tint.y);
+    let dead = smoothstep(0.47, 0.64, detail(bent + 91.0, 34.0, f) * 0.6 + detail(bent + 7.0, 9.0, f) * 0.4);
+    c = mix(c, vec3(0.135, 0.100, 0.052), autumn * 0.7 * dead);
+    c = mix(c, c * vec3(0.82, 1.02, 0.85), autumn * (1.0 - dead));
     // Earth keeps its colour whatever the month does to the grass.
     c = mix(c, vec3(0.125, 0.092, 0.055), bare * mix(0.60, 0.35, smoothstep(0.05, 0.5, f)));
     let parched = clamp(dry * (0.75 + 0.9 * (broad - 0.35)) + 0.3 * dry * (mid - 0.5), 0.0, 1.0);
