@@ -21,6 +21,9 @@ use crate::moving::MovingPlugin;
 use crate::screen::ScreenPlugin;
 use crate::ui::SlotRoot;
 
+/// What saving says of a world that is not kept.
+const SAVE_NOTICE: &str = "This world is not kept";
+
 fn village() -> Sim {
     let sim = Sim::new(7).with_ties(Bonds::On).with_myths(WithMyths::On);
     let mut sim = sim;
@@ -147,6 +150,8 @@ fn on_screen(app: &mut App) -> (Vec<String>, Vec<Entity>) {
     let foreign = texts
         .into_iter()
         .filter(|(e, words)| !words.is_empty() && seen(app, *e) == (true, false))
+        // Saving stays the player's, and so does what it says.
+        .filter(|(_, words)| words != SAVE_NOTICE)
         .map(|t| t.1)
         .collect();
     let mut buttons = app.world_mut().query_filtered::<Entity, With<Button>>();

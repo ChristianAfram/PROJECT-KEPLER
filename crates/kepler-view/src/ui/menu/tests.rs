@@ -22,7 +22,7 @@ use crate::bridge::{BridgePlugin, install};
 use crate::keys::key_name;
 use crate::moving::{Moving, MovingPlugin};
 use crate::screen::ScreenPlugin;
-use kepler_sim::Bonds;
+use kepler_sim::{Bonds, WithMyths};
 
 struct Game {
     app: App,
@@ -802,6 +802,12 @@ fn unlike(game: &mut Game, what: Do) {
             world.resource_mut::<Menu>().draft.gods = match gods {
                 WithGods::On => WithGods::Off,
                 WithGods::Off => WithGods::On,
+            };
+        }
+        Do::Myths(myths) => {
+            world.resource_mut::<Menu>().draft.myths = match myths {
+                WithMyths::On => WithMyths::Off,
+                WithMyths::Off => WithMyths::On,
             };
         }
         Do::Ties(ties) => {
