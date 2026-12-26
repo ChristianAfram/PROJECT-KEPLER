@@ -12,8 +12,10 @@
 //!   own and strikes those of the other. Every house makes up its own mind, so a
 //!   village can be divided over it. They can be wrong, and nobody but the
 //!   player ever learns it.
-//! - Trust and fear move by what is credited, the more the closer it was. What
-//!   nothing renews fades, and children take after their parents.
+//! - Trust and fear move by what is credited, the more the closer it was. A kindness
+//!   of one god wins trust from the other, and so does a blow, from which the other
+//!   did not guard them. What nothing renews fades, and children take after their
+//!   parents.
 //! - `worship`: what they give for it. Trust brings prayer and thanks, fear brings
 //!   offerings.
 
@@ -54,8 +56,10 @@ const AFRAID: i32 = 420;
 /// Share of the trust in a god, or of the fear of it, that such a thing costs it.
 const FORSAKEN: i32 = 350;
 const CALMED: i32 = 200;
-/// Share of the trust in the other god that such a kindness wins over.
-const WON_OVER: i32 = 60;
+/// Share of the trust in the other god that such a kindness wins over, and that a blow
+/// costs it, for it did not guard them.
+const WON_OVER: i32 = 120;
+const UNGUARDED: i32 = 100;
 /// So many have to name the same god for the village to have said it, percent. Else
 /// both camps are named.
 const CLEAR: usize = 67;
@@ -272,7 +276,7 @@ fn moved(held: &Beliefs, god: God, good: bool, hard: i32) -> [(God, Feeling, i32
         [
             (god, fear, part(MAX - faith.fear, AFRAID) * doubts / MAX),
             (god, trust, -part(faith.trust, FORSAKEN)),
-            (god.other(), trust, 0),
+            (god.other(), trust, -part(other.trust, UNGUARDED)),
         ]
     }
 }
@@ -949,6 +953,24 @@ mod tests {
             let lost = world.events.get(lost).expect("logged");
             assert_eq!(lost.kind, EventKind::GodForgotten { god });
             assert_eq!(lost.tick - standing.last_believed, YEAR);
+        }
+    }
+
+    #[test]
+    fn what_one_god_does_costs_the_other_trust() {
+        let mut w = world(Homeland::Valley, 1);
+        all_hold(&mut w, (500, 0), (500, 0));
+        let held = w.gods.as_ref().expect("gods").faith[&w.residents[0]].clone();
+        for good in [true, false] {
+            for god in God::ALL {
+                let of_other = |hard| {
+                    let all = moved(&held, god, good, hard).into_iter();
+                    let of_other = all.filter(|m| m.0 == god.other());
+                    of_other.map(|m| m.2).sum::<i32>()
+                };
+                assert!(of_other(MAX) < of_other(MAX / 2), "{god:?} {good}");
+                assert!(of_other(MAX / 2) < 0, "{god:?} {good}");
+            }
         }
     }
 
