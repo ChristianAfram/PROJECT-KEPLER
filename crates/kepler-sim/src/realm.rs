@@ -904,7 +904,8 @@ impl Realm {
             ends.filter(|p| !world.person(*p).is_resident()).collect();
         let dead = elsewhere.into_iter().filter(|p| {
             let found = self.find(self.identity(land, *p));
-            found.is_some_and(|f| !matches!(f, Found::In(l, _) if l == land) && f.person().is_dead())
+            found
+                .is_some_and(|f| !matches!(f, Found::In(l, _) if l == land) && f.person().is_dead())
         });
         let dead: Vec<PersonId> = dead.collect();
         if let Some(ties) = &mut self.lands[land as usize].ties {
