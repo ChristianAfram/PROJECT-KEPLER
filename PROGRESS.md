@@ -174,6 +174,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 99 | M9 one life in the simulation (`m9/life`, R3, S1 to S3) | opus | high | S1 and S3 pass in CI (one rule added after S3 failed: people tire of being asked again); **S2 fails, 0 of 10 seeds at 100 to 500 years**: customs follow circumstances, nothing remembers who began them. Measure again once tales weigh in customs |
 | 100 | M9 the screens of a life, without "What became of it" (`m9/lifeview`) | sonnet | medium | running |
 | 101 | M6 stories bound by causes, but more of them (`m6/fix`) | opus | high | running |
+| 102 | M7 counted villages with gods and ties, faster (`m7/belief` 274e7ab) | opus | high | done, green without gods and ties; **2.27 ms a village and year, target 1.6 missed**, W3 then has 1.85 ms left of 2.4: answered by a third level counted by year of birth (ADR 0007, row 103). Ties are worked out only when somebody looks. Gods add 49 % people in the full model too |
+| 103 | M8 design: village to megacity, gates C (`docs/adr/0007`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
