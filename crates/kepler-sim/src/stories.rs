@@ -399,12 +399,17 @@ impl<'w> Finder<'w> {
         };
         let mut events = vec![(KEY, married.id)];
         let mut weight = 10;
-        let loved = self.cause(married, |k| matches!(k, EventKind::FellInLove { .. }));
+        // Not whom one of them would not have instead.
+        let between = |is: fn(&EventKind) -> bool| {
+            let named = self.cause(married, is);
+            named.filter(|e| e.people.contains(&a) && e.people.contains(&b))
+        };
+        let loved = between(|k| matches!(k, EventKind::FellInLove { .. }));
         if let Some(love) = loved {
             events.push((KEY - 1, love.id));
             events.extend(self.first_met(love));
             weight += 15;
-        } else if let Some(friends) = self.cause(married, |k| *k == EventKind::Befriended) {
+        } else if let Some(friends) = between(|k| *k == EventKind::Befriended) {
             events.push((KEY - 2, friends.id));
             weight += 5;
         }
