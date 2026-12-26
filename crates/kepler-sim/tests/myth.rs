@@ -742,8 +742,9 @@ fn kept(seeds: RangeInclusive<u64>) -> [usize; 4] {
 }
 
 /// Over 200 years instead of 600. Splits, the other half of the gate, are for the time
-/// when villages found others. The rules were set by seeds 1 to 4, which give 1.62;
-/// seeds 5 to 10, never looked at before, give 1.49 by themselves, and all ten 1.53.
+/// when villages found others. The rules were set by seeds 1 to 4. When all ten were
+/// first run, on gods and ties not yet finished, those four gave 1.62, seeds 5 to 10
+/// by themselves 1.49 and all together 1.53: the margin is thin.
 #[test]
 fn y3_what_is_taught_is_kept_more_often_than_without_stories() {
     let halves = std::thread::scope(|s| {
