@@ -15,13 +15,23 @@ use crate::Report;
 const MEAN_WITHIN: f64 = 10.0;
 const SPREAD_WITHIN: f64 = 25.0;
 
-const MEASURES: [&str; 3] = ["residents", "births", "hunger deaths"];
+/// What is compared, within how many percent the mean and the spread have to be.
+const MEASURES: [(&str, f64, Option<f64>); 5] = [
+    ("residents", MEAN_WITHIN, Some(SPREAD_WITHIN)),
+    ("births", MEAN_WITHIN, Some(SPREAD_WITHIN)),
+    ("hunger deaths", MEAN_WITHIN, Some(SPREAD_WITHIN)),
+    ("residents at last", MEAN_WITHIN, None),
+    ("hunger at last", 15.0, None),
+];
+/// Over more than a century what comes at last is judged too: that nothing drifts.
+const CENTURY: i64 = 100;
 
-/// Mean residents at the month ends, births and hunger deaths of one run.
-type Life = [f64; 3];
+/// Mean residents at the month ends, births and hunger deaths of one run; and residents
+/// and hunger deaths of its last hundred years.
+type Life = [f64; 5];
 
-/// So many seeds of every land from the first on, each lived twice. Every pair is told on the error
-/// stream as it is done, for a long run.
+/// So many seeds of every land from the first on, each lived twice. Every pair is told
+/// on the error stream as it is done, for a long run.
 fn lives(
     from: u32,
     seeds: u32,
@@ -32,7 +42,7 @@ fn lives(
     let lands = Homeland::ALL;
     let jobs = seeds as usize * lands.len();
     let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<[Life; 2]>> = Mutex::new(vec![[[0.0; 3]; 2]; jobs]);
+    let done: Mutex<Vec<[Life; 2]>> = Mutex::new(vec![[[0.0; 5]; 2]; jobs]);
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -61,7 +71,7 @@ pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
         [full(land, seed, years), coarse(land, seed, years)]
     });
     let title = format!("coarse model against the full one: seeds 1 to {seeds}, {years} years\n");
-    table(&done, title, names)
+    table(&done, title, names, years)
 }
 
 /// A settlement as large as so many villages that keeps so many homes, against the same
@@ -78,17 +88,19 @@ pub fn weighed(from: u32, seeds: u32, years: i64, large: i64, keep: u32, threads
          one: seeds {from} to {}, {years} years, per village\n",
         from + seeds - 1
     );
-    table(&done, title, names)
+    table(&done, title, names, years)
 }
 
-fn table(done: &[[Life; 2]], title: String, [one, other]: [&str; 2]) -> Report {
+fn table(done: &[[Life; 2]], title: String, [one, other]: [&str; 2], years: i64) -> Report {
     let lands = Homeland::ALL;
     let mut text = title
         + &format!("mean and spread over the seeds; in brackets how far the {other} one is off\n");
     let mut passed = true;
     for (n, land) in lands.into_iter().enumerate() {
         let land = land.to_string();
-        for (m, measure) in MEASURES.into_iter().enumerate() {
+        let judged = if years > CENTURY { 0..5 } else { 0..3 };
+        for m in judged {
+            let (measure, mean_within, spread_within) = MEASURES[m];
             let of = |model: usize| {
                 let runs = done.iter().skip(n).step_by(lands.len());
                 mean_and_spread(&runs.map(|both| both[model][m]).collect::<Vec<_>>())
@@ -96,10 +108,11 @@ fn table(done: &[[Life; 2]], title: String, [one, other]: [&str; 2]) -> Report {
             let ([mean, spread], [coarse_mean, coarse_spread]) = (of(0), of(1));
             let by = off(coarse_mean, mean);
             let spread_by = off(coarse_spread, spread);
-            let met = by.abs() <= MEAN_WITHIN && spread_by.abs() <= SPREAD_WITHIN;
+            let met = by.abs() <= mean_within
+                && spread_within.is_none_or(|within| spread_by.abs() <= within);
             passed &= met;
             text += &format!(
-                "{land:6} {measure:13} {one} {mean:6.1} +- {spread:5.1}  \
+                "{land:6} {measure:17} {one} {mean:6.1} +- {spread:5.1}  \
                  {other} {coarse_mean:6.1} +- {coarse_spread:5.1}  \
                  ({by:+5.1} %, {spread_by:+5.1} %)  {}\n",
                 verdict(met)
@@ -107,8 +120,13 @@ fn table(done: &[[Life; 2]], title: String, [one, other]: [&str; 2]) -> Report {
         }
     }
     text += &format!(
-        "{}: every mean within {MEAN_WITHIN} % and every spread within {SPREAD_WITHIN} %\n",
-        verdict(passed)
+        "{}: {}\n",
+        verdict(passed),
+        if years > CENTURY {
+            "every mean within 10 % and every spread within 25 %, hunger at last within 15 %"
+        } else {
+            "every mean within 10 % and every spread within 25 %"
+        }
     );
     Report { text, passed }
 }
@@ -123,7 +141,15 @@ fn full(land: Homeland, seed: u64, years: i64) -> Life {
     let months = &sim.world().months;
     let sum = |of: fn(&MonthRow) -> i32| months.iter().map(|m| f64::from(of(m))).sum::<f64>();
     let residents = sum(|m| m.residents) / months.len() as f64;
-    [residents, sum(|m| m.births), sum(|m| m.starved)]
+    let last = &months[months.len().saturating_sub(12 * CENTURY as usize)..];
+    let sum_of_last = |of: fn(&MonthRow) -> i32| last.iter().map(|m| f64::from(of(m))).sum::<f64>();
+    [
+        residents,
+        sum(|m| m.births),
+        sum(|m| m.starved),
+        sum_of_last(|m| m.residents) / last.len() as f64,
+        sum_of_last(|m| m.starved),
+    ]
 }
 
 fn coarse(land: Homeland, seed: u64, years: i64) -> Life {
@@ -132,14 +158,26 @@ fn coarse(land: Homeland, seed: u64, years: i64) -> Life {
 
 fn count(mut counts: Counts, years: i64) -> Life {
     let end = years * kepler_sim::clock::YEAR;
-    let mut residents = 0;
+    let late = (end - CENTURY * kepler_sim::clock::YEAR).max(0);
+    let (mut residents, mut at_last, mut starved_before) = (0, 0, 0);
     while counts.tick < end {
+        if counts.tick <= late {
+            starved_before = counts.census.starved;
+        }
         counts.step();
         residents += counts.heads();
+        if counts.tick > late {
+            at_last += counts.heads();
+        }
     }
-    let residents = residents as f64 / (end / MONTH) as f64;
     let census = &counts.census;
-    [residents, census.born as f64, census.starved as f64]
+    [
+        residents as f64 / (end / MONTH) as f64,
+        census.born as f64,
+        census.starved as f64,
+        at_last as f64 / ((end - late) / MONTH) as f64,
+        (census.starved - starved_before) as f64,
+    ]
 }
 
 /// Percent by which `a` is more than `b`. Two nothings are the same.
