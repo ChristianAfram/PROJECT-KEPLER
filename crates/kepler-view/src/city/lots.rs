@@ -203,6 +203,10 @@ pub struct Around<'a> {
     pub arm: &'a [P],
     /// Where the rail stops, if near.
     pub stops: &'a [P],
+    /// Villages that lay here before the town came.
+    pub hamlets: &'a [P],
+    /// Strips along a way that hold one row of houses: name of the face, and the way.
+    pub ribbons: &'a [(u64, u32)],
     /// Houses older than the streets, in the village of the founders.
     pub old: &'a [Slab],
 }
@@ -224,12 +228,16 @@ pub enum Use {
     Open,
     /// For mills and their yards.
     Mills,
+    /// Sidings and sheds by the rail.
+    Yard,
 }
 
 #[derive(Clone, Debug)]
 pub struct Block {
     pub face: Face,
     pub used: Use,
+    /// The one way that houses stand at, if the ground behind stays field.
+    pub only: Option<u32>,
 }
 
 impl Fabric {
@@ -252,17 +260,58 @@ pub fn fabric(around: &Around, field: &Face) -> Fabric {
     let mut luck = Luck::of(&[around.seed, field.name, 3]);
     let middle = field.middle();
     let far = middle.to(around.from) / around.reach.max(1.0);
-    let by_stop = around.stops.iter().any(|s| s.to(middle) < 900.0);
-    let by_arm = super::geo::off_line(middle, around.arm) < 300.0;
+    let to_stop = around
+        .stops
+        .iter()
+        .map(|s| s.to(middle))
+        .fold(f64::MAX, f64::min);
+    let to_arm = super::geo::off_line(middle, around.arm);
+    let to_hamlet = around
+        .hamlets
+        .iter()
+        .map(|h| h.to(middle))
+        .fold(f64::MAX, f64::min);
+    if around.first >= Era::Rail && to_hamlet < 210.0 {
+        // The old village is built over last and never whole.
+        return Fabric::Old;
+    }
     match around.first {
         Era::Wood | Era::Stone if around.land == Homeland::Desert => Fabric::Courts,
         Era::Wood | Era::Stone => Fabric::Old,
         Era::Brick => Fabric::Rows,
-        Era::Rail if by_arm || by_stop || luck.chance(0.4 - 0.3 * far) => Fabric::Tenements,
+        Era::Rail if to_arm < 280.0 || to_stop < 700.0 || luck.chance(0.4 - 0.3 * far) => {
+            Fabric::Tenements
+        }
         Era::Rail => Fabric::Terraces,
-        Era::Wires if by_stop || by_arm || luck.chance(0.62 - 0.55 * far) => Fabric::Slabs,
+        // As far as people walk from where they get out, and thinner beyond.
+        Era::Wires if to_stop < 520.0 || luck.chance(0.2 - 0.18 * far) => Fabric::Slabs,
+        Era::Wires if to_arm < 230.0 && luck.chance(0.6) => Fabric::Tenements,
+        Era::Wires if to_stop < 1_100.0 && luck.chance(0.75) => Fabric::Rows,
+        Era::Wires if to_arm < 650.0 && luck.chance(0.45) => Fabric::Terraces,
         Era::Wires => Fabric::Villas,
     }
+}
+
+/// Share of the fields that are kept as parks since there are landlords, and how
+/// near a stop ground by the rail is taken for sidings, metres.
+const PARKS: f64 = 0.055;
+const YARDS_M: f64 = 1_500.0;
+
+/// What a whole field is for if not for houses.
+fn set_apart(ways: &[Way], field: &Face, around: &Around) -> Option<Use> {
+    let mut luck = Luck::of(&[around.seed, field.name, 5]);
+    if around.first < Era::Brick || !(9_000.0..150_000.0).contains(&field.area) {
+        return None;
+    }
+    let by_rail = field
+        .ways
+        .iter()
+        .any(|w| ways[*w as usize].kind == Kind::Rail);
+    let near = around.stops.iter().any(|s| s.to(field.middle()) < YARDS_M);
+    if by_rail && near && luck.chance(0.3) {
+        return Some(Use::Yard);
+    }
+    luck.chance(PARKS).then_some(Use::Open)
 }
 
 /// One mill hall and the yard round it, metres.
@@ -278,6 +327,30 @@ pub fn build(ground: &mut Ground, fields: Vec<Face>, around: &Around) -> Built {
             built.blocks.push(Block {
                 face: field,
                 used: Use::Mills,
+                only: None,
+            });
+            continue;
+        }
+        let ribbon = around.ribbons.iter().find(|r| r.0 == field.name);
+        if let Some((_, way)) = ribbon {
+            let fabric = match around.first {
+                Era::Wood | Era::Stone if around.land == Homeland::Desert => Fabric::Courts,
+                Era::Wood | Era::Stone => Fabric::Old,
+                Era::Brick | Era::Rail => Fabric::Rows,
+                Era::Wires => Fabric::Villas,
+            };
+            built.blocks.push(Block {
+                face: field,
+                used: Use::Houses(fabric),
+                only: Some(*way),
+            });
+            continue;
+        }
+        if let Some(used) = set_apart(&ground.ways, &field, around) {
+            built.blocks.push(Block {
+                face: field,
+                used,
+                only: None,
             });
             continue;
         }
@@ -304,6 +377,7 @@ pub fn build(ground: &mut Ground, fields: Vec<Face>, around: &Around) -> Built {
                 None => built.blocks.push(Block {
                     face,
                     used: Use::Houses(fabric),
+                    only: None,
                 }),
             }
         }
@@ -314,7 +388,7 @@ pub fn build(ground: &mut Ground, fields: Vec<Face>, around: &Around) -> Built {
         if let Use::Houses(fabric) = block.used {
             place(
                 &ground.ways,
-                &block.face,
+                block,
                 fabric,
                 i as u32,
                 around,
@@ -467,13 +541,14 @@ const YARD_WAITS: f64 = 0.85;
 /// All house places of one block, each clear of those built before it.
 fn place(
     ways: &[Way],
-    face: &Face,
+    ground: &Block,
     fabric: Fabric,
     block: u32,
     around: &Around,
     out: &mut Vec<Lot>,
 ) {
     let how = make(fabric);
+    let (face, only) = (&ground.face, ground.only);
     let mut luck = Luck::of(&[around.seed, face.name, 11]);
     let mut found: Vec<Lot> = Vec::new();
     // Whole blocks go up together where builders build and not families.
@@ -508,7 +583,10 @@ fn place(
             f64::from(how.floors.0) + luck.unit() * f64::from(how.floors.1 - how.floors.0 + 1);
         for side in sides(face) {
             let way = &ways[side.way as usize];
-            if matches!(way.kind, Kind::Border | Kind::Rail) || side.line.len() < 9.0 {
+            if matches!(way.kind, Kind::Border | Kind::Rail)
+                || side.line.len() < 9.0
+                || only.is_some_and(|w| w != side.way)
+            {
                 continue;
             }
             let street = way.half.max(how.street);
@@ -545,7 +623,11 @@ fn place(
                 };
                 // Not everybody has built in the yard.
                 let sheds = grown || fabric == Fabric::Tenements || luck.chance(0.35);
-                for row in 0..=if sheds { how.behind } else { 0 } {
+                for row in 0..=if sheds && only.is_none() {
+                    how.behind
+                } else {
+                    0
+                } {
                     // Houses in the yard are smaller and stand across.
                     let (w, d) = match (row, fabric) {
                         (0, _) | (_, Fabric::Courts) => (front, deep),

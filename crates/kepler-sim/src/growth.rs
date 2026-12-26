@@ -222,6 +222,9 @@ pub fn radians(bearing: u16) -> f32 {
 const PULL: f32 = 0.42;
 /// Directions looked at for a new quarter, besides those of the arms.
 const ROUND: usize = 24;
+/// As far from the square people still move to where boats land or the way crosses
+/// the water, metres.
+const TO_WATER_M: f32 = 1_500.0;
 /// Of 37 points of its ground, how many may be built on when a quarter begins.
 const MOST_TAKEN: usize = 11;
 
@@ -282,9 +285,21 @@ impl Growth {
         from
     }
 
-    /// The next quarter, for so many houses built as they build now: at the end of
-    /// the busiest arm, or between two when the arms have run far ahead. The counts
-    /// are empty.
+    /// Direction and distance of the first landing or crossing that nobody lives at.
+    fn lonely_water(&self) -> Option<(f32, f32)> {
+        let water = |m: &&Mark| matches!(m.kind, MarkKind::Bridge | MarkKind::Quay);
+        let mut there = self.marks.iter().filter(water).filter_map(|m| {
+            let (towards, metres) = (radians(m.bearing), f32::from(m.metres));
+            (f32::from(VILLAGE_M)..TO_WATER_M)
+                .contains(&metres)
+                .then_some((towards, metres))
+        });
+        there.find(|(towards, metres)| self.front(*towards) < metres - 60.0)
+    }
+
+    /// The next quarter, for so many houses built as they build now: at the water if
+    /// it is near and nobody lives there yet, else at the end of the busiest arm, or
+    /// between two when the arms have run far ahead. The counts are empty.
     pub fn next_quarter(&self, year: u16, era: Era, houses: u32) -> Grown {
         let across = (houses as f32 / era.houses_per_ha() * 10_000.0 / std::f32::consts::FRAC_PI_4)
             .sqrt()
@@ -312,12 +327,17 @@ impl Growth {
                 best = Some((towards, felt));
             }
         }
-        let towards = best.map_or(0.0, |b| b.0);
+        let water = self.lonely_water();
+        let towards = water.or(best).map_or(0.0, |b| b.0);
         let near = arms
             .iter()
             .min_by(|(_, a), (_, b)| apart(a, towards).total_cmp(&apart(b, towards)));
         let along = near.map_or(0, |(i, _)| *i);
-        let from = self.free(towards, across).min(f32::from(u16::MAX) - across);
+        let from = match water {
+            Some((_, metres)) => (metres - across).max(f32::from(VILLAGE_M) * 0.8),
+            None => self.free(towards, across),
+        };
+        let from = from.min(f32::from(u16::MAX) - across);
         Grown {
             id: self.quarters.len() as u16,
             founded: year,
@@ -361,6 +381,27 @@ mod tests {
             + MOST_ARMS * size_of::<Arm>()
             + MOST_MARKS * size_of::<Mark>();
         assert!(all <= 26 * 1024 / 10, "{all} bytes");
+    }
+
+    #[test]
+    fn the_first_quarter_goes_to_the_water_and_the_next_elsewhere() {
+        let mut growth = Growth {
+            arms: vec![arm(0, 900)],
+            marks: vec![Mark {
+                kind: MarkKind::Quay,
+                of: 0,
+                since: 90,
+                bearing: 20_000,
+                metres: 700,
+            }],
+            ..Growth::default()
+        };
+        growth.quarters.push(Grown::default());
+        let first = growth.next_quarter(100, Era::Wood, 150);
+        assert_eq!(first.bearing, bearing(radians(20_000)));
+        assert!(first.from_m <= 700 && first.to_m >= 640);
+        growth.quarters.push(first);
+        assert_eq!(growth.next_quarter(120, Era::Wood, 150).bearing, 0);
     }
 
     #[test]

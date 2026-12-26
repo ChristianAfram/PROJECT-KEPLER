@@ -48,6 +48,8 @@ pub enum Owner {
     Nobody,
     Water,
     Quarter(u8),
+    /// Kept open for all by the village: grass, until something great stands there.
+    Common,
     /// A mark stands on it: its place among the marks.
     Mark(u8),
 }
@@ -133,7 +135,7 @@ impl Face {
         x.hypot(y)
     }
 
-    fn nearest_edge(&self, at: P) -> (Spot, f64) {
+    pub(super) fn nearest_edge(&self, at: P) -> (Spot, f64) {
         let mut best = ((0, 0.0), f64::MAX);
         for (i, (a, b, _)) in self.edges().enumerate() {
             let t = nearest_on(at, a, b);
@@ -327,6 +329,16 @@ impl Ground {
             }
         }
         self.faces = next;
+    }
+
+    /// Parts one face by a line that passes through it, and says where its parts lie.
+    pub fn slice(&mut self, face: usize, line: Vec<P>, kind: Kind, half: f64) -> Vec<usize> {
+        let way = self.add(line, kind, half);
+        let line = Line::new(self.ways[way as usize].line.to_vec());
+        let whole = self.faces.swap_remove(face);
+        let first = self.faces.len();
+        cut_face(whole, &line, 0.0, way, &mut self.faces);
+        (first..self.faces.len()).collect()
     }
 
     /// Parts a face once, if it is larger than it should be.

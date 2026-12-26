@@ -10,7 +10,8 @@ use kepler_sim::growth::{Era, Growth};
 use kepler_sim::valley::Valley;
 use kepler_view::city::faces::{BORDER, Kind};
 use kepler_view::city::geo::{P, Slab, off_line, p};
-use kepler_view::city::plan::{City, House, Site, State};
+use kepler_view::city::plan::{Apart, City, House, Site, State};
+use kepler_view::city::woods;
 
 use made_up::Past;
 
@@ -34,11 +35,11 @@ fn pasts() -> Vec<Past> {
     let mut all = Vec::new();
     for (i, land) in kepler_sim::Homeland::ALL.into_iter().enumerate() {
         for seed in 0..3 {
-            all.push(Past {
+            all.push(made_up::at_water(Past {
                 land,
                 seed: 20 + 7 * seed + i as u64,
                 ..made_up::town()
-            });
+            }));
         }
     }
     all.extend([made_up::village(), made_up::city(), made_up::fallen()]);
@@ -242,6 +243,81 @@ fn city_c8_other_histories_make_other_places_and_one_history_the_same() {
     let near = |a: &&[f32; 2]| two.iter().any(|b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0);
     let shared = one.iter().filter(near).count();
     assert!(shared * 2 < one.len(), "{shared} of {}", one.len());
+}
+
+#[test]
+fn city_c8_what_is_added_later_leaves_the_plan_as_if_made_at_once() {
+    for past in [made_up::city(), made_up::fallen()] {
+        let valley = Valley::generate_in(past.land, past.seed);
+        let site = Site::of(&valley);
+        let last = past.heads[past.heads.len() - 1].0;
+        let mut city = City::new(&site, &past.growth(0));
+        for year in (0..=last).step_by(60).chain([last]) {
+            let growth = past.growth(year);
+            let had = city.quarters();
+            let new = city.grow(&growth);
+            assert_eq!(new, growth.quarters.len() - had, "only new ones are laid");
+            let whole = City::new(&site, &growth);
+            assert_eq!(
+                all_houses(&city, &growth),
+                all_houses(&whole, &growth),
+                "{year}"
+            );
+        }
+    }
+}
+
+#[test]
+fn city_c8_woods_shrink_and_come_back_only_where_people_left() {
+    let mut trees = 0;
+    for past in pasts().into_iter().chain([made_up::mega()]) {
+        let valley = Valley::generate_in(past.land, past.seed);
+        let site = Site::of(&valley);
+        let last = past.heads[past.heads.len() - 1].0;
+        let spots: Vec<P> = (-60..=60)
+            .flat_map(|i| (-60..=60).map(move |j| p(150.0 * f64::from(i), 150.0 * f64::from(j))))
+            .collect();
+        // The ground farmed least and most so far says who left what.
+        let mut before: Option<(f64, Vec<bool>)> = None;
+        for year in (0..=last).step_by(120).chain([last]) {
+            let farmed = woods::farmed(&past.growth(year));
+            let now: Vec<bool> = spots.iter().map(|at| site.is_wood(*at, farmed)).collect();
+            trees += now.iter().filter(|t| **t).count();
+            if let Some((most, then)) = &before {
+                for ((at, was), is) in spots.iter().zip(then).zip(&now) {
+                    let left = farmed < *most && at.len() < *most;
+                    assert!(*was || !is || left, "{} {year}: {at:?}", past.name);
+                }
+            }
+            before = Some((farmed, now));
+        }
+    }
+    assert!(trees > 10_000);
+}
+
+#[test]
+fn city_c8_a_town_turns_to_its_river_and_its_wall_to_its_houses() {
+    for past in [made_up::town(), made_up::city(), made_up::fallen()] {
+        let valley = Valley::generate_in(past.land, past.seed);
+        let site = Site::of(&valley);
+        let growth = past.growth(past.heads[past.heads.len() - 1].0);
+        let city = City::new(&site, &growth);
+        let (river, _) = city.river_line();
+        let mut quays = 0.0;
+        for a in &city.apart {
+            match a {
+                Apart::Quay { line, .. } => quays += line[0].to(line[line.len() - 1]),
+                // Nothing great stands farther out than the first houses beyond the ring.
+                Apart::Seat { face, .. } => assert!(face.middle().len() < 700.0),
+                _ => {}
+            }
+        }
+        assert!(quays > 60.0, "{}: {quays}", past.name);
+        let all = growth.quarters.iter().enumerate();
+        let lots = all.flat_map(|(q, g)| &city.lots(q)[..usize::from(g.houses)]);
+        let at_bank = lots.filter(|l| off_line(l.slab.at, &river) < 75.0).count();
+        assert!(at_bank >= 12, "{}: {at_bank}", past.name);
+    }
 }
 
 /// Ten million: every place found, and at most the promised time for them.

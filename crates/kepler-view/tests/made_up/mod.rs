@@ -13,6 +13,7 @@ use kepler_sim::growth::{
     Arm, By, Era, Grown, Growth, MOST_QUARTERS, Mark, MarkKind, NEVER, bearing,
 };
 use kepler_sim::planet::ways::Grade;
+use kepler_sim::valley::Valley;
 
 pub struct Past {
     pub name: &'static str,
@@ -63,6 +64,38 @@ fn mark(kind: MarkKind, of: u8, since: u16, towards: f32, metres: u16) -> Mark {
         bearing: bearing(towards),
         metres,
     }
+}
+
+/// Puts bridge and quays where the valley has its water, and has the way over the
+/// bridge lead there: a history made up for another valley knows nothing of it.
+pub fn at_water(mut past: Past) -> Past {
+    let valley = Valley::generate_in(past.land, past.seed);
+    let (x, y) = (valley.square[0], valley.square[1]);
+    let mut near: Option<[f32; 2]> = None;
+    for s in valley.river.windows(2) {
+        for k in 0..20 {
+            let t = k as f32 / 20.0;
+            let at = [
+                s[0][0] + (s[1][0] - s[0][0]) * t - x,
+                s[0][1] + (s[1][1] - s[0][1]) * t - y,
+            ];
+            if near.is_none_or(|b| at[0].hypot(at[1]) < b[0].hypot(b[1])) {
+                near = Some(at);
+            }
+        }
+    }
+    let Some(near) = near else { return past };
+    past.marks.sort_by_key(|m| m.since);
+    let (towards, metres) = (near[1].atan2(near[0]), near[0].hypot(near[1]) as u16);
+    for m in &mut past.marks {
+        if matches!(m.kind, MarkKind::Bridge | MarkKind::Quay) {
+            (m.bearing, m.metres) = (bearing(towards), metres);
+        }
+        if m.kind == MarkKind::Bridge {
+            past.arms[usize::from(m.of)].bearing = bearing(towards);
+        }
+    }
+    past
 }
 
 const STEP: u16 = 5;
@@ -268,7 +301,7 @@ pub fn village() -> Past {
 
 /// 6,000 heads where the way comes over the river.
 pub fn town() -> Past {
-    Past {
+    at_water(Past {
         name: "town",
         seed: 11,
         land: Homeland::Valley,
@@ -287,18 +320,19 @@ pub fn town() -> Past {
             arm(17, 420, 3.7, 260),
         ],
         marks: vec![
+            mark(MarkKind::Quay, 0, 130, 0.0, 0),
             mark(MarkKind::Bridge, 0, 330, 2.4, 700),
             mark(MarkKind::Shrine, 1, 450, 1.0, 520),
             mark(MarkKind::Wall, 0, 560, 0.0, 0),
         ],
         fires: vec![],
         stands: 30.0,
-    }
+    })
 }
 
 /// 70,000 heads, a river port; its third quarter burnt eight years ago.
 pub fn city() -> Past {
-    Past {
+    at_water(Past {
         name: "city",
         seed: 3,
         land: Homeland::Valley,
@@ -320,24 +354,24 @@ pub fn city() -> Past {
             arm(21, 520, 4.2, 700),
         ],
         marks: vec![
+            mark(MarkKind::Quay, 0, 130, 0.0, 0),
             mark(MarkKind::Bridge, 1, 260, 3.3, 700),
             mark(MarkKind::Shrine, 1, 380, 0.4, 560),
             mark(MarkKind::Wall, 0, 520, 0.0, 0),
-            mark(MarkKind::Quay, 2, 560, 0.0, 0),
-            mark(MarkKind::Quay, 3, 600, 0.0, 0),
-            mark(MarkKind::Quay, 5, 640, 0.0, 0),
+            mark(MarkKind::Quay, 0, 420, 0.0, 0),
+            mark(MarkKind::Quay, 0, 700, 0.0, 0),
             mark(MarkKind::Palace, 0, 760, 1.4, 1_100),
             mark(MarkKind::WallDown, 0, 960, 0.0, 0),
             mark(MarkKind::Wall, 0, 961, 0.0, 0),
         ],
         fires: vec![(1_232, 9, 0.62)],
         stands: 30.0,
-    }
+    })
 }
 
 /// Ten million heads with rail and wires.
 pub fn mega() -> Past {
-    Past {
+    at_water(Past {
         name: "mega",
         seed: 3,
         land: Homeland::Valley,
@@ -372,12 +406,12 @@ pub fn mega() -> Past {
             rail(17, 1_600, 1.8),
         ],
         marks: vec![
+            mark(MarkKind::Quay, 0, 130, 0.0, 0),
             mark(MarkKind::Bridge, 1, 260, 3.3, 700),
             mark(MarkKind::Shrine, 1, 380, 0.4, 560),
             mark(MarkKind::Wall, 0, 520, 0.0, 0),
-            mark(MarkKind::Quay, 2, 560, 0.0, 0),
-            mark(MarkKind::Quay, 3, 600, 0.0, 0),
-            mark(MarkKind::Quay, 5, 640, 0.0, 0),
+            mark(MarkKind::Quay, 0, 420, 0.0, 0),
+            mark(MarkKind::Quay, 0, 700, 0.0, 0),
             mark(MarkKind::Palace, 0, 760, 1.4, 1_100),
             mark(MarkKind::WallDown, 0, 960, 0.0, 0),
             mark(MarkKind::Wall, 0, 961, 0.0, 0),
@@ -385,12 +419,12 @@ pub fn mega() -> Past {
         ],
         fires: vec![(1_232, 9, 0.62)],
         stands: 30.0,
-    }
+    })
 }
 
 /// Once 40,000, when its ways were cut it fell to a third in two lifetimes.
 pub fn fallen() -> Past {
-    Past {
+    at_water(Past {
         name: "fallen",
         seed: 5,
         land: Homeland::Valley,
@@ -418,6 +452,7 @@ pub fn fallen() -> Past {
             },
         ],
         marks: vec![
+            mark(MarkKind::Quay, 0, 130, 0.0, 0),
             mark(MarkKind::Bridge, 1, 260, 4.0, 700),
             mark(MarkKind::Shrine, 1, 380, 0.4, 560),
             mark(MarkKind::Wall, 0, 480, 0.0, 0),
@@ -427,7 +462,7 @@ pub fn fallen() -> Past {
         ],
         fires: vec![(941, 6, 0.8)],
         stands: 34.0,
-    }
+    })
 }
 
 pub fn all() -> Vec<Past> {

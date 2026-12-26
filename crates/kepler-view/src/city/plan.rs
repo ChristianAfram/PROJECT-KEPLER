@@ -13,17 +13,19 @@
 //!
 //! `approximate`: how many houses there are is counted, where they stand is not.
 
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use kepler_sim::Homeland;
 use kepler_sim::dice::Dice;
 use kepler_sim::growth::{By, Era, Grown, Growth, MarkKind, NEVER, radians};
-use kepler_sim::valley::{SIZE_M, Valley};
+use kepler_sim::valley::{Cover, GRID, SIZE_M, Valley};
 
 use super::faces::{BORDER, Cut, Face, Ground, Kind, Owner, Way};
 use super::geo::{Line, Luck, P, Slab, number, off_line, p, turn};
-use super::lots::{self, Around, Block, Built, Lot, Roof};
+use super::lots::{self, Around, Block, Built, Lot, Roof, Use};
+use super::woods;
 
 /// Ground farther out than this is not looked at, metres.
 const WORLD_M: f64 = 24_000.0;
@@ -40,11 +42,28 @@ const ARM_HALF_M: f64 = 7.5;
 const LANE_HALF_M: f64 = 4.0;
 const RAIL_HALF_M: f64 = 13.0;
 const WALL_HALF_M: f64 = 15.0;
+/// How far round the old square ground is dearest, metres.
+const CENTRE_M: f64 = 950.0;
+/// Floors that a house can carry for each metre of its thinner side, and at most.
+const HIGHEST_A_METRE: f64 = 2.1;
+const MOST_FLOORS: f64 = 44.0;
+/// Halts by the rail and villages by the ways lie so far from each other, metres.
+const HALTS_M: (f64, f64) = (1_500.0, 2_300.0);
+const HAMLETS_M: (f64, f64) = (1_700.0, 3_100.0);
+const HAMLETS_TO_M: f64 = 13_000.0;
+/// Share of a quarter's houses that stand in ribbons along the ways out, and the
+/// length of way that each takes there, metres.
+const RIBBONS: f64 = 0.09;
+const RIBBON_FRONT_M: f64 = 14.0;
+/// How far along the bank from the landing the first quay reaches, metres.
+const QUAY_M: f64 = 190.0;
+/// How deep the ground is that ribbons of houses take along a way, metres.
+const RIBBON_M: f64 = 42.0;
 /// How far round the last houses a wall is drawn, metres.
 const WALL_OUT_M: f64 = 26.0;
 
 /// The ground a settlement stands on, metres from its square.
-pub struct Site<'a> {
+pub struct Site {
     pub seed: u64,
     pub land: Homeland,
     /// The founders' house places, best first, and what else stands among them.
@@ -56,11 +75,11 @@ pub struct Site<'a> {
     pub river: Vec<(P, f64)>,
     pub low: P,
     pub high: P,
-    pub height: Box<dyn Fn(P) -> f64 + Send + Sync + 'a>,
+    valley: Valley,
 }
 
-impl<'a> Site<'a> {
-    pub fn of(valley: &'a Valley) -> Self {
+impl Site {
+    pub fn of(valley: &Valley) -> Arc<Self> {
         let square = valley.square;
         let here = move |at: &[f32; 2]| {
             p(
@@ -77,7 +96,7 @@ impl<'a> Site<'a> {
         let last = river.len().max(2) as f64 - 1.0;
         let size = f64::from(SIZE_M);
         let edge = |at: f32| -f64::from(at) + 150.0;
-        Self {
+        Arc::new(Self {
             seed: valley.seed,
             land: valley.homeland,
             homes: valley.homes.iter().map(here).collect(),
@@ -92,15 +111,43 @@ impl<'a> Site<'a> {
                 edge(square[0]) + size - 300.0,
                 edge(square[1]) + size - 300.0,
             ),
-            height: Box::new(move |at| {
-                f64::from(valley.height_at([at.x as f32 + square[0], at.y as f32 + square[1]]))
-            }),
-        }
+            valley: valley.clone(),
+        })
+    }
+
+    pub fn height(&self, at: P) -> f64 {
+        let square = self.valley.square;
+        let here = [at.x as f32 + square[0], at.y as f32 + square[1]];
+        f64::from(self.valley.height_at(here))
+    }
+
+    /// Share of the first forest about a point.
+    fn cover(&self, at: P) -> f64 {
+        const CELL: f64 = SIZE_M as f64 / (GRID - 1) as f64;
+        let most = (GRID - 1) as f64;
+        let x = ((at.x + f64::from(self.valley.square[0])) / CELL).clamp(0.0, most);
+        let y = ((at.y + f64::from(self.valley.square[1])) / CELL).clamp(0.0, most);
+        let (i, j) = ((x as usize).min(GRID - 2), (y as usize).min(GRID - 2));
+        let (fx, fy) = (x - i as f64, y - j as f64);
+        let is = |dx: usize, dy: usize| {
+            f64::from(u8::from(
+                self.valley.cover[(j + dy) * GRID + i + dx] == Cover::Forest,
+            ))
+        };
+        let low = is(0, 0) * (1.0 - fx) + is(1, 0) * fx;
+        let high = is(0, 1) * (1.0 - fx) + is(1, 1) * fx;
+        low * (1.0 - fy) + high * fy
+    }
+
+    /// Whether trees stand here while the land is farmed so far, see [`woods`].
+    pub fn is_wood(&self, at: P, farmed: f64) -> bool {
+        let depth = woods::depth(self.seed, at, &|q| self.cover(q));
+        depth > 0.4 && woods::stands(depth, at.len(), farmed, self.steep(at) >= STEEP)
     }
 
     fn steep(&self, at: P) -> f64 {
         const D: f64 = 120.0;
-        let h = |x: f64, y: f64| (self.height)(at + p(x, y));
+        let h = |x: f64, y: f64| self.height(at + p(x, y));
         p(h(D, 0.0) - h(-D, 0.0), h(0.0, D) - h(0.0, -D)).len() / (2.0 * D)
     }
 }
@@ -208,8 +255,8 @@ struct Quarter {
     shared: usize,
 }
 
-pub struct City<'a> {
-    pub site: &'a Site<'a>,
+pub struct City {
+    pub site: Arc<Site>,
     /// Free ground and the ways that no quarter laid.
     pub ground: Ground,
     pub apart: Vec<Apart>,
@@ -217,6 +264,19 @@ pub struct City<'a> {
     pub arms: Vec<u32>,
     quarters: Vec<Quarter>,
     stops: Vec<(P, u16)>,
+    /// Which of them are the ends of lines.
+    termini: Vec<usize>,
+    /// Old villages and inns by the ways out, which a town grows round later.
+    hamlets: Vec<P>,
+    /// Landings that nobody lives at yet, and how far along the bank they reach.
+    quays: Vec<(u16, f64)>,
+    /// Faces that hold one row of houses at a way.
+    strips: BTreeSet<u64>,
+    /// What the village keeps open: its green, and the common before it.
+    green: Option<Face>,
+    common: Option<Face>,
+    /// How much of the past is laid out: arms, marks, quarters, and the last of it.
+    done: ([usize; 3], (u16, u8)),
     /// The founders' lanes come first, then arms, as they came.
     roads: Vec<u32>,
     old: Vec<Slab>,
@@ -226,11 +286,11 @@ pub struct City<'a> {
     wide: Vec<f64>,
 }
 
-impl<'a> City<'a> {
+impl City {
     /// Lays out all quarters. Reads nothing that changes later.
-    pub fn new(site: &'a Site<'a>, growth: &Growth) -> Self {
+    pub fn new(site: &Arc<Site>, growth: &Growth) -> Self {
         let mut city = Self {
-            site,
+            site: site.clone(),
             ground: Ground::new(
                 p(site.low.x.max(-WORLD_M), site.low.y.max(-WORLD_M)),
                 p(site.high.x.min(WORLD_M), site.high.y.min(WORLD_M)),
@@ -239,6 +299,13 @@ impl<'a> City<'a> {
             arms: Vec::new(),
             quarters: Vec::new(),
             stops: Vec::new(),
+            termini: Vec::new(),
+            hamlets: Vec::new(),
+            strips: BTreeSet::new(),
+            quays: Vec::new(),
+            green: None,
+            common: None,
+            done: ([0, 0, 1], (0, 0)),
             roads: Vec::new(),
             old: homes(site),
             ford: None,
@@ -248,34 +315,59 @@ impl<'a> City<'a> {
         city.lay_water();
         city.lay_lanes();
         city.settle_village(growth.quarters.first());
+        city.grow(growth);
+        city
+    }
+
+    /// Lays out what is new in the growth and leaves alone what is laid. Only if
+    /// something older than the last known came in between, all is laid anew.
+    /// Returns how many quarters are new.
+    pub fn grow(&mut self, growth: &Growth) -> usize {
+        let [arms, marks, quarters] = self.done.0;
         // The past in order. In one year a way comes before those who follow it.
         let mut past: Vec<(u16, u8, usize)> = Vec::new();
-        past.extend(growth.arms.iter().enumerate().map(|(i, a)| (a.since, 0, i)));
+        let new = |i: &usize, from: usize| *i >= from;
+        let all = growth.arms.iter().enumerate();
         past.extend(
-            growth
-                .quarters
-                .iter()
-                .enumerate()
-                .skip(1)
-                .map(|(i, q)| (q.founded, 2, i)),
+            all.filter(|(i, _)| new(i, arms))
+                .map(|(i, a)| (a.since, 0, i)),
         );
+        let all = growth.marks.iter().enumerate();
         past.extend(
-            growth
-                .marks
-                .iter()
-                .enumerate()
+            all.filter(|(i, _)| new(i, marks))
                 .map(|(i, m)| (m.since, 1, i)),
         );
+        let all = growth.quarters.iter().enumerate();
+        past.extend(
+            all.filter(|(i, _)| new(i, quarters))
+                .map(|(i, q)| (q.founded, 2, i)),
+        );
         past.sort_unstable();
-        city.arms = vec![BORDER; growth.arms.len()];
+        if past.first().is_some_and(|e| (e.0, e.1) < self.done.1) {
+            *self = Self::new(&self.site, growth);
+            return self.quarters.len();
+        }
+        self.arms.resize(growth.arms.len(), BORDER);
+        let before = self.quarters.len();
         for (year, what, i) in past {
             match what {
-                0 => city.lay_arm(growth, i),
-                1 => city.set_mark(growth, i, year),
-                _ => city.begin(&growth.quarters[i]),
+                0 => self.lay_arm(growth, i),
+                1 => self.set_mark(growth, i, year),
+                _ => self.begin(&growth.quarters[i]),
+            }
+            self.done.1 = (year, what);
+        }
+        self.done.0 = [
+            growth.arms.len(),
+            growth.marks.len(),
+            growth.quarters.len().max(1),
+        ];
+        for wall in &mut self.apart {
+            if let Apart::Wall { since, until, .. } = wall {
+                *until = taken_down(growth, *since);
             }
         }
-        city
+        self.quarters.len() - before
     }
 
     /// Where house `n` of a quarter stands, or none if there is no room for so many.
@@ -289,24 +381,48 @@ impl<'a> City<'a> {
         } else {
             q.older()
         };
-        let grown = match (era, q.first) {
-            (Era::Brick, Era::Wood | Era::Stone) => 1,
-            (Era::Rail, Era::Wood | Era::Stone | Era::Brick) => 2,
-            (Era::Wires, Era::Wood | Era::Stone | Era::Brick) => 3,
-            _ => 0,
+        let floors = match (era, q.first) {
+            (Era::Brick, Era::Wood | Era::Stone) => (lot.floors + 1).min(6),
+            (Era::Rail, Era::Wood | Era::Stone | Era::Brick) => (lot.floors + 2).min(6),
+            (Era::Wires, _) => self.with_lifts(lot, turn),
+            _ => lot.floors,
         };
         Some(House {
             at: [lot.slab.at.x as f32, lot.slab.at.y as f32],
             facing: lot.facing as f32,
             size: [2.0 * lot.slab.half.x as f32, 2.0 * lot.slab.half.y as f32],
-            floors: if grown > 0 {
-                (lot.floors + grown).min(6)
-            } else {
-                lot.floors
-            },
+            floors,
             roof: lot.roof,
             era,
         })
+    }
+
+    /// How much a place is worth, 0 to 1: at the old square, where the rail stops
+    /// and where a village was before the town came.
+    pub fn worth(&self, at: P) -> f64 {
+        let near = |to: P, wide: f64| (-(at.to(to) / wide).powi(2)).exp();
+        let mut most = near(P::default(), CENTRE_M);
+        for (i, stop) in self.stops.iter().enumerate() {
+            // The first of each line is where the ways meet.
+            let share = if self.termini.contains(&i) { 0.95 } else { 0.5 };
+            most = most.max(share * near(stop.0, 520.0));
+        }
+        for hamlet in &self.hamlets {
+            most = most.max(0.45 * near(*hamlet, 300.0));
+        }
+        most
+    }
+
+    /// Floors of a house that was built or rebuilt since there are lifts: as many as
+    /// the ground is worth and the house is broad enough for.
+    fn with_lifts(&self, lot: &Lot, turn: u64) -> u8 {
+        let thin = 2.0 * lot.slab.half.x.min(lot.slab.half.y);
+        let worth = self.worth(lot.slab.at);
+        // Not every owner builds as high as he may.
+        let bold = 0.45 + 0.55 * (turn as f64 / 255.0 * 7.0).fract();
+        let high = worth.powf(1.4) * bold * (thin * HIGHEST_A_METRE);
+        let least = f64::from(lot.floors) + if lot.behind { 0.0 } else { 2.0 * worth };
+        least.max(high).min(MOST_FLOORS) as u8
     }
 
     /// What became of each house place of a quarter, as many of each as are counted.
@@ -396,7 +512,7 @@ impl<'a> City<'a> {
     }
 
     /// Lays the streets of a quarter in its fields and finds its house places.
-    fn build(&self, start: Start, mut fields: Vec<Face>) -> Quarter {
+    fn build(&self, start: Start, mut fields: Vec<Face>, ribbons: &[(Face, u32)]) -> Quarter {
         for face in &mut fields {
             face.owner = Owner::Quarter(start.id);
         }
@@ -407,7 +523,11 @@ impl<'a> City<'a> {
         };
         let stops = self.stops_by(start.founded);
         let old: &[Slab] = if start.id == 0 { &self.old } else { &[] };
-        let around = self.around(&start, &stops, old);
+        let ribbons: Vec<(u64, u32)> = ribbons.iter().map(|r| (r.0.name, r.1)).collect();
+        let around = Around {
+            ribbons: &ribbons,
+            ..self.around(&start, &stops, old)
+        };
         let mut built = lots::build(&mut ground, fields.clone(), &around);
         if start.id == 0 {
             self.founders_first(&mut built);
@@ -430,7 +550,7 @@ impl<'a> City<'a> {
             .collect()
     }
 
-    fn around<'b>(&self, start: &'b Start, stops: &'b [P], old: &'b [Slab]) -> Around<'b> {
+    fn around<'b>(&'b self, start: &'b Start, stops: &'b [P], old: &'b [Slab]) -> Around<'b> {
         Around {
             land: self.site.land,
             seed: self.site.seed,
@@ -440,6 +560,8 @@ impl<'a> City<'a> {
             reach: start.reach,
             arm: &start.arm,
             stops,
+            hamlets: &self.hamlets,
+            ribbons: &[],
             old,
         }
     }
@@ -696,12 +818,51 @@ impl<'a> City<'a> {
             reach: 450.0,
             arm: lanes.copied().collect(),
         };
-        let village = self.build(start, fields);
+        let mut village = self.build(start, fields, &[]);
+        self.green = self.keep_green(&mut village.built);
         self.quarters.push(village);
+        self.common = self.keep_common(way);
+    }
+
+    /// The village green: a block near the square on which no founder built.
+    fn keep_green(&self, built: &mut Built) -> Option<Face> {
+        let free = |b: &Block| {
+            (900.0..5_500.0).contains(&b.face.area)
+                && !self
+                    .old
+                    .iter()
+                    .any(|h| b.face.away(h.at) < 12.0 && b.face.holds(h.at))
+        };
+        let far = |b: &Block| (b.face.middle().len() - 90.0).max(0.0);
+        let i = (0..built.blocks.len())
+            .filter(|i| free(&built.blocks[*i]))
+            .min_by(|a, b| far(&built.blocks[*a]).total_cmp(&far(&built.blocks[*b])))?;
+        built.blocks[i].used = Use::Open;
+        built.lots.retain(|l| l.block != i as u32);
+        Some(built.blocks[i].face.clone())
+    }
+
+    /// The common: a meadow before the last yards that is nobody's own.
+    fn keep_common(&mut self, ring: u32) -> Option<Face> {
+        self.part_fields(P::default(), 620.0, 3.4);
+        let ford = self.ford.map(|f| f.0);
+        let rank = |f: &Face| {
+            let to_water = ford.map_or(0.0, |w| (900.0 - w.to(f.middle())).max(0.0));
+            f.middle().len() + 0.8 * to_water + (number(&[f.name, 6]) % 200) as f64
+        };
+        let fit = |f: &Face| {
+            (14_000.0..60_000.0).contains(&f.area) && f.ways.contains(&ring) && self.is_fit(f)
+        };
+        let i = (0..self.ground.faces.len())
+            .filter(|i| fit(&self.ground.faces[*i]))
+            .min_by(|a, b| rank(&self.ground.faces[*a]).total_cmp(&rank(&self.ground.faces[*b])))?;
+        self.ground.faces[i].owner = Owner::Common;
+        Some(self.ground.faces[i].clone())
     }
 
     fn is_built(&self, at: P) -> bool {
-        let taken = |f: &Face| matches!(f.owner, Owner::Quarter(_) | Owner::Mark(_));
+        let taken =
+            |f: &Face| matches!(f.owner, Owner::Quarter(_) | Owner::Mark(_) | Owner::Common);
         self.ground.faces.iter().any(|f| taken(f) && f.holds(at))
     }
 
@@ -748,7 +909,14 @@ impl<'a> City<'a> {
                 let way = self.ground.add(line, Kind::Rail, RAIL_HALF_M);
                 self.ground.cut(way);
                 self.arms[i] = way;
+                self.termini.push(self.stops.len());
                 self.stops.push((from, arm.since));
+                let rails = Line::new(self.ground.ways[way as usize].line.to_vec());
+                let mut s = luck.range(HALTS_M.0, HALTS_M.1);
+                while s < rails.len().min(HAMLETS_TO_M) {
+                    self.stops.push((rails.point(s), arm.since));
+                    s += luck.range(HALTS_M.0, HALTS_M.1);
+                }
                 self.apart.push(Apart::Stop {
                     at: from,
                     towards: bearing,
@@ -762,6 +930,24 @@ impl<'a> City<'a> {
                 if !self.roads.contains(&way) {
                     self.roads.push(way);
                 }
+                self.know_hamlets(way, &mut luck);
+            }
+        }
+    }
+
+    /// Where a way passes the villages that lay there before.
+    fn know_hamlets(&mut self, way: u32, luck: &mut Luck) {
+        let line = Line::new(self.ground.ways[way as usize].line.to_vec());
+        let mut s = 0.0;
+        while s < line.len() {
+            s += luck.range(HAMLETS_M.0, HAMLETS_M.1);
+            let at = line.point(s.min(line.len()));
+            if (1_900.0..HAMLETS_TO_M).contains(&at.len())
+                && !self.wet(at)
+                && self.site.steep(at) < STEEP
+                && self.hamlets.iter().all(|h| h.to(at) > 1_100.0)
+            {
+                self.hamlets.push(at);
             }
         }
     }
@@ -885,8 +1071,30 @@ impl<'a> City<'a> {
                 from = *near;
             }
         }
+        let mut line = line;
+        let mut along = along;
+        // At the water: all along the lane that leads there from the square.
+        let landing = self.ford.map(|f| f.0);
+        let landing = landing.filter(|w| {
+            to_m > w.len() - 90.0 && turn(w.angle(), bearing).abs() < 0.3 && from_m < w.len()
+        });
+        if let Some(water) = landing {
+            let near = |w: &&u32| off_line(water, &self.ground.ways[**w as usize].line);
+            if let Some(way) = self.roads.iter().min_by(|a, b| near(a).total_cmp(&near(b))) {
+                along = *way;
+                let way = &self.ground.ways[along as usize].line;
+                let here = |q: &&P| self.crossings(p(0.0, 0.0), **q) == 0 && q.len() < 2_000.0;
+                line = way
+                    .iter()
+                    .filter(here)
+                    .filter(|q| q.dot(water) > 0.0)
+                    .copied()
+                    .collect();
+                from = water.mix(P::default(), (0.3 * reach / water.len()).min(0.4));
+            }
+        }
         // Next to the last house, and not where the count thinks the edge is.
-        for _ in 0..20 {
+        for _ in 0..if landing.is_some() { 0 } else { 20 } {
             let nearer = P::polar(from.angle(), from.len() - 30.0);
             if nearer.len() < 200.0 || self.is_built(nearer) || from_m - nearer.len() > reach {
                 break;
@@ -932,6 +1140,7 @@ impl<'a> City<'a> {
             }
         }
         self.quarters.push(new);
+        self.lay_quays(q.founded);
     }
 
     /// Takes as many fields as so many houses need, and builds on them.
@@ -945,6 +1154,7 @@ impl<'a> City<'a> {
     ) -> Quarter {
         let stops = self.stops_by(start.founded);
         let mut want = room as f64 * SPARE;
+        let ribbons = self.ribbons(&start, field_ha, room as f64 * RIBBONS);
         // Farther and farther, if water and hills take much of the ground.
         let mut more = 1.2;
         loop {
@@ -964,7 +1174,8 @@ impl<'a> City<'a> {
                 more *= 1.7;
                 continue;
             }
-            let quarter = self.build(start, taken);
+            taken.extend(ribbons.iter().map(|r| r.0.clone()));
+            let quarter = self.build(start, taken, &ribbons);
             let lots = quarter.built.lots.len();
             // Fields differ: if these are narrow, more of them are needed.
             if lots >= room || more >= 9.0 {
@@ -973,6 +1184,61 @@ impl<'a> City<'a> {
             want *= (room as f64 / lots.max(1) as f64).clamp(1.05, 2.0) * 1.05;
             start = quarter.start;
         }
+    }
+
+    /// Ground for single rows of houses along the ways out, before the last field
+    /// that is built over: the face, and the way its houses are at.
+    fn ribbons(&mut self, start: &Start, field_ha: f64, houses: f64) -> Vec<(Face, u32)> {
+        let (near, far) = (0.6 * start.reach, 2.2 * start.reach + 250.0);
+        self.part_fields(start.from, far, field_ha.max(6.0));
+        let is_main = |w: u32| {
+            let way = &self.ground.ways[w as usize];
+            matches!(way.kind, Kind::Arm | Kind::Lane) && way.half > LANE_HALF_M
+        };
+        let mut found: Vec<(f64, u64, u32)> = Vec::new();
+        for face in &self.ground.faces {
+            let away = face.middle().to(start.from);
+            if away < near || away > far || !self.is_fit(face) {
+                continue;
+            }
+            if let Some((way, _)) = longest_run(face, &is_main) {
+                let luck = number(&[face.name, 15]) as f64 / u64::MAX as f64;
+                // Outwards, and not back into what is built.
+                let back = (start.from.len() - face.middle().len()).max(0.0);
+                found.push((away + back + 0.6 * start.reach * luck, face.name, way));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out = Vec::new();
+        let mut sum = 0.0;
+        for (_, name, way) in found {
+            if sum >= houses {
+                break;
+            }
+            let Some(i) = self.ground.faces.iter().position(|f| f.name == name) else {
+                continue;
+            };
+            let Some((_, run)) = longest_run(&self.ground.faces[i], &|w| w == way) else {
+                continue;
+            };
+            let long = Line::new(run.clone()).len();
+            let parts = self
+                .ground
+                .slice(i, beside(&run, RIBBON_M), Kind::Lane, 1.5);
+            let at = run[run.len() / 2].mix(run[run.len() / 2 - 1], 0.5);
+            let strip = parts.into_iter().filter(|k| {
+                let f = &self.ground.faces[*k];
+                f.ways.contains(&way) && f.area < 1.6 * RIBBON_M * long
+            });
+            let to = |k: &usize| self.ground.faces[*k].nearest_edge(at).1;
+            if let Some(k) = strip.min_by(|a, b| to(a).total_cmp(&to(b))) {
+                self.ground.faces[k].owner = Owner::Quarter(start.id);
+                self.strips.insert(self.ground.faces[k].name);
+                out.push((self.ground.faces[k].clone(), way));
+                sum += long / RIBBON_FRONT_M;
+            }
+        }
+        out
     }
 
     /// Free fields near where a quarter begins, the one built on first at the front.
@@ -987,6 +1253,21 @@ impl<'a> City<'a> {
         let (from, reach) = (start.from, start.reach);
         self.part_fields(from, reach * more, field_ha);
         let mut order: Vec<(f64, usize)> = Vec::new();
+        // Whoever rides lives near where he gets in; before, near the way.
+        let (rides, frays) = match start.first {
+            Era::Wood | Era::Stone | Era::Brick => (0.4, 0.14),
+            Era::Rail => (0.55, 0.24),
+            Era::Wires => (0.95, 0.34),
+        };
+        let mut near: Vec<Vec<P>> = Vec::new();
+        if start.first >= Era::Rail {
+            let all = self.roads.iter().map(|w| &self.ground.ways[*w as usize]);
+            near.extend(
+                all.filter(|w| w.kind == Kind::Arm)
+                    .map(|w| near_part(&w.line, from, reach * (more + 1.0))),
+            );
+        }
+        let is_bank = |w: &u32| self.ground.ways[*w as usize].kind == Kind::Bank;
         for (i, face) in self.ground.faces.iter().enumerate() {
             if face.away(from) > reach * more || !self.is_fit(face) {
                 continue;
@@ -1000,11 +1281,28 @@ impl<'a> City<'a> {
                 }
                 _ => straight,
             };
-            let beside = line.map_or(0.0, |l| off_line(at, l));
+            let mut beside = line.map_or(0.0, |l| off_line(at, l));
+            for way in &near {
+                beside = beside.min(off_line(at, way));
+            }
+            if start.first >= Era::Rail {
+                let halts = self
+                    .stops
+                    .iter()
+                    .map(|s| s.0)
+                    .chain(self.hamlets.iter().copied());
+                beside = beside.min(halts.map(|h| 0.7 * h.to(at)).fold(f64::MAX, f64::min));
+            }
+            // The bank is dear: boats land there, and dyers and tanners want it.
+            let bank = if face.ways.iter().any(is_bank) {
+                0.35 * reach
+            } else {
+                0.0
+            };
             // Near the middle of the town is better than far from it.
             let inward = (at.len() - from.len()) * 0.3 - 0.9 * (round - at.len()).max(0.0);
-            let luck = number(&[face.name, 4]) as f64 / u64::MAX as f64 * 0.12 * reach;
-            order.push((over + 0.4 * beside + inward + luck, i));
+            let luck = number(&[face.name, 4]) as f64 / u64::MAX as f64 * frays * reach;
+            order.push((over + rides * beside + inward + luck - bank, i));
         }
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         order.into_iter().map(|o| o.1).collect()
@@ -1033,18 +1331,27 @@ impl<'a> City<'a> {
                 }
             }
             MarkKind::Quay => {
-                let Some(q) = self.quarters.get(usize::from(mark.of)) else {
-                    return;
-                };
-                let is_bank = |w: &u32| self.ground.ways[*w as usize].kind == Kind::Bank;
-                let lines = q.fields.iter().flat_map(|f| f.edges());
-                let edges: Vec<(P, P)> = lines
-                    .filter(|e| is_bank(&e.2))
-                    .map(|e| (e.0, e.1))
-                    .collect();
-                for (a, b) in edges {
-                    self.apart.push(Apart::Quay {
-                        line: vec![a, b],
+                let quays = growth.marks[..i].iter();
+                let before = quays.filter(|m| m.kind == MarkKind::Quay).count();
+                self.quays.push((year, QUAY_M * (1.0 + before as f64)));
+                self.lay_quays(year);
+            }
+            MarkKind::Shrine if self.green.is_some() => {
+                // On the village green, as the oldest ones do.
+                if let Some(face) = self.green.take() {
+                    self.apart.push(Apart::Seat {
+                        kind: mark.kind,
+                        face,
+                        since: year,
+                    });
+                }
+            }
+            MarkKind::Palace if self.common.is_some() => {
+                // On the common, before the oldest gate.
+                if let Some(face) = self.common.take() {
+                    self.apart.push(Apart::Seat {
+                        kind: mark.kind,
+                        face,
                         since: year,
                     });
                 }
@@ -1075,6 +1382,34 @@ impl<'a> City<'a> {
         }
     }
 
+    /// Where boats land, and farther along the bank with every new one. One that
+    /// comes before anybody lives at the water waits for them.
+    fn lay_quays(&mut self, year: u16) {
+        let Some((landing, _)) = self.ford else {
+            return;
+        };
+        let is_bank = |w: u32| self.ground.ways[w as usize].kind == Kind::Bank;
+        let mut waiting = Vec::new();
+        for (since, far) in std::mem::take(&mut self.quays) {
+            let mut lines: Vec<Vec<P>> = Vec::new();
+            for face in &self.ground.faces {
+                if matches!(face.owner, Owner::Quarter(_))
+                    && let Some((_, line)) = longest_run(face, &is_bank)
+                    && off_line(landing, &line) < far
+                {
+                    lines.push(line);
+                }
+            }
+            if lines.is_empty() {
+                waiting.push((since, far));
+            }
+            let since = since.max(year);
+            self.apart
+                .extend(lines.into_iter().map(|line| Apart::Quay { line, since }));
+        }
+        self.quays = waiting;
+    }
+
     /// Where a way goes over water: from bank to bank.
     fn over_water(&self, way: u32) -> Option<(P, P)> {
         let line = &self.ground.ways[way as usize].line;
@@ -1089,7 +1424,9 @@ impl<'a> City<'a> {
     fn wall(&mut self, growth: &Growth, i: usize, year: u16) {
         let mut points: Vec<P> = Vec::new();
         for face in &self.ground.faces {
-            if matches!(face.owner, Owner::Quarter(_) | Owner::Mark(_)) {
+            // A row of houses along a way is left outside.
+            let is_ribbon = self.strips.contains(&face.name);
+            if matches!(face.owner, Owner::Quarter(_)) && !is_ribbon {
                 points.extend(&face.at);
             }
         }
@@ -1116,17 +1453,11 @@ impl<'a> City<'a> {
             self.ground.cut(way);
             self.roads.push(way);
         }
-        let down = growth
-            .marks
-            .iter()
-            .filter(|m| m.kind == MarkKind::WallDown && m.since > year)
-            .map(|m| m.since)
-            .min();
         self.apart.push(Apart::Wall {
             lines,
             gates,
             since: year,
-            until: down.unwrap_or(NEVER),
+            until: taken_down(growth, year),
         });
     }
 
@@ -1172,15 +1503,23 @@ impl<'a> City<'a> {
 
     /// Fills the picture: parts the free ground in sight into fields. Nothing
     /// that stands hangs on it.
-    pub fn fields_in_sight(&mut self, within: f64) {
-        self.part_fields(p(0.0, 0.0), within.min(4_000.0), 5.0);
-        self.part_fields(p(0.0, 0.0), within, 14.0);
+    pub fn fields_in_sight(&mut self, within: f64, machines: bool) {
+        self.part_fields(p(0.0, 0.0), within.min(3_000.0), 5.0);
+        // A plough with an ox turns often, a machine wants a long way.
+        self.part_fields(p(0.0, 0.0), within, if machines { 42.0 } else { 14.0 });
     }
 
     /// Whether anybody builds on this ground, for a picture of the land.
     pub fn is_hill(&self, at: P) -> bool {
         self.site.steep(at) >= STEEP
     }
+}
+
+/// When the wall of a year is taken down.
+fn taken_down(growth: &Growth, since: u16) -> u16 {
+    let down = growth.marks.iter().filter(|m| m.kind == MarkKind::WallDown);
+    let years = down.map(|m| m.since).filter(|y| *y > since);
+    years.min().unwrap_or(NEVER)
 }
 
 /// The founders' houses, turned to the square as the village is drawn today, and
@@ -1247,6 +1586,36 @@ fn smooth(points: &[P], wide: &[f64]) -> (Vec<P>, Vec<f64>) {
     out.push(at(last));
     half.push(wide[last as usize]);
     (out, half)
+}
+
+/// The longest stretch of a face's edge that lies at one of these ways, if a few
+/// houses find room along it.
+fn longest_run(face: &Face, is: &dyn Fn(u32) -> bool) -> Option<(u32, Vec<P>)> {
+    let n = face.at.len();
+    let mut best: Option<(f64, u32, Vec<P>)> = None;
+    for i in 0..n {
+        let way = face.ways[i];
+        if !is(way) || face.ways[(i + n - 1) % n] == way {
+            continue;
+        }
+        let run = (0..n).take_while(|k| face.ways[(i + k) % n] == way).count();
+        let line: Vec<P> = (0..=run).map(|k| face.at[(i + k) % n]).collect();
+        let long = Line::new(line.clone()).len();
+        if long > 60.0 && best.as_ref().is_none_or(|b| long > b.0) {
+            best = Some((long, way, line));
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// A line beside another on its left, a little longer at both ends.
+fn beside(line: &[P], off: f64) -> Vec<P> {
+    let n = line.len();
+    let along = |i: usize| (line[(i + 1).min(n - 1)] - line[i.max(1) - 1]).unit();
+    let mut out: Vec<P> = (0..n).map(|i| line[i] + along(i).left() * off).collect();
+    out[0] = out[0] - along(0) * 40.0;
+    out[n - 1] = out[n - 1] + along(n - 1) * 40.0;
+    out
 }
 
 fn hull(mut points: Vec<P>) -> Vec<P> {
