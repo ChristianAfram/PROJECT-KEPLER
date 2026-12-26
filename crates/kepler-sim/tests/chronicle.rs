@@ -1224,10 +1224,20 @@ fn a_world_without_gods_has_the_chronicle_it_had() {
     }
     let entries = of_realm(&realm);
     println!("{} entries", entries.len());
-    let old = format!("{entries:?}")
-        .replace("the player's", "your")
-        .replace("The player's", "Your")
-        .replace("the player", "you")
-        .replace("The player", "You");
-    assert_eq!(print_of(&old), 5_955_537_663_300_186_187);
+    let print = |entries: &[Entry]| {
+        let old = format!("{entries:?}")
+            .replace("the player's", "your")
+            .replace("The player's", "Your")
+            .replace("the player", "you")
+            .replace("The player", "You");
+        print_of(&old)
+    };
+    // What is told of anything but customs, by itself.
+    let others = entries.iter().filter(|e| e.kind != EntryKind::Custom);
+    let others: Vec<Entry> = others.cloned().collect();
+    println!("{} of them not of customs", others.len());
+    assert_eq!(
+        [print(&entries), print(&others)],
+        [5_955_537_663_300_186_187, 15_886_904_427_614_123_168]
+    );
 }
