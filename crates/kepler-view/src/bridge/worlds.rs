@@ -22,7 +22,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::WindowCloseRequested;
 use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
-use kepler_sim::{Homeland, Realm, Roads, Tradition};
+use kepler_sim::{Homeland, Realm, Roads, Tradition, WithGods};
 
 use super::{Held, THREADS, Timeline};
 use crate::notebook::{self, Lines};
@@ -127,6 +127,7 @@ pub struct Founding {
     pub first: Homeland,
     /// Years lived before the player arrives.
     pub past: i64,
+    pub gods: WithGods,
 }
 
 struct Opened {
@@ -278,7 +279,8 @@ impl Worlds {
             years => format!("Living through the first {years} years"),
         };
         self.start(words, move |done| {
-            let mut realm = Realm::found(wish.seed, Tradition::Living, Roads::Open);
+            let mut realm =
+                Realm::found_among(wish.seed, Tradition::Living, Roads::Open, wish.gods);
             for year in 0..wish.past {
                 realm.advance_on(THREADS, YEAR);
                 tell(done, year + 1, wish.past);
@@ -810,6 +812,7 @@ mod tests {
             seed: 7,
             first: Homeland::Valley,
             past: 0,
+            gods: WithGods::Off,
         });
         rest(&mut app);
         (app, Folder(folder))

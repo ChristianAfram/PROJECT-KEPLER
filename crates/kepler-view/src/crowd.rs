@@ -20,6 +20,8 @@
 //! runs up to an hour behind. Exact spots and footpaths are decoration, and so
 //! is how fast legs move: an hour of the sim passes in a minute.
 
+use std::collections::BTreeMap;
+
 use std::f32::consts::TAU;
 
 use bevy::camera::primitives::Aabb;
@@ -39,6 +41,7 @@ use crate::camera::Rig;
 use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::settlement::projects::{self, ReadVillage, Task, Village, Yard};
+use crate::settlement::shrines::{self, Sanctuaries, Station};
 use crate::space;
 
 /// Metres walked per sim minute when there is time to spare.
@@ -98,10 +101,12 @@ struct Spot {
 }
 
 /// What the village's works ask of its people.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Needs {
     task: Option<Task>,
     forge: Option<Yard>,
+    /// Who is at a shrine or a feast, and where.
+    gathered: BTreeMap<PersonId, Station>,
 }
 
 impl Needs {
@@ -109,6 +114,7 @@ impl Needs {
         Self {
             task: projects::task(valley, &village.works),
             forge: projects::forge(valley, &village.works),
+            gathered: BTreeMap::new(),
         }
     }
 }
@@ -288,6 +294,9 @@ fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i
         work: Some(work),
         ..outdoors(at, facing)
     };
+    if let Some(&(at, facing)) = needs.gathered.get(&person.id) {
+        return outdoors(at, facing);
+    }
     let beside = |centre: [f32; 2], near: f32, far: f32| {
         let angle = around(3, day);
         let at = polar(centre, angle, near + (far - near) * jitter(id, hour, 4));
@@ -382,7 +391,7 @@ fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i
                 }
             }
         }
-        // No shrine is drawn yet; the square is the nearest thing.
+        // A shrine that is not there yet leaves the square.
         Place::Square | Place::Shrine(_) => {
             // Little knots of people around the well, new ones every hour.
             let knot = (jitter(id, hour, 7) * 14.0) as u32;
@@ -720,6 +729,8 @@ fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
         (Activity::Working, Occupation::Woodcutter) => Clip::Chop,
         (Activity::Working, Occupation::Crafter) => Clip::Hammer,
         (Activity::Playing, _) if !figure.weak => Clip::Play,
+        // Prayer is said on one's feet.
+        (Activity::Praying, _) if !figure.weak => Clip::Stand,
         // Whoever is weak sits down wherever others would stand about.
         (Activity::Socialising | Activity::Working, _) if !figure.weak => {
             if jitter(id.0, 0, 32) < 0.6 {
@@ -752,6 +763,7 @@ fn follow(
     figures: Res<Figures>,
     river: Res<River>,
     village: Res<Village>,
+    sanctuaries: Option<Res<Sanctuaries>>,
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
     leavers: Query<(Entity, &Leaving)>,
@@ -764,7 +776,12 @@ fn follow(
     let start = (hour * HOUR) as f64;
     shown.0.resize(world.people.len(), None);
     let started = started.of(&timeline);
-    let needs = Needs::of(valley, &village);
+    let mut needs = Needs::of(valley, &village);
+    if let Some(sanctuaries) = &sanctuaries {
+        let shrine = shrines::building_site(valley, &village.works, sanctuaries);
+        needs.task = shrine.or(needs.task);
+        needs.gathered = shrines::gathering(world, valley, sanctuaries);
+    }
 
     for &id in &world.residents {
         let person = world.person(id);
@@ -1073,7 +1090,11 @@ impl Plugin for CrowdPlugin {
             .add_systems(
                 Update,
                 (
-                    follow.run_if(resource_changed::<Village>.or_else(hour_passed)),
+                    follow.run_if(
+                        resource_changed::<Village>
+                            .or_else(resource_exists_and_changed::<Sanctuaries>)
+                            .or_else(hour_passed),
+                    ),
                     animate,
                     show,
                 )
