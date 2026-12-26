@@ -308,6 +308,33 @@ fn a_thousand_villages_cost_the_picture_under_two_milliseconds() {
 }
 
 #[test]
+fn from_far_off_only_the_largest_stay_circles_and_size_still_says_people() {
+    let mut villages = thousand().villages.to_vec();
+    for (n, v) in villages.iter_mut().enumerate() {
+        v.people = 20 + n as u32;
+        v.over = None;
+    }
+    // A city grown far past any village.
+    villages[0].people = 2_000_000;
+    let (near, far) = (
+        draw::Sizes::of(&villages, 200.0),
+        draw::Sizes::of(&villages, 3_600.0),
+    );
+    let small = villages[1].people;
+    let large = villages[villages.len() - 1].people;
+    assert!(far.radius(small) < 2.0 && near.radius(small) > 2.0);
+    assert!(far.radius(large) > 2.0 * far.radius(small));
+    for sizes in [near, far] {
+        let radii = [small, large, 2_000_000].map(|p| sizes.radius(p));
+        assert!(radii[0] < radii[1] && radii[1] < radii[2], "{radii:?}");
+        assert!(radii[2] < 30.0, "{radii:?}");
+    }
+    // Where there are few, all stay circles however far one looks.
+    let few = draw::Sizes::of(&villages[..4], 3_600.0);
+    assert!(few.radius(small) > far.radius(small));
+}
+
+#[test]
 fn the_thread_runs_on_its_own_and_does_as_asked() {
     let mut many = Many::start(7, 2);
     // Asked while the years still pass: not to be lost.

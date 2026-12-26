@@ -173,6 +173,35 @@ impl Paint {
         }
     }
 
+    /// A small village seen from far off: a point with a thin dark edge, so
+    /// that where there are many they read as a settled land, not as a lid.
+    fn point(&mut self, middle: Vec2, radius: f32, fill: Color, solid: f32) {
+        let fill = fill.with_alpha(solid).to_linear();
+        let rim = LinearRgba::new(0.002, 0.002, 0.002, 0.6 * solid);
+        const STEPS: u32 = 8;
+        let rings = [
+            (radius - 0.3, fill),
+            (radius + 0.5, rim),
+            (radius + 1.1, rim.with_alpha(0.0)),
+        ];
+        let centre = self.corner(middle, fill);
+        let first = self.at.len() as u32;
+        for k in 0..STEPS {
+            let way = self.turns(k, STEPS);
+            for (far, colour) in rings {
+                self.corner(middle + way * far, colour);
+            }
+        }
+        let n = rings.len() as u32;
+        for k in 0..STEPS {
+            let (a, b) = (first + k * n, first + (k + 1) % STEPS * n);
+            self.indices.extend([centre, a, b]);
+            for r in 0..n - 1 {
+                self.quad(a + r, a + r + 1, b + r + 1, b + r);
+            }
+        }
+    }
+
     fn turns(&self, k: u32, steps: u32) -> Vec2 {
         Vec2::from_angle(TAU * k as f32 / steps as f32)
     }
@@ -270,18 +299,79 @@ pub fn way_look(grade: Grade, height_km: f64) -> (f32, f32) {
     // Heights at which it begins to fade and is gone.
     let (width, strength, near, far) = match grade {
         Grade::Faint => (1.0, 0.7, 350.0, 900.0),
-        Grade::Track => (1.0, 0.65, 600.0, 2_000.0),
-        Grade::Path => (1.5, 0.8, 1_800.0, 6_000.0),
+        Grade::Track => (1.0, 0.7, 3_000.0, 8_000.0),
+        Grade::Path => (1.5, 0.85, 6_000.0, 15_000.0),
         Grade::Road => (2.2, 0.95, 8_000.0, 30_000.0),
     };
     let there = ((far - height_km) / (far - near)).clamp(0.0, 1.0);
     (width, strength * there as f32)
 }
 
-/// Radius of a village's mark, pixels.
-pub fn radius(people: u32, height_km: f64) -> f32 {
-    let near = (1.25 - 0.25 * (height_km / 200.0).ln()).clamp(0.5, 1.5) as f32;
-    (1.9 + 0.2 * (people as f32).sqrt()).min(8.0) * near
+/// Villages that keep a circle when a full land is seen from far off.
+pub const GREAT: usize = 40;
+
+/// How large the marks of one picture are. They say how many live there. Seen
+/// from far off among many, only the largest stay circles, sized against the
+/// largest of all, and the rest are points.
+#[derive(Clone, Copy, Debug)]
+pub struct Sizes {
+    height_km: f64,
+    /// 0 near, 1 far off.
+    far: f32,
+    /// People of the smallest village that is still a circle; 0 where all are.
+    least: u32,
+    /// People of the largest.
+    most: u32,
+}
+
+impl Sizes {
+    pub fn of(villages: &[Village], height_km: f64) -> Self {
+        let living = villages.iter().filter(|v| v.over.is_none());
+        let mut people: Vec<u32> = living.map(|v| v.people).collect();
+        let most = people.iter().copied().max().unwrap_or(0).max(1);
+        let least = match people.len().checked_sub(GREAT) {
+            Some(n) if n > 0 => *people.select_nth_unstable(n).1,
+            _ => 0,
+        };
+        let far = ((height_km - 600.0) / 1_800.0).clamp(0.0, 1.0) as f32;
+        Self {
+            height_km,
+            far,
+            least,
+            most,
+        }
+    }
+
+    /// Radius of the mark of a village of so many, pixels.
+    pub fn radius(&self, people: u32) -> f32 {
+        let height = self.height_km;
+        let near = (1.25 - 0.25 * (height / 200.0).ln()).clamp(0.5, 1.5) as f32;
+        let mut wide = 1.9 + 0.2 * (people as f32).sqrt();
+        // Towns and cities go on growing, ever more slowly.
+        if wide > 8.0 {
+            wide = 8.0 + 3.0 * (wide / 8.0).ln();
+        }
+        let near = wide * near;
+        if self.least == 0 {
+            return near;
+        }
+        let share = |of: u32| (people as f32 / of as f32).sqrt().min(1.0);
+        let off = if people >= self.least {
+            2.6 + 3.6 * share(self.most)
+        } else {
+            0.8 + 0.9 * share(self.least)
+        };
+        near + (off - near) * self.far
+    }
+
+    fn is_point(&self, people: u32) -> bool {
+        self.far > 0.5 && people < self.least
+    }
+
+    /// Radius of the faint mark of an empty village.
+    fn empty(&self) -> f32 {
+        3.2 - if self.least == 0 { 0.0 } else { 1.4 * self.far }
+    }
 }
 
 /// 0 by day, 1 by night.
@@ -366,6 +456,7 @@ pub fn paint(
     let mut paint = Paint::default();
     let height = lens.height_km();
     let village = |n: u32| snapshot.villages.get(n as usize);
+    let sizes = Sizes::of(&snapshot.villages, height);
 
     for way in snapshot.ways.iter() {
         let (width, strength) = way_look(way.grade, height);
@@ -415,7 +506,7 @@ pub fn paint(
     for (_, v, at) in seen.iter().filter(|(_, v, _)| v.over.is_none()) {
         let dark = night(v.at, sun);
         if dark > 0.0 {
-            let wide = 2.6 * radius(v.people, height) + 3.0;
+            let wide = 2.6 * sizes.radius(v.people) + 3.0;
             // Faint enough that a crowded land does not turn into one patch.
             let warm = LinearRgba::new(1.0, 0.48, 0.11, 0.3 * dark);
             paint.glow(*at, wide, warm);
@@ -424,8 +515,9 @@ pub fn paint(
 
     // A dead village leaves a faint mark, where nobody has settled again.
     for (_, _, at) in seen.iter().filter(|(_, v, _)| v.over.is_some()) {
-        paint.circle(*at, 3.2, 2.8, Color::srgba(0.0, 0.0, 0.0, 0.3));
-        paint.circle(*at, 3.2, 1.0, Color::srgba(0.90, 0.88, 0.84, 0.55));
+        let size = sizes.empty();
+        paint.circle(*at, size, 2.8, Color::srgba(0.0, 0.0, 0.0, 0.3));
+        paint.circle(*at, size, 1.0, Color::srgba(0.90, 0.88, 0.84, 0.55));
     }
 
     // The family of the village looked at, standing.
@@ -455,15 +547,19 @@ pub fn paint(
     living.sort_by_key(|(n, v, _)| (v.people, *n));
     for (_, v, at) in living {
         let dark = night(v.at, sun);
-        let size = radius(v.people, height) * (1.0 - 0.3 * dark);
+        let size = sizes.radius(v.people) * (1.0 - 0.3 * dark);
         let solid = 1.0 - 0.25 * dark;
-        paint.mark(*at, size, colour(v.origin), solid);
+        if sizes.is_point(v.people) {
+            paint.point(*at, size, colour(v.origin), solid);
+        } else {
+            paint.mark(*at, size, colour(v.origin), solid);
+        }
     }
     if let Some((_, v, at)) = seen.iter().find(|(n, ..)| Some(*n) == watched) {
         let size = if v.over.is_some() {
-            3.2
+            sizes.empty()
         } else {
-            radius(v.people, height)
+            sizes.radius(v.people)
         };
         paint.circle(*at, size + 5.0, 3.6, Color::srgba(0.0, 0.0, 0.0, 0.55));
         paint.circle(*at, size + 5.0, 1.7, crate::ui::theme::ACTIVE);
@@ -476,10 +572,10 @@ const PICK_PX: f32 = 12.0;
 
 /// The village under the pointer: the nearest one lived in, else an empty one.
 pub fn pick(snapshot: &Snapshot, lens: &Lens, pointer: Vec2) -> Option<u32> {
-    let height = lens.height_km();
+    let sizes = Sizes::of(&snapshot.villages, lens.height_km());
     let under = snapshot.villages.iter().enumerate().filter_map(|(n, v)| {
         let away = lens.pixel(on_ground(v))?.distance(pointer);
-        let reach = PICK_PX.max(radius(v.people, height) + 3.0);
+        let reach = PICK_PX.max(sizes.radius(v.people) + 3.0);
         (away <= reach).then_some((v.over.is_some(), away, n as u32))
     });
     under

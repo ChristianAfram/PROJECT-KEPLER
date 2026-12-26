@@ -474,6 +474,9 @@ fn mark(
             shown.named &= !inside_panels(&panels, room);
         }
     }
+    let sizes = many
+        .as_ref()
+        .map(|many| draw::Sizes::of(&many.snapshot.villages, height));
     let scale = scale.map_or(1.0, |s| s.0);
     let mut pool = vec![None; MOST_DOTS];
     for (entity, marker, _, _) in &markers {
@@ -529,9 +532,9 @@ fn mark(
         let place = places.get(shown.place);
         let name = place.map_or("", |p| p.name.as_str());
         // Beside the mark, on a slip of shade to be read on ice and on sand.
-        let (left, shade) = match (&many, place) {
-            (Some(_), Some(p)) => (
-                draw::radius(p.size as u32, height) + 4.0,
+        let (left, shade) = match (sizes, place) {
+            (Some(sizes), Some(p)) => (
+                sizes.radius(p.size as u32) + 4.0,
                 theme::PANEL.with_alpha(0.62),
             ),
             _ => (10.0, Color::NONE),
