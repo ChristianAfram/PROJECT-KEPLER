@@ -154,7 +154,7 @@ Written before the works were built. "Grown" means a world with living customs a
 | T2 They matter | Against the same world without ties, over 40 runs: who marries, who shares food and whose idea is followed each differ in at least 20 % of cases, the way the tie should move them. | same, `t2` |
 | T3 They are inherited | In at least 20 of 40 runs of 100 years a feud outlives both people who began it, and at least half of all feuds end, each with its cause. | same, `t3` |
 | T4 Stories | Every land and seed gives at least 10 stories in 100 years: 4 or more linked events about the same people or houses, over at least 2 years, each with a turn. No two of a world are of the same events. | same, `t4` |
-| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace` |
+| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace`, and the same with `KEPLER_GODS=on KEPLER_TIES=on` |
 
 ## Milestone 7: world (written before it was built)
 
