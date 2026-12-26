@@ -3,8 +3,10 @@
 //!
 //! Everything here is a function of the state; nothing is stored in the world. A
 //! [`Story`] is four to six events of the log, at least four of them about the same
-//! people or houses, over at least two years, one of which is its turn. Each sentence is about one of them and
-//! says only what the log and the register know. No event is in two stories of a world.
+//! people or houses, over at least two years. One of them is its turn, and at least four
+//! hang together with it as causes and what came of them. Each sentence is about one
+//! event and says only what the log and the register know. No event is in two stories of
+//! a world.
 //!
 //! How one is found: a feud, a love, a lover who was passed over, help that was given
 //! or refused, an idea that was not listened to, and a family that hunger struck each
@@ -186,6 +188,7 @@ impl Plot {
                 .any(|p| e.people.contains(p) || at_home(p))
         });
         let whole = about_them.count() >= FEWEST
+            && hang_together(world, &events, self.turn) >= FEWEST
             && until - from >= LEAST_SPAN
             && events.contains(&self.turn)
             && events[0] != self.turn;
@@ -212,6 +215,23 @@ impl Plot {
             weight: self.weight,
         })
     }
+}
+
+/// How many of these events are bound to `one` by causes, itself among them.
+fn hang_together(world: &World, events: &[EventId], one: EventId) -> usize {
+    let causes = |e: &EventId| world.events.get(*e).map_or(&[][..], |e| &e.causes);
+    let mut bound = vec![one];
+    let mut n = 0;
+    while let Some(at) = bound.get(n).copied() {
+        n += 1;
+        for event in events {
+            let linked = causes(event).contains(&at) || causes(&at).contains(event);
+            if linked && !bound.contains(event) {
+                bound.push(*event);
+            }
+        }
+    }
+    bound.len()
 }
 
 struct Finder<'w> {
@@ -567,11 +587,13 @@ impl<'w> Finder<'w> {
                 && (gave(e) || refused(e))
                 && (e.people.first() == Some(&asker) || gave(e) != gave(first))
         });
-        let (turn, mut weight) = match turn {
-            Some(turn) if turn.people.first() == Some(&asker) => (turn.id, 75),
-            Some(turn) => (turn.id, 60),
-            None => (first.id, 35),
+        let turn = turn?;
+        let mut weight = if turn.people.first() == Some(&asker) {
+            75
+        } else {
+            60
         };
+        let turn = turn.id;
         let mut events: Vec<(i32, EventId)> = Vec::new();
         for event in between {
             let worth = if event.id == first.id || event.id == turn {

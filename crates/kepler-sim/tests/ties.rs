@@ -2,6 +2,7 @@
 //! between them, and it changes what they do. The wording and the numbers are those
 //! of `docs/GATES.md`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
 use kepler_sim::clock::{MONTH, Tick, YEAR};
@@ -9,7 +10,7 @@ use kepler_sim::customs::Tradition;
 use kepler_sim::events::FeudEnd;
 use kepler_sim::road::Identity;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
-use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, life_of, stories, ties_of};
+use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, StoryKind, life_of, stories, ties_of};
 use kepler_sim::ties::{Tie, TieKind, Ties};
 use kepler_sim::{
     Bonds, Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, WithGods,
@@ -433,6 +434,26 @@ fn is_linked(world: &World, story: &Story, id: EventId) -> bool {
     others.any(|e| causes(*e).contains(&id) || causes(id).contains(e))
 }
 
+/// The most events of a story that hang together: each is the cause of another of
+/// them, or comes of one.
+fn linked(world: &World, story: &Story) -> usize {
+    let causes = |e: EventId| &world.events.get(e).expect("logged").causes;
+    let mut group: Vec<EventId> = story.events.clone();
+    // Whatever is linked takes the group of the older one, until nothing changes.
+    for _ in &story.events {
+        for (n, e) in story.events.iter().enumerate() {
+            for (m, other) in story.events.iter().enumerate() {
+                if causes(*other).contains(e) {
+                    let oldest = group[n].min(group[m]);
+                    (group[n], group[m]) = (oldest, oldest);
+                }
+            }
+        }
+    }
+    let size = |of: &EventId| group.iter().filter(|g| *g == of).count();
+    group.iter().map(size).max().unwrap_or(0)
+}
+
 /// The log may grow by a third. How often the village goes hungry moves it by as
 /// much from run to run, so what is counted is what ties themselves write.
 #[test]
@@ -465,18 +486,37 @@ fn t5_ties_leave_room_in_the_log() {
 #[test]
 fn t4_every_world_tells_stories() {
     let mut fewest = usize::MAX;
+    let mut kinds = BTreeMap::new();
     for run in centuries() {
         let world = run.world();
         let told = stories(world);
         fewest = fewest.min(told.len());
+        for story in &told {
+            *kinds.entry(story.kind).or_insert(0) += 1;
+        }
         assert!(told.len() >= STORIES, "{}: {}", run.at(), told.len());
-        let mut used = std::collections::BTreeSet::new();
+        let mut used = BTreeSet::new();
         for story in &told {
             let what = format!("{}: {story:?}", run.at());
             assert!((FEWEST..=MOST).contains(&story.events.len()), "{what}");
             assert!(story.until - story.from >= LEAST_SPAN, "{what}");
             let about_them = story.events.iter().filter(|e| names(world, story, **e));
             assert!(about_them.count() >= FEWEST, "{what}");
+            assert!(linked(world, story) >= FEWEST, "{what}");
+            let kind = |id: EventId| &world.events.get(id).expect("logged").kind;
+            // Help that is only given again, or refused again, took no turn.
+            if story.kind == StoryKind::Help {
+                let of_two = |e: &EventId| {
+                    let help = matches!(
+                        kind(*e),
+                        EventKind::FoodShared { .. } | EventKind::Sheltered
+                    );
+                    let event = world.events.get(*e).expect("logged");
+                    (help || event.kind == EventKind::FoodRefused).then(|| (help, &event.people))
+                };
+                let deeds: Vec<_> = story.events.iter().filter_map(of_two).collect();
+                assert!(deeds.iter().any(|d| *d != deeds[0]), "{what}");
+            }
             let turn = story.events.iter().position(|e| *e == story.turn);
             assert!(turn.is_some_and(|n| n > 0), "{what}");
             assert!((3..=6).contains(&story.told.len()), "{what}");
@@ -499,7 +539,7 @@ fn t4_every_world_tells_stories() {
             }
         }
     }
-    println!("at least {fewest} stories in every world");
+    println!("at least {fewest} stories in every world: {kinds:?}");
 }
 
 #[test]
