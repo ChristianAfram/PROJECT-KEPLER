@@ -289,6 +289,8 @@ enum Figure {
 /// The number or the words under it for one figure of the strip.
 fn figure(gods: &Gods, which: Figure) -> String {
     match which {
+        // What a forgotten god still holds buys nothing.
+        Figure::Favour(god) if gods.of(god).lost.is_some() => "no".into(),
         Figure::Favour(god) => gods.of(god).held().to_string(),
         Figure::Favoured(_) => "favour".into(),
         Figure::Believers(god) if gods.of(god).lost.is_some() => "none".into(),
@@ -1197,5 +1199,14 @@ pub(super) mod tests {
             .world_mut()
             .run_system_once(|q: Query<&Screenful>| q.iter().count());
         assert_eq!(shown.expect("runs"), 0);
+    }
+
+    #[test]
+    fn a_forgotten_god_is_shown_with_nothing_to_spend() {
+        let world = forgotten();
+        let gods = world.gods.as_ref().expect("gods");
+        assert_eq!(figure(gods, Figure::Favour(God::You)), "no");
+        assert_eq!(figure(gods, Figure::Believers(God::You)), "none");
+        assert_ne!(figure(gods, Figure::Favour(God::Rival)), "no");
     }
 }

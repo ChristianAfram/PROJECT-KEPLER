@@ -12,6 +12,12 @@ const ABOUT: &str = "Four villages live their own lives: people work, marry, mov
     whether you watch or not. You can look at anyone, let time run faster, and send drought, \
     rain or grain to see what follows. Everything that happens has causes, and you can ask \
     for them.";
+const GODS: &str = "In a world with gods you have no body: you have favour, which pays for \
+    your powers, and people give it in prayer, thanks and offerings. When they pray to you, \
+    send what they ask for within days and they thank you. Favour that lies unused makes them give \
+    less. The line under the gods' figures says what you can pay for now, and a pale button \
+    costs more than you hold. A rival god courts the same people. Do nothing and they can forget \
+    you within ten years; a year with no believer in any land ends the game.";
 const MOUSE: [(&str, &str); 4] = [
     (
         "Left click",
@@ -72,6 +78,8 @@ pub(super) fn page(world: &mut World) {
     let keys = world.resource::<Keys>().clone();
     let (body, _) = view::page(world, "Help");
     text(world, body, ABOUT, theme::BODY, theme::INK);
+    heading(world, body, "You and the rival god");
+    text(world, body, GODS, theme::BODY, theme::INK);
     heading(world, body, "Why did it happen?");
     text(world, body, WHY, theme::BODY, theme::INK);
     heading(world, body, "What they build");

@@ -21,6 +21,7 @@
 //! is how fast legs move: an hour of the sim passes in a minute.
 
 mod company;
+mod devotion;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +46,7 @@ use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::settlement::projects::{self, ReadVillage, Task, Village, Yard};
 use crate::settlement::shrines::{self, Sanctuaries, Station};
 use crate::space;
+pub(crate) use devotion::Posture;
 
 /// Metres walked per sim minute when there is time to spare.
 const WALK_PACE: f32 = 8.0;
@@ -296,7 +298,7 @@ fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i
         work: Some(work),
         ..outdoors(at, facing)
     };
-    if let Some(&(at, facing, _)) = needs.gathered.get(&person.id) {
+    if let Some(&(at, facing)) = needs.gathered.get(&person.id) {
         return outdoors(at, facing);
     }
     let beside = |centre: [f32; 2], near: f32, far: f32| {
@@ -414,6 +416,7 @@ struct Figure {
     walk: Walk,
     goal: Spot,
     activity: Activity,
+    posture: Posture,
     occupation: Occupation,
     weak: bool,
     dress: Dress,
@@ -786,11 +789,16 @@ fn follow(
     }
 
     let mut goals = BTreeMap::new();
+    let mut postures = BTreeMap::new();
     let mut free = BTreeSet::new();
     for &id in &world.residents {
         let person = world.person(id);
         let home = home_of(world, valley, person);
-        let goal = spot(valley, &needs, person, home, hour);
+        let mut goal = spot(valley, &needs, person, home, hour);
+        if person.activity == Activity::Praying {
+            let posture = devotion::pray(world, valley, person, &mut goal);
+            postures.insert(id, posture);
+        }
         let idle = matches!(
             person.activity,
             Activity::Socialising | Activity::Playing | Activity::Resting
@@ -811,14 +819,8 @@ fn follow(
             dress(person, who, age, world.homeland),
             build(person, who, age),
         );
-        // Prayer the sim does not place anybody at: whoever is shown at it
-        // stands still.
-        let at_prayer = needs.gathered.get(&id).is_some_and(|s| s.2);
-        let activity = if at_prayer {
-            Activity::Praying
-        } else {
-            person.activity
-        };
+        let activity = person.activity;
+        let posture = postures.get(&id).copied().unwrap_or_default();
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
             if goal.at != figure.goal.at {
@@ -827,6 +829,7 @@ fn follow(
             }
             figure.goal = goal;
             figure.activity = activity;
+            figure.posture = posture;
             figure.weak = person.weak.is_some();
             figure.occupation = person.occupation;
             figure.dress = dress;
@@ -869,6 +872,7 @@ fn follow(
             walk,
             goal,
             activity,
+            posture,
             occupation: person.occupation,
             weak: person.weak.is_some(),
             dress,
@@ -965,6 +969,7 @@ pub(crate) struct Pose<'a> {
     pub dress: &'a Dress,
     pub size: Vec2,
     pub seen: bool,
+    pub posture: Posture,
 }
 
 impl Scene<'_> {
@@ -993,7 +998,8 @@ impl Scene<'_> {
         } else if motion.shown != motion.moment {
             motion.shown = motion.moment;
         }
-        let wanted = Quat::from_rotation_y(pose.heading);
+        let (low, lean) = pose.posture.low_and_lean();
+        let wanted = Quat::from_rotation_y(pose.heading) * Quat::from_rotation_x(-lean);
         let rotation = if fresh || self.dt == 0.0 {
             wanted
         } else {
@@ -1001,7 +1007,7 @@ impl Scene<'_> {
             transform.rotation.slerp(wanted, turn)
         };
         transform.set_if_neq(Transform {
-            translation: feet,
+            translation: feet - Vec3::Y * low * scale.max(1.0),
             rotation,
             scale: Vec3::new(pose.size.x, pose.size.y, pose.size.x) * scale.max(1.0),
         });
@@ -1065,6 +1071,11 @@ fn animate(
             dress: &figure.dress,
             size: figure.size,
             seen: walking || !figure.goal.indoors,
+            posture: if walking {
+                Posture::Upright
+            } else {
+                figure.posture
+            },
         };
         let number = scene.place(&pose, shape);
         let Ok((mut held, mut shown, mut tag)) = tools.get_mut(figure.tool) else {
@@ -1095,6 +1106,7 @@ fn animate(
             dress: &leaving.dress,
             size: leaving.size,
             seen: true,
+            posture: Posture::Upright,
         };
         scene.place(&pose, shape);
     }
