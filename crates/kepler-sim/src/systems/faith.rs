@@ -25,7 +25,7 @@ pub(super) use worship::goers;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Tick, YEAR, is_due};
-use crate::events::{EventKind, Far};
+use crate::events::{Event, EventKind, Far};
 use crate::gods::{BELIEVES, Beliefs, Change, Feeling, God, Gods, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::MAX;
@@ -56,6 +56,9 @@ const FORSAKEN: i32 = 350;
 const CALMED: i32 = 200;
 /// Share of the trust in the other god that such a kindness wins over.
 const WON_OVER: i32 = 60;
+/// So many have to name the same god for the village to have said it, percent. Else
+/// both camps are named.
+const CLEAR: usize = 67;
 /// Fewest of the village that hold out against what all others say, percent.
 const HOLD_OUT: usize = 20;
 /// People get used to being given to, never to being struck: after so many kindnesses
@@ -168,7 +171,7 @@ fn judge(world: &mut World, happening: &Happening) {
     for god in [God::ALL[first], God::ALL[1 - first]] {
         let camp = &camps[god as usize];
         if !camp.is_empty() {
-            let for_all = everybody && god == God::ALL[first];
+            let for_all = everybody && camp.len() * 100 >= heads * CLEAR;
             hold_to(world, happening, god, &house, (camp, heads), for_all);
         }
     }
@@ -234,13 +237,18 @@ fn hold_to(
     }
 }
 
+/// Whether the village holds a god to something, or a good part of it.
+fn by_many(world: &World, credited: &Event) -> bool {
+    let few = world.residents.len() * HOLD_OUT / 100;
+    credited.people.is_empty() || credited.people.len() >= few
+}
+
 /// How often many thanked this god for something within a year.
 fn kindnesses(world: &World, god: God) -> i32 {
     let lately = world.events.iter().rev();
     let lately = lately.take_while(|e| world.tick - e.tick < YEAR);
-    let few = world.residents.len() * HOLD_OUT / 100;
     let thanks = lately.filter(|e| {
-        (e.people.is_empty() || e.people.len() >= few)
+        by_many(world, e)
             && matches!(e.kind, EventKind::Credited { god: by, verdict: Verdict::Thanks, .. } if by == god)
     });
     thanks.count() as i32

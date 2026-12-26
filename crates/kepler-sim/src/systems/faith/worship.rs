@@ -18,7 +18,7 @@ use crate::ledger::Food;
 use crate::people::{MAX, Place};
 use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
-use super::{USED_TO, most_cited, talkers};
+use super::{USED_TO, by_many, most_cited, talkers};
 
 /// How long from one common prayer to a god to the next.
 const PRAYERS_APART: Tick = 6 * MONTH;
@@ -210,11 +210,12 @@ fn despair(world: &mut World, god: God, trouble: EventId) {
                 unheard = (event.causes[0] == trouble).then_some(event.id);
                 break;
             }
+            // What one house thanks a god for is no answer to all of them.
             EventKind::Credited {
                 god: by,
                 verdict: Verdict::Thanks,
                 ..
-            } if by == god => return,
+            } if by == god && by_many(world, event) => return,
             _ => {}
         }
     }
@@ -313,8 +314,7 @@ fn offer(world: &mut World, god: God, waited: Tick) {
     };
     let grams = GIVES_DAYS * world.household_need(home);
     let favour = welcome(world, god, worth(fear, OFFERING));
-    let for_kilogram = (favour * 1000 / grams.max(1)).max(1);
-    world.offer_food(home, god, grams, for_kilogram, &[why]);
+    world.offer_food(home, god, grams, favour.max(1), &[why]);
 }
 
 fn lately(world: &World, within: Tick) -> impl Iterator<Item = &Event> {

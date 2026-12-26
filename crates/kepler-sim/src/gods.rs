@@ -261,7 +261,8 @@ pub struct Standing {
     pub favour: Book<Favour>,
     /// The last midnight at which somebody here believed in it.
     pub last_believed: Tick,
-    /// The latest event that cost it a believer, or its coming.
+    /// The latest event told of that cost it believers, or its coming. That which
+    /// cost it the last one is always told.
     pub last_loss: EventId,
     /// Its latest deed: when, and the `Command` or `RivalDeed`.
     pub last_deed: Option<(Tick, EventId)>,
@@ -660,8 +661,8 @@ impl World {
         Some(log.push(tick, kind, causes, people, household, false))
     }
 
-    /// A household gives up to `grams` of its own food to a god, who gets `favour`
-    /// for every kilogram, begun ones left out. `None` if that comes to nothing.
+    /// A household gives `grams` of its own food to a god, who gets `favour` for it, or
+    /// what it has and as much less. `None` if that comes to nothing.
     pub(crate) fn offer_food(
         &mut self,
         home: HouseholdId,
@@ -672,8 +673,9 @@ impl World {
     ) -> Option<EventId> {
         self.gods.as_ref()?;
         let pantry = Food::Pantry(home);
-        let grams = grams.min(self.food.balance(pantry));
-        let favour = grams / 1000 * favour;
+        let wanted = grams.max(1);
+        let grams = wanted.min(self.food.balance(pantry));
+        let favour = favour * grams / wanted;
         if favour <= 0 {
             return None;
         }
@@ -875,12 +877,21 @@ mod tests {
         let mut w = world();
         let home = w.households[0].id;
         let before = w.food.balance(Food::Pantry(home));
-        let given = w.offer_food(home, God::You, 3_500, 2, &[FOUNDING]);
+        let given = w.offer_food(home, God::You, 3_500, 6, &[FOUNDING]);
         let given = w.events.get(given.expect("given")).expect("logged");
         assert_eq!(given.kind.favour(), Some((God::You, 6)));
         assert_eq!(w.food.balance(Food::Pantry(home)), before - 3_500);
         assert_eq!(w.food.volume(Food::Offered), 3_500);
-        assert_eq!(w.offer_food(home, God::You, 900, 2, &[FOUNDING]), None);
+        // What one person eats in a day counts too.
+        let day = w.offer_food(home, God::You, 900, 3, &[FOUNDING]);
+        let day = w.events.get(day.expect("given")).expect("logged");
+        assert_eq!(day.kind.favour(), Some((God::You, 3)));
+        assert_eq!(w.offer_food(home, God::You, 900, 0, &[FOUNDING]), None);
+        // Who has not so much gives what is there, and gets as much less for it.
+        let left = w.food.balance(Food::Pantry(home));
+        let half = w.offer_food(home, God::Rival, 2 * left, 8, &[FOUNDING]);
+        let half = w.events.get(half.expect("given")).expect("logged");
+        assert_eq!(half.kind.favour(), Some((God::Rival, 4)));
         let (god, heads, favour) = (God::Rival, 9, 9);
         for kind in [
             EventKind::Prayed { god, heads, favour },
@@ -888,8 +899,8 @@ mod tests {
         ] {
             assert!(w.emit_favour(kind, &[FOUNDING], &[], None).is_some());
         }
-        assert_eq!(gods(&w).of(God::You).held(), FIRST_FAVOUR + 6);
-        assert_eq!(gods(&w).of(God::Rival).held(), FIRST_FAVOUR + 18);
+        assert_eq!(gods(&w).of(God::You).held(), FIRST_FAVOUR + 9);
+        assert_eq!(gods(&w).of(God::Rival).held(), FIRST_FAVOUR + 22);
         assert_eq!(w.audit(), Vec::<String>::new());
     }
 
