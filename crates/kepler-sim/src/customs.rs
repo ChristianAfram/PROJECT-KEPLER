@@ -237,10 +237,12 @@ pub enum Lesson {
     /// Two in three or more thanked a god for something, or blamed one.
     Blessed,
     Dreaded,
+    /// Somebody spoke for a way, and was listened to.
+    Urged,
 }
 
 impl Lesson {
-    pub(crate) const COUNT: usize = Self::Dreaded as usize + 1;
+    pub(crate) const COUNT: usize = Self::Urged as usize + 1;
 
     /// To follow "after two years" or "after a year".
     pub fn lived(self) -> &'static str {
@@ -261,6 +263,7 @@ impl Lesson {
             Self::Shown => "in which newcomers showed another way",
             Self::Blessed => "in which most thanked a god",
             Self::Dreaded => "in which most blamed a god",
+            Self::Urged => "in which somebody spoke for another way",
         }
     }
 }

@@ -242,6 +242,8 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::TaleForgotten { .. }
         | K::Chosen { .. }
         | K::KeptCompany
+        | K::Answered { .. }
+        | K::TradeTaken { .. }
         // Told by the shrine's ruin, if it comes to that.
         | K::ShrineWorn { .. }
         | K::PowerRefused { .. } => None,
@@ -447,6 +449,7 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             let why = match reason {
                 LeaveReason::Hunger => "because of hunger",
                 LeaveReason::NoWork => "because there was no work",
+                LeaveReason::OwnWill => "of their own will",
             };
             format!("{events} households, {}, left {place} {why}", people(heads))
         }

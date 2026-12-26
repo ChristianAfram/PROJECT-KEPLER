@@ -15,6 +15,7 @@ use crate::gods::{BELIEVES, Change, Faith, Feeling, God, Verdict};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
+use crate::life;
 use crate::people::{MAX, Place};
 use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
@@ -84,10 +85,14 @@ pub(super) fn worship(world: &mut World) {
     }
 }
 
-/// Those who trust a god enough to turn to it.
+/// Those who trust a god enough to turn to it, or have decided to all the same. Who has
+/// turned away does not, whatever they feel.
 fn faithful(world: &World, god: God) -> impl Iterator<Item = (PersonId, &Faith)> {
     let all = talkers(world).map(move |(person, held)| (person, &held[god as usize]));
-    all.filter(|(_, faith)| faith.trust >= HOPES)
+    all.filter(move |(person, faith)| {
+        let decided = life::prays(world, *person, god);
+        decided.unwrap_or(faith.trust >= HOPES)
+    })
 }
 
 /// Favour from people who hold so much together.

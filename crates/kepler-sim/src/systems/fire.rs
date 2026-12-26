@@ -93,7 +93,7 @@ pub(crate) fn strike(world: &mut World, at: Mark, cause: EventId) {
     let stroke = world
         .events
         .push(world.tick, kind, &[cause], &[], struck, false);
-    let mut dice = Dice::new(world.seed, &format!("fire {stroke}"), world.tick);
+    let mut dice = world.dice(&format!("fire {}", world.unlived(stroke)));
     match at {
         Mark::Home(plot) => house_fire(world, plot, stroke, &mut dice),
         Mark::Work(index) => damage(world, index as usize, stroke, &mut dice),

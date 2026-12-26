@@ -25,6 +25,7 @@
 //!   has most people behind them (`ties`). `IdeaCame` cites the events. One idea
 //!   at a time, and not more than one in some years; an idea the player whispered
 //!   takes its place at any time.
+//!   So does one that somebody who is lived in spoke for and was listened to.
 //! - Beginning. With nobody pressed by hunger, people enough to keep up one work
 //!   more, nothing else being built, and a treasury that holds several times the
 //!   price (`waits_for`), the village takes the idea up. The price for stone and
@@ -53,6 +54,7 @@ use crate::events::{DeathReason, Event, EventKind};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, PersonId};
 use crate::ledger::Money;
+use crate::life::{self, Choice};
 use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::main_haul;
@@ -68,6 +70,8 @@ const MEMORY: Tick = 12 * YEAR;
 const SETTLING: Tick = 10 * YEAR;
 /// Least time between two ideas of the village's own.
 const BETWEEN_IDEAS: Tick = 7 * YEAR;
+/// Part of what a work needs from which people talk of it, permille.
+const TALKED_OF: i64 = 250;
 /// How long an idea waits for better times before it is forgotten.
 const PATIENCE: Tick = 5 * YEAR;
 /// An idea that waited this long had something in its way.
@@ -540,9 +544,53 @@ fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
     }
 }
 
+/// The works people would listen to somebody about: a good part of what they need has
+/// been lived through. With the event that says most for each.
+pub(super) fn talked_of(world: &World) -> Vec<(WorkKind, EventId)> {
+    if !world.builds() {
+        return Vec::new();
+    }
+    let back = look_back(world);
+    let needs = &world.homeland.profile().building.needs;
+    let waits = world.works.idea.map(|i| i.kind);
+    let open = WorkKind::ALL
+        .into_iter()
+        .filter(|kind| next_of(world, *kind).is_some() && waits != Some(*kind));
+    let talked = open.filter_map(|kind| {
+        let (speaks, told) = counted(&back, kind, back.thought_of[kind as usize]);
+        let enough = speaks * 1000 / needs[kind as usize] >= TALKED_OF;
+        Some((kind, *told.first().filter(|_| enough)?))
+    });
+    talked.collect()
+}
+
+/// An idea that somebody spoke for by the player's choice.
+fn heed(world: &mut World) {
+    let Some((person, kind, because)) = life::spoken_for(world) else {
+        return;
+    };
+    if let Some(lives) = &mut world.lives {
+        lives.drop_will(person, |c| c == Choice::SpeakForWork(kind));
+    }
+    if next_of(world, kind).is_none() {
+        return;
+    }
+    let event = world.emit_person(EventKind::IdeaCame { work: kind }, &[because], person);
+    world.works.idea = Some(Idea {
+        kind,
+        person,
+        since: world.tick,
+        event,
+    });
+}
+
 fn think(world: &mut World) {
     let works = &world.works;
     if works.idea.is_some() || works.sites() == Sites::Building || !works.burnt.is_empty() {
+        return;
+    }
+    heed(world);
+    if world.works.idea.is_some() {
         return;
     }
     let now = world.tick;

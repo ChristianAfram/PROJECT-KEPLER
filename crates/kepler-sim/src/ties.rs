@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Tick;
 use crate::dice::Dice;
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::life;
 use crate::people::{Household, MAX, Occupation};
 use crate::valley::Valley;
 use crate::world::World;
@@ -426,7 +427,7 @@ impl Ties {
             let person = world.person(id);
             let parents = [person.mother, person.father].into_iter().flatten();
             let parents: Vec<Nature> = parents.map(|p| self.nature(p)).collect();
-            let mut dice = Dice::new(world.seed, &format!("nature {id}"), 0);
+            let mut dice = Dice::new(world.luck(), &format!("nature {id}"), 0);
             self.natures.push(Nature::born(&parents, &mut dice));
         }
     }
@@ -472,6 +473,11 @@ pub(crate) fn suitor(
     suitors: &[PersonId],
     drawn: PersonId,
 ) -> Option<(PersonId, Option<EventId>)> {
+    if let Some((groom, why)) = life::promised(world, bride)
+        && suitors.contains(&groom)
+    {
+        return Some((groom, Some(why)));
+    }
     let Some(ties) = &world.ties else {
         return Some((drawn, None));
     };
@@ -548,6 +554,9 @@ const RESTLESS_FOLLOWS: i32 = 250;
 /// The tie for which this household would go along with those who have `gone`.
 pub(crate) fn follows(world: &World, home: &Household, gone: &[PersonId]) -> Option<Tie> {
     let ties = world.ties.as_ref()?;
+    if life::house_stays(world, home.id) {
+        return None;
+    }
     let grown = |p: &&PersonId| world.person(**p).occupation != Occupation::Child;
     let of = |p: &PersonId| {
         let restless = ties.nature(*p).is(Trait::Restless);

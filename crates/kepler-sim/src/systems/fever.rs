@@ -76,8 +76,8 @@ fn strike(world: &mut World) {
         let day = (now - fever.since + DAY - 1) / DAY;
         for person in world.residents.clone() {
             // The same draws on every day, so that nothing has to be kept.
-            let stream = format!("fever {} {person}", fever.event);
-            let mut dice = Dice::new(world.seed, &stream, fever.since);
+            let stream = format!("fever {} {person}", world.unlived(fever.event));
+            let mut dice = Dice::new(world.luck(), &stream, fever.since);
             let struck = dice.chance(by_severity(&SHARE, fever.severity));
             let strikes_on = 1 + dice.below(SPREAD_DAYS) as Tick;
             let (least, counts) = COURSE_DAYS;

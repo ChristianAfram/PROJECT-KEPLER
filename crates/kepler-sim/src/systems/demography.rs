@@ -20,7 +20,8 @@
 //!   them; the trades themselves are the homeland's. At 62 `Retired`.
 //!   Causes: `origin`, plus `agriculture.last_sowing`, or the last season of the
 //!   living, if that made one of its people of someone who would have become
-//!   something else.
+//!   something else. Who has been lived in and was taken on takes up the trade they
+//!   chose, at any age (`TradeTaken`), and cites who agreed to it.
 //! - Births. Women 18-42 with a living, resident partner in the same household:
 //!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
 //!   100, zero from 500) and with health under 500; none within 20 months of the
@@ -31,6 +32,7 @@
 //!   plot, no wedding. By custom they join his or her family's home instead,
 //!   while it has room; where ways are living, that is also what they do when no
 //!   plot is free. Causes: both `origin`s, and the tie that decided who (`ties`).
+//!   Two of whom one was lived in and the other said yes marry nobody else, and soon.
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
 //!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
@@ -47,6 +49,7 @@ use crate::events::{DeathReason, EventKind};
 use crate::homeland::Living;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
+use crate::life;
 use crate::people::{MAX, Occupation, Person, Sex, Status};
 use crate::systems::{System, livings};
 use crate::ties;
@@ -97,7 +100,9 @@ const MARRYING_AGES: (i32, i32) = (18, 45);
 const MARRIAGE_AGE_GAP: i32 = 10;
 /// Chance per month that an unattached woman with a match marries.
 const WEDDING_CHANCE: f64 = 0.08;
-/// Factors on `WEDDING_CHANCE` in bad times.
+/// The same for two who are promised to each other.
+const PROMISED: f64 = 0.5;
+/// Factors on both in bad times.
 const SHORT_STORE_FACTOR: f64 = 0.4;
 const HUNGRY_FACTOR: f64 = 0.3;
 
@@ -244,12 +249,21 @@ fn working_life(world: &mut World, dice: &mut Dice) {
         } else if occupation.works() && age >= RETIREMENT_AGE {
             world.people[id.index()].occupation = Occupation::Elder;
             world.emit_person(EventKind::Retired, &[origin], id);
+        } else if occupation.works()
+            && let Some((to, because)) = life::trade(world, id).filter(|t| t.0 != occupation)
+        {
+            world.people[id.index()].occupation = to;
+            let from = occupation;
+            world.emit_person(EventKind::TradeTaken { from, to }, &[because], id);
         }
     }
 }
 
 /// The trade, and what to cite if work that lacked hands decided it.
 fn choose_trade(world: &World, id: PersonId, dice: &mut Dice) -> (Occupation, Option<EventId>) {
+    if let Some((trade, because)) = life::trade(world, id) {
+        return (trade, Some(because));
+    }
     let p = world.person(id);
     let parents: Vec<Occupation> = [p.mother, p.father]
         .into_iter()
@@ -299,7 +313,7 @@ fn hands(world: &World, living: &Living) -> f64 {
 }
 
 /// Whether a living besides the fields has all the hands it can use.
-fn crowded(world: &World, trade: Occupation) -> bool {
+pub(super) fn crowded(world: &World, trade: Occupation) -> bool {
     let livings = world.homeland.profile().livings.iter();
     let mut of_trade = livings.filter(|l| l.trade == trade && l.hands > 0.0);
     of_trade.any(|l| hands(world, l) >= 1.0)
@@ -383,7 +397,7 @@ fn births(world: &mut World, dice: &mut Dice) {
 
 // ---- marriage ----------------------------------------------------------------
 
-pub(super) fn may_marry(world: &World, p: &Person) -> bool {
+pub(crate) fn may_marry(world: &World, p: &Person) -> bool {
     let age = p.age(world.tick);
     let well = world.powers.illness(p.id).is_none();
     p.is_resident()
@@ -393,17 +407,17 @@ pub(super) fn may_marry(world: &World, p: &Person) -> bool {
         && age <= MARRYING_AGES.1
 }
 
-pub(super) fn is_parent(a: &Person, b: &Person) -> bool {
+pub(crate) fn is_parent(a: &Person, b: &Person) -> bool {
     b.mother == Some(a.id) || b.father == Some(a.id)
 }
 
-pub(super) fn are_siblings(a: &Person, b: &Person) -> bool {
+pub(crate) fn are_siblings(a: &Person, b: &Person) -> bool {
     a.id != b.id
         && (a.mother.is_some() && a.mother == b.mother
             || a.father.is_some() && a.father == b.father)
 }
 
-pub(super) fn matches(world: &World, a: &Person, b: &Person) -> bool {
+pub(crate) fn matches(world: &World, a: &Person, b: &Person) -> bool {
     a.sex != b.sex
         && a.household != b.household
         && (a.age(world.tick) - b.age(world.tick)).abs() <= MARRIAGE_AGE_GAP
@@ -427,6 +441,7 @@ fn marriages(world: &mut World, dice: &mut Dice) {
             .iter()
             .map(|m| world.person(*m))
             .filter(|m| may_marry(world, m) && matches(world, bride, m))
+            .filter(|m| !life::will_not_have(world, id, m.id))
             .map(|m| m.id)
             .collect();
         if suitors.is_empty() {
@@ -437,7 +452,8 @@ fn marriages(world: &mut World, dice: &mut Dice) {
             continue;
         };
         let groom = world.person(groom);
-        let mut chance = WEDDING_CHANCE;
+        let promised = life::promised(world, id).is_some_and(|(to, _)| to == groom.id);
+        let mut chance = if promised { PROMISED } else { WEDDING_CHANCE };
         let mut causes = vec![bride.origin, groom.origin];
         causes.extend(tie);
         if world.economy.store_band != StoreBand::Ample {
@@ -508,7 +524,7 @@ fn care(world: &mut World) {
 }
 
 /// Smaller is closer; `None` if not close kin.
-fn kinship(world: &World, a: &Person, b: &Person) -> Option<u8> {
+pub(crate) fn kinship(world: &World, a: &Person, b: &Person) -> Option<u8> {
     let parents = |p: &Person| {
         [p.mother, p.father]
             .into_iter()

@@ -379,6 +379,7 @@ fn t3_feuds_are_inherited_and_end() {
                     FeudEnd::HouseEnded => {
                         matches!(k, EventKind::Died { .. } | EventKind::Left { .. })
                     }
+                    FeudEnd::Forgiven => matches!(k, EventKind::Answered { yes: true, .. }),
                 };
                 assert!(causes.any(|c| fits(&c.kind)), "{}: {end:?}", run.at());
                 assert!(end.causes.contains(&feud.latest), "{}: {end:?}", run.at());

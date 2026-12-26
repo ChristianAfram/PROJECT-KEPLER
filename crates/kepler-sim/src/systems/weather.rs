@@ -91,7 +91,7 @@ impl System for Weather {
         let hour = ((start - midnight) / HOUR) as usize;
         let climate = &world.homeland.profile().climate;
         let regime = world.weather.regime;
-        let plan = DayPlan::draw(climate, world.seed, midnight, regime);
+        let plan = DayPlan::draw(climate, world.luck(), midnight, regime);
 
         let rain = plan.rain_in(hour);
         fall(world, hour, rain);

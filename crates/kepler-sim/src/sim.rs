@@ -71,6 +71,16 @@ impl Sim {
         Self { world }
     }
 
+    /// This world from here on under other luck: the same land, the same people and all
+    /// that has happened, but every die that is still to be thrown falls another way. For
+    /// telling what a choice changed from what luck did. It cannot be saved as such: what
+    /// is loaded has the luck of its seed again.
+    pub fn with_other_luck(&self, luck: u64) -> Self {
+        let mut world = self.world.clone();
+        world.other_luck = luck;
+        Self { world }
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }

@@ -76,6 +76,8 @@ pub enum DeathReason {
 pub enum LeaveReason {
     Hunger,
     NoWork,
+    /// The player decided it for one of them.
+    OwnWill,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,6 +571,18 @@ pub enum EventKind {
         command: Command,
         why: Refusal,
     },
+
+    // More of one life, see [`crate::life`].
+    /// What the first in `people` said to what the second had chosen to ask of them.
+    Answered {
+        choice: Choice,
+        yes: bool,
+    },
+    /// Somebody changed their trade.
+    TradeTaken {
+        from: Occupation,
+        to: Occupation,
+    },
 }
 
 /// What is left of something that ended.
@@ -587,6 +601,26 @@ pub enum Refusal {
     NoMyths,
     /// This version of the program cannot do it.
     NotYet,
+    /// Only somebody who lives here and is grown can be lived in.
+    NobodyToLive,
+    /// One life at a time.
+    Living,
+    /// The player gave this life up for good by using a power.
+    GivenUp,
+    /// Nobody is lived in.
+    NotLiving,
+    /// Who is lived in has left the village.
+    FarAway,
+    /// Things are decided on one evening a season.
+    NoEvening,
+    /// The evening is too short for it.
+    TooLate,
+    /// Nobody who stands there, and nothing that happened, raises the question.
+    NotNow,
+    /// The same was decided within a year.
+    DecidedLately,
+    /// The village tells no stories yet.
+    NoTales,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +633,8 @@ pub enum FeudEnd {
     Gift,
     /// Nobody of one of the houses is left in the village.
     HouseEnded,
+    /// One forgave, and the other agreed.
+    Forgiven,
 }
 
 impl EventKind {
@@ -628,9 +664,13 @@ impl EventKind {
         }
     }
 
-    /// The power that was used, and by which god. A refused one is no deed.
+    /// The power that was used, and by which god. A refused one is no deed, nor is it
+    /// one to live somebody's life.
     pub fn deed(&self) -> Option<(God, Command)> {
         match self {
+            Self::Command(Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife) => {
+                None
+            }
             Self::Command(command) => Some((God::You, *command)),
             Self::RivalDeed(command) => Some((God::Rival, *command)),
             _ => None,
