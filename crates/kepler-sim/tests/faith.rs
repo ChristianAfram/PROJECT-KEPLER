@@ -1,17 +1,17 @@
-//! Milestone 5: gates B1 to B4 and the hash part of B7, and what all of faith rests on.
+//! Milestone 5: gates B1 to B5 and the hash part of B7, and what all of faith rests on.
 //! The wording and the numbers are those of `docs/GATES.md`.
 
 mod players;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use kepler_sim::clock::{DAY, MONTH, YEAR};
-use kepler_sim::commands::LoggedCommand;
+use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::Far;
-use kepler_sim::gods::{BELIEVES, Beliefs, FIRST_FAVOUR, Feeling, God, Gods, did, price};
-use kepler_sim::ids::PersonId;
+use kepler_sim::gods::{BELIEVES, Beliefs, Feeling, God, Gods, HAND_FELT, did, price};
+use kepler_sim::ids::{EventId, PersonId};
 use kepler_sim::ledger::Food;
+use kepler_sim::narrate::describe;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World};
 use players::Player;
@@ -78,8 +78,9 @@ fn b1_in(land: Homeland) {
         if day % 97 == 5 {
             let command = ASKED[day as usize / 97 % ASKED.len()];
             let before = held(sim.world(), God::You);
+            let forgotten = gods(sim.world()).of(God::You).lost.is_some();
             sim.apply(command);
-            if price(&command) <= before {
+            if !forgotten && price(&command) <= before {
                 paid += price(&command);
             } else {
                 refused += 1;
@@ -119,6 +120,7 @@ fn b1_a_power_without_favour_is_refused_logged_and_does_nothing() {
     let mut sim = sim(Homeland::Valley, 1);
     sim.advance(20 * DAY);
     let before = untouched(sim.world());
+    let [yours, rivals] = God::ALL.map(|god| held(sim.world(), god));
     for (n, command) in dear.into_iter().enumerate() {
         let events = sim.world().events.len();
         let event = sim.apply(command);
@@ -129,17 +131,16 @@ fn b1_a_power_without_favour_is_refused_logged_and_does_nothing() {
             god: God::You,
             command,
             price: price(&command),
-            held: FIRST_FAVOUR,
+            held: yours,
         };
         assert_eq!(w.events.get(event).expect("logged").kind, refused);
         assert_eq!((w.commands.len(), w.commands[n].command), (n + 1, command));
     }
     // What is affordable happens, is paid for once, and is known as a god's deed.
-    let rivals = held(sim.world(), God::Rival);
     let event = sim.apply(Command::GiftGrain { tons: 5 });
     let w = sim.world();
     assert_eq!(w.food.volume(Food::Gift), 5_000_000);
-    assert_eq!(held(w, God::You), FIRST_FAVOUR - 40);
+    assert_eq!(held(w, God::You), yours - 40);
     assert_eq!(held(w, God::Rival), rivals);
     assert!(did(&w.events, event, God::You) && !did(&w.events, event, God::Rival));
     let cost = w.events.iter().next_back().expect("an event");
@@ -240,13 +241,14 @@ fn one_thread_or_four_and_the_faithful_travel_with_their_faith() {
             let held = one.beliefs_on_road(traveller.who).expect("beliefs");
             assert!(held.iter().all(|f| one.event(f.trust_why).is_some()));
         }
-    }
-    for world in one.lands() {
-        let gods = world.gods.as_ref().expect("gods");
-        let foreign = gods.faith.values().flatten();
-        arrived += foreign
-            .filter(|f| f.trust_why.land != world.homeland)
-            .count();
+        // What they came with is their reason until this land gives them another.
+        for world in one.lands() {
+            let gods = world.gods.as_ref().expect("gods");
+            let foreign = gods.faith.values().flatten();
+            arrived += foreign
+                .filter(|f| f.trust_why.land != world.homeland)
+                .count();
+        }
     }
     assert!(arrived > 0, "nobody brought their faith over the road");
     assert_eq!(one.hash(), four.hash());
@@ -286,36 +288,47 @@ fn some_founders_believe_and_children_are_told_by_their_parents() {
     }
 }
 
-/// Nothing renews any faith here, but children inherit some and pass on less, so in
-/// the end nobody believes. The year after that decides it, once for good.
+/// Nobody sees anything of the player here, so in the end nobody believes in them. The
+/// year after that decides it, once for good. That it goes for the rival too is
+/// tested in `systems::faith`, for here it looks after itself.
 #[test]
 fn a_god_is_forgotten_a_year_after_its_last_believer() {
+    let god = God::You;
     let mut sim = sim(Homeland::Snow, 4);
     for _ in 0..120 {
         sim.advance_years(1);
-        let gods = sim.world().gods.as_ref().expect("gods");
-        if God::ALL.iter().all(|g| gods.of(*g).lost.is_some()) {
+        if gods(sim.world()).of(god).lost.is_some() {
             break;
         }
     }
+    sim.advance_years(5);
     let world = sim.world();
-    let gods = world.gods.as_ref().expect("gods");
-    for god in God::ALL {
-        let standing = gods.of(god);
-        let lost = world
-            .events
-            .get(standing.lost.expect("lost"))
-            .expect("logged");
-        assert_eq!(lost.kind, EventKind::GodForgotten { god });
-        assert_eq!(lost.tick - standing.last_believed, YEAR);
-        assert!(lost.causes[0] < lost.id);
-        let forgotten = |k: &EventKind| *k == EventKind::GodForgotten { god };
-        assert_eq!(
-            world.events.iter().filter(|e| forgotten(&e.kind)).count(),
-            1
-        );
-        assert_eq!(gods.believers(god), 0);
+    let standing = gods(world).of(god);
+    let logged = |e: EventId| world.events.get(e).expect("logged");
+    let lost = logged(standing.lost.expect("lost"));
+    assert_eq!(lost.kind, EventKind::GodForgotten { god });
+    assert_eq!(lost.tick - standing.last_believed, YEAR);
+    // By whoever died, went or turned away last, and why they did.
+    let loss = logged(lost.causes[0]);
+    assert!(loss.id < lost.id && loss.tick >= standing.last_believed);
+    let turned = |k: &EventKind| *k == EventKind::LostFaith { god };
+    for event in world.events.iter().filter(|e| turned(&e.kind)) {
+        let last = event
+            .causes
+            .iter()
+            .map(|c| logged(*c))
+            .max_by_key(|c| c.tick);
+        let last = last.expect("a cause");
+        let sign = matches!(last.kind, EventKind::Credited { god: of, .. } if of == god);
+        let told = describe(world, event);
+        let unseen = told.contains("seen nothing since");
+        assert_eq!(unseen, sign && last.tick < event.tick, "{told}");
     }
+    assert!(world.events.iter().any(|e| turned(&e.kind)));
+    let forgotten = |k: &EventKind| *k == EventKind::GodForgotten { god };
+    let forgotten = world.events.iter().filter(|e| forgotten(&e.kind));
+    assert_eq!(forgotten.count(), 1);
+    assert_eq!(gods(world).believers(god), 0);
     const { assert!(BELIEVES > 200, "strangers have only heard of gods") }
 }
 
@@ -333,11 +346,12 @@ struct Lived {
     seed: u64,
     /// After [`CHOICES`] years.
     then: Option<Mood>,
-    /// Believers in the player at the end.
+    /// Believers in the player at the end, and in the rival.
     believers: usize,
+    of_rival: usize,
     credited: Credits,
-    /// What the player ordered, and how long the log is after `years`.
-    ordered: Vec<LoggedCommand>,
+    /// When which god did what, and how long the log is after `years`.
+    deeds: Vec<(Tick, God, Command)>,
     years: i64,
     events: usize,
 }
@@ -405,8 +419,9 @@ fn live_through(player: Player, land: Homeland, seed: u64, years: i64) -> Lived 
         seed,
         then,
         believers: gods(world).believers(God::You),
+        of_rival: gods(world).believers(God::Rival),
         credited: marked_as_it_is(world),
-        ordered: world.commands.clone(),
+        deeds: deeds_paid(world),
         years,
         events: world.events.len(),
     }
@@ -418,13 +433,13 @@ fn gods(world: &World) -> &Gods {
 
 fn mood(world: &World) -> Mood {
     let (trust, fear) = gods(world).mean(God::You);
-    let works = world.works.standing().map(|w| format!("{:?}", w.kind));
+    // Not the works, which differ by what was given. Only faith builds shrines.
     let shrines = gods(world).shrines.iter().filter(|s| s.stands());
     let shrines = shrines.map(|s| format!("{:?} {:?}", s.god, s.built_of));
     Mood {
         trust,
         fear,
-        stands: works.chain(shrines).collect(),
+        stands: shrines.collect(),
         customs: format!("{:?}", world.customs.forms()),
     }
 }
@@ -480,8 +495,33 @@ fn lived_through(world: &World, person: PersonId, why: Far) -> bool {
     let event = world.events.get(why.event).filter(|_| here);
     event.is_some_and(|e| {
         let everybody = e.people.is_empty() && e.household.is_none();
-        world.tick - e.tick <= MONTH && (everybody || e.people.contains(&person))
+        // That a prayer went unheard shows only when they pray again.
+        let prayer = matches!(e.kind, EventKind::Prayed { .. });
+        let lately = if prayer { 3 * MONTH } else { MONTH };
+        world.tick - e.tick <= lately && (everybody || e.people.contains(&person))
     })
+}
+
+/// Every deed in its order. Each was paid at the price for all, and those of the rival
+/// have their reasons in the log.
+fn deeds_paid(world: &World) -> Vec<(Tick, God, Command)> {
+    let events = world.events.iter();
+    let done = events.filter_map(|e| Some((e, e.kind.deed()?)));
+    let done: Vec<_> = done
+        .map(|(e, (god, command))| {
+            assert!(god == God::You || !e.causes.is_empty(), "{}", e.id);
+            (e.tick, god, command)
+        })
+        .collect();
+    for god in God::ALL {
+        let cost = done.iter().filter(|d| d.1 == god).map(|d| price(&d.2));
+        let paid = world.events.iter().filter_map(|e| match e.kind {
+            EventKind::PowerPaid { god: by, favour } if by == god => Some(favour),
+            _ => None,
+        });
+        assert_eq!(cost.sum::<i64>(), paid.sum::<i64>(), "{god:?}");
+    }
+    done
 }
 
 /// How much of what was credited is so by the log. Each says of itself what it is.
@@ -494,12 +534,43 @@ fn marked_as_it_is(world: &World) -> Credits {
         else {
             continue;
         };
-        assert_eq!(right, did(&world.events, what, god), "{}", event.id);
+        assert_eq!(right, had_a_hand(world, what, god), "{}", event.id);
         assert_eq!(event.causes[0], what);
         credits.right += usize::from(right);
         credits.wrong += usize::from(!right);
     }
     credits
+}
+
+/// The same as `gods::did`, asked of the log itself: go back from `what` through
+/// everything of the year before it, and stop at the first deed of any god.
+fn had_a_hand(world: &World, what: EventId, god: God) -> bool {
+    let since = world.events.get(what).expect("logged").tick - HAND_FELT;
+    let mut level = BTreeSet::from([what]);
+    while !level.is_empty() {
+        let mut earlier = BTreeSet::new();
+        for event in level.iter().filter_map(|e| world.events.get(*e)) {
+            let Some((by, command)) = event.kind.deed() else {
+                earlier.extend(&event.causes);
+                continue;
+            };
+            let goes_on = match command {
+                Command::Drought { years } | Command::Cold { years } => i64::from(years) * YEAR,
+                Command::Fair { years } => i64::from(years) * YEAR,
+                Command::OpenStores { months } => i64::from(months) * MONTH,
+                _ => 0,
+            };
+            if by == god && event.tick + goes_on >= since {
+                return true;
+            }
+        }
+        let recent = |e: &EventId| {
+            let event = world.events.get(*e).expect("logged");
+            event.tick >= since || event.kind.deed().is_some()
+        };
+        level = earlier.into_iter().filter(recent).collect();
+    }
+    false
 }
 
 /// Each player is played once for all the gates.
@@ -574,29 +645,48 @@ fn b4_who_does_nothing_is_forgotten_and_who_helps_is_not() {
     in_most_seeds("kind is remembered", kind(), |r| r.believers > 0);
 }
 
-/// The same orders on the same days in a world without gods, to tell what faith adds
-/// to the log from what the player does to the village.
+/// What the rival may know is for `systems::rival` to keep to: it reads the village
+/// and the feed. Here it is played against, at the end of a century.
+#[test]
+fn b5_the_rival_is_a_match_for_a_kind_player() {
+    let ahead = kind().iter().filter(|r| r.of_rival > r.believers);
+    let ahead: Vec<_> = ahead.map(|r| (r.land, r.seed)).collect();
+    println!("the rival has more in {} of 40: {ahead:?}", ahead.len());
+    assert_eq!(kind().len(), 40);
+    assert!((12..=28).contains(&ahead.len()), "{} of 40", ahead.len());
+}
+
+/// The deeds of both gods on the same days in a world that knows of none, to tell what
+/// faith adds to the log from what the gods do to the village. Against a world with
+/// the player's deeds alone it is more, for whom the rival feeds has more to log.
 #[test]
 fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
-    let runs: Vec<&Lived> = kind().iter().collect();
-    let without = |run: &Lived| {
+    let without = |run: &Lived, rival: bool| {
         let mut sim = Sim::found(run.land, run.seed);
-        for order in &run.ordered {
-            sim.advance(order.tick - sim.world().tick);
-            sim.apply(order.command);
+        for (tick, _, command) in run.deeds.iter().filter(|d| rival || d.1 == God::You) {
+            sim.advance(tick - sim.world().tick);
+            sim.apply(*command);
         }
         sim.advance(run.years * YEAR - sim.world().tick);
         sim.world().events.len()
     };
-    let (mut with, mut plain) = (0, 0);
+    let runs = kind().chunks(kind().len().div_ceil(WORKERS));
+    let (mut plain, mut unfed) = (0, 0);
     std::thread::scope(|s| {
-        let halves = runs.chunks(runs.len().div_ceil(WORKERS));
-        let halves: Vec<_> = halves
-            .map(|runs| s.spawn(move || runs.iter().map(|r| without(r)).sum::<usize>()))
-            .collect();
-        plain = halves.into_iter().map(|h| h.join().expect("lived")).sum();
-        with = runs.iter().map(|r| r.events).sum();
+        let halves = runs.map(|runs| {
+            s.spawn(move || {
+                let both = |r| (without(r, true), without(r, false));
+                let all = runs.iter().map(both);
+                all.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
+            })
+        });
+        for half in halves.collect::<Vec<_>>() {
+            let (one, other) = half.join().expect("lived");
+            plain += one;
+            unfed += other;
+        }
     });
-    println!("{with} events with faith, {plain} without");
+    let with: usize = kind().iter().map(|r| r.events).sum();
+    println!("{with} events with faith, {plain} without, {unfed} without the rival's deeds");
     assert!(with * 4 <= plain * 5, "{with} against {plain}");
 }

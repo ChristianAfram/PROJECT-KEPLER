@@ -373,6 +373,16 @@ fn sentence(world: &World, event: &Event) -> String {
             command,
             price,
             held,
+        } if held >= price => format!(
+            "{} was forgotten, and nothing came of {}",
+            god.title(),
+            power(world, event, *command)
+        ),
+        EventKind::PowerRefused {
+            god,
+            command,
+            price,
+            held,
         } => format!(
             "{} had only {held} of the {price} favour that it takes for {}",
             god.title(),
@@ -406,9 +416,12 @@ fn sentence(world: &World, event: &Event) -> String {
             god.title(),
             feeling.name()
         ),
-        EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", who_all(world, event), god.title())
-        }
+        EventKind::LostFaith { god } => format!(
+            "{} turned away from {}{}",
+            who_all(world, event),
+            god.title(),
+            unseen(world, event, *god)
+        ),
         EventKind::VillageFaithTurned {
             god,
             trust,
@@ -463,6 +476,26 @@ fn sentence(world: &World, event: &Event) -> String {
         | EventKind::FeudTakenUp { .. }
         | EventKind::FeudEnded { .. }
         | EventKind::IdeaPassedOver { .. } => stories::between(world, event),
+    }
+}
+
+/// Why faith went that nothing took: since when there was no sign of the god, or that
+/// it did not hear them. Nothing if something of that day cost it.
+fn unseen(world: &World, event: &Event, god: God) -> String {
+    let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+    let Some(last) = causes.max_by_key(|e| e.tick) else {
+        return String::new();
+    };
+    match last.kind {
+        EventKind::Prayed { god: to, .. } if to == god => ", who had not heard them".into(),
+        EventKind::Credited { god: of, .. } if of == god && last.tick < event.tick => {
+            let since = crate::clock::Date::at(last.tick).year;
+            format!(", of whom they had seen nothing since year {since}")
+        }
+        EventKind::Founding | EventKind::GodCame { .. } => {
+            ", of whom they had never seen anything".into()
+        }
+        _ => String::new(),
     }
 }
 

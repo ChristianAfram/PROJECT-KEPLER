@@ -120,7 +120,7 @@ fn seen(world: &World, event: &Event) -> Option<Happening> {
         EventKind::Recovered if healed(world, event).is_none() => house(true, 400, 250),
         EventKind::Regained if healed(world, event).is_none() => house(true, 400, 250),
         EventKind::Weakened => house(false, 400, 150),
-        EventKind::Born => house(true, 300, 90),
+        EventKind::Born => house(true, 300, 50),
         EventKind::Died { reason, age } => match reason {
             DeathReason::Fever => house(false, 800, 500),
             DeathReason::Starvation | DeathReason::Weakness => house(false, 800, 250),
