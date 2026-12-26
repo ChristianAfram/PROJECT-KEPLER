@@ -145,12 +145,14 @@ impl Paint {
         let fill = fill.with_alpha(solid).to_linear();
         let rim = LinearRgba::new(0.002, 0.002, 0.002, 0.92 * solid);
         let shade = LinearRgba::new(0.0, 0.0, 0.0, 0.3 * solid);
+        // Small marks from far off have a finer rim, or a crowded land is all rim.
+        let fine = (radius / 4.5).clamp(0.55, 1.0);
         let rings = [
             (radius - 0.4, fill),
             (radius + 0.3, rim),
-            (radius + 1.1, rim),
-            (radius + 1.7, shade),
-            (radius + 2.8, shade.with_alpha(0.0)),
+            (radius + 0.3 + 0.8 * fine, rim),
+            (radius + 0.3 + 1.4 * fine, shade),
+            (radius + 0.3 + 2.5 * fine, shade.with_alpha(0.0)),
         ];
         let steps: u32 = if radius < 4.0 { 10 } else { 16 };
         let centre = self.corner(middle, fill);
@@ -278,7 +280,7 @@ pub fn way_look(grade: Grade, height_km: f64) -> (f32, f32) {
 
 /// Radius of a village's mark, pixels.
 pub fn radius(people: u32, height_km: f64) -> f32 {
-    let near = (1.25 - 0.2 * (height_km / 200.0).ln()).clamp(0.6, 1.5) as f32;
+    let near = (1.25 - 0.25 * (height_km / 200.0).ln()).clamp(0.5, 1.5) as f32;
     (1.9 + 0.2 * (people as f32).sqrt()).min(8.0) * near
 }
 
