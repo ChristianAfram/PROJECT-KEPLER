@@ -149,7 +149,7 @@ type Camera = (
     &'static DynamicUniformIndex<Mirror>,
 );
 
-pub(crate) fn mirror_pass(
+fn mirror_pass(
     view: ViewQuery<Camera>,
     pipeline: Option<Res<Pipeline>>,
     cache: Res<PipelineCache>,

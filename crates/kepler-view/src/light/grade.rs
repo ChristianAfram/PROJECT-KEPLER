@@ -7,7 +7,7 @@
 //! the way and never far: [`correction`]. So a dark lane opens and a snowfield
 //! does not blind, but night stays night.
 
-use bevy::math::cubic_splines::LinearSpline;
+use bevy::curve::cubic_splines::LinearSpline;
 use bevy::post_process::auto_exposure::{
     AutoExposure, AutoExposureCompensationCurve, AutoExposurePlugin,
 };
@@ -182,6 +182,7 @@ mod tests {
     use super::*;
     use crate::light::dome::at_height;
     use crate::sky::sun::look;
+    use bevy::curve::cubic_splines::CubicGenerator;
 
     /// What becomes of a brightness before the tone curve.
     fn graded(grading: &ColorGrading, v: f32) -> f32 {
