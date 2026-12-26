@@ -3,7 +3,7 @@
 You are a god who lives off belief, on a planet that remembers everything. 1000x is three leaps that multiply:
 **stakes** (power is earned and can be lost), **people** (lives worth following), **world** (from 4 villages to 10,000 settlements, from 100 years to 10,000).
 
-## Versions, one at a time, each playable
+## Versions, each playable, published together at the end
 | Version | What you can do that you could not before | Passes when |
 |---|---|---|
 | 1.2 Faith | Earn power from belief, be thanked or blamed rightly or wrongly, fight a rival god, lose | B1 to B7 |
@@ -43,8 +43,9 @@ Tools stay: Rust, Bevy, saves as now. `kepler-sim` gets `faith.rs`, `gods.rs`, `
 | Belief is a number to feed, not a game | You play 1.2 for 20 minutes | The loop is changed before 1.3 begins |
 | It cannot be won, or not lost | B4, B5 | Balance, never the gate |
 | Slow on a real graphics card | H1 on your machine | Speed comes before anything new |
-| Endless building | Each version ships before the next is merged | The version is cut, not postponed |
+| Endless building | Each version passes its gates before the next is merged | The version is cut, not postponed |
 
 **Testing.** Gates are written before the code (`docs/GATES.md`), a fresh reviewer reads every version, and you play each one.
-**Launch.** Every version is a download on GitHub. A public store page belongs with 2.0, when a clip of it explains itself.
+**Launch.** One release with everything in it (the human, 25 December 2026): no downloads in between, and no work waits for GitHub.
+Each version can be played from source as soon as it is merged.
 **Not in it:** multiplayer, the real Earth, language models as villagers, indoor scenes before 3.0.
