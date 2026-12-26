@@ -2,8 +2,6 @@
 //! for thousands: all are kept in one list, and each frame only the weightiest
 //! that have room are drawn.
 
-use std::collections::HashSet;
-
 use bevy::math::{DVec3, Vec2};
 use kepler_sim::planet::{RADIUS_KM, Reason, Site, SiteId, Wet};
 
@@ -75,7 +73,11 @@ impl Places {
         // Below this the planet itself is in the way.
         let horizon = (RADIUS_KM / eye.length()).min(1.0);
         let towards = eye.normalize();
-        let mut taken: HashSet<(i32, i32)> = HashSet::new();
+        // A plain grid over the screen: thousands ask it every frame. One
+        // empty cell all round spares looking for the edges.
+        let wide = (screen.x / APART_PX) as usize + 3;
+        let high = (screen.y / APART_PX) as usize + 3;
+        let mut taken = vec![false; wide * high];
         let mut names: Vec<(Vec2, Vec2)> = Vec::new();
         let mut shown = Vec::new();
         let first = keep.into_iter().filter(|k| *k < self.all.len());
@@ -95,13 +97,14 @@ impl Places {
             if at.x < 0.0 || at.y < 0.0 || at.x > screen.x || at.y > screen.y {
                 continue;
             }
-            let cell = (at / APART_PX).floor().as_ivec2();
-            let crowded =
-                (-1..=1).any(|dx| (-1..=1).any(|dy| taken.contains(&(cell.x + dx, cell.y + dy))));
+            let middle = (at.y / APART_PX) as usize * wide + wide + (at.x / APART_PX) as usize + 1;
+            let crowded = [middle - wide, middle, middle + wide]
+                .iter()
+                .any(|&m| taken[m - 1] || taken[m] || taken[m + 1]);
             if crowded && Some(k) != keep {
                 continue;
             }
-            taken.insert((cell.x, cell.y));
+            taken[middle] = true;
             let low = at + Vec2::new(9.0, -LINE_PX / 2.0);
             let high = low + Vec2::new(LETTER_PX * place.name.chars().count() as f32, LINE_PX);
             let free = names.len() < MOST_NAMES

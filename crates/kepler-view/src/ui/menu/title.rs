@@ -74,8 +74,8 @@ pub(super) fn title(world: &mut World) {
         );
     }
     for (what, words) in [
-        (Do::Planet, "Planet"),
         (Do::NewWorld, "New world"),
+        (Do::Planet, "Planet"),
         (Do::Worlds, "Worlds"),
         (Do::Settings, "Settings"),
         (Do::Help, "Help"),
