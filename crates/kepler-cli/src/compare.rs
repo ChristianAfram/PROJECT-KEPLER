@@ -20,9 +20,10 @@ const MEASURES: [&str; 3] = ["residents", "births", "hunger deaths"];
 /// Mean residents at the month ends, births and hunger deaths of one run.
 type Life = [f64; 3];
 
-/// Seeds 1 to `seeds` of every land, each lived twice. Every pair is told on the error
+/// So many seeds of every land from the first on, each lived twice. Every pair is told on the error
 /// stream as it is done, for a long run.
 fn lives(
+    from: u32,
     seeds: u32,
     threads: u32,
     names: [&str; 2],
@@ -41,7 +42,7 @@ fn lives(
                         break;
                     }
                     let land = lands[job % lands.len()];
-                    let seed = (job / lands.len()) as u64 + 1;
+                    let seed = (job / lands.len()) as u64 + u64::from(from);
                     let [one, other] = both(land, seed);
                     let [a, b] = names;
                     eprintln!("{land} {seed}: {a} {one:.1?}, {b} {other:.1?}");
@@ -56,7 +57,7 @@ fn lives(
 /// The coarse model against the full one.
 pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
     let names = ["full", "coarse"];
-    let done = lives(seeds, threads, names, |land, seed| {
+    let done = lives(1, seeds, threads, names, |land, seed| {
         [full(land, seed, years), coarse(land, seed, years)]
     });
     let title = format!("coarse model against the full one: seeds 1 to {seeds}, {years} years\n");
@@ -65,16 +66,17 @@ pub fn bench(seeds: u32, years: i64, threads: u32) -> Report {
 
 /// A settlement as large as so many villages that keeps so many homes, against the same
 /// one with every home for itself. Per village.
-pub fn weighed(seeds: u32, years: i64, large: i64, keep: u32, threads: u32) -> Report {
+pub fn weighed(from: u32, seeds: u32, years: i64, large: i64, keep: u32, threads: u32) -> Report {
     let names = ["single", "weighed"];
-    let done = lives(seeds, threads, names, |land, seed| {
+    let done = lives(from, seeds, threads, names, |land, seed| {
         let founded = || Counts::of(Sim::found(land, seed).world()).as_large_as(large);
         let all = [founded().one_by_one(), founded().keeping(keep as usize)];
         all.map(|counts| count(counts, years).map(|n| n / large as f64))
     });
     let title = format!(
         "{keep} homes that stand for others against each for itself, {large} villages in \
-         one: seeds 1 to {seeds}, {years} years, per village\n"
+         one: seeds {from} to {}, {years} years, per village\n",
+        from + seeds - 1
     );
     table(&done, title, names)
 }

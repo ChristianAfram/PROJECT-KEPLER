@@ -332,6 +332,9 @@ enum Action {
         /// How many villages that settlement is as large as.
         #[arg(long, default_value_t = 1, requires = "keep", value_parser = clap::value_parser!(u32).range(1..=1_000))]
         villages: u32,
+        /// The first seed of `--keep`, to run them in parts.
+        #[arg(long, default_value_t = 1, requires = "keep")]
+        from: u32,
         /// Threads for `--settlements` and `--compare`. The result is the same on any
         /// number.
         #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
@@ -630,11 +633,14 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             compare,
             keep,
             villages,
+            from,
             threads,
         } => {
             if let (Some(seeds), Some(keep)) = (compare, keep) {
                 let large = i64::from(*villages);
-                return Ok(compare::weighed(*seeds, *years, large, *keep, *threads));
+                return Ok(compare::weighed(
+                    *from, *seeds, *years, large, *keep, *threads,
+                ));
             }
             if let Some(seeds) = compare {
                 return Ok(match gods {
