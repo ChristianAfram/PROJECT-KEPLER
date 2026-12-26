@@ -122,11 +122,7 @@ impl Realm {
     pub fn found_among(seed: u64, tradition: Tradition, roads: Roads, gods: WithGods) -> Self {
         let lands = Homeland::ALL.map(|land| {
             let seed = land_seed(seed, land);
-            let mut world = World::found(seed, &Valley::generate_in(land, seed), tradition);
-            if gods == WithGods::On {
-                world.gods_come();
-            }
-            world
+            World::found(seed, &Valley::generate_in(land, seed), tradition)
         });
         let mut realm = Self {
             seed,
@@ -139,7 +135,20 @@ impl Realm {
             beliefs: BTreeMap::new(),
         };
         realm.wake();
-        realm
+        realm.with_gods(gods)
+    }
+
+    /// The same founding, with gods in every land if they are asked for. Only for a
+    /// realm in which no time has passed and that has none.
+    pub fn with_gods(mut self, gods: WithGods) -> Self {
+        assert_eq!(self.tick(), 0, "gods come at the founding");
+        for world in &mut self.lands {
+            assert!(world.gods.is_none(), "gods come once");
+            if gods == WithGods::On {
+                world.gods_come();
+            }
+        }
+        self
     }
 
     /// The same founding, with or without ties between people in every land.

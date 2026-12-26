@@ -40,11 +40,19 @@ impl Sim {
         gods: WithGods,
     ) -> Self {
         let valley = Valley::generate_in(homeland, seed);
-        let mut world = World::found(seed, &valley, tradition);
+        let world = World::found(seed, &valley, tradition);
+        Self { world }.with_gods(gods)
+    }
+
+    /// The same founding, with gods if they are asked for. Only for a world in which
+    /// no time has passed and that has none.
+    pub fn with_gods(mut self, gods: WithGods) -> Self {
+        assert_eq!(self.world.tick, 0, "gods come at the founding");
+        assert!(self.world.gods.is_none(), "gods come once");
         if gods == WithGods::On {
-            world.gods_come();
+            self.world.gods_come();
         }
-        Self { world }
+        self
     }
 
     /// The same founding, with or without ties between people. Only for a world in

@@ -6,7 +6,7 @@ use kepler_sim::clock::{Date, MONTH, Tick};
 use kepler_sim::gods::{Faith, Feeling, God, Shrine, Verdict};
 use kepler_sim::people::Person;
 use kepler_sim::works::{SOUND, Stage, WHOLE};
-use kepler_sim::{Event, EventId, EventKind, Realm, World};
+use kepler_sim::{Event, EventId, EventKind, Far, Realm, World};
 
 use super::super::{date_text, faith};
 use super::pages::{Block, Index, Page, Tone, event_link, far_link};
@@ -68,14 +68,54 @@ pub fn of_person(world: &World, realm: Option<&Realm>, person: &Person, blocks: 
                 continue;
             }
             shown = Some(why);
-            if why.land == world.homeland {
-                let event = world.events.get(why.event);
-                blocks.extend(event.map(|event| event_link(world, event)));
-            } else {
-                blocks.extend(realm.and_then(|realm| far_link(realm, why)));
+            blocks.extend(cited(world, realm, why));
+        }
+        let mut shown = None;
+        for feeling in [Feeling::Trust, Feeling::Fear] {
+            let Some((words, what)) = loss(first, god, &faith, feeling) else {
+                continue;
+            };
+            if shown != Some(what) {
+                shown = Some(what);
+                blocks.push(Block::Text(words, Tone::Ink));
+                blocks.extend(cited(world, realm, what));
             }
         }
     }
+}
+
+/// The way to an event of this land or of another.
+fn cited(world: &World, realm: Option<&Realm>, at: Far) -> Option<Block> {
+    if at.land == world.homeland {
+        let event = world.events.get(at.event)?;
+        Some(event_link(world, event))
+    } else {
+        far_link(realm?, at)
+    }
+}
+
+/// Why somebody believes less, if the sim knows: what took their belief away,
+/// or else what last lowered the feeling.
+fn loss(first: &str, god: God, faith: &Faith, feeling: Feeling) -> Option<(String, Far)> {
+    let of = faith::name(god);
+    let ended = faith.ended(feeling).map(|what| {
+        let out = match feeling {
+            Feeling::Trust => "trust",
+            Feeling::Fear => "fear",
+        };
+        (
+            format!("{first} no longer believes in {of} out of {out}, for this:"),
+            what,
+        )
+    });
+    ended.or_else(|| {
+        let did = match feeling {
+            Feeling::Trust => format!("trust in {of} was last shaken"),
+            Feeling::Fear => format!("fear of {of} was last eased"),
+        };
+        let what = faith.lost(feeling)?;
+        Some((format!("{first}'s {did} by this:"), what))
+    })
 }
 
 /// Trust and fear at the end of each month, from what the village was told had
@@ -451,5 +491,34 @@ mod tests {
         let [who, truth] = verdict(&event, "the village").expect("a verdict");
         assert!(matches!(who, Block::Text(t, _) if t == "The village blames you for it."));
         assert!(matches!(truth, Block::Text(t, Tone::Bad) if t.starts_with("They are wrong")));
+    }
+
+    #[test]
+    fn who_lost_faith_is_told_what_took_it() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let mut found = None;
+        for _ in 0..8 * 360 {
+            sim.advance(kepler_sim::clock::DAY);
+            let world = sim.world();
+            let gods = world.gods.as_ref().expect("gods");
+            found = world.residents.iter().find_map(|id| {
+                let faith = gods.faith(*id, God::You)?;
+                faith.ended(Feeling::Trust).map(|what| (*id, what))
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        let (id, what) = found.expect("nobody lost faith in eight years");
+        let world = sim.world();
+        let mut blocks = Vec::new();
+        of_person(world, None, world.person(id), &mut blocks);
+        let told = blocks.iter().position(|b| {
+            let words = "no longer believes in you out of trust";
+            matches!(b, Block::Text(t, _) if t.contains(words))
+        });
+        let told = told.expect("said why");
+        let link = world.events.get(what.event).map(|e| event_link(world, e));
+        assert_eq!(blocks.get(told + 1), link.as_ref());
     }
 }

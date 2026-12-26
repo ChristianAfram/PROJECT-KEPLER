@@ -19,7 +19,7 @@ use kepler_sim::save::{Archive, SaveError, TRUNK, VERSION};
 use kepler_sim::world::{Regime, RiverBand, SoilBand};
 use kepler_sim::{Bonds, Command, Event, EventId, EventKind, Homeland, PersonId, Sim, World};
 
-use common::{BOTH, Gated};
+use common::{BOTH, Gated, gods};
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -143,6 +143,21 @@ impl Totals {
         }
         t
     }
+}
+
+/// Silver in pence, grain in grams and rain in um that gods gave, by the log of what
+/// they did.
+fn given(world: &World) -> (i64, i64, i64) {
+    let mut given = (0, 0, 0);
+    for (_, command) in world.events.iter().filter_map(|e| e.kind.deed()) {
+        match command {
+            Command::GiftMoney { pounds } => given.0 += i64::from(pounds) * PENCE_PER_POUND,
+            Command::GiftGrain { tons } => given.1 += i64::from(tons) * 1_000_000,
+            Command::Rain { mm } => given.2 += i64::from(mm) * 1_000,
+            _ => {}
+        }
+    }
+    given
 }
 
 /// Who lives in the valley, going by the founders and the event log alone.
@@ -327,19 +342,24 @@ fn nothing_appears_or_vanishes(land: Homeland) {
         commands.len(),
         "seed {SEED} {when}: commands logged"
     );
+    let given = given(w);
+    // Where powers are free every order is carried out, and there is no other giver.
+    if w.gods.is_none() {
+        assert_eq!(given, (5_001 * PENCE_PER_POUND, 20_000_000, 60_000));
+    }
     assert_eq!(
         w.money.volume(Money::Gift),
-        5_001 * PENCE_PER_POUND,
+        given.0,
         "seed {SEED} {when}: gift of silver in pence"
     );
     assert_eq!(
         w.food.volume(Food::Gift),
-        20_000_000,
+        given.1,
         "seed {SEED} {when}: gift grain in grams"
     );
     assert_eq!(
         w.water.volume(Water::Summoned),
-        60_000,
+        given.2,
         "seed {SEED} {when}: summoned rain in um"
     );
     // Sums of nothing would agree trivially.
@@ -405,7 +425,7 @@ fn run_to_year_20(mut sim: Sim, commands: &[(i64, Command)]) -> Sim {
 
 fn check_save_at_year_10(land: Homeland, seed: u64, commands: &[(i64, Command)]) {
     for bonds in BOTH {
-        let founded = Sim::found(land, seed).with_ties(bonds);
+        let founded = Sim::found(land, seed).with_gods(gods()).with_ties(bonds);
         check_save_of(founded, seed, commands);
     }
 }
@@ -832,10 +852,8 @@ fn check_chain(seed: u64, world: &World, effect: &Event) {
         .get(*chain.last().expect("non-empty chain"))
         .expect("chain id in log");
     assert!(
-        matches!(
-            root.kind,
-            EventKind::WeatherTurned { .. } | EventKind::Command(_)
-        ),
+        // Of either god: the rival has the same commands.
+        matches!(root.kind, EventKind::WeatherTurned { .. }) || root.kind.deed().is_some(),
         "{what}: chain ends in {:?}",
         root.kind
     );
@@ -875,7 +893,7 @@ fn every_hunger_death_and_departure_traces(land: Homeland) {
 
 /// Run with commands, each on its day, for `days` in all.
 fn run_with(land: Homeland, seed: u64, commands: &[(i64, Command)], days: i64) -> Sim {
-    let mut sim = Sim::found(land, seed).gated();
+    let mut sim = Sim::found(land, seed).ordered();
     for &(day, command) in commands {
         advance_to(&mut sim, day * DAY);
         sim.apply(command);
@@ -1318,7 +1336,7 @@ fn a_branch_diverges_and_its_parent_does_not(land: Homeland) {
     let split = 10 * YEAR;
     let end = 20 * YEAR;
 
-    let mut never = Sim::found(land, SEED).gated();
+    let mut never = Sim::found(land, SEED).ordered();
     advance_to(&mut never, split);
     let at_split = never.hash();
 
@@ -1391,7 +1409,7 @@ fn g7_branch_from_the_past_matches_and_leaves_parent_alone() {
 fn a_branch_from_the_past_matches(land: Homeland, bonds: Bonds) {
     const SEED: u64 = 7;
     let split = 10 * YEAR;
-    let mut sim = Sim::found(land, SEED).with_ties(bonds);
+    let mut sim = Sim::found(land, SEED).with_gods(gods()).with_ties(bonds);
     sim.apply(Command::GiftGrain { tons: 20 });
     advance_to(&mut sim, split);
     let at_split = sim.hash();
