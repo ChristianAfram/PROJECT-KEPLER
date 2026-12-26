@@ -10,7 +10,7 @@
 //! and nowhere else:
 //! - Favour changes only together with an event that says so. [`EventKind::favour`]
 //!   reads the amount back, so the log is the account.
-//! - Trust and fear change only through `World::sway`, which wants the event that
+//! - Trust and fear change only through `World::sway_all`, which wants the event that
 //!   did it and tells when somebody begins or ceases to believe.
 //! - [`Gods::faith`] lists the residents and nobody else. People on the road take
 //!   what they believe along, see [`crate::realm`].
@@ -18,11 +18,11 @@
 //! Who blames whom, what the rival wants and when a shrine is built is up to
 //! `systems::faith`, `systems::rival` and `systems::shrines`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{Tick, YEAR};
+use crate::clock::{MONTH, Tick, YEAR};
 use crate::commands::Command;
 use crate::dice::Dice;
 use crate::events::{EventKind, EventLog, Far};
@@ -30,7 +30,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Favour, Food};
 use crate::people::MAX;
 use crate::works::{Stage, WHOLE};
-use crate::world::World;
+use crate::world::{World, note_cause};
 
 /// Whoever trusts or fears a god at least this much believes in it, permille.
 pub const BELIEVES: i32 = 300;
@@ -38,6 +38,8 @@ pub const BELIEVES: i32 = 300;
 pub const FORGOTTEN_AFTER: Tick = YEAR;
 /// What each god has in each land at the founding: a good deed or two.
 pub const FIRST_FAVOUR: i64 = 300;
+/// One in so many has to begin or cease to believe at once to be news.
+const NEWS_PART: usize = 20;
 /// How far the mean trust or fear of a village moves before it is told again.
 pub const TOLD_STEP: i32 = 100;
 
@@ -179,6 +181,18 @@ impl Faith {
     }
 }
 
+/// Something that moves what one resident holds of a god.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub person: PersonId,
+    pub god: God,
+    pub feeling: Feeling,
+    pub by: i32,
+    /// The event that did it. `None` for what only fades: that is still held, as far
+    /// as it is, because of what last renewed it.
+    pub why: Option<EventId>,
+}
+
 /// What one person holds of both gods, in the order of `God::ALL`.
 pub type Beliefs = [Faith; 2];
 
@@ -296,8 +310,9 @@ impl Gods {
         (mean(Feeling::Trust), mean(Feeling::Fear))
     }
 
+    /// Whether a god can use this power now. A forgotten one can do nothing.
     pub fn can_afford(&self, god: God, command: &Command) -> bool {
-        self.of(god).held() >= price(command)
+        self.of(god).lost.is_none() && self.of(god).held() >= price(command)
     }
 
     /// Index and shrine of a god that is built of this, in whatever stage.
@@ -374,12 +389,48 @@ pub fn price(command: &Command) -> i64 {
     }
 }
 
-/// Whether a god really did it: the chain of causes that `why` tells of `what`
-/// ends in a deed of that god. Knows only what this land's log knows.
+/// How long the hand of a god is still in what came of its deed. In the end
+/// everything goes back to everything.
+pub const HAND_FELT: Tick = YEAR;
+
+/// Whether a god had a hand in it: among all that led to `what` within
+/// [`HAND_FELT`] is a deed of that god, or one that lasted until then. What led to
+/// a deed does not count, for that is the doing of whoever did it. Both gods can
+/// have had a hand in one thing. Knows only what this land's log knows.
 pub fn did(events: &EventLog, what: EventId, god: God) -> bool {
-    let chain = events.chain_to_outside_force(what);
-    let first = chain.and_then(|c| events.get(*c.last()?));
-    first.is_some_and(|e| e.kind.deed().is_some_and(|(by, _)| by == god))
+    let Some(what) = events.get(what) else {
+        return false;
+    };
+    let since = what.tick - HAND_FELT;
+    let mut seen = BTreeSet::from([what.id]);
+    let mut open = vec![what];
+    while let Some(event) = open.pop() {
+        if let Some((by, command)) = event.kind.deed() {
+            if by == god && event.tick + lasts(&command) >= since {
+                return true;
+            }
+            continue;
+        }
+        let causes = event.causes.iter().filter_map(|c| events.get(*c));
+        let recent = causes.filter(|c| c.tick >= since || c.kind.deed().is_some());
+        for cause in recent {
+            if seen.insert(cause.id) {
+                open.push(cause);
+            }
+        }
+    }
+    false
+}
+
+/// How long a power goes on by itself.
+fn lasts(command: &Command) -> Tick {
+    match command.bounded() {
+        Command::Drought { years } | Command::Cold { years } | Command::Fair { years } => {
+            Tick::from(years) * YEAR
+        }
+        Command::OpenStores { months } => Tick::from(months) * MONTH,
+        _ => 0,
+    }
 }
 
 /// Beliefs drawn for somebody who holds nothing yet, with the same luck for both
@@ -525,8 +576,6 @@ impl Standing {
 
 /// What the systems change of the gods, each with the event that says so. All of it
 /// does nothing in a world without them.
-// Until `faith`, `rival` and `shrines` do more than keep the lists.
-#[allow(dead_code)]
 impl World {
     /// Log an event that brings or costs favour and move as much. The only way to
     /// change an account. Panics if the kind says nothing of favour, or if it takes
@@ -582,7 +631,7 @@ impl World {
 
     /// A person, or with nobody named the whole village, holds that a god is behind
     /// `what`. Whether it is so is written down for the player, and nobody in the
-    /// sim may ask. Changes no faith: `sway` with this event as the reason does.
+    /// sim may ask. Changes no faith: `sway_all` with this event as the reason does.
     pub(crate) fn credit(
         &mut self,
         what: EventId,
@@ -602,8 +651,99 @@ impl World {
         Some(log.push(tick, kind, &[what], by, None, false))
     }
 
-    /// Change what a resident holds of a god by `by`, because of `why`. If they
-    /// begin or cease to believe with it, that is an event, which is returned.
+    /// Change what residents hold of the gods. Those who begin or cease to believe
+    /// with all of it are told of together, one event for each god and turn, which
+    /// cites what moved them. Too few to matter to the village are not told of,
+    /// except the last to cease; what moved them is still kept with what they hold.
+    pub(crate) fn sway_all(&mut self, changes: &[Change]) -> Vec<EventId> {
+        let mut before: BTreeMap<(PersonId, God), Faith> = BTreeMap::new();
+        let homeland = self.homeland;
+        for change in changes {
+            let origin = self.here(self.person(change.person).origin);
+            let Some(held) = self
+                .gods
+                .as_mut()
+                .and_then(|g| g.faith.get_mut(&change.person))
+            else {
+                continue;
+            };
+            let faith = &mut held[change.god as usize];
+            let was = *faith;
+            let (held, cited) = match change.feeling {
+                Feeling::Trust => (&mut faith.trust, &mut faith.trust_why),
+                Feeling::Fear => (&mut faith.fear, &mut faith.fear_why),
+            };
+            let after = held.saturating_add(change.by).clamp(0, MAX);
+            if after == *held {
+                continue;
+            }
+            *held = after;
+            if let Some(event) = change.why {
+                *cited = Far {
+                    land: homeland,
+                    event,
+                };
+            } else if cited.land != homeland {
+                // It fades with them here, far from where it happened.
+                *cited = origin;
+            }
+            before.entry((change.person, change.god)).or_insert(was);
+        }
+        // To belief out of this feeling, or away from it: who, and because of what.
+        type Turned = (Vec<PersonId>, Vec<EventId>);
+        let mut turned: BTreeMap<(God, Option<Feeling>), Turned> = BTreeMap::new();
+        for ((person, god), was) in before {
+            let believed = was.believes();
+            let faith = self.gods.as_ref().and_then(|g| g.faith(person, god));
+            let Some(faith) = faith.filter(|f| f.believes() != believed) else {
+                continue;
+            };
+            let turn = (!believed).then(|| faith.strongest());
+            // What they believed out of is what they have less of now: that is due to
+            // what last lowered it, or else it faded since what last renewed it.
+            let by = if believed { was } else { *faith };
+            let why = faith.why(by.strongest());
+            let why = if why.land == homeland {
+                why.event
+            } else {
+                self.person(person).origin
+            };
+            let (people, causes) = turned.entry((god, turn)).or_default();
+            people.push(person);
+            note_cause(causes, why);
+        }
+        let mut told = Vec::new();
+        for ((god, turn), (people, causes)) in turned {
+            let few = people.len() * NEWS_PART < self.residents.len();
+            let was_last =
+                turn.is_none() && self.gods.as_ref().is_some_and(|g| g.believers(god) == 0);
+            if few && !was_last {
+                continue;
+            }
+            let kind = match turn {
+                Some(feeling) => EventKind::CameToBelieve { god, feeling },
+                None => EventKind::LostFaith { god },
+            };
+            let event = match people[..] {
+                [person] => self.emit_person(kind, &causes, person),
+                _ => {
+                    let (tick, log) = (self.tick, &mut self.events);
+                    log.push(tick, kind, &causes, &people, None, false)
+                }
+            };
+            if turn.is_none()
+                && let Some(gods) = &mut self.gods
+            {
+                gods.of_mut(god).last_loss = event;
+            }
+            told.push(event);
+        }
+        told
+    }
+
+    /// The same for one resident and one reason.
+    // For `shrines`, which moves the faith of few at a time.
+    #[allow(dead_code)]
     pub(crate) fn sway(
         &mut self,
         person: PersonId,
@@ -612,30 +752,15 @@ impl World {
         by: i32,
         why: EventId,
     ) -> Option<EventId> {
-        let reason = self.here(why);
-        let gods = self.gods.as_mut()?;
-        let faith = &mut gods.faith.get_mut(&person)?[god as usize];
-        let believed = faith.believes();
-        let (held, cited) = match feeling {
-            Feeling::Trust => (&mut faith.trust, &mut faith.trust_why),
-            Feeling::Fear => (&mut faith.fear, &mut faith.fear_why),
+        let why = Some(why);
+        let change = Change {
+            person,
+            god,
+            feeling,
+            by,
+            why,
         };
-        let after = held.saturating_add(by).clamp(0, MAX);
-        if after == *held {
-            return None;
-        }
-        *held = after;
-        *cited = reason;
-        let kind = match (believed, faith.believes()) {
-            (false, true) => EventKind::CameToBelieve { god, feeling },
-            (true, false) => EventKind::LostFaith { god },
-            _ => return None,
-        };
-        let event = self.emit_person(kind, &[why], person);
-        if believed && let Some(gods) = &mut self.gods {
-            gods.of_mut(god).last_loss = event;
-        }
-        Some(event)
+        self.sway_all(&[change]).first().copied()
     }
 
     /// Tell how the village as a whole holds with a god, if that has moved by
@@ -742,18 +867,119 @@ mod tests {
         let told = &w.events.get(wrong).expect("logged").kind;
         assert!(matches!(told, EventKind::Credited { right: false, .. }));
 
-        assert_eq!(w.sway(p, god, trust, BELIEVES - 1, thanks), None);
-        let came = w.sway(p, god, trust, 1, thanks).expect("believes");
-        let kind = |w: &World, e: EventId| w.events.get(e).expect("logged").kind.clone();
-        let feeling = trust;
-        assert_eq!(kind(&w, came), EventKind::CameToBelieve { god, feeling });
+        // One of so many is no news, but what moved them is kept.
+        assert_eq!(w.sway(p, god, trust, BELIEVES, thanks), None);
         let faith = *gods(&w).faith(p, god).expect("a resident");
+        assert!(faith.believes());
         assert_eq!((faith.trust, faith.trust_why), (BELIEVES, w.here(thanks)));
         assert_eq!(faith.fear_why, w.here(FOUNDING));
-        let lost = w.sway(p, god, trust, -1, wrong).expect("turned away");
-        assert_eq!(kind(&w, lost), EventKind::LostFaith { god });
-        assert_eq!(gods(&w).of(god).last_loss, lost);
+
+        let kind = |w: &World, e: EventId| w.events.get(e).expect("logged").kind.clone();
+        let all = |w: &World, by: i32, why: EventId| -> Vec<Change> {
+            let others = w.residents.iter().filter(|r| **r != p);
+            let of = |r: &PersonId| Change {
+                person: *r,
+                god,
+                feeling: trust,
+                by,
+                why: Some(why),
+            };
+            others.map(of).collect()
+        };
+        for feeling in Feeling::ALL {
+            for person in w.residents.clone().into_iter().filter(|r| *r != p) {
+                w.sway(person, god, feeling, -MAX, FOUNDING);
+            }
+        }
+        assert!(w.sway_all(&all(&w, BELIEVES - 1, thanks)).is_empty());
+        let came = w.sway_all(&all(&w, 1, thanks));
+        let feeling = trust;
+        assert_eq!(kind(&w, came[0]), EventKind::CameToBelieve { god, feeling });
+        assert_eq!(w.events.get(came[0]).expect("logged").causes, [thanks]);
+        let lost = w.sway_all(&all(&w, -1, wrong));
+        assert_eq!(kind(&w, lost[0]), EventKind::LostFaith { god });
+        assert_eq!(gods(&w).of(god).last_loss, lost[0]);
+        // The last to turn away is always told of.
+        let last = w.sway(p, god, trust, -1, wrong).expect("the last");
+        assert_eq!(kind(&w, last), EventKind::LostFaith { god });
+        assert_eq!(gods(&w).of(god).last_loss, last);
         assert_eq!(w.sway(p, god, trust, 0, wrong), None);
+    }
+
+    #[test]
+    fn who_turns_away_cites_what_they_have_less_of() {
+        let mut w = world();
+        let (god, all) = (God::You, w.residents.clone());
+        let deed = act(&mut w, god, Command::Rain { mm: 9 }, &[FOUNDING]);
+        let thanks = w.credit(deed, god, Verdict::Thanks, &[]).expect("gods");
+        let blame = w.credit(deed, god, Verdict::Blame, &[]).expect("gods");
+        let sway = |w: &mut World, feeling, by, why| {
+            let change = |person: &PersonId| Change {
+                person: *person,
+                god,
+                feeling,
+                by,
+                why,
+            };
+            let changes: Vec<_> = all.iter().map(change).collect();
+            w.sway_all(&changes)
+        };
+        for (feeling, to) in [(Feeling::Trust, 0), (Feeling::Fear, 0)] {
+            sway(&mut w, feeling, -MAX, Some(FOUNDING));
+            sway(&mut w, feeling, to, Some(FOUNDING));
+        }
+        // They fear it a little for one thing and trust it for another.
+        sway(&mut w, Feeling::Fear, BELIEVES - 1, Some(blame));
+        sway(&mut w, Feeling::Trust, BELIEVES, Some(thanks));
+        w.tick += 3 * YEAR;
+        let faded = sway(&mut w, Feeling::Trust, -9, None);
+        let lost = w.events.get(faded[0]).expect("logged").clone();
+        assert_eq!(lost.kind, EventKind::LostFaith { god });
+        assert_eq!(lost.causes, [thanks], "not what they fear it for");
+        let told = crate::narrate::describe(&w, &lost);
+        assert!(told.contains("had seen nothing since year 1"), "{told}");
+
+        sway(&mut w, Feeling::Trust, 9, Some(thanks));
+        let today = w.credit(deed, god, Verdict::Blame, &[]).expect("gods");
+        let shaken = sway(&mut w, Feeling::Trust, -9, Some(today));
+        let lost = w.events.get(shaken[0]).expect("logged").clone();
+        assert_eq!(lost.causes, [today]);
+        let told = crate::narrate::describe(&w, &lost);
+        assert!(!told.contains("nothing"), "{told}");
+    }
+
+    #[test]
+    fn a_god_has_a_hand_in_all_that_its_deeds_led_to_for_a_year() {
+        let mut w = world();
+        let gift = Command::GiftGrain { tons: 1 };
+        let rain = w.emit(EventKind::GranaryEmpty, &[FOUNDING]);
+        let first = act(&mut w, God::You, gift, &[]);
+        let answer = act(&mut w, God::Rival, gift, &[first]);
+        // The second cause of a cause.
+        let step = w.emit(EventKind::GranaryEmpty, &[rain, first]);
+        let what = w.emit(EventKind::GranaryEmpty, &[rain, step]);
+        assert!(did(&w.events, what, God::You) && !did(&w.events, what, God::Rival));
+        // Who answers a deed did it all the same.
+        assert!(did(&w.events, answer, God::Rival) && !did(&w.events, answer, God::You));
+        let dry = act(&mut w, God::Rival, Command::Drought { years: 1 }, &[first]);
+        w.tick += HAND_FELT + 1;
+        let late = w.emit(EventKind::GranaryEmpty, &[step, first, dry]);
+        assert!(!did(&w.events, late, God::You), "that was long ago");
+        assert!(did(&w.events, late, God::Rival), "the drought went on");
+    }
+
+    #[test]
+    fn a_forgotten_god_can_do_nothing() {
+        for god in God::ALL {
+            let mut w = world();
+            w.forget_god(god);
+            let held = gods(&w).of(god).held();
+            let refused = act(&mut w, god, Command::Rain { mm: 1 }, &[FOUNDING]);
+            let refused = w.events.get(refused).expect("logged");
+            assert!(matches!(refused.kind, EventKind::PowerRefused { .. }));
+            assert_eq!(gods(&w).of(god).held(), held);
+            assert_eq!(gods(&w).of(god).last_deed, None);
+        }
     }
 
     #[test]

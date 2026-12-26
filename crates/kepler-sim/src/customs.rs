@@ -234,10 +234,13 @@ pub enum Lesson {
     StockScarce,
     /// Newcomers from another land kept to a way of their own.
     Shown,
+    /// All the village thanked a god for something, or blamed one.
+    Blessed,
+    Dreaded,
 }
 
 impl Lesson {
-    pub(crate) const COUNT: usize = Self::Shown as usize + 1;
+    pub(crate) const COUNT: usize = Self::Dreaded as usize + 1;
 
     /// To follow "after two years" or "after a year".
     pub fn lived(self) -> &'static str {
@@ -256,6 +259,8 @@ impl Lesson {
             Self::Frost => "of hard frost",
             Self::StockScarce => "in which the animals grew scarce",
             Self::Shown => "in which newcomers showed another way",
+            Self::Blessed => "in which everybody thanked a god",
+            Self::Dreaded => "in which everybody blamed a god",
         }
     }
 }
