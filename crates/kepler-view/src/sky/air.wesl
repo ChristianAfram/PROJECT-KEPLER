@@ -190,7 +190,10 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
         let broad = map_at(on);
         let fine = map_at(on * 2.7 + 900.0);
         let layer = clamp(0.15 + 0.9 * (broad.g - 0.3) + 0.7 * (fine.g - 0.5), 0.06, 1.0);
-        let cover = 0.92 * max(footprint(0.8 * broad.r + 0.2 * fine.r), air.sun.w * layer);
+        let edge_at = 1.0 - air.up.w;
+        let heap = smoothstep(edge_at - 0.05, edge_at + 0.3, 0.75 * broad.r + 0.25 * fine.r);
+        // By night the bodies are thinner, as they are above.
+        let cover = 0.88 * max(heap, air.sun.w * layer) * mix(NIGHT_BODY, 1.0, air.weather.y);
         // Thick places show a darker belly.
         let flat_light = air.sunlit.rgb * phase * mix(0.7, 0.22, smoothstep(0.2, 0.9, cover))
             + mix(air.below.rgb, air.above.rgb, 0.35);
