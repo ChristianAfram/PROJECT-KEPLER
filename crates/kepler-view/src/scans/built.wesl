@@ -132,6 +132,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let light = clamp(1.0 + 1.6 * (grain(q + 9.0, vec2(0.07, 0.07), footprint) - 0.5) - 0.6 * hollow, 0.4, 1.7);
         colour = mix(colour, old * light * (1.0 - 0.35 * wet), 0.88 * cover);
     }
+    if layer == THATCH {
+        // Straw is yellow for a year or two; after that it greys and browns,
+        // each roof at its own pace and fastest where it stays damp.
+        let house = noise(p.xz / 9.0 + 3.0) - 0.5;
+        let patchy = grain(q + 77.0, vec2(1.3, 0.9), footprint) - 0.5;
+        let age = clamp(0.55 + 1.3 * house + 0.7 * patchy + 0.5 * damp, 0.1, 0.9);
+        let old = lum(colour) * vec3(1.17, 0.97, 0.72) * (0.68 + 0.5 * patchy);
+        colour = mix(colour * (1.0 - 0.12 * age), old, age);
+    }
     if layer == TURF {
         // Grass on a roof or a wall greens and withers with the month.
         let bright = dot(colour, vec3(0.2126, 0.7152, 0.0722));
