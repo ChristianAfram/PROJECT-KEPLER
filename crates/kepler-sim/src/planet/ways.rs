@@ -141,6 +141,8 @@ pub struct Route {
     /// Days in this direction, and back.
     pub there: f64,
     pub back: f64,
+    /// Of its poorest stretch. A route within one cell needs no way.
+    pub grade: Grade,
     pub opened: Tick,
     pub last_used: Tick,
     /// Loads since the last reckoning.
@@ -479,19 +481,12 @@ impl Ways {
         }))
     }
 
-    /// Days from one village to another on the way that their loads go.
-    pub fn days(&self, from: SiteId, to: SiteId) -> Option<f64> {
+    /// The way that loads go from one village to another: its days, and the grade of
+    /// its poorest stretch.
+    pub fn route(&self, from: SiteId, to: SiteId) -> Option<(f64, Grade)> {
         let route = self.history.routes.get(&(from.min(to), from.max(to)))?;
-        Some(if from < to { route.there } else { route.back })
-    }
-
-    /// The poorest stretch of that way. Two villages in one cell need none.
-    pub fn grade(&self, a: SiteId, b: SiteId) -> Option<Grade> {
-        let route = self.history.routes.get(&(a.min(b), a.max(b)))?;
-        let steps = route.cells.windows(2);
-        let ways = steps.map(|s| self.history.ways.get(&link(s[0], s[1])));
-        let grades = ways.map(|w| w.map_or(Grade::Faint, |w| w.grade));
-        Some(grades.min().unwrap_or(Grade::Road))
+        let days = if from < to { route.there } else { route.back };
+        Some((days, route.grade))
     }
 
     /// Loads go from one village to another. Gives the days it takes; `None` if
@@ -514,10 +509,12 @@ impl Ways {
             return None;
         }
         let (cells, there, back) = self.plan(planet, pair)?;
+        let grade = poorest(&cells, &self.history.ways);
         let route = Route {
             cells,
             there,
             back,
+            grade,
             opened: now,
             last_used: now,
             loads,
@@ -621,6 +618,7 @@ impl Ways {
                 && let (Some(a), Some(b)) = (planet.site(pair.0), planet.site(pair.1))
             {
                 let cells = route.cells.clone();
+                route.grade = poorest(&cells, ways);
                 (route.there, route.back) = both_ways(planet, a, b, cells, |l| ways.get(&l));
             }
         }
@@ -628,6 +626,7 @@ impl Ways {
             let planned = self.plan(planet, pair);
             if let (Some(plan), Some(route)) = (planned, self.history.routes.get_mut(&pair)) {
                 (route.cells, route.there, route.back) = plan;
+                route.grade = poorest(&route.cells, &self.history.ways);
             }
         }
         let mut changes: Vec<Change> = changes.into_values().collect();
@@ -761,6 +760,12 @@ fn set_cost(costs: &mut [f64], planet: &Planet, at: Link, way: Option<&Way>) -> 
         costs[k] = days;
     }
     Ok(())
+}
+
+fn poorest(cells: &[CellId], ways: &BTreeMap<Link, Way>) -> Grade {
+    let steps = cells.windows(2).map(|s| ways.get(&link(s[0], s[1])));
+    let grades = steps.map(|w| w.map_or(Grade::Faint, |w| w.grade));
+    grades.min().unwrap_or(Grade::Road)
 }
 
 /// Days from door to door on the way that `cells` tell, there and back. Added up

@@ -17,6 +17,7 @@ use crate::customs::{CustomKind, Form, Lesson};
 use crate::homeland::{Breeds, Caravans, Drinks, Living, Way};
 use crate::ids::EventId;
 use crate::people::{Occupation, daily_need};
+use crate::systems::economy::Outlook;
 use crate::systems::economy::SPARE_DAYS;
 use crate::systems::livings::full_stock;
 use crate::works::{Gains, Sites};
@@ -937,14 +938,21 @@ impl Counts {
         self.live_through(Lived::TradersCame, self.market.band_event);
     }
 
-    /// What food would come to cost if there were so much more of it in the store, or
-    /// less.
-    pub(crate) fn worth(&self, more: i64) -> i64 {
+    /// `systems::economy::outlook_of`.
+    pub(crate) fn outlook(&self) -> Outlook {
         let gains = self.works.gains();
-        let need = self.people_need().max(daily_need(18));
         let horizon = self.horizon_days();
-        let held = (self.edible(&gains) + more).max(0);
-        price_target(self.lasting_days(held, &gains, need, horizon).0, horizon)
+        let next = horizon + YEAR / DAY;
+        let haul = self.herd_haul(&gains, horizon);
+        let ahead = self.ahead(&gains, furthest(horizon, haul));
+        let coming = self.checkpoints(horizon);
+        Outlook {
+            held: self.edible(&gains),
+            need: self.people_need().max(daily_need(18)),
+            horizon,
+            coming: coming.map(|day| (day, ahead.food(day))).collect(),
+            after: haul.map(|haul| (next, haul + ahead.food(next))),
+        }
     }
 
     fn move_price(&mut self, lasting: i64, horizon: i64) {

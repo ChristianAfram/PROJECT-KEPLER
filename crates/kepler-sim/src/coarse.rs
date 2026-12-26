@@ -575,14 +575,6 @@ impl Counts {
         self.incomers.iter().map(|(n, i)| (*n, i.who))
     }
 
-    /// Of everybody who is followed, and of their parents, by number.
-    pub(crate) fn numbers_and_parents(&self) -> impl Iterator<Item = u32> {
-        let away = self.away.iter().flat_map(|g| &g.souls);
-        let all = self.homes.iter().flat_map(|h| &h.souls).chain(away);
-        let numbers = all.flat_map(|s| [s.id, s.mother, s.father]);
-        numbers.filter(|n| *n != NOBODY)
-    }
-
     /// Who lives here, by number.
     pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> {
         self.homes.iter().flat_map(|h| &h.souls).map(|s| s.id)

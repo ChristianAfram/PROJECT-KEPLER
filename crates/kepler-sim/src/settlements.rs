@@ -38,7 +38,7 @@ use crate::locale::Locale;
 use crate::narrate;
 pub use crate::planet::SiteId;
 use crate::sim::Sim;
-use crate::systems::economy;
+use crate::systems::economy::{self, Outlook};
 use crate::world::{StateHash, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +223,38 @@ pub struct Sent {
     pub money: i64,
 }
 
+/// Of all but those who came while it was counted.
+fn named(
+    home: SettlementId,
+    came: &BTreeMap<u32, Who>,
+    founded: Option<&Founding>,
+    number: u32,
+) -> Who {
+    let founder = || Some(founded?.people().nth(number as usize)?.who);
+    let known = came.get(&number).copied().or_else(founder);
+    known.unwrap_or(Who {
+        village: home,
+        number,
+    })
+}
+
+/// As [`Settlement::who`], for while its life is changed.
+fn names<'a>(
+    home: SettlementId,
+    life: &Life,
+    came: &'a BTreeMap<u32, Who>,
+    founded: Option<&'a Founding>,
+) -> impl Fn(u32) -> Who + use<'a> {
+    let incomers: BTreeMap<u32, Who> = match life {
+        Life::Coarse(far) => far.counts.incomers().collect(),
+        Life::Full(_) => BTreeMap::new(),
+    };
+    move |number| {
+        let incomer = incomers.get(&number).copied();
+        incomer.unwrap_or_else(|| named(home, came, founded, number))
+    }
+}
+
 impl Settlement {
     fn new(id: SettlementId, site: SiteId, far: Unwatched) -> Self {
         Self {
@@ -251,20 +283,8 @@ impl Settlement {
 
     /// Who somebody is whom this settlement knows by a number.
     pub fn who(&self, number: u32) -> Who {
-        let incomer = || self.counted()?.incomer(number);
-        let founder = || Some(self.founded.as_ref()?.people().nth(number as usize)?.who);
-        let known = incomer().or_else(|| self.came.get(&number).copied());
-        known.or_else(founder).unwrap_or(Who {
-            village: self.id,
-            number,
-        })
-    }
-
-    /// Of all who are counted here, and of their parents.
-    fn register(&self) -> BTreeMap<u32, Who> {
-        let counted = self.counted().into_iter();
-        let numbers = counted.flat_map(Counts::numbers_and_parents);
-        numbers.map(|n| (n, self.who(n))).collect()
+        let incomer = self.counted().and_then(|c| c.incomer(number));
+        incomer.unwrap_or_else(|| named(self.id, &self.came, self.founded.as_deref(), number))
     }
 
     /// Somebody looks: what was counted is now told by the log of the world.
@@ -312,12 +332,13 @@ impl Settlement {
             sim.tell(|world| wish.tell_in(world, village));
         }
         let watched = self.look_away();
-        let (me, register) = (self.id, self.register());
-        let who = |number: u32| register[&number];
+        let me = self.id;
+        let who = names(me, &self.life, &self.came, self.founded.as_deref());
         let Life::Coarse(far) = &mut self.life else {
             return None;
         };
         let founding = far.send(wish, me, village, land, &who);
+        drop(who);
         if watched {
             self.look();
         }
@@ -357,8 +378,7 @@ impl Settlement {
         number: u32,
         land: Homeland,
     ) -> Option<(Party, Option<Creed>)> {
-        let register = self.register();
-        let who = |number: u32| register[&number];
+        let who = names(self.id, &self.life, &self.came, self.founded.as_deref());
         match &mut self.life {
             Life::Coarse(far) => far.wed_away(number, land, &who),
             Life::Full(_) => None,
@@ -386,19 +406,11 @@ impl Settlement {
         }
     }
 
-    /// What food would come to cost if there were so much more of it here, or less.
-    pub(crate) fn worth(&self, more: i64) -> i64 {
+    /// What it can count on this month, and so what food is worth here.
+    pub(crate) fn outlook(&self) -> Outlook {
         match &self.life {
-            Life::Full(sim) => economy::worth(sim.world(), more),
-            Life::Coarse(far) => far.counts.worth(more),
-        }
-    }
-
-    /// All that it could sell, grams.
-    pub(crate) fn edible(&self) -> i64 {
-        match &self.life {
-            Life::Full(sim) => economy::edible(sim.world()),
-            Life::Coarse(far) => far.counts.edible_store(),
+            Life::Full(sim) => economy::outlook_of(sim.world()),
+            Life::Coarse(far) => far.counts.outlook(),
         }
     }
 

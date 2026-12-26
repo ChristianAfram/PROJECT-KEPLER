@@ -300,24 +300,65 @@ fn checkpoints(horizon: i64) -> impl Iterator<Item = i64> {
 /// the share of the need until then that is covered, permille: it says how deep
 /// they must cut into what they would rather leave alive.
 fn lasting_days(world: &World, held: i64, need: i64, horizon: i64) -> (i64, i64) {
-    let outlook = |day: i64, haul: i64| {
-        let food = held + haul + expected_grams(world, day);
-        let over = food - day * need;
-        if over < 0 {
-            food * horizon / (day * need)
-        } else {
-            horizon + over / need
-        }
-    };
-    let to_haul = checkpoints(horizon).map(|day| outlook(day, 0)).min();
-    let to_haul = to_haul.unwrap_or(0);
-    let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
-    let Some(haul) = livings::herd_haul(world, horizon) else {
-        return (to_haul, covered(to_haul));
-    };
-    let after = outlook(horizon + YEAR / DAY, haul);
-    let foreseen = after.max((horizon + SPARE_DAYS) * FORESIGHT_PERCENT / 100);
-    (to_haul.min(foreseen), covered(to_haul.min(after)))
+    outlook(world, held, need, horizon).lasting_days(held)
+}
+
+fn outlook(world: &World, held: i64, need: i64, horizon: i64) -> Outlook {
+    let next = horizon + YEAR / DAY;
+    let haul = livings::herd_haul(world, horizon);
+    Outlook {
+        held,
+        need,
+        horizon,
+        coming: checkpoints(horizon)
+            .map(|day| (day, expected_grams(world, day)))
+            .collect(),
+        after: haul.map(|haul| (next, haul + expected_grams(world, next))),
+    }
+}
+
+/// What a village can count on, from which follows what its store is worth. It holds
+/// until something but the store changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Outlook {
+    /// Food in the store that may be eaten, grams.
+    pub held: i64,
+    /// What all eat in a day.
+    pub need: i64,
+    pub horizon: i64,
+    /// Until such a day: what comes in.
+    pub coming: Vec<(i64, i64)>,
+    /// The same a year after the horizon, where the herds are the next haul.
+    pub after: Option<(i64, i64)>,
+}
+
+impl Outlook {
+    fn lasting_days(&self, held: i64) -> (i64, i64) {
+        let (need, horizon) = (self.need, self.horizon);
+        let days = |(day, coming): (i64, i64)| {
+            let food = held + coming;
+            let over = food - day * need;
+            if over < 0 {
+                food * horizon / (day * need)
+            } else {
+                horizon + over / need
+            }
+        };
+        let to_haul = self.coming.iter().map(|c| days(*c)).min().unwrap_or(0);
+        let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
+        let Some(after) = self.after.map(days) else {
+            return (to_haul, covered(to_haul));
+        };
+        let foreseen = after.max((horizon + SPARE_DAYS) * FORESIGHT_PERCENT / 100);
+        (to_haul.min(foreseen), covered(to_haul.min(after)))
+    }
+
+    /// What food would come to cost if there were so much more of it in the store, or
+    /// less.
+    pub fn worth(&self, more: i64) -> i64 {
+        let held = (self.held + more).max(0);
+        price_target(self.lasting_days(held).0, self.horizon)
+    }
 }
 
 /// Grams that caravans would have to bring for the store to hold on every day up
@@ -337,11 +378,8 @@ pub(crate) fn wanted(world: &World) -> i64 {
     lacking(world, mouths(world), horizon_days(world))
 }
 
-/// What food would come to cost if there were so much more of it in the store, or less.
-pub(crate) fn worth(world: &World, more: i64) -> i64 {
-    let (need, horizon) = (mouths(world), horizon_days(world));
-    let held = (edible(world) + more).max(0);
-    price_target(lasting_days(world, held, need, horizon).0, horizon)
+pub(crate) fn outlook_of(world: &World) -> Outlook {
+    outlook(world, edible(world), mouths(world), horizon_days(world))
 }
 
 /// Days the store has to last: until the next haul is in, by most the harvest.

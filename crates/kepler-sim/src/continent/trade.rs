@@ -23,7 +23,7 @@ use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::planet::ways::{Grade, Link, Pair, REACH_DAYS};
 use crate::settlements::{Cited, Settlement};
-use crate::systems::economy::PRICE_MIN;
+use crate::systems::economy::{Outlook, PRICE_MIN};
 use crate::world::BASE_PRICE;
 
 /// What one driver takes along on five beasts, grams.
@@ -157,17 +157,16 @@ impl Continent {
     /// Loads of a month. Whoever sees the stores knows what food will come to cost
     /// before it does.
     pub(super) fn send_loads(&mut self) {
-        let of = |village: &Settlement| match village.over {
-            Some(_) => BASE_PRICE,
-            None => village.worth(0),
-        };
-        let worth: Vec<i64> = self.villages().iter().map(of).collect();
+        let living = |v: &Settlement| v.over.is_none().then(|| v.outlook());
+        let mut outlooks: Vec<_> = self.villages().iter().map(living).collect();
+        let of = |o: &Option<Outlook>| o.as_ref().map_or(BASE_PRICE, |o| o.worth(0));
+        let worth: Vec<i64> = outlooks.iter().map(of).collect();
         let dear = worth.iter().zip(0..).filter(|(w, _)| **w > BASE_PRICE);
         let mut dear: Vec<_> = dear.map(|(w, n)| (-w, SettlementId(n))).collect();
         dear.sort_unstable();
         let mut days_left = vec![DRIVING_DAYS; worth.len()];
         for (_, buyer) in dear {
-            self.supply(buyer, &worth, &mut days_left);
+            self.supply(buyer, &worth, &mut outlooks, &mut days_left);
         }
     }
 
@@ -184,9 +183,10 @@ impl Continent {
                 if asks >= price {
                     return None;
                 }
+                let route = self.ways.route(n.site, here);
                 let way = Way {
-                    days: self.ways.days(n.site, here).unwrap_or(n.back),
-                    by_cart: self.ways.grade(n.site, here) == Some(Grade::Road),
+                    days: route.map_or(n.back, |r| r.0),
+                    by_cart: route.is_some_and(|r| r.1 == Grade::Road),
                 };
                 let there = asks + way_costs(way);
                 (there < price).then_some((there, seller, way))
@@ -199,7 +199,13 @@ impl Continent {
         sellers.map(|((_, who, way), n)| (who, way, n)).collect()
     }
 
-    fn supply(&mut self, buyer: SettlementId, worth: &[i64], days_left: &mut [f64]) {
+    fn supply(
+        &mut self,
+        buyer: SettlementId,
+        worth: &[i64],
+        outlooks: &mut [Option<Outlook>],
+        days_left: &mut [f64],
+    ) {
         let village = &self.villages()[buyer.index()];
         let mut purse = village.treasury() * PURSE_PERCENT / 100;
         // No food costs less than at the cheapest.
@@ -211,12 +217,15 @@ impl Continent {
             let days_left = &mut days_left[seller.index()];
             let trips = (*days_left / (2.0 * days)) as i64;
             let way = way_costs(way);
-            let village = &self.villages.all()[seller.index()];
-            let there = |loads: i64| village.worth(-loads * LOAD_G) as f64 + way;
-            let buyers = &self.villages.all()[buyer.index()];
+            let (Some(sellers), Some(buyers)) =
+                (&outlooks[seller.index()], &outlooks[buyer.index()])
+            else {
+                continue;
+            };
+            let there = |loads: i64| sellers.worth(-loads * LOAD_G) as f64 + way;
             let here = |loads: i64| buyers.worth(loads * LOAD_G) as f64;
             // As many as still pay when they are gone there and have come here.
-            let most = trips.min(village.edible() / LOAD_G);
+            let most = trips.min(sellers.held / LOAD_G);
             let pays = |loads: &i64| there(*loads) <= here(*loads);
             let mut loads = last_that(most, pays);
             if loads == 0 {
@@ -239,6 +248,9 @@ impl Continent {
             };
             if self.deal(seller, buyer, &deal).is_none() {
                 continue;
+            }
+            for who in [seller, buyer] {
+                outlooks[who.index()] = Some(self.villages()[who.index()].outlook());
             }
             *days_left -= 2.0 * days * loads as f64;
             purse -= deal.pence();
@@ -332,7 +344,7 @@ impl Continent {
         let (Some(a), Some(b)) = (site(a), site(b)) else {
             return false;
         };
-        self.ways.grade(a, b).is_some_and(|g| g >= least)
+        self.ways.route(a, b).is_some_and(|r| r.1 >= least)
     }
 
     /// What each village has given and got by the register of loads, against its own

@@ -34,11 +34,6 @@ impl Counts {
         self.market.treasury
     }
 
-    /// All that it could sell, grams.
-    pub(crate) fn edible_store(&self) -> i64 {
-        self.edible(&self.works.gains())
-    }
-
     /// Why it buys: food is dear, the store is low or, if that is well, the haul does
     /// not suffice alone.
     pub(crate) fn why_buy(&self) -> EventId {
