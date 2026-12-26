@@ -441,6 +441,28 @@ pub(crate) fn promised(world: &World, person: PersonId) -> Option<(PersonId, Eve
     })
 }
 
+/// The decision because of which [`will_not_have`] is so, whether it is a refusal
+/// rather than a promise to somebody else.
+pub(crate) fn why_will_not_have(
+    world: &World,
+    a: PersonId,
+    b: PersonId,
+) -> Option<(bool, EventId)> {
+    [(a, b), (b, a)].into_iter().find_map(|(one, other)| {
+        let refused = decided(world, one, |c| (c == Choice::Refuse(other)).then_some(()));
+        let promised = promised(world, one).filter(|(to, _)| *to != other);
+        let refused = refused.map(|(_, event)| (true, event));
+        refused.or_else(|| promised.map(|(_, event)| (false, event)))
+    })
+}
+
+/// The decision that keeps this house where it is.
+pub(crate) fn why_house_stays(world: &World, home: HouseholdId) -> Option<EventId> {
+    let members = world.household(home).members.iter();
+    let mut stay = members.filter(|p| stays(world, **p));
+    stay.find_map(|p| moves(world, *p).map(|(_, why)| why))
+}
+
 /// Whether one of these two will not have the other, or is promised elsewhere.
 pub(crate) fn will_not_have(world: &World, a: PersonId, b: PersonId) -> bool {
     [(a, b), (b, a)].into_iter().any(|(one, other)| {

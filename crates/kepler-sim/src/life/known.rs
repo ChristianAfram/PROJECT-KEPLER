@@ -425,7 +425,7 @@ fn remembers(world: &World, me: &Person) -> Vec<Remembered> {
             EventKind::FeudBegan { .. } | EventKind::FeudTakenUp { .. } => Moment::FeudWith(other?),
             EventKind::FeudEnded { .. } => Moment::PeaceWith(other?),
             EventKind::Chosen { choice } if first => Moment::Chose(choice),
-            EventKind::Answered { choice, yes } if !first => Moment::Asked {
+            EventKind::Answered { choice, yes, .. } if !first => Moment::Asked {
                 choice,
                 of: other?,
                 yes,

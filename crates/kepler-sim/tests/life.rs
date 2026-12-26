@@ -221,7 +221,7 @@ fn s1_a_life_without_choices_leaves_the_village_as_it_is() {
 fn follows(world: &World, event: &Event, chose: fn(Choice) -> bool) -> bool {
     let cites = |id: &EventId| match world.events.get(*id).map(|e| &e.kind) {
         Some(EventKind::Chosen { choice }) => chose(*choice),
-        Some(EventKind::Answered { choice, yes }) => *yes && chose(*choice),
+        Some(EventKind::Answered { choice, yes, .. }) => *yes && chose(*choice),
         _ => false,
     };
     event.causes.iter().any(cites)

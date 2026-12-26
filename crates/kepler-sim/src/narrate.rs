@@ -535,7 +535,7 @@ fn sentence(world: &World, event: &Event) -> String {
             power(world, event, *command),
             why.words()
         ),
-        EventKind::Answered { choice, yes } => {
+        EventKind::Answered { choice, yes, .. } => {
             let asker = event.people.get(1);
             let asker = asker.map_or("nobody".into(), |p| named(world, *p));
             let what = match choice {
@@ -1372,7 +1372,12 @@ pub(crate) mod tests {
         ];
         for choice in asked {
             for yes in [true, false] {
-                kinds.push(EventKind::Answered { choice, yes });
+                let reason = crate::events::Reason::Unmoved;
+                kinds.push(EventKind::Answered {
+                    choice,
+                    yes,
+                    reason,
+                });
             }
         }
         kinds.extend(Slot::ALL.map(|slot| EventKind::TaleChanged { tale, slot }));

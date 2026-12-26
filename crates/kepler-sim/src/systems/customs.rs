@@ -297,6 +297,7 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
         EventKind::Answered {
             choice: Choice::SpeakForCustom(_),
             yes: true,
+            ..
         } => learn(Lesson::Urged, None),
         // What one house alone holds a god to is no lesson for the others.
         EventKind::Credited { verdict, .. } if event.people.is_empty() => learn(

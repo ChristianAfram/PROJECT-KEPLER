@@ -333,7 +333,12 @@ impl Village<'_> {
             (EventKind::Chosen { choice }, Some(home)) => {
                 self.decided(*choice, event.people[0], home, event);
             }
-            (EventKind::Answered { choice, yes: true }, _) => {
+            (
+                EventKind::Answered {
+                    choice, yes: true, ..
+                },
+                _,
+            ) => {
                 if let [asked, asker] = event.people[..] {
                     self.agreed(*choice, asked, asker, event.id);
                 }

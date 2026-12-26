@@ -30,7 +30,7 @@
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR};
 use crate::commands::Command;
 use crate::customs::Tradition;
-use crate::events::{EventKind, Refusal};
+use crate::events::{EventKind, Reason, Refusal};
 use crate::gods::God;
 use crate::ids::{EventId, PersonId};
 use crate::life::{self, Choice, LIVED_FROM, Lives, Passing, Will};
@@ -538,83 +538,217 @@ fn ask(
     choice: Choice,
     chosen: EventId,
 ) -> Option<EventId> {
-    let (yes, tie) = answer(world, asked, me, choice);
-    let causes: Vec<EventId> = [chosen].into_iter().chain(tie).collect();
-    let kind = EventKind::Answered { choice, yes };
+    let said = answer(world, asked, me, choice);
+    let mut causes = vec![chosen];
+    for cause in [said.tie, said.cause].into_iter().flatten() {
+        if !causes.contains(&cause) {
+            causes.push(cause);
+        }
+    }
+    let kind = EventKind::Answered {
+        choice,
+        yes: said.yes,
+        reason: said.reason,
+    };
     let answered = log(world, kind, &causes, &[asked, me]);
-    yes.then_some(answered)
+    said.yes.then_some(answered)
 }
 
-/// What somebody says to it, and the tie if a stranger would have heard something else.
-fn answer(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> (bool, Option<EventId>) {
-    let Some(leans) = leans(world, asked, me, choice) else {
-        return (false, None);
+struct Said {
+    yes: bool,
+    /// The tie, if a stranger would have heard something else.
+    tie: Option<EventId>,
+    reason: Reason,
+    /// What the reason points at.
+    cause: Option<EventId>,
+}
+
+/// One thing that makes a yes likelier or less likely.
+#[derive(Clone, Copy, Debug)]
+struct Term {
+    reason: Reason,
+    weight: i32,
+    cause: Option<EventId>,
+}
+
+/// What they weigh: the odds anybody would have, and all that moves them from
+/// there.
+struct Weighed {
+    base: i32,
+    terms: Vec<Term>,
+}
+
+impl Weighed {
+    fn new(base: i32) -> Self {
+        Self {
+            base,
+            terms: Vec::new(),
+        }
+    }
+
+    fn when(&mut self, holds: bool, reason: Reason, weight: i32, cause: Option<EventId>) {
+        if holds && weight != 0 {
+            self.terms.push(Term {
+                reason,
+                weight,
+                cause,
+            });
+        }
+    }
+
+    fn leans(&self) -> i32 {
+        self.base + self.terms.iter().map(|t| t.weight).sum::<i32>()
+    }
+}
+
+/// What somebody says to it, and why.
+fn answer(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Said {
+    let mut weighed = match weigh(world, asked, me, choice) {
+        Ok(weighed) => weighed,
+        Err((reason, cause)) => {
+            return Said {
+                yes: false,
+                tie: None,
+                reason,
+                cause,
+            };
+        }
     };
+    let (times, last) = asked_before(world, asked, me);
+    let patience = (times * ASKED_AGAIN).max(LEAST_PATIENCE);
+    weighed.when(true, Reason::AskedAgain, patience, last);
     let tie = world.ties.as_ref().and_then(|t| t.get(asked, me));
     let felt = tie.map_or(0, |t| t.warmth) * FOR_TIES / 1000;
-    let leans = leans + patience(world, asked, me);
+    let toward = if felt > 0 {
+        Reason::Likes
+    } else {
+        Reason::Dislikes
+    };
+    weighed.when(true, toward, felt, tie.map(|t| t.why));
+
     let mut dice = world.dice(&format!("answer {asked} {choice}"));
     let luck = dice.below(1000) as i32;
     let yes = |leans: i32| luck < leans.clamp(LEAST, MOST);
-    let says = yes(leans + felt);
-    let because = tie.filter(|_| says != yes(leans));
-    (says, because.map(|t| t.why))
+    let says = yes(weighed.leans());
+    let because = tie.filter(|_| says != yes(weighed.leans() - felt));
+    let tipped = heaviest(&weighed, says, yes);
+    Said {
+        yes: says,
+        tie: because.map(|t| t.why),
+        reason: tipped.map_or(Reason::Unmoved, |t| t.reason),
+        cause: tipped.and_then(|t| t.cause),
+    }
 }
 
-fn patience(world: &World, asked: PersonId, me: PersonId) -> i32 {
+/// What tipped it. Of the things that spoke for the answer that was given: the
+/// heaviest of those without which it would have been the other, or the heaviest
+/// of all where only several together did it. None where it would have been the
+/// same without any of them.
+fn heaviest(weighed: &Weighed, says: bool, yes: impl Fn(i32) -> bool) -> Option<Term> {
+    let spoke = |t: &&Term| (t.weight > 0) == says;
+    let for_it = weighed.terms.iter().filter(spoke);
+    let together: i32 = for_it.clone().map(|t| t.weight).sum();
+    if yes(weighed.leans() - together) == says {
+        return None;
+    }
+    let alone = for_it
+        .clone()
+        .filter(|t| yes(weighed.leans() - t.weight) != says);
+    let pick = |t: &&Term| t.weight.abs();
+    alone.max_by_key(pick).or(for_it.max_by_key(pick)).copied()
+}
+
+/// How often this was asked of them by this person lately, and the last time.
+fn asked_before(world: &World, asked: PersonId, me: PersonId) -> (i32, Option<EventId>) {
     let log = world.events.history(asked).iter().rev();
     let log = log.filter_map(|e| world.events.get(*e));
     let lately = log.take_while(|e| world.tick - e.tick < REMEMBERS_ASKING);
-    let before = lately
+    let mut before = lately
         .filter(|e| matches!(e.kind, EventKind::Answered { .. }) && e.people[..] == [asked, me]);
-    (before.count() as i32 * ASKED_AGAIN).max(LEAST_PATIENCE)
+    let last = before.next().map(|e| e.id);
+    let times = i32::from(last.is_some()) + before.count() as i32;
+    (times, last)
 }
 
-/// How readily they would agree if a stranger asked. `None` if nothing could move them.
-fn leans(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Option<i32> {
+/// What they would weigh if a stranger asked, or why nothing could move them.
+fn weigh(
+    world: &World,
+    asked: PersonId,
+    me: PersonId,
+    choice: Choice,
+) -> Result<Weighed, (Reason, Option<EventId>)> {
     let other = world.person(asked);
     let ties = world.ties.as_ref();
     let is = |wanted: Trait| ties.is_some_and(|t| t.nature(asked).is(wanted));
-    let when = |holds: bool, by: i32| if holds { by } else { 0 };
+    let born = Some(other.origin);
     let homes = (other.household, world.person(me).household);
-    let feud = ties.is_some_and(|t| t.feud_between(world, homes.0, homes.1).is_some());
-    Some(match choice {
+    let feud = ties.and_then(|t| {
+        let at = t.feud_between(world, homes.0, homes.1)?;
+        t.feuds.get(at).map(|f| f.latest)
+    });
+    let at_feud = |w: &mut Weighed| w.when(feud.is_some(), Reason::Feud, AT_FEUD, feud);
+    Ok(match choice {
         Choice::Court(_) => {
             let loves = ties.iter().flat_map(|t| t.of(asked));
             let mut loves = loves.filter(|t| t.kind == TieKind::Love);
-            let another = loves.any(|t| t.to != me && world.person(t.to).is_resident());
-            if life::will_not_have(world, asked, me) {
-                return None;
+            let another = loves.find(|t| t.to != me && world.person(t.to).is_resident());
+            if let Some((refused, why)) = life::why_will_not_have(world, asked, me) {
+                let reason = if refused {
+                    Reason::Refused
+                } else {
+                    Reason::Promised
+                };
+                return Err((reason, Some(why)));
             }
-            TO_COURT
-                + when(another, ELSEWHERE)
-                + when(feud, AT_FEUD)
-                + when(is(Trait::Proud), PROUD)
+            let mut w = Weighed::new(TO_COURT);
+            let why = another.map(|t| t.why);
+            w.when(why.is_some(), Reason::LovesAnother, ELSEWHERE, why);
+            at_feud(&mut w);
+            w.when(is(Trait::Proud), Reason::Proud, PROUD, born);
+            w
         }
         Choice::Trade(trade) => {
-            TO_TEACH
-                + when(demography::crowded(world, trade), NO_ROOM)
-                + when(feud, AT_FEUD)
-                + when(is(Trait::Generous), GENEROUS)
+            let mut w = Weighed::new(TO_TEACH);
+            let crowded = demography::crowded(world, trade);
+            w.when(crowded, Reason::NoRoom, NO_ROOM, None);
+            at_feud(&mut w);
+            w.when(is(Trait::Generous), Reason::Generous, GENEROUS, born);
+            w
         }
         // The stubborn make no peace.
-        Choice::Forgive(_) if is(Trait::Stubborn) => return None,
+        Choice::Forgive(_) if is(Trait::Stubborn) => {
+            return Err((Reason::TooStubborn, born));
+        }
         Choice::Forgive(_) => {
-            TO_PEACE + when(is(Trait::Generous), GENEROUS) + when(is(Trait::Proud), PROUD)
+            let mut w = Weighed::new(TO_PEACE);
+            w.when(is(Trait::Generous), Reason::Generous, GENEROUS, born);
+            w.when(is(Trait::Proud), Reason::Proud, PROUD, born);
+            w
         }
         Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) | Choice::Tell { .. } => {
-            let followed = behind(world, me) / 20;
-            TO_A_WORD + followed.clamp(-LOOKED_UP_TO, LOOKED_UP_TO) + when(feud, AT_FEUD)
+            let mut w = Weighed::new(TO_A_WORD);
+            let followed = (behind(world, me) / 20).clamp(-LOOKED_UP_TO, LOOKED_UP_TO);
+            let regard = if followed > 0 {
+                Reason::Regarded
+            } else {
+                Reason::LittleRegard
+            };
+            w.when(true, regard, followed, None);
+            at_feud(&mut w);
+            w
         }
         Choice::LeadOut => {
             let home = world.household(other.household);
-            let trouble = home.short.is_some() || home.workless.is_some();
-            if life::house_stays(world, home.id) {
-                return None;
+            let trouble = home.short.or(home.workless);
+            if let Some(why) = life::why_house_stays(world, home.id) {
+                return Err((Reason::HouseStays, Some(why)));
             }
-            TO_LEAVE + when(is(Trait::Restless), RESTLESS) + when(trouble, IN_TROUBLE)
+            let mut w = Weighed::new(TO_LEAVE);
+            w.when(is(Trait::Restless), Reason::Restless, RESTLESS, born);
+            w.when(trouble.is_some(), Reason::Trouble, IN_TROUBLE, trouble);
+            w
         }
-        _ => return None,
+        _ => return Err((Reason::Unmoved, None)),
     })
 }
 
@@ -751,8 +885,8 @@ mod tests {
             };
             let answer = last(|k| matches!(k, EventKind::Answered { .. }));
             let tales = world.tales.as_ref().expect("tales");
-            let agreed = EventKind::Answered { choice, yes: true };
-            if answer.kind != agreed {
+            let agreed = matches!(answer.kind, EventKind::Answered { yes: true, .. });
+            if !agreed {
                 assert!(tales.held.iter().any(|h| h.tale == tale.nth), "as before");
                 continue;
             }
@@ -792,5 +926,63 @@ mod tests {
             (&last.kind, &last.causes[..]),
             (&EventKind::LineEnded, &[died][..])
         );
+    }
+    #[test]
+    fn the_reason_named_is_the_one_that_tipped_it() {
+        let w = |terms: &[(Reason, i32)]| {
+            let mut weighed = Weighed::new(350);
+            for &(reason, weight) in terms {
+                weighed.when(true, reason, weight, None);
+            }
+            weighed
+        };
+        let said = |weighed: &Weighed, luck: i32| {
+            let yes = |leans: i32| luck < leans.clamp(LEAST, MOST);
+            let says = yes(weighed.leans());
+            (says, heaviest(weighed, says, yes).map(|t| t.reason))
+        };
+        // A feud and a little pride: without the feud it would have been yes.
+        let both = w(&[(Reason::Proud, -100), (Reason::Feud, -400)]);
+        assert_eq!(said(&both, 200), (false, Some(Reason::Feud)));
+        // The heavier term spoke for yes and is not why it was no.
+        let mixed = w(&[(Reason::Likes, 300), (Reason::AskedAgain, -260)]);
+        assert_eq!(said(&mixed, 500), (false, Some(Reason::AskedAgain)));
+        // It would have been no anyway.
+        assert_eq!(said(&both, 900), (false, None));
+        // Only together: the heavier of the two.
+        let each = w(&[(Reason::Proud, -100), (Reason::Dislikes, -120)]);
+        assert_eq!(said(&each, 200), (false, Some(Reason::Dislikes)));
+        assert_eq!(said(&each, 340), (false, Some(Reason::Dislikes)));
+        // Of yes: what carried it over, or nothing where it carried itself.
+        let warm = w(&[(Reason::Likes, 200)]);
+        assert_eq!(said(&warm, 400), (true, Some(Reason::Likes)));
+        assert_eq!(said(&warm, 100), (true, None));
+    }
+
+    #[test]
+    fn what_is_answered_says_why_and_cites_it() {
+        let mut heard = std::collections::BTreeMap::new();
+        for years in 4..24 {
+            let mut world = village(years);
+            let (me, _) = alone_with_a_story(&mut world);
+            let beside = life::beside(&world, me, world.tick);
+            for asked in beside {
+                for choice in [Choice::Forgive(asked), Choice::Trade(Occupation::Farmer)] {
+                    let said = answer(&world, asked, me, choice);
+                    let again = ask(&mut world, asked, me, choice, EventId(0));
+                    let logged = world.events.iter().last().expect("logged");
+                    let EventKind::Answered { yes, reason, .. } = logged.kind else {
+                        panic!("an answer");
+                    };
+                    assert_eq!(yes, again.is_some());
+                    assert!(said.cause.is_none() || reason != Reason::Unmoved);
+                    if let Some(cause) = logged.causes.get(1) {
+                        assert!(world.events.get(*cause).is_some());
+                    }
+                    *heard.entry(format!("{reason:?}")).or_insert(0) += 1;
+                }
+            }
+        }
+        assert!(heard.len() > 2, "{heard:?}");
     }
 }

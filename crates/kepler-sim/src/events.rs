@@ -582,6 +582,7 @@ pub enum EventKind {
     Answered {
         choice: Choice,
         yes: bool,
+        reason: Reason,
     },
     /// Somebody changed their trade.
     TradeTaken {
@@ -597,6 +598,40 @@ pub enum Find {
     Work(u32),
     /// By its index in [`crate::gods::Gods::shrines`].
     Shrine(u32),
+}
+
+/// What weighed most in an answer, of the things that decided it. What it points at
+/// is among the causes of the `Answered`, where there is one event to point at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    /// Nothing about them or between the two tipped it: the odds of asking anybody
+    /// for this, and luck.
+    Unmoved,
+    /// Their houses are at feud.
+    Feud,
+    Likes,
+    Dislikes,
+    /// They love somebody else.
+    LovesAnother,
+    Proud,
+    Generous,
+    /// Too many follow that trade already.
+    NoRoom,
+    /// Who asks is well thought of.
+    Regarded,
+    /// Who asks is thought little of.
+    LittleRegard,
+    AskedAgain,
+    Restless,
+    /// Their house goes short or without work.
+    Trouble,
+    /// One of the two had made it clear they would not have the other.
+    Refused,
+    /// One of the two is promised to somebody else.
+    Promised,
+    TooStubborn,
+    /// Somebody of their house has decided that they all stay.
+    HouseStays,
 }
 
 /// Why nothing can come of a command.

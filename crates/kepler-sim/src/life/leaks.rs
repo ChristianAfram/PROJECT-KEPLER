@@ -281,6 +281,7 @@ fn whose_doing_it_was_does_not_show() {
     let answer = EventKind::Answered {
         choice: Choice::Stay,
         yes: true,
+        reason: crate::events::Reason::Unmoved,
     };
     assert_eq!(
         shown_with(answer.clone(), &[EventId(0)]),
