@@ -294,7 +294,7 @@ fn spot(valley: &Valley, needs: &Needs, person: &Person, home: [f32; 2], hour: i
         work: Some(work),
         ..outdoors(at, facing)
     };
-    if let Some(&(at, facing)) = needs.gathered.get(&person.id) {
+    if let Some(&(at, facing, _)) = needs.gathered.get(&person.id) {
         return outdoors(at, facing);
     }
     let beside = |centre: [f32; 2], near: f32, far: f32| {
@@ -793,6 +793,14 @@ fn follow(
             dress(person, who, age, world.homeland),
             build(person, who, age),
         );
+        // Prayer the sim does not place anybody at: whoever is shown at it
+        // stands still.
+        let at_prayer = needs.gathered.get(&id).is_some_and(|s| s.2);
+        let activity = if at_prayer {
+            Activity::Praying
+        } else {
+            person.activity
+        };
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
             if goal.at != figure.goal.at {
@@ -800,7 +808,7 @@ fn follow(
                 figure.walk = Walk::new(&river, from, goal.at, start);
             }
             figure.goal = goal;
-            figure.activity = person.activity;
+            figure.activity = activity;
             figure.weak = person.weak.is_some();
             figure.occupation = person.occupation;
             figure.dress = dress;
@@ -842,7 +850,7 @@ fn follow(
         let figure = Figure {
             walk,
             goal,
-            activity: person.activity,
+            activity,
             occupation: person.occupation,
             weak: person.weak.is_some(),
             dress,

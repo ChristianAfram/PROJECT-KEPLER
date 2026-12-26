@@ -1415,8 +1415,10 @@ impl<'a> Look<'a> {
         for shrine in &mut shrines {
             let gods = self.world.gods.as_ref();
             let known = gods.and_then(|g| g.shrine(shrine.god, shrine.built_of));
-            let known = known.map(|(_, s)| (s.begun_by, s.event));
-            let (begun, event) = known.unwrap_or((self.looked, self.looked));
+            let known = known.map(|(_, s)| (s.begun_by, s.event, s.parted));
+            let (begun, event, parted) = known.unwrap_or((self.looked, self.looked, None));
+            // Who was taken from it is remembered as long as it is the same one.
+            shrine.parted = parted.filter(|_| shrine.begun_by == self.counts.origin);
             shrine.begun_by = self.event(shrine.begun_by, begun);
             shrine.event = self.event(shrine.event, event);
         }

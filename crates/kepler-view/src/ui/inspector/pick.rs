@@ -260,7 +260,7 @@ pub fn spawn_ring(
             major_radius: 1.0,
         })
     };
-    let (broad, fine) = (torus(0.09), torus(0.022));
+    let (broad, fine) = (torus(0.09), torus(0.01));
     commands.insert_resource(RingMeshes {
         broad: broad.clone(),
         fine,

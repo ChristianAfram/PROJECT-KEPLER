@@ -24,7 +24,7 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::gods::{God, Verdict};
-use kepler_sim::{Event, EventId, EventKind, Far, World};
+use kepler_sim::{Command, Event, EventId, EventKind, Far, World};
 
 use super::faith;
 use super::look::{self, Bare, Icon, Tip, icon, on_picture};
@@ -41,6 +41,9 @@ const PAGE: usize = 40;
 const LATEST: usize = 4;
 /// Causes shown under a row before the middle of the chain is left out.
 const MAX_STEPS: usize = 6;
+/// The village thanks and blames all the time, and the rival gives often: the
+/// same thing is news again only after so long.
+const NEWS_QUIET: Tick = 180 * DAY;
 /// Of those, how many come from the root end when the chain is cut.
 const ROOT_STEPS: usize = 2;
 
@@ -115,8 +118,29 @@ enum Group {
     Rebuilt,
     /// The village thanks or blames a god.
     Credited(God, Verdict),
+    /// The rival's gifts, which it makes often.
+    RivalGift(Gift),
     /// From beyond the map. A village hall draws more than one at a time.
     Caravans,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gift {
+    Grain,
+    Silver,
+    Rain,
+    Idea,
+}
+
+/// `None` for a deed that is news every time: it hurts somebody, or is rare.
+fn gift(command: &Command) -> Option<Gift> {
+    match command {
+        Command::GiftGrain { .. } => Some(Gift::Grain),
+        Command::GiftMoney { .. } => Some(Gift::Silver),
+        Command::Rain { .. } => Some(Gift::Rain),
+        Command::Inspire { .. } => Some(Gift::Idea),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,8 +212,12 @@ fn classify(kind: &EventKind) -> Option<Class> {
             Filter::People,
             Some(Group::Credited(*god, *verdict)),
         ),
-        K::RivalDeed(_)
-        | K::GodForgotten { .. }
+        K::RivalDeed(command) => class(
+            Tone::Faith,
+            Filter::People,
+            gift(command).map(Group::RivalGift),
+        ),
+        K::GodForgotten { .. }
         | K::VillageFaithTurned { .. }
         | K::FeastHeld { .. }
         | K::ShrineBegun { .. }
@@ -270,10 +298,23 @@ impl Feed {
             if private && !event.people.is_empty() {
                 continue;
             }
-            if let Some(class) = classify(&event.kind) {
+            if let Some(class) = classify(&event.kind)
+                && !self.said_lately(event, class)
+            {
                 self.add(event, class);
             }
         }
+    }
+
+    /// A credit or a gift that the feed told of on an earlier day, not long ago.
+    fn said_lately(&self, event: &Event, class: Class) -> bool {
+        let Some(group @ (Group::Credited(..) | Group::RivalGift(_))) = class.group else {
+            return false;
+        };
+        let today = event.tick.div_euclid(DAY);
+        let recent = self.rows.iter().rev();
+        let mut recent = recent.take_while(|row| event.tick - row.tick < NEWS_QUIET);
+        recent.any(|row| row.class.group == Some(group) && row.tick.div_euclid(DAY) != today)
     }
 
     fn add(&mut self, event: &Event, class: Class) {
@@ -431,6 +472,15 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             "{events} households, {}, returned to {place}",
             people(heads)
         ),
+        Group::RivalGift(gift) => {
+            let what = match gift {
+                Gift::Grain => "grain",
+                Gift::Silver => "silver",
+                Gift::Rain => "rain",
+                Gift::Idea => "ideas",
+            };
+            format!("the rival god sent {what} {events} times")
+        }
         Group::Credited(god, verdict) => {
             let did = match verdict {
                 Verdict::Thanks => "thanked",
@@ -1135,7 +1185,7 @@ mod tests {
     use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
     use kepler_sim::gods::Feeling;
-    use kepler_sim::{Command, Sim, Tradition, WithGods, WorkKind};
+    use kepler_sim::{Sim, Tradition, WithGods, WorkKind};
 
     fn fed(world: &World) -> Feed {
         let mut feed = Feed {
@@ -1504,5 +1554,18 @@ mod tests {
         let group = Group::Credited(God::Rival, Verdict::Blame);
         let words = group_text(group, 3, 0, "");
         assert_eq!(words, "the village blamed the rival god for 3 things");
+    }
+
+    #[test]
+    fn faith_is_news_but_not_most_of_the_news() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(8 * YEAR);
+        let mut feed = Feed::default();
+        feed.read(sim.world().events.iter());
+        let faith = |row: &&Row| row.class.tone == Tone::Faith;
+        let of_faith = feed.rows.iter().filter(faith).count();
+        assert!(of_faith > 0, "silence");
+        let all = feed.rows.len();
+        assert!(of_faith * 3 <= all, "{of_faith} of {all}");
     }
 }

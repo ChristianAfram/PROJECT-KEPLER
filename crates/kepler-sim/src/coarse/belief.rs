@@ -544,7 +544,7 @@ impl Belief {
             shrines: gods.shrines.clone(),
         };
         for shrine in &mut belief.shrines {
-            (shrine.begun_by, shrine.event) = (origin, origin);
+            (shrine.begun_by, shrine.event, shrine.parted) = (origin, origin, None);
         }
         let open = world.powers.open_stores.last();
         let left = open.map_or(0, |o| (o.until - world.tick).max(0) / MONTH);
@@ -1337,6 +1337,7 @@ impl Counts {
             last_visit: now,
             begun_by: event,
             event,
+            parted: None,
         };
         match belief.shrines.get_mut(index) {
             Some(ruin) => *ruin = new,
