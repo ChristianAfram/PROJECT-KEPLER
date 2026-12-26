@@ -108,7 +108,9 @@ fn lay(layer: i32, at: vec2<f32>, metres: f32, colour: vec3<f32>, bump: f32) -> 
     let scan = textureSample(colours, repeat, at / metres, layer).rgb;
     let mean = textureSampleLevel(colours, repeat, vec2(0.5), layer, 12.0).rgb;
     let n = textureSample(normals, repeat, at / metres, layer).xyz * 2.0 - 1.0;
-    return Sum(colour * mix(vec3(1.0), scan / max(mean, vec3(0.01)), 0.85), n.xy * bump, 0.9);
+    // From afar only the repeating of a scan would be left of it.
+    let seen = 0.85 * (1.0 - smoothstep(0.06, 0.32, max(length(dpdx(at)), length(dpdy(at)))));
+    return Sum(colour * mix(vec3(1.0), scan / max(mean, vec3(0.01)), seen), n.xy * bump, 0.9);
 }
 
 @if(!PREPASS_PIPELINE)
@@ -167,6 +169,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let blotch = detail(at, 16.0, f) * 0.55 + detail(at, 5.0, f) * 0.45;
     var s: Sum;
     var worn = 0.0;
+    // How readily water stands here.
+    var low = 0.0;
 
     switch kind {
         case EARTH: {
@@ -174,12 +178,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // Two ruts, and grass between them where few go.
             let rut = smoothstep(0.35, 0.15, abs(across - 0.8)) * step(1.1, half);
             s.colour *= 1.0 - 0.2 * rut;
+            low = 0.22 * rut;
             let middle = smoothstep(0.55, 0.3, across + rag * 0.5) * step(0.9, half) * share;
             let edge = smoothstep(0.55, 0.05, into + rag);
             s.colour = mix(s.colour, grass_of(at, f), clamp(max(edge, middle * 0.8), 0.0, 1.0));
         }
         case COBBLES, TAR: {
-            let walk = clamp(half * 0.27, 0.0, 2.4) * step(2.6, half);
+            let walk = clamp(half * 0.27, 0.0, 2.4) * step(2.6, half) * step(0.3, share);
             let on_walk = select(0.0, clamp((walk - into) / max(px.y, 0.005) + 0.5, 0.0, 1.0), is_way);
             if kind == TAR {
                 s = lay(SOIL_SCAN, at, 2.0, tint * (0.88 + 0.24 * blotch), 0.12);
@@ -191,8 +196,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             } else {
                 s = lay(COBBLE_SCAN, at, 2.1, tint * (0.84 + 0.32 * blotch), 0.9);
                 s.rough = 0.78;
-                // Dung and dust between the stones.
-                s.colour = mix(s.colour, vec3(0.17, 0.125, 0.08), 0.45 * smoothstep(0.5, 0.8, blotch));
+                // Dung and dust between the stones, thickest where no wheel sweeps it.
+                let swept = smoothstep(0.55, 0.15, abs(across - 0.85)) * step(1.6, half);
+                let filth = 0.55 * smoothstep(0.42, 0.75, blotch + 0.12 * rag) * (1.0 - 0.6 * swept);
+                s.colour = mix(s.colour, vec3(0.135, 0.100, 0.066), filth);
+                s.slope *= 1.0 - filth;
+                if walk == 0.0 && is_way {
+                    // The kennel down the middle, and the earth of the yards over the edge.
+                    let kennel = smoothstep(0.38, 0.12, across + 0.25 * rag) * step(1.6, half);
+                    s.colour *= 1.0 - 0.45 * kennel;
+                    low += 0.30 * kennel;
+                    let edge = smoothstep(0.75, 0.05, into + 1.3 * rag);
+                    s.colour = mix(s.colour, vec3(0.155, 0.118, 0.080) * (0.8 + 0.4 * blotch), edge * 0.85);
+                    s.slope *= 1.0 - edge;
+                }
             }
             let slabs = vec3(0.265, 0.255, 0.235) * (0.86 + 0.28 * blotch);
             let joints = 1.0 - 0.25 * (1.0 - smoothstep(0.02, 0.05, abs(fract(in.uv.x / 1.1) - 0.5) * 1.1)) * (1.0 - smoothstep(0.02, 0.2, f));
@@ -269,6 +286,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     s.colour = mix(s.colour * (1.0 - 0.3 * season.wet), vec3(0.80, 0.81, 0.83), snow);
     s.rough = mix(s.rough, 0.45, season.wet * 0.6 * (1.0 - snow));
 
+    // Puddles, in ruts, gutters and where stones have sunk.
+    let holds_water = kind != GRASS && kind != FIELD && kind != RAIL;
+    let hollow = detail(at + 31.0, 2.6, f) * 0.6 + detail(at + 7.0, 9.0, f) * 0.4 + low;
+    let pool = select(0.0, smoothstep(0.66, 0.74, hollow - 0.2 * (1.0 - season.wet))
+        * smoothstep(0.25, 0.7, season.wet) * (1.0 - snow), holds_water);
+    s.colour *= 1.0 - 0.6 * pool;
+    s.rough = mix(s.rough, 0.07, pool);
+    s.slope *= 1.0 - pool;
+
     let fade = 1.0 - smoothstep(0.1, 0.8, f);
     pbr.N = normalize(vec3(s.slope.x * fade, 1.0, -s.slope.y * fade));
     pbr.material.base_color = vec4(s.colour, 1.0);
@@ -281,8 +307,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let nth = floor(in.uv.x / LAMPS_M);
         let side = select(-1.0, 1.0, fract(nth * 0.5) > 0.25);
         let to = vec2((fract(in.uv.x / LAMPS_M) - 0.5) * LAMPS_M, in.uv.y - side * max(half - 1.0, 0.0));
-        let pool = 9.0 / (9.0 + dot(to, to));
-        let glow = mix(pool, 0.33, smoothstep(3.0, 14.0, f));
+        let lit = 9.0 / (9.0 + dot(to, to));
+        let glow = mix(lit, 0.33, smoothstep(3.0, 14.0, f));
         // Seen from afar the lamps themselves count for more than what they light.
         let bright = 0.55 + 2.2 * smoothstep(0.6, 8.0, f);
         pbr.material.emissive = vec4(LAMPLIGHT * (s.colour + 0.06 * smoothstep(0.6, 8.0, f)) * glow * bright * lamps * hour.dark, 0.0);

@@ -46,6 +46,9 @@ struct Args {
     turn: f32,
     #[arg(long, default_value_t = 35.0)]
     pitch: f32,
+    /// Wait for a day of rain.
+    #[arg(long)]
+    rain: bool,
     #[arg(long, default_value_t = 6)]
     frames: u32,
 }
@@ -61,7 +64,7 @@ fn main() -> AppExit {
         years: 0,
         date: [args.month, 1],
         hour: args.hour,
-        rain: false,
+        rain: args.rain,
     };
     let mut app = App::new();
     let sim = world_among(past.land, past.seed, moment, WithGods::default());

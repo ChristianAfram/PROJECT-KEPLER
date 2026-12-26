@@ -21,6 +21,8 @@ pub const FINE_M: (f32, f32) = (400.0, 450.0);
 pub const TREES_M: (f32, f32) = (1_950.0, 2_250.0);
 pub const SINGLE_M: (f32, f32) = (2_000.0, 2_200.0);
 pub const ROWS_M: (f32, f32) = (4_600.0, 5_000.0);
+/// Sheds and fences are left out beyond this.
+pub const YARDS_M: (f32, f32) = (620.0, 680.0);
 /// Paths are left out beyond this.
 pub const PATHS_M: f32 = 1_300.0;
 /// Seen from anywhere.
@@ -117,6 +119,7 @@ impl Settlement {
         out.add(|part| &part.near, &single);
         out.add(|part| &part.far, &[(Detail::Plain, SINGLE_M, ROWS_M)]);
         out.add(|part| &part.wide, &[(Detail::Plain, ROWS_M, EVER)]);
+        out.add(|part| &part.yards, &[(Detail::Plain, near, YARDS_M)]);
         let trees = [
             (Detail::Tree, near, FINE_M),
             (Detail::Bush, FINE_M, TREES_M),
@@ -225,7 +228,8 @@ impl Picture {
                 continue;
             }
             triangles += batch.size * each[&(batch.detail as u8)];
-            let is_house = matches!(batch.detail, Detail::Fine | Detail::Plain);
+            let is_house =
+                batch.to != YARDS_M && matches!(batch.detail, Detail::Fine | Detail::Plain);
             if is_house && batch.to.0 <= SINGLE_M.0 {
                 singles += batch.size;
             }

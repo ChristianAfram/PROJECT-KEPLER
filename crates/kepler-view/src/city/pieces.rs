@@ -211,6 +211,9 @@ const PARAPET: f32 = 5.0;
 const HUT: f32 = 6.0;
 const CROWN: f32 = 7.0;
 const STEM: f32 = 8.0;
+/// Heights of the corners where an upper floor juts out, as in `city.wesl`.
+const UNDER: f32 = 0.25;
+const OVER: f32 = 0.35;
 
 /// Corner of a piece: where it is as shares of the piece, its normal, its part, and
 /// which chimney or whether the house has eaves.
@@ -247,6 +250,25 @@ impl Template {
                 [nx, 0.0, nz],
                 part,
             );
+        }
+    }
+
+    /// Four walls in two lifts, the lower of which may stand back under the upper:
+    /// the lower goes from 0 to [`UNDER`], the upper from [`OVER`] to 1.
+    fn storeys(&mut self) {
+        for (from, to) in [(0.0, UNDER), (OVER, 1.0)] {
+            let first = self.corners.len();
+            self.walls([WALL, 1.0]);
+            for (at, ..) in &mut self.corners[first..] {
+                at[1] = if at[1] < 0.5 { from } else { to };
+            }
+        }
+        // What is seen of the upper floor from below.
+        let first = self.corners.len();
+        self.walls([EAVE, 2.0]);
+        for (at, normal, _) in &mut self.corners[first..] {
+            at[1] = if at[1] < 0.5 { UNDER } else { OVER };
+            *normal = [0.0, -1.0, 0.0];
         }
     }
 
@@ -328,7 +350,7 @@ impl Template {
                 out.roof(0.0);
             }
             Detail::Fine => {
-                out.walls([WALL, 1.0]);
+                out.storeys();
                 out.roof(1.0);
                 out.eaves();
                 for which in [0.0, 1.0] {

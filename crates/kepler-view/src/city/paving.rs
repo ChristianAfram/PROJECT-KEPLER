@@ -220,7 +220,9 @@ impl Paving {
     pub fn mesh(&self) -> Mesh {
         let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
+            // A mesh with short positions that is handed over whole loses the box
+            // they are measured in (Bevy 0.20.1), so a copy has to stay.
+            RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.at.clone())
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv.clone())

@@ -85,6 +85,8 @@ const FOOT_M: f32 = 1.6;
 const EAVE_M: f32 = 0.42;
 const PARAPET_M: f32 = 0.6;
 const CHIMNEY_M: f32 = 1.0;
+// How far the upper floors of a timber house lean out over the street.
+const JETTY_M: f32 = 0.45;
 // Everything built is drawn this share nearer to the eye than it is, streets a
 // little less, so that a coarse hillside far off never hides them.
 const PULL: f32 = 0.0012;
@@ -166,6 +168,19 @@ fn noise(p: vec2<f32>) -> f32 {
                mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
+// Old frames settle: one end of a ridge lies lower than the other.
+fn settled(p: Piece, side: f32) -> f32 {
+    if p.houses != 1.0 { return 0.0; }
+    return p.age * min(0.07 * p.rise, 0.4) * hash(vec2(p.seed, 23.0 + side));
+}
+
+// What the ground floor of a timber house stands back under the one above it.
+fn jetty(p: Piece) -> f32 {
+    let has_it = p.kind == HOUSE && p.skin == TIMBER && p.floors > 1.5 && p.houses == 1.0
+        && p.used != RUIN && hash(vec2(p.seed, 29.0)) < 0.7;
+    return select(0.0, JETTY_M, has_it);
+}
+
 struct Corner {
     // In the piece's own frame: x along the front, z out of it.
     at: vec3<f32>,
@@ -174,6 +189,12 @@ struct Corner {
     // Breadth of the wall this is on, and whether it is front or back.
     wide: f32,
     front: f32,
+}
+
+// Moves the corners on the street side inwards.
+fn stand_back(at: vec3<f32>, half: vec2<f32>, turned: bool, by: f32) -> vec3<f32> {
+    if turned { return vec3(max(at.x, by - half.x), at.y, at.z); }
+    return vec3(at.x, at.y, min(at.z, half.y - by));
 }
 
 // A corner of the mesh as a corner of this piece.
@@ -212,17 +233,22 @@ fn corner(p: Piece, t: vec3<f32>, n: vec3<f32>, part: i32, more: f32) -> Corner 
     switch part {
         case WALL: {
             let top = p.wall + select(0.0, PARAPET_M, fine && has_parapet);
-            at = vec3(t.x * ha, select(-FOOT_M, top, t.y > 0.5), t.z * hb);
+            let is_low = t.y < 0.3;
+            let beam = p.wall / max(p.floors, 1.0);
+            var y = select(-FOOT_M, top, t.y > 0.5);
+            if t.y > 0.1 && t.y < 0.5 { y = beam; }
+            at = vec3(t.x * ha, y, t.z * hb);
+            if fine && is_low { at = stand_back(at, vec2(ha, hb), turned, jetty(p)); }
             let by_a = abs(n.z) > 0.5;
             wide = 2.0 * select(hb, ha, by_a);
             // From the left end for whoever looks at the wall.
-            let along = select(-t.z * n.x, t.x * n.z, by_a);
-            uv = vec2((0.5 + 0.5 * along) * wide, at.y);
+            let along = select(-at.z * n.x, at.x * n.z, by_a);
+            uv = vec2(0.5 * wide + along, at.y);
         }
         case SLOPE: {
             let up = t.y > 1.5;
             at = vec3(t.x * (ha + over - select(0.0, hip, up)),
-                      select(p.wall - drop, p.wall + p.rise, up), t.z * (hb + over));
+                      select(p.wall - drop, p.wall + p.rise - settled(p, t.x), up), t.z * (hb + over));
             normal = select(vec3(0.0, slope.y, slope.z * n.z), vec3(0.0, 1.0, 0.0), is_flat);
             uv = vec2(at.x * n.z, select(0.0, length(vec2(hb + over, p.rise + drop)), up));
         }
@@ -231,7 +257,8 @@ fn corner(p: Piece, t: vec3<f32>, n: vec3<f32>, part: i32, more: f32) -> Corner 
             let hipped = p.shape == HIPPED;
             let out_m = select(0.0, over, hipped);
             at = vec3(t.x * (ha + out_m - select(0.0, hip, up)),
-                      select(p.wall - select(0.0, drop, hipped), p.wall + p.rise, up), t.z * (hb + out_m));
+                      select(p.wall - select(0.0, drop, hipped), p.wall + p.rise - settled(p, t.x), up),
+                      t.z * (hb + out_m));
             normal = select(n, normalize(vec3(n.x * p.rise, hip, 0.0)), hipped);
             wide = 2.0 * hb;
             uv = vec2(hb - t.z * n.x * hb, at.y);
@@ -243,8 +270,14 @@ fn corner(p: Piece, t: vec3<f32>, n: vec3<f32>, part: i32, more: f32) -> Corner 
             at = vec3(t.x * (ha + over - select(0.0, hip, ridge)),
                       select(p.wall - drop, p.wall + p.rise, ridge) - select(0.0, 0.17, low),
                       t.z * (hb + over));
+            if ridge { at.y -= settled(p, t.x); }
+            if more > 1.5 {
+                // The floor of a jetty.
+                at = vec3(t.x * ha, p.wall / max(p.floors, 1.0), t.z * hb);
+                if t.y < 0.3 { at = stand_back(at, vec2(ha, hb), turned, jetty(p)); }
+            }
             uv = at.xy;
-            gone = is_flat;
+            gone = is_flat || (more > 1.5 && jetty(p) == 0.0);
         }
         case CHIMNEY: {
             let second = more > 0.5;
@@ -274,6 +307,12 @@ fn corner(p: Piece, t: vec3<f32>, n: vec3<f32>, part: i32, more: f32) -> Corner 
     if turned {
         at = vec3(at.z, at.y, -at.x);
         normal = vec3(normal.z, normal.y, -normal.x);
+    }
+    if p.houses == 1.0 {
+        // Nothing old stands plumb.
+        let lean = vec2(hash(vec2(p.seed, 31.0)), hash(vec2(p.seed, 37.0))) - 0.5;
+        let by = 0.03 * p.age * max(at.y, 0.0) * f32(p.era < 3u);
+        at = vec3(at.x + lean.x * by, at.y, at.z + lean.y * by);
     }
     out.at = at;
     out.normal = normal;
@@ -451,7 +490,7 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     (*s).colour = mix((*s).colour, bright, clamp(frame + 0.8 * sill, 0.0, 1.0) * 0.9);
     // Bars of the window.
     let bars = max(within(vec2(to.x, 0.0), vec2(0.025, 1.0), px),
-                   within(vec2(0.0, to.y - 0.25 * half.y), vec2(1.0, 0.022), px)) * step(p.era, 3u);
+                   within(vec2(0.0, to.y - 0.25 * half.y), vec2(1.0, 0.022), px)) * f32(p.era < 4u);
     glass = mix(glass, bright, bars * 0.85 * (1.0 - blur) * f32(p.used == HOME));
     (*s).colour = mix((*s).colour, glass, pane);
     let shiny = f32(p.used == HOME);
@@ -563,8 +602,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let uv = in.uv * vec2(1.0, -1.0) / metres + vec2(p.seed * 0.37, p.seed * 0.11);
         let scan = textureSample(colours, repeat, uv, layer).rgb;
         let mean = textureSampleLevel(colours, repeat, vec2(0.5), layer, 12.0).rgb;
-        let grain = scan / max(mean, vec3(0.01));
-        let relief = textureSample(normals, repeat, uv, layer).xyz * 2.0 - 1.0;
+        // From afar only the repeating of a scan would be left of it.
+        let grain = mix(scan / max(mean, vec3(0.01)), vec3(1.0), smoothstep(0.06, 0.32, max(px.x, px.y)));
+        var relief = textureSample(normals, repeat, uv, layer).xyz * 2.0 - 1.0;
+        if is_roof && p.cover <= TILES {
+            // Battens sag between the rafters.
+            relief += vec3(0.30 * p.age * (vec2(noise(world.xz * 1.1), noise(world.zx * 1.1 + 5.0)) - 0.5), 0.0);
+        }
         // Damp and soot: broad stains that differ from house to house.
         let stain = noise(world.xz * 0.45 + world.y * 0.3) * 0.6 + noise(world.xz * 1.9 + world.y * 1.1) * 0.4;
         s.bump = strength;
@@ -572,7 +616,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         s.glow = vec3(0.0);
 
         if is_roof {
-            s.colour = p.roof * mix(vec3(1.0), grain, 0.75);
+            // No two roofs are laid from one kiln, nor one roof in one year.
+            let kiln = 0.86 + 0.28 * noise(world.xz * 0.9 + p.seed);
+            s.colour = p.roof * kiln * mix(vec3(1.0), grain, select(0.75, 0.5, p.cover == TILES));
             // Moss and lichen come with the years, and nobody scrapes them off an
             // empty house.
             let moss = smoothstep(1.05 - 0.75 * p.age, 1.25 - 0.45 * p.age, stain + 0.2);
@@ -618,17 +664,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let floors = max(p.floors, 1.0);
             let high = p.wall / floors;
             if p.skin == TIMBER && up > 0.0 {
-                let bays = max(round(in.color.y / 1.25), 1.0);
+                // Each carpenter has his own way: posts wide or close, a rail or none,
+                // a brace where the wind pushes. Hewn by eye, so nothing is quite even.
+                let close = 1.5 + 0.9 * hash(vec2(p.seed, 7.0));
+                let bays = max(round(in.color.y / close), 1.0);
                 let w = in.color.y / bays;
-                let post = lines(in.uv.x, w, 0.19, px.x);
-                let plate = lines(up, high, 0.24, px.y);
-                let rail = lines(up + 0.45 * high, high, 0.15, px.y);
-                let cell = floor(vec2(in.uv.x / w, up / high));
+                let level = up + 0.03 * sin(in.uv.x * 1.3 + p.seed);
+                let bent = in.uv.x + 0.03 * sin(up * 1.7 + floor(in.uv.x / w + 0.5) * 2.0);
+                let cell = floor(vec2(in.uv.x / w, level / high));
+                let post = lines(bent, w, 0.17, px.x);
+                let plate = lines(level, high, 0.22, px.y);
+                let has_rail = step(hash(vec2(p.seed, 11.0)), 0.6);
+                let rail = lines(level + 0.52 * high, high, 0.13, px.y) * has_rail;
                 let lean = select(-1.0, 1.0, hash(cell + p.seed) > 0.5);
-                let brace = lines(in.uv.x + lean * up * w / high * 1.0, w, 0.16, px.x + px.y)
-                    * step(hash(cell.yx + p.seed * 1.3), 0.35) * (1.0 - smoothstep(0.3, 0.8, px.x));
-                let beam = clamp(max(max(post, plate), max(rail * 0.9, brace)), 0.0, 1.0);
-                s.colour = mix(s.colour, vec3(0.085, 0.060, 0.042) * (0.6 + 0.6 * grain.g), beam * 0.92);
+                let brace = lines(in.uv.x + lean * fract(level / high) * w, w, 0.15, px.x + 0.5 * px.y)
+                    * step(hash(cell.yx + p.seed * 1.3), 0.22) * (1.0 - smoothstep(0.3, 0.8, px.x));
+                let beam = clamp(max(max(post, plate), max(rail, brace)), 0.0, 1.0);
+                let oak = mix(vec3(0.075, 0.055, 0.040), vec3(0.150, 0.125, 0.100), hash(vec2(p.seed, 13.0)));
+                // The plaster swells between the beams and is dirtiest beside them.
+                s.colour *= 0.80 + 0.20 * (0.5 - 0.5 * cos(6.2832 * bent / w));
+                s.colour = mix(s.colour, oak * (0.55 + 0.7 * grain.g), beam * 0.9);
             }
             if p.kind == HOUSE && part != END { openings(&s, p, vec2(in.uv.x, up), px, in.color.y, floor(in.color.z + 0.5)); }
             // A string course at each floor since masons build by drawing.

@@ -126,6 +126,8 @@ pub struct Drawn {
     pub far: Vec<Piece>,
     pub wide: Vec<Piece>,
     pub trees: Vec<Piece>,
+    /// Sheds, fences and the like, seen only near by.
+    pub yards: Vec<Piece>,
     pub sheets: BTreeMap<(i32, i32), Paving>,
     /// Paths and trails, too narrow to be seen from afar.
     pub paths: BTreeMap<(i32, i32), Paving>,
@@ -573,7 +575,7 @@ fn park(site: &Site, face: &Face, out: &mut Drawn) {
             luck.range(face.low.y, face.high.y),
         );
         let is_grove = woods::noise(site.seed, at, 50.0, 6) > 0.0;
-        if is_grove && face.away(at) > 3.0 && face.holds(at) {
+        if is_grove && face.holds(at) && face.nearest_edge(at).1 > 4.0 {
             let size = luck.range(3.0, 5.4);
             out.trees
                 .push(tree(site, at, size, number(&[face.name, i])));
@@ -581,7 +583,113 @@ fn park(site: &Site, face: &Face, out: &mut Drawn) {
     }
 }
 
-/// Paths to the doors, and what grows behind the houses.
+/// What stands on the ground of a quarter, to find room between it.
+#[derive(Default)]
+struct Taken(BTreeMap<(i32, i32), Vec<Slab>>);
+
+impl Taken {
+    /// Side of its squares, metres, and how far apart the middles of two slabs that
+    /// touch can be, in squares.
+    const SQUARE_M: f64 = 24.0;
+
+    fn key(at: P) -> (i32, i32) {
+        let part = |v: f64| (v / Self::SQUARE_M).floor() as i32;
+        (part(at.x), part(at.y))
+    }
+
+    fn add(&mut self, slab: Slab) {
+        self.0.entry(Self::key(slab.at)).or_default().push(slab);
+    }
+
+    /// Whether a thing fits here, off the streets round the block.
+    fn is_free(&self, slab: &Slab, block: Option<&Face>) -> bool {
+        let (x, y) = Self::key(slab.at);
+        let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (x + i, y + j)));
+        let mut others = near.filter_map(|key| self.0.get(&key)).flatten();
+        let inside = |face: &Face| {
+            let in_it = |at: &P| face.holds(*at) && face.nearest_edge(*at).1 > 4.5;
+            slab.corners().iter().all(in_it)
+        };
+        block.is_none_or(inside) && !others.any(|other| other.hits(slab))
+    }
+}
+
+/// Sheds, fences and piles of wood behind the houses of an old quarter.
+fn yard(site: &Site, lot: &Lot, block: &Face, name: u64, taken: &mut Taken, out: &mut Drawn) {
+    let mut luck = Luck::of(&[name, 5]);
+    let (back, along) = (-P::polar(lot.facing, 1.0), lot.slab.along);
+    let old_wood = |luck: &mut Luck| {
+        let grey = luck.unit() as f32;
+        paint([0.40 - 0.06 * grey, 0.33 - 0.02 * grey, 0.25 + 0.02 * grey])
+    };
+    let mut put = |slab: Slab, wall: f32, rise: f32, tone: Vec3, seed: u64| {
+        if !taken.is_free(&slab, Some(block)) {
+            return;
+        }
+        taken.add(slab);
+        out.yards.push(Piece {
+            wall,
+            rise,
+            skin: Skin::Planks,
+            cover: Cover::Shingles,
+            shape: if rise > 0.0 {
+                Shape::Along
+            } else {
+                Shape::Flat
+            },
+            seed: seed as u32,
+            roof: tone * 0.8,
+            paint: tone,
+            age: 0.7,
+            ..slab_piece(site, &slab, 0.0)
+        });
+    };
+    if luck.unit() < 0.55 {
+        let half = p(luck.range(1.5, 2.8), luck.range(1.2, 1.9));
+        let far = lot.slab.half.y + half.y + luck.range(3.0, 7.5);
+        let at = lot.slab.at + back * far + along * (luck.sway(0.8) * lot.slab.half.x);
+        let turned = (along.angle() + luck.sway(0.1), 1.0);
+        let shed = Slab {
+            at,
+            along: P::polar(turned.0, turned.1),
+            half,
+        };
+        let tone = old_wood(&mut luck);
+        put(shed, luck.range(1.9, 2.4) as f32, 0.9, tone, name);
+    }
+    if luck.unit() < 0.4 {
+        // Firewood, stacked against the back wall.
+        let half = p(luck.range(0.8, 1.7), 0.35);
+        let at = lot.slab.at
+            + back * (lot.slab.half.y + 0.75)
+            + along * (luck.sway(0.5) * lot.slab.half.x);
+        let tone = old_wood(&mut luck);
+        put(
+            Slab { at, along, half },
+            luck.range(0.8, 1.5) as f32,
+            0.0,
+            tone,
+            name >> 8,
+        );
+    }
+    for side in [-1.0, 1.0] {
+        if luck.unit() < 0.5 {
+            // From the corner of the house to the end of the yard, in lengths.
+            let tone = old_wood(&mut luck);
+            for i in 0..3 {
+                let far = lot.slab.half.y + 1.9 + 3.3 * f64::from(i);
+                let fence = Slab {
+                    at: lot.slab.at + back * far + along * (side * (lot.slab.half.x + 0.35)),
+                    along: back,
+                    half: p(1.6, 0.05),
+                };
+                put(fence, 1.35, 0.0, tone, name >> 16);
+            }
+        }
+    }
+}
+
+/// Paths to the doors, and what grows and stands behind the houses.
 fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], out: &mut Drawn) {
     let site = &*city.site;
     let path = Lay {
@@ -594,12 +702,17 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
         share: 0.5,
         lamps: 0.0,
     };
+    let mut taken = Taken::default();
+    for lot in &city.lots(q)[..states.len()] {
+        taken.add(lot.slab);
+    }
     for (n, piece) in stands {
         let lot = &city.lots(q)[*n];
         if !is_kept(states[*n]) || lot.behind {
             continue;
         }
-        let fabric = match city.blocks(q).get(lot.block as usize).map(|b| b.used) {
+        let block = city.blocks(q).get(lot.block as usize);
+        let fabric = match block.map(|b| b.used) {
             Some(lots::Use::Houses(fabric)) => Some(fabric),
             _ => None,
         };
@@ -619,6 +732,12 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
             };
             out.path(site, &line, half, 0, lay);
         }
+        let name = number(&[q as u64, *n as u64, 21]);
+        if let (Some(block), Some(Fabric::Old)) = (block, fabric)
+            && site.land != Homeland::Desert
+        {
+            yard(site, lot, &block.face, name, &mut taken, out);
+        }
         if site.land == Homeland::Desert {
             continue;
         }
@@ -629,14 +748,20 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
             None => 0.8,
             _ => 0.18,
         };
-        let name = number(&[q as u64, *n as u64, 21]);
         let mut luck = Luck::of(&[name]);
         for i in 0..(trees + luck.unit()) as u64 {
             let back = lot.slab.half.y + 4.0 + 9.0 * luck.unit();
             let aside = luck.sway(1.2) * lot.slab.half.x;
             let at = lot.slab.at - front * back + lot.slab.along * aside;
             let size = luck.range(1.7, 4.0);
-            out.trees.push(tree(site, at, size, name.wrapping_add(i)));
+            let trunk = Slab {
+                at,
+                along: lot.slab.along,
+                half: p(0.45 * size, 0.45 * size),
+            };
+            if taken.is_free(&trunk, block.map(|b| &b.face)) {
+                out.trees.push(tree(site, at, size, name.wrapping_add(i)));
+            }
         }
     }
 }

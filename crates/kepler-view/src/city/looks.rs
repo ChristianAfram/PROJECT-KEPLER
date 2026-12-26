@@ -213,7 +213,8 @@ pub fn street(land: Homeland, era: Era) -> Lay {
     Lay {
         floor,
         tint: paint(tint),
-        share: 0.5,
+        // Pavements beside the carriageway came with the brick.
+        share: if era == Era::Stone { 0.1 } else { 0.5 },
         lamps,
     }
 }
