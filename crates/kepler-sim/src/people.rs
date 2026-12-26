@@ -159,7 +159,7 @@ impl Person {
 }
 
 /// Grams of grain equivalent a person needs per day.
-pub fn daily_need(age: i32) -> i64 {
+pub const fn daily_need(age: i32) -> i64 {
     match age {
         ..=3 => 360,
         4..=13 => 620,

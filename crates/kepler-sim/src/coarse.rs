@@ -60,17 +60,28 @@ const TRADES: [Occupation; 6] = [
     Occupation::Crafter,
 ];
 
+/// The place after all trades, for those who have none.
+const NO_TRADE: usize = TRADES.len();
+
+/// The place in [`TRADES`] of whatever somebody does, or [`NO_TRADE`]. A table, because
+/// everybody is asked every month and no two in a row do the same.
+static SLOTS: [u8; 8] = {
+    let mut slots = [NO_TRADE as u8; 8];
+    let mut n = 0;
+    while n < TRADES.len() {
+        slots[TRADES[n] as usize] = n as u8;
+        n += 1;
+    }
+    slots
+};
+
+fn slot_of(trade: Occupation) -> usize {
+    usize::from(SLOTS[trade as usize])
+}
+
 /// The place of a trade in [`TRADES`].
 fn trade_slot(trade: Occupation) -> Option<usize> {
-    match trade {
-        Occupation::Farmer => Some(0),
-        Occupation::Hunter => Some(1),
-        Occupation::Fisher => Some(2),
-        Occupation::Herder => Some(3),
-        Occupation::Woodcutter => Some(4),
-        Occupation::Crafter => Some(5),
-        Occupation::Child | Occupation::Elder => None,
-    }
+    Some(slot_of(trade)).filter(|slot| *slot != NO_TRADE)
 }
 
 /// From here on numbers are those of people nobody has seen, below it `PersonId`s.
@@ -122,6 +133,11 @@ impl Soul {
 
     pub fn age(&self, month: i32) -> i32 {
         (month - self.born).div_euclid(12)
+    }
+
+    /// Whether they are that old, which is quicker to say than how old they are.
+    fn is_aged(&self, years: i32, month: i32) -> bool {
+        month - self.born >= 12 * years
     }
 
     /// Whom a power can point at while they are counted.
@@ -773,12 +789,13 @@ impl Counts {
             }
         }
         self.need = self.homes.iter().map(|h| h.need).sum();
-        self.of_trade = [0; 6];
-        for soul in self.homes.iter().flat_map(|h| &h.souls) {
-            if let Some(slot) = trade_slot(soul.trade) {
-                self.of_trade[slot] += 1;
+        let mut of_trade = [0; NO_TRADE + 1];
+        for home in &self.homes {
+            for soul in &home.souls {
+                of_trade[slot_of(soul.trade)] += 1;
             }
         }
+        self.of_trade.copy_from_slice(&of_trade[..NO_TRADE]);
         self.count_hands();
     }
 

@@ -803,31 +803,32 @@ impl Counts {
         let held = self.edible(gains);
         let next = self.herd_haul(gains, horizon);
         let ahead = self.ahead(gains, furthest(horizon, next));
-        // Days that the food of `day` lasts, or, if it is enough, what is over.
-        let outlook = |day: i64, haul: i64| {
-            let food = held + haul + ahead.food(day);
-            let over = food - day * need;
+        // The day until which there is least a day of what is there and comes in, and the
+        // least that is over on any.
+        let (mut hardest, mut least_over) = ((i64::MAX, 1), i64::MAX);
+        self.checkpoints(horizon).for_each(|day| {
+            let food = held + ahead.food(day);
+            least_over = least_over.min(food - day * need);
+            if food * hardest.1 < hardest.0.saturating_mul(day) {
+                hardest = (food, day);
+            }
+        });
+        // How long the food until a day lasts.
+        let days = |(food, day): (i64, i64), over: i64| {
             if over < 0 {
-                Err(food * horizon / (day * need))
+                food * horizon / (day * need)
             } else {
-                Ok(over)
+                horizon + over / need
             }
         };
-        let days = |seen: Result<i64, i64>| seen.map_or_else(|d| d, |over| horizon + over / need);
-        let (mut lacking, mut least_over) = (None, i64::MAX);
-        for day in self.checkpoints(horizon) {
-            match outlook(day, 0) {
-                Ok(over) => least_over = least_over.min(over),
-                Err(days) => lacking = Some(lacking.map_or(days, |d: i64| d.min(days))),
-            }
-        }
-        // Days that lack something are always fewer than the horizon has.
-        let to_haul = days(lacking.map_or(Ok(least_over), Err));
+        let to_haul = days(hardest, least_over);
         let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
         let Some(haul) = next else {
             return (to_haul, covered(to_haul));
         };
-        let after = days(outlook(horizon + YEAR / DAY, haul));
+        let year_on = horizon + YEAR / DAY;
+        let food = held + haul + ahead.food(year_on);
+        let after = days((food, year_on), food - year_on * need);
         let foreseen = after.max((horizon + SPARE_DAYS) * e::FORESIGHT_PERCENT / 100);
         (to_haul.min(foreseen), covered(to_haul.min(after)))
     }

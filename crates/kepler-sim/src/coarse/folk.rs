@@ -10,7 +10,8 @@ use std::cmp::Reverse;
 use super::log::Told;
 use super::numbers::{demography as d, fever as v, migration as m, people as p};
 use super::{
-    Counts, Death, Fates, Gone, Home, Lived, NOBODY, Soul, homes, next_number, trade_slot,
+    Counts, Death, Fates, Gone, Home, Lived, NO_TRADE, NOBODY, Soul, homes, next_number, slot_of,
+    trade_slot,
 };
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Lesson};
@@ -48,6 +49,17 @@ pub(super) fn monthly_risks() -> &'static [f64; 128] {
         std::array::from_fn(|age| 1.0 - (1.0 - yearly_risk(age as i32)).powf(1.0 / 12.0))
     })
 }
+
+/// What somebody of an age needs a day.
+static NEEDS: [i32; 128] = {
+    let mut needs = [0; 128];
+    let mut age = 0;
+    while age < needs.len() {
+        needs[age] = daily_need(age as i32) as i32;
+        age += 1;
+    }
+    needs
+};
 
 fn risk(age: i32) -> f64 {
     monthly_risks()[age.clamp(0, 127) as usize]
@@ -121,10 +133,16 @@ impl Counts {
         for home in &mut self.homes {
             let mut n = 0;
             while n < home.souls.len() {
-                let soul = home.souls[n];
+                let soul = &home.souls[n];
                 let age = soul.age(now);
                 let nursed = if age <= d::OLD_AGE { nursing } else { 1.0 };
                 let background = risk(age) * nursed;
+                let roll = dice.unit();
+                let ails = soul.hungry | soul.weak | (i32::from(soul.health) < d::FRAIL_HEALTH);
+                if !ails && roll >= background {
+                    n += 1;
+                    continue;
+                }
                 let lost = lost_health(i32::from(soul.health));
                 let frailty =
                     1.0 + (d::FRAIL_MAX_FACTOR - 1.0) * lost / f64::from(d::FRAIL_HEALTH - 1);
@@ -134,7 +152,6 @@ impl Counts {
                 } else {
                     0.0
                 };
-                let roll = dice.unit();
                 if soul.health > 0 && roll >= background * frailty + extra {
                     n += 1;
                     continue;
@@ -153,7 +170,7 @@ impl Counts {
                     other += 1;
                     child |= age < super::numbers::works::CHILD_UNDER_AGE;
                 }
-                fates.death(&soul, tick, reason, false);
+                fates.death(soul, tick, reason, false);
                 home.lose(n);
             }
             if home.souls.is_empty() {
@@ -222,7 +239,19 @@ impl Counts {
     // ---- trades ------------------------------------------------------------
 
     fn working_life(&mut self, dice: &mut Dice, now: i32) {
+        // Who comes of age this month, or grows too old to work.
+        let turns = |soul: &Soul| {
+            let until = match soul.trade {
+                Occupation::Child => d::ADULT_AGE,
+                Occupation::Elder => i32::MAX / 12,
+                _ => d::RETIREMENT_AGE,
+            };
+            soul.is_aged(until, now)
+        };
         for h in 0..self.homes.len() {
+            if !self.homes[h].souls.iter().any(turns) {
+                continue;
+            }
             for n in 0..self.homes[h].souls.len() {
                 let soul = self.homes[h].souls[n];
                 let age = soul.age(now);
@@ -313,13 +342,14 @@ impl Counts {
         let mut born = 0;
         for home in &mut self.homes {
             for n in 0..home.souls.len() {
-                let mother = home.souls[n];
-                if mother.sex != Sex::Female
-                    || !mother.wed
-                    || now - mother.last_birth < BIRTH_SPACING
-                {
+                let mother = &home.souls[n];
+                let may = (mother.sex == Sex::Female)
+                    & mother.wed
+                    & (now - mother.last_birth >= BIRTH_SPACING);
+                if !may {
                     continue;
                 }
+                let mother = *mother;
                 let odds = fertility(
                     mother.age(now),
                     i32::from(mother.hunger),
@@ -352,14 +382,14 @@ impl Counts {
     fn weddings(&mut self, dice: &mut Dice, now: i32) {
         let free = |s: &Soul| {
             let (from, to) = d::MARRYING_AGES;
-            !s.wed && (from..=to).contains(&s.age(now))
+            !s.wed & s.is_aged(from, now) & !s.is_aged(to + 1, now)
         };
         let mut plots = i64::from(self.land.home_plots)
             - self.homes.iter().filter(|h| !h.souls.is_empty()).count() as i64;
         let grows = self.builds();
         let mut men: Vec<(usize, i32)> = Vec::new();
         for (h, home) in self.homes.iter().enumerate() {
-            let single = home.souls.iter().filter(|s| s.sex == Sex::Male && free(s));
+            let single = home.souls.iter().filter(|s| (s.sex == Sex::Male) & free(s));
             men.extend(single.map(|s| (h, s.born)));
         }
         let ample = self.market.band == StoreBand::Ample;
@@ -369,7 +399,7 @@ impl Counts {
             let brides: Vec<i32> = self.homes[bride_home]
                 .souls
                 .iter()
-                .filter(|s| s.sex == Sex::Female && free(s))
+                .filter(|s| (s.sex == Sex::Female) & free(s))
                 .map(|s| s.born)
                 .collect();
             for born in brides {
@@ -473,7 +503,7 @@ impl Counts {
     fn care(&mut self, dice: &mut Dice, now: i32) {
         let alone = |h: &Home| {
             !h.souls.is_empty()
-                && (h.souls.iter().all(|s| s.age(now) < d::ADULT_AGE)
+                && (h.souls.iter().all(|s| !s.is_aged(d::ADULT_AGE, now))
                     || matches!(&h.souls[..], [only] if only.age(now) > d::LONE_ELDER_AGE))
         };
         let mut heads = 0;
@@ -1022,26 +1052,26 @@ impl Home {
     /// What follows from who lives here now.
     pub(super) fn recount(&mut self, now: i32) {
         self.moved = false;
-        (self.need, self.workers) = (0, 0);
+        let (mut need, mut workers) = (0, 0);
         for soul in &mut self.souls {
             let age = soul.age(now);
-            self.need += daily_need(age);
-            self.workers += u8::from(soul.trade.works());
+            need += NEEDS[age.clamp(0, 127) as usize];
+            workers += u8::from(slot_of(soul.trade) != NO_TRADE);
             // A year older, a little less can be hoped for.
-            if self.settled && age > p::AGEING_AGE {
+            if self.settled & (age > p::AGEING_AGE) {
                 soul.health = soul.health.min(homes::ceiling(age) as i16);
             }
         }
+        (self.need, self.workers) = (i64::from(need), workers);
         self.count_hands();
     }
 
     pub(super) fn count_hands(&mut self) {
-        self.hands = [0; 6];
-        for soul in self.souls.iter().filter(|s| !s.weak) {
-            if let Some(slot) = trade_slot(soul.trade) {
-                let minutes = p::MINUTES_PER_HOUR as i32 * i32::from(soul.health) / MAX;
-                self.hands[slot] += minutes.unsigned_abs();
-            }
+        let mut hands = [0; NO_TRADE + 1];
+        for soul in &self.souls {
+            let minutes = p::MINUTES_PER_HOUR as i32 * i32::from(soul.health) / MAX;
+            hands[slot_of(soul.trade)] += minutes.unsigned_abs() * u32::from(!soul.weak);
         }
+        self.hands.copy_from_slice(&hands[..NO_TRADE]);
     }
 }
