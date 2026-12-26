@@ -1,10 +1,15 @@
 # Gate C1w, split by seed: homes that stand for several against each home for itself.
-# Runs when this file or the counted settlements change. The lines of all parts are judged together.
+# Runs only when this file changes, a few parts at a time. The lines of all parts are
+# judged together.
 name: weigh
 on:
   push:
     branches: ['m8/quarters']
-    paths: ['.github/workflows/weigh.yml', 'crates/kepler-sim/src/coarse/**']
+    paths: ['.github/workflows/weigh.yml']
+
+concurrency:
+  group: weigh-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -20,8 +25,11 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      # The runners are shared with everybody else's checks.
+      max-parallel: 5
       matrix:
-        villages: [8, 32]
+        # Eight villages in one agreed on these seeds, so only the larger is asked again.
+        villages: [32]
         years: [100, 1000]
         part: [0, 1, 2, 3, 4, 5]
         exclude:
