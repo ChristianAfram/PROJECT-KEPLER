@@ -12,7 +12,10 @@
 //! shared out evenly over the villages where anybody lives. The player can spend all of
 //! it in one. A god is forgotten when nobody anywhere has believed in it for a year.
 //!
-//! How they found each other and trade is up to [`crate::continent`].
+//! How they found each other and trade is up to [`crate::continent`]; how one may be
+//! ahead of the others within a month is in [`ahead`].
+
+pub mod ahead;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,7 +184,10 @@ impl Life {
 
     fn pass(&mut self, months: u32, room: &mut Hearths) {
         match self {
-            Self::Full(sim) => sim.advance(Tick::from(months) * MONTH),
+            Self::Full(sim) => {
+                let ahead = sim.world().tick.rem_euclid(MONTH);
+                sim.advance(Tick::from(months) * MONTH - ahead);
+            }
             Self::Coarse(far) => far.counts.step_months(i64::from(months), room),
         }
     }
@@ -313,6 +319,10 @@ impl Settlement {
         let Life::Full(sim) = &self.life else {
             return false;
         };
+        // People are counted by the month: the one begun is lived to its end first.
+        if self.ahead() > 0 {
+            return false;
+        }
         let mut far = Unwatched::leave(sim.as_ref().clone());
         far.counts.number_from(self.numbered);
         self.life = Life::Coarse(Box::new(far));
@@ -791,8 +801,8 @@ impl Settlements {
     }
 
     /// `false`, and nothing is logged, for an order that has no effect: to look where
-    /// somebody looks already or nobody lives, or to use a power that a counted village
-    /// does not feel or that costs more than there is.
+    /// somebody looks already or nobody lives, to look away within a month, or to use a
+    /// power that a counted village does not feel or that costs more than there is.
     pub fn apply(&mut self, order: Order) -> bool {
         let (Order::Look(id) | Order::LookAway(id) | Order::Give(id, _)) = order;
         if let Order::Give(id, command) = order {
@@ -815,7 +825,7 @@ impl Settlements {
         if !done {
             return false;
         }
-        let tick = self.tick;
+        let tick = self.tick + settlement.ahead();
         self.orders.push(LoggedOrder { tick, order });
         true
     }
@@ -970,6 +980,7 @@ impl Settlements {
     pub fn replay(mut self, orders: &[LoggedOrder], until: Tick, threads: usize) -> Self {
         for logged in orders {
             self.advance_to(logged.tick, threads);
+            self.run_to(logged);
             self.apply(logged.order);
         }
         self.advance_to(until, threads);

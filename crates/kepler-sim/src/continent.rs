@@ -28,11 +28,12 @@ use crate::clock::{Tick, YEAR};
 use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
 use crate::gods::WithGods;
+use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
-use crate::settlements::{Cited, Order, Place, Settlement, Settlements, Settling};
+use crate::settlements::{Cited, LoggedOrder, Order, Place, Settlement, Settlements, Settling};
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -52,6 +53,18 @@ const COURTING_DAYS: f64 = 2.0;
 pub struct Far {
     pub village: SettlementId,
     pub past: Place,
+}
+
+/// The number from which the hills and the river of a place are made. Those of the four
+/// first villages are made from the planet's own.
+pub fn seed_at(planet: u64, site: SiteId) -> u64 {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&planet.to_le_bytes());
+    hash.update(&site.0.to_le_bytes());
+    let mut seed = [0; 8];
+    hash.finalize_xof().fill(&mut seed);
+    // Half of them all, so that a few can be added to it.
+    u64::from_le_bytes(seed) >> 1
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +129,25 @@ impl Continent {
     /// See [`Settlements::apply`].
     pub fn apply(&mut self, order: Order) -> bool {
         self.villages.apply(order)
+    }
+
+    pub fn orders(&self) -> &[LoggedOrder] {
+        self.villages.orders()
+    }
+
+    /// See [`Settlements::run_ahead`].
+    pub fn run_ahead(&mut self, id: SettlementId, minutes: Tick) -> bool {
+        self.villages.run_ahead(id, minutes)
+    }
+
+    /// The land and the number from which the hills and the river of a village are made.
+    pub fn ground_of(&self, id: SettlementId) -> Option<(Homeland, u64)> {
+        let village = self.villages.get(id)?;
+        let seed = match village.mother {
+            Some(_) => self.seed_of(village.site),
+            None => self.planet.seed,
+        };
+        Some((village.life.homeland(), seed))
     }
 
     /// Hash of the complete state, history included.
@@ -269,13 +301,7 @@ impl Continent {
 
     /// A place keeps its hills and its river, whoever settles there and when.
     fn seed_of(&self, site: SiteId) -> u64 {
-        let mut hash = blake3::Hasher::new();
-        hash.update(&self.planet.seed.to_le_bytes());
-        hash.update(&site.0.to_le_bytes());
-        let mut seed = [0; 8];
-        hash.finalize_xof().fill(&mut seed);
-        // Half of them all, so that a few can be added to it.
-        u64::from_le_bytes(seed) >> 1
+        seed_at(self.planet.seed, site)
     }
 
     // ---- why ---------------------------------------------------------------
