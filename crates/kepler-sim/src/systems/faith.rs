@@ -556,8 +556,9 @@ fn passed_on(
 }
 
 /// What turned the village most since it was last told how it holds with this god:
-/// what raised the feeling that rose, or lowered the one that fell. If that only
-/// faded, all there is to cite is how it stood.
+/// who came and holds otherwise, or else what raised the feeling that rose or lowered
+/// the one that fell, or who went. Nothing that the last telling already knew of. If
+/// it only faded, all there is to cite is how it stood.
 fn turned_by(world: &World, god: God) -> Vec<EventId> {
     let Some(gods) = &world.gods else {
         return Vec::new();
@@ -570,17 +571,67 @@ fn turned_by(world: &World, god: God) -> Vec<EventId> {
     } else {
         (Feeling::Trust, trust)
     };
+    let heads = gods.faith.len() as i32;
+    // Whether these many could have made half of the difference.
+    let enough = |some: usize| some as i32 * MAX * 2 >= by.abs() * heads;
+
+    // How it would stand without those who came since.
+    let came = |p: &PersonId| world.person(*p).origin > mood;
+    let stayed = gods.faith.iter().filter(|(p, _)| !came(p));
+    let stayed: Vec<i32> = stayed.map(|(_, b)| b[god as usize].of(feeling)).collect();
+    let now = if feeling == Feeling::Trust {
+        trusted + trust
+    } else {
+        feared + fear
+    };
+    let without = stayed.iter().sum::<i32>() / stayed.len().max(1) as i32;
+    if (now - without) * by.signum() * 2 >= by.abs() {
+        let mut comings: Vec<EventId> = gods
+            .faith
+            .keys()
+            .filter(|p| came(p))
+            .map(|p| world.person(*p).origin)
+            .collect();
+        comings.sort_unstable();
+        comings.dedup();
+        return comings.into_iter().rev().take(3).collect();
+    }
+
     let held = gods.faith.values().map(|b| &b[god as usize]);
     let whys = held.filter_map(|f| match by {
         1.. => Some(f.why(feeling)),
         _ => f.lost(feeling),
     });
-    let causes = most_cited(world, whys);
-    if causes.is_empty() {
-        vec![mood]
-    } else {
-        causes
+    let new = |w: &Far| w.land == world.homeland && w.event > mood;
+    let whys: Vec<Far> = whys.filter(new).collect();
+    if enough(whys.len()) {
+        return most_cited(world, whys.into_iter());
     }
+    let since = world.events.iter().rev().take_while(|e| e.id > mood);
+    let went = since.filter(|e| {
+        matches!(
+            e.kind,
+            EventKind::Died { .. } | EventKind::Left { .. } | EventKind::SetOut { .. }
+        )
+    });
+    let went: Vec<&Event> = went.collect();
+    let told_at = world.events.get(mood).map_or(0, |e| e.tick);
+    let years = (world.tick - told_at) as f64 / YEAR as f64;
+    let kept = FADES
+        .iter()
+        .find(|(f, _)| *f == feeling)
+        .map_or(1.0, |(_, share)| 1.0 - f64::from(*share) / f64::from(MAX));
+    let held_then = if feeling == Feeling::Trust {
+        trusted
+    } else {
+        feared
+    };
+    let faded = f64::from(held_then) * (1.0 - kept.powf(years));
+    let only_faded = by < 0 && faded * 2.0 >= f64::from(-by);
+    if only_faded || !enough(went.iter().map(|e| e.people.len()).sum()) {
+        return vec![mood];
+    }
+    went.iter().take(3).map(|e| e.id).collect()
 }
 
 /// Up to three events that are the reason of most, of those in the log of this land.
@@ -612,6 +663,7 @@ mod tests {
     use crate::clock::{Date, MONTH};
     use crate::commands::{Command, Mark, act};
     use crate::customs::Tradition;
+    use crate::events::DeathReason;
     use crate::gods::WithGods;
     use crate::homeland::Homeland;
     use crate::ledger::Food;
@@ -914,5 +966,89 @@ mod tests {
         assert!(share(after[0].fear, 500) < share(after[0].trust, 800));
         assert_eq!(after[0].trust_why, before[0].trust_why);
         assert_eq!(after[1], before[1], "less than nothing cannot be held");
+    }
+
+    /// Everybody's trust in the player as the village was last told of it, by an event
+    /// of today, and what `turned_by` makes of it now.
+    fn told_at(world: &mut World, trust: i32) -> EventId {
+        let god = God::You;
+        let (fear, believers) = (0, 0);
+        let kind = EventKind::VillageFaithTurned {
+            god,
+            trust,
+            fear,
+            believers,
+        };
+        let mood = world.emit(kind, &[FOUNDING]);
+        let gods = world.gods.as_mut().expect("gods");
+        gods.of_mut(god).told = (trust, fear, mood);
+        mood
+    }
+
+    #[test]
+    fn a_village_turns_for_what_came_since_it_was_last_told() {
+        let mut world = world(Homeland::Valley, 1);
+        let sway = |world: &mut World, by: i32, why: Option<EventId>| {
+            let change = |p: &PersonId| Change {
+                person: *p,
+                god: God::You,
+                feeling: Feeling::Trust,
+                by,
+                why,
+            };
+            let all: Vec<Change> = world.residents.iter().map(change).collect();
+            world.sway_all(&all);
+        };
+        all_hold(&mut world, (0, 0), (0, 0));
+        let old = world.emit(EventKind::GranaryEmpty, &[FOUNDING]);
+        sway(&mut world, 600, Some(old));
+        sway(&mut world, -10, Some(old));
+        let mood = told_at(&mut world, 590);
+        // Years go by, and it only fades. What cost it a little long ago is not why.
+        world.tick += 6 * YEAR;
+        sway(&mut world, -150, None);
+        assert_eq!(turned_by(&world, God::You), [mood]);
+        let new = world.emit(EventKind::GranaryEmpty, &[FOUNDING]);
+        sway(&mut world, -250, Some(new));
+        assert_eq!(turned_by(&world, God::You), [new]);
+    }
+
+    #[test]
+    fn who_came_or_went_turned_the_village_and_not_what_a_few_credited() {
+        let mut world = world(Homeland::Valley, 1);
+        all_hold(&mut world, (0, 0), (0, 0));
+        let mood = told_at(&mut world, 0);
+        let few = world.residents[0];
+        let credited = world.emit(EventKind::GranaryEmpty, &[FOUNDING]);
+        world.sway(few, God::You, Feeling::Trust, 300, credited);
+        let half: Vec<PersonId> = world.residents[world.residents.len() / 2..].to_vec();
+        let came = world.emit(EventKind::Founding, &[FOUNDING]);
+        for person in &half {
+            world.people[person.index()].origin = came;
+            let gods = world.gods.as_mut().expect("gods");
+            gods.faith.get_mut(person).expect("listed")[0].trust = 800;
+        }
+        assert_eq!(turned_by(&world, God::You), [came]);
+
+        // They die, and nobody else holds less than before.
+        let trusted = gods_mean(&world);
+        let mood_then = told_at(&mut world, trusted);
+        assert!(mood_then > mood);
+        let died = EventKind::Died {
+            reason: DeathReason::Fever,
+            age: 30,
+        };
+        let mut gone = Vec::new();
+        for person in &half {
+            let event = world.emit_person(died.clone(), &[FOUNDING], *person);
+            world.part_with(*person, event);
+            gone.push(event);
+        }
+        let causes = turned_by(&world, God::You);
+        assert!(causes.len() == 3 && causes.iter().all(|c| gone.contains(c)));
+    }
+
+    fn gods_mean(world: &World) -> i32 {
+        world.gods.as_ref().expect("gods").mean(God::You).0
     }
 }

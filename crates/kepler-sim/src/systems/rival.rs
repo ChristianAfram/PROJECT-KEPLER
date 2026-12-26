@@ -104,7 +104,10 @@ impl System for Rival {
             (_, Some(_)) => character.eagerness.max(ANSWERING),
             _ => character.eagerness,
         };
-        let (stirred, idle) = (dice.chance(0.2), dice.chance(eager));
+        let (stirred, luck) = (dice.chance(0.2), dice.unit());
+        let idle = luck < eager;
+        // It would have let the day pass, had it not been asked or provoked.
+        let hurried = idle && luck >= character.eagerness;
         if !stirred && !idle {
             return;
         }
@@ -133,6 +136,7 @@ impl System for Rival {
         });
         // A prayer comes first, then a deed to answer.
         let deed = to_answer(world, gods).map(|a| a.1);
+        let hurried_by = prayer.map(|p| p.0).or(deed).filter(|_| hurried);
         for first in [prayer.map(|p| p.0), deed].into_iter().flatten() {
             if wants.iter().any(|w| w.causes.contains(&first)) {
                 wants.retain(|w| w.causes.contains(&first));
@@ -155,8 +159,14 @@ impl System for Rival {
             return;
         }
         let mut drawn = (dice.unit() * total as f64) as u64;
-        for (want, weight) in wants.into_iter().zip(weights) {
+        for (mut want, weight) in wants.into_iter().zip(weights) {
             if drawn < weight {
+                if let Some(event) = hurried_by
+                    && want.score < URGENT
+                    && !want.causes.contains(&event)
+                {
+                    want.causes.insert(0, event);
+                }
                 act(world, God::Rival, want.command, &want.causes);
                 return;
             }
@@ -681,5 +691,44 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(all[..i].iter().all(|b| a != b));
         }
+    }
+
+    #[test]
+    fn what_makes_it_act_sooner_is_among_the_causes() {
+        let mut w = world(1);
+        give(&mut w, 1_000_000);
+        let you = w.gods.as_mut().expect("gods").of_mut(God::You);
+        you.favour.transfer(Favour::Founding, Favour::Held, 1_000);
+        // It is prayed to, so that a deed of the player is not what its gifts are for.
+        let (heads, favour) = (9, 9);
+        let prayer = EventKind::Prayed {
+            god: God::Rival,
+            heads,
+            favour,
+        };
+        w.emit_favour(prayer, &[EventId(0)], &[], None);
+        let before = act(&mut w, God::You, Command::Rain { mm: 1 }, &[]);
+        w.tick += PRAYER_FRESH;
+        let (mut hurried, mut unhurried) = (0, 0);
+        for seed in 1..=300 {
+            let mut other = w.clone();
+            other.seed = seed;
+            other.tick += DAY;
+            let mut dice = other.dice("rival");
+            let (stirred, luck) = (dice.chance(0.2), dice.unit());
+            let own = luck < Character::of(seed).eagerness;
+            other.tick -= DAY;
+            if let Some((_, _, causes)) = days(&mut other, 1).into_iter().next()
+                && !stirred
+            {
+                if own {
+                    unhurried += 1;
+                } else {
+                    hurried += 1;
+                    assert!(causes.contains(&before), "seed {seed}: {causes:?}");
+                }
+            }
+        }
+        assert!(hurried > 0 && unhurried > 0, "{hurried}, {unhurried}");
     }
 }

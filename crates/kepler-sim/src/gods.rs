@@ -150,8 +150,11 @@ pub struct Faith {
     pub fear: i32,
     pub trust_why: Far,
     pub fear_why: Far,
-    /// By `Feeling as usize`: what last lowered it since, if anything did.
+    /// By `Feeling as usize`: what last lowered it since, as long as such losses
+    /// outweigh what merely faded.
     lost: [Option<Far>; 2],
+    /// By how much such losses still outweigh it.
+    outweighs: [i32; 2],
     /// What they no longer believe out of it for, if they once did and something
     /// took it from them. What only fades leaves nothing here.
     ended: [Option<Far>; 2],
@@ -166,6 +169,7 @@ impl Faith {
             trust_why: why,
             fear_why: why,
             lost: [None; 2],
+            outweighs: [0; 2],
             ended: [None; 2],
         }
     }
@@ -185,7 +189,7 @@ impl Faith {
     }
 
     /// The event that last lowered it since it last rose. `None` if it rose since, or
-    /// has only faded.
+    /// if more of it has faded than was taken: then a small old loss is not why.
     pub fn lost(&self, feeling: Feeling) -> Option<Far> {
         self.lost[feeling as usize]
     }
@@ -208,18 +212,26 @@ impl Faith {
         };
         let was = *held;
         *held = was.saturating_add(by).clamp(0, MAX);
-        let (lost, ended) = (
+        let (lost, outweighs, ended) = (
             &mut self.lost[feeling as usize],
+            &mut self.outweighs[feeling as usize],
             &mut self.ended[feeling as usize],
         );
         if *held > was {
             *cited = why.unwrap_or(*cited);
-            *lost = None;
+            (*lost, *outweighs) = (None, 0);
             if *held >= BELIEVES {
                 *ended = None;
             }
         } else if *held < was {
-            *lost = why.or(*lost);
+            let less = was - *held;
+            if why.is_some() {
+                (*lost, *outweighs) = (why, *outweighs + less);
+            } else if *outweighs > less {
+                *outweighs -= less;
+            } else {
+                (*lost, *outweighs) = (None, 0);
+            }
             if was >= BELIEVES && *held < BELIEVES {
                 *ended = *lost;
             }
@@ -390,7 +402,12 @@ impl Gods {
         self.faith.keys().eq(&world.residents)
             && self.faith.values().flatten().all(|f| {
                 let here = |why: Far| why.land != world.homeland || event(why.event);
-                felt(f.trust) && felt(f.fear) && f.reasons().all(here)
+                let weighed =
+                    |(lost, by): (&Option<Far>, i32)| felt(by) && lost.is_some() == (by > 0);
+                felt(f.trust)
+                    && felt(f.fear)
+                    && f.reasons().all(here)
+                    && f.lost.iter().zip(f.outweighs).all(weighed)
             })
             && self.standing.iter().all(|s| {
                 s.favour.is_possible()
@@ -1073,7 +1090,7 @@ mod tests {
         };
         let person = w.residents[0];
         for forge in [
-            |f: &mut Faith, why| f.lost[0] = why,
+            |f: &mut Faith, why| (f.lost[0], f.outweighs[0]) = (why, 1),
             |f: &mut Faith, why| f.ended[1] = why,
         ] {
             let held = &mut w.gods.as_mut().expect("gods").faith;
@@ -1084,5 +1101,31 @@ mod tests {
             let held = &mut w.gods.as_mut().expect("gods").faith;
             held.get_mut(&person).expect("a resident")[0] = before;
         }
+        // Nor can a loss outweigh anything that nothing took.
+        let held = &mut w.gods.as_mut().expect("gods").faith;
+        held.get_mut(&person).expect("a resident")[0].outweighs[0] = 1;
+        assert!(!gods(&w).is_possible(&w));
+    }
+
+    #[test]
+    fn a_small_old_loss_is_not_blamed_for_years_of_fading() {
+        let at = |n: u32| Far {
+            land: Homeland::Valley,
+            event: EventId(n),
+        };
+        let trust = Feeling::Trust;
+        let mut faith = Faith::new(800, 0, at(0));
+        faith.change(trust, -30, Some(at(1)));
+        faith.change(trust, -20, None);
+        assert_eq!(faith.lost(trust), Some(at(1)));
+        faith.change(trust, -20, None);
+        assert_eq!(faith.lost(trust), None);
+        // What fades below belief leaves no reason, what is taken does.
+        faith.change(trust, -500, None);
+        assert_eq!((faith.believes(), faith.ended(trust)), (false, None));
+        let mut faith = Faith::new(800, 0, at(0));
+        faith.change(trust, -450, Some(at(2)));
+        faith.change(trust, -60, None);
+        assert_eq!((faith.believes(), faith.ended(trust)), (false, Some(at(2))));
     }
 }
