@@ -49,6 +49,11 @@ impl Sim {
         &self.world
     }
 
+    /// For who moves things between worlds.
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
     pub fn hash(&self) -> StateHash {
         self.world.hash()
     }
@@ -69,6 +74,10 @@ impl Sim {
 
     pub fn advance_years(&mut self, years: i64) {
         self.advance(years * YEAR);
+    }
+
+    pub(crate) fn tell<T>(&mut self, news: impl FnOnce(&mut World) -> T) -> T {
+        news(&mut self.world)
     }
 
     pub(crate) fn into_world(self) -> World {

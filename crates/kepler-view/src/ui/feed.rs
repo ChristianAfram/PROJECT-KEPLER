@@ -223,6 +223,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::ShrineBegun { .. }
         | K::ShrineFinished { .. }
         | K::ShrineRuined { .. } => class(Tone::Faith, Filter::People, None),
+        K::Counted(_) => class(Tone::Life, Filter::All, None),
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
         K::SoilTurned { .. }

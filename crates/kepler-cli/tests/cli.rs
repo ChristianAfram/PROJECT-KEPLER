@@ -578,3 +578,79 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
     assert!(!ok(&dir, "status").contains("favour"));
     assert_eq!(ok(&dir, "faith"), "this world was founded without gods\n");
 }
+
+#[test]
+fn w1_a_planet_is_told_and_drawn() {
+    let dir = Dir::new("w1");
+    let told = ok(&dir, "planet --seed 3 --map planet.ppm");
+    for what in [
+        "land:",
+        "highest mountain:",
+        "longest river:",
+        "sites, desert:",
+        "first, snow:",
+        "hash:",
+    ] {
+        assert!(told.contains(what), "{told}");
+    }
+    let map = std::fs::read(dir.0.join("planet.ppm")).expect("a map");
+    let head = b"P6\n1800 900\n255\n";
+    assert!(map.starts_with(head));
+    assert_eq!(map.len(), head.len() + 1800 * 900 * 3);
+
+    let json = ok(&dir, "planet --seed 3 --json");
+    let hash = told
+        .lines()
+        .last()
+        .and_then(|l| l.split_whitespace().last());
+    assert!(json.contains(hash.expect("a hash")), "{json}");
+    assert_eq!(json.matches('{').count(), json.matches('}').count());
+    assert!(json.starts_with("{\"seed\":3,"), "{json}");
+    assert!(!dir.0.join("world.kepler").exists());
+    assert!(refused(&dir, "planet --seed 3 --map no/where.ppm").contains("cannot write"));
+}
+
+/// Whether it is fast enough depends on the machine, what it tells does not.
+#[test]
+fn w3_the_villages_of_a_planet_are_timed_and_their_books_agree() {
+    let dir = Dir::new("bench-world");
+    let told = |threads: u32| {
+        let line = format!("bench --world --years 30 --threads {threads}");
+        let out = String::from_utf8(cli(&dir, &line).stdout).expect("words");
+        let same = |l: &&str| {
+            ["settlements", "residents", "audit", "state"]
+                .iter()
+                .any(|w| l.starts_with(w))
+        };
+        out.lines()
+            .filter(same)
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let one = told(1);
+    assert!(
+        one.len() == 4 && one.contains(&"audit: clean".into()),
+        "{one:?}"
+    );
+    assert_eq!(one, told(2));
+    assert!(!cli(&dir, "bench --world --land snow").status.success());
+}
+
+/// Whoever runs a gate by this command must see a miss in the exit code too.
+#[test]
+fn a_comparison_fails_openly_when_it_is_not_met() {
+    let dir = Dir::new("compare");
+    let out = cli(&dir, "bench --compare 2 --years 2 --threads 2");
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    for land in Homeland::ALL {
+        let of_land = text.lines().filter(|l| l.starts_with(&land.to_string()));
+        assert_eq!(of_land.count(), 3, "{text}");
+    }
+    let verdict = text.lines().last().expect("a verdict");
+    let missed = text.lines().filter(|l| l.ends_with("NOT MET")).count();
+    assert_eq!(verdict.starts_with("NOT MET"), missed > 0, "{text}");
+    assert_eq!(out.status.success(), missed == 0, "{text}");
+    // One land or one seed says nothing about the gate.
+    assert!(!cli(&dir, "bench --compare 2 --land snow").status.success());
+    assert!(!cli(&dir, "bench --compare 1").status.success());
+}

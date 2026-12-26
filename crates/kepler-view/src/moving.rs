@@ -299,7 +299,8 @@ pub(crate) fn cover_first(world: &mut World) {
     if watched.is_none_or(|c| c.frames.is_some()) || world.resource::<Moving>().veil.is_some() {
         return;
     }
-    let under = if world.get_resource::<Screen>() == Some(&Screen::Title) {
+    let screen = world.get_resource::<Screen>();
+    let under = if matches!(screen, Some(Screen::Title | Screen::Planet)) {
         Under::World
     } else {
         Under::Land(world.resource::<Timeline>().shown())

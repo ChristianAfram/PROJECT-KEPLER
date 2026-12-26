@@ -11,9 +11,10 @@ use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, EventKind, EventLog, LeaveReason};
 use crate::gods::{God, Gods};
-use crate::homeland::{Homeland, Profile, Way};
+use crate::homeland::{Climate, Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
-use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::ledger::{Book, Census, Favour, Food, Money, Water};
+use crate::locale::Locale;
 use crate::names::Names;
 use crate::people::{
     Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
@@ -336,6 +337,9 @@ pub struct World {
     pub works: Works,
     /// `None` in a world founded without gods, where powers are free.
     pub gods: Option<Gods>,
+    /// `None` where the profile of the homeland says all. Not saved: the planet knows.
+    #[serde(skip)]
+    pub locale: Option<Locale>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -429,7 +433,7 @@ impl World {
     }
 
     /// What newborns and newcomers are called.
-    fn names(&self) -> &'static Names {
+    pub(crate) fn names(&self) -> &'static Names {
         if self.works.since > 0 {
             Names::of_old()
         } else {
@@ -515,6 +519,9 @@ impl World {
         if let Some(gods) = &self.gods {
             bytes = postcard::to_extend(gods, bytes).expect("gods serialise");
         }
+        if let Some(locale) = &self.locale {
+            bytes = postcard::to_extend(locale, bytes).expect("a locale serialises");
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -579,7 +586,8 @@ impl World {
                 let moved = self.events.iter().filter_map(|e| e.kind.favour());
                 let logged: i64 = moved.filter(|(of, _)| *of == god).map(|(_, n)| n).sum();
                 let of_god = gods.of(god);
-                let (held, error) = (of_god.held(), of_god.favour.error());
+                let lent = -of_god.favour.balance(Favour::Elsewhere);
+                let (held, error) = (of_god.held() - lent, of_god.favour.error());
                 check(
                     held == logged && error == 0,
                     format!("favour of {god} is {held}, the log says {logged}, off by {error}"),
@@ -607,6 +615,22 @@ impl World {
     }
 
     // ---- for systems -------------------------------------------------------
+
+    /// The homeland's, as it is in this place.
+    pub fn climate(&self) -> Climate {
+        let usual = self.homeland.profile().climate;
+        self.locale.map_or(usual, |l| l.climate(&usual))
+    }
+
+    /// By what the dice of the weather are thrown.
+    pub(crate) fn sky(&self) -> u64 {
+        self.locale.map_or(self.seed, |l| l.sky)
+    }
+
+    /// Factor on what a hectare bears.
+    pub(crate) fn fertility(&self) -> f64 {
+        self.locale.map_or(1.0, |l| l.soil)
+    }
 
     pub(crate) fn dice(&self, stream: &str) -> Dice {
         Dice::new(self.seed, stream, self.tick)
@@ -979,7 +1003,7 @@ impl World {
     }
 
     /// The only way to get a plot, so that `holders` misses nobody.
-    fn take_plot(&mut self, home: HouseholdId, plot: u32) {
+    pub(crate) fn take_plot(&mut self, home: HouseholdId, plot: u32) {
         self.households[home.index()].plot = Some(plot);
         self.holders.insert(plot, home);
     }
@@ -1060,7 +1084,7 @@ impl World {
     }
 
     /// Add to the person list and household. Ids are handed out in order.
-    fn enrol(&mut self, person: Person) {
+    pub(crate) fn enrol(&mut self, person: Person) {
         assert_eq!(person.id.index(), self.people.len());
         self.households[person.household.index()]
             .members
@@ -1141,23 +1165,34 @@ impl World {
             left: t.left,
             arrived: t.arrived,
         });
+        self.begin_month();
+    }
+
+    pub(crate) fn begin_month(&mut self) {
         self.tally = MonthTally {
-            rain_before: rained,
+            rain_before: self.water.volume(Water::Sky) + self.water.volume(Water::Summoned),
             ..MonthTally::default()
         };
     }
 
-    /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
-    pub(crate) fn found(seed: u64, valley: &Valley, tradition: Tradition) -> Self {
+    /// The land as its founders find it at the turn of a year, `now`, before any of
+    /// them is entered.
+    pub(crate) fn untouched(
+        seed: u64,
+        valley: &Valley,
+        locale: Option<Locale>,
+        tradition: Tradition,
+        now: Tick,
+    ) -> Self {
         let profile = valley.homeland.profile();
         let waters = &profile.waters;
         let founding = EventId(0);
         let mut events = EventLog::default();
-        events.push(0, EventKind::Founding, &[], &[], None, false);
+        events.push(now, EventKind::Founding, &[], &[], None, false);
         // The weather the founders found was not of their making: a root.
         let regime = Regime::Normal;
         let weather = events.push(
-            0,
+            now,
             EventKind::WeatherTurned { regime },
             &[],
             &[],
@@ -1165,7 +1200,7 @@ impl World {
             false,
         );
         let start = WaterMark {
-            tick: 0,
+            tick: now,
             soil_permille: waters.soil_permille as i32,
             river_level_mm: 800,
             rained_um: 0,
@@ -1175,11 +1210,12 @@ impl World {
             from: start,
             furthest: start,
         };
-        let land = valley.land();
+        let land = locale.map_or_else(|| valley.land(), |l| l.land(valley.land()));
+        let climate = locale.map_or(profile.climate, |l| l.climate(&profile.climate));
         let mut world = Self {
             seed,
             homeland: valley.homeland,
-            tick: 0,
+            tick: now,
             land,
             weather: WeatherState {
                 regime,
@@ -1192,7 +1228,7 @@ impl World {
                 held_until: None,
                 held: Vec::new(),
                 rain_commands: Vec::new(),
-                mean_c: profile.climate.mean_c - profile.climate.year_swing_c,
+                mean_c: climate.mean_c - climate.year_swing_c,
                 winter_event: None,
                 last_cold: None,
             },
@@ -1227,7 +1263,7 @@ impl World {
                 last_harvest: None,
                 last_harvest_grams: 0,
             },
-            livings: LivingsState::founded(profile, &land),
+            livings: LivingsState::founded(profile, &land, locale.as_ref()),
             economy: EconomyState {
                 price: BASE_PRICE,
                 price_logged: BASE_PRICE,
@@ -1257,8 +1293,33 @@ impl World {
             works: Works::default(),
             gods: None,
             on_a_road: false,
+            locale,
         };
+        for (bucket, um) in [
+            (Water::Soil, SOIL_CAPACITY_UM * waters.soil_permille / 1000),
+            (Water::Groundwater, waters.groundwater_um),
+            (Water::River, waters.river_um),
+        ] {
+            world.water.transfer(Water::Founding, bucket, um);
+        }
+        world
+    }
 
+    /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
+    pub(crate) fn found(seed: u64, valley: &Valley, tradition: Tradition) -> Self {
+        Self::found_at(seed, valley, None, tradition)
+    }
+
+    /// The same where a planet says what the place is like.
+    pub(crate) fn found_at(
+        seed: u64,
+        valley: &Valley,
+        locale: Option<Locale>,
+        tradition: Tradition,
+    ) -> Self {
+        let profile = valley.homeland.profile();
+        let founding = EventId(0);
+        let mut world = Self::untouched(seed, valley, locale, tradition, 0);
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
             let surnames = world.names().surnames;
@@ -1283,13 +1344,6 @@ impl World {
         world
             .money
             .transfer(Money::Founding, Money::Treasury, profile.founding.treasury);
-        for (bucket, um) in [
-            (Water::Soil, SOIL_CAPACITY_UM * waters.soil_permille / 1000),
-            (Water::Groundwater, waters.groundwater_um),
-            (Water::River, waters.river_um),
-        ] {
-            world.water.transfer(Water::Founding, bucket, um);
-        }
         // Founded in midwinter: enough until the first harvest, and some spare.
         let grain = world.daily_need() * profile.founding.grain_months * MONTH / DAY;
         world.food.transfer(Food::Founding, Food::Granary, grain);
@@ -1302,10 +1356,13 @@ impl World {
 
 impl LivingsState {
     /// Untouched stocks, with the feed of a good summer.
-    fn founded(profile: &Profile, land: &Land) -> Self {
+    fn founded(profile: &Profile, land: &Land, locale: Option<&Locale>) -> Self {
         let stocks = profile.livings.iter().map(|living| {
             let (grams, feed) = match &living.way {
-                Way::Breeds(b) => (FOUNDING_STOCK * full_stock(living, land), b.feed_max * 0.7),
+                Way::Breeds(b) => (
+                    FOUNDING_STOCK * full_stock(living, land, locale),
+                    b.feed_max * 0.7,
+                ),
                 Way::Ripens { .. } => (0.0, 0.0),
             };
             StockState {

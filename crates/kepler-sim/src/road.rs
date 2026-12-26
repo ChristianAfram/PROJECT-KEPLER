@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, Date, MONTH, Season, Tick};
+use crate::coarse::log::Told;
 use crate::commands::Recent;
 use crate::customs::{Custom, CustomKind};
 use crate::events::EventKind;
@@ -240,7 +241,7 @@ const LEAST_LOAD_G: i64 = 500_000;
 /// What a caravan costs its village, there and back, pence per tonne and day.
 const PENCE_PER_TONNE_DAY: i64 = 800;
 /// Households that share the drivers' wages of one caravan.
-const DRIVERS: usize = 4;
+pub(crate) const DRIVERS: usize = 4;
 /// Most of its treasury that a village spends on food in a month, percent. More
 /// would leave too little for wages, and those without starve first.
 const PURSE_PERCENT: i64 = 15;
@@ -300,7 +301,7 @@ fn wanted(world: &World, ask: i64) -> i64 {
 
 /// Why a village buys: its open low or empty store or, if that is well, the haul
 /// that does not suffice alone.
-fn need_event(world: &World) -> EventId {
+pub(crate) fn need_event(world: &World) -> EventId {
     match world.economy.store_band {
         StoreBand::Ample => economy::main_haul(world),
         _ => world.economy.store_event,
@@ -333,7 +334,7 @@ impl World {
     }
 
     /// The poorest homes with somebody who can work.
-    fn drivers(&self) -> Vec<HouseholdId> {
+    pub(crate) fn drivers(&self) -> Vec<HouseholdId> {
         let works = |p: &PersonId| self.person(*p).occupation.works();
         let homes = self.resident_households();
         let mut homes: Vec<(i64, HouseholdId)> = homes
@@ -644,6 +645,10 @@ impl World {
         let net = self.events.iter().map(|e| match e.kind {
             EventKind::SetOut { .. } => -(e.people.len() as i64),
             EventKind::Settled { .. } | EventKind::TurnedAway { .. } => e.people.len() as i64,
+            EventKind::Counted(Told::Founders { heads, .. } | Told::WedAway { heads }) => {
+                -i64::from(heads)
+            }
+            EventKind::Counted(Told::WedHere { heads, .. }) => i64::from(heads),
             _ => 0,
         });
         net.sum()

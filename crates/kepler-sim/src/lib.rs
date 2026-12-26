@@ -13,7 +13,9 @@
 
 pub mod chronicle;
 pub mod clock;
+pub mod coarse;
 pub mod commands;
+pub mod continent;
 pub mod customs;
 pub mod dice;
 pub mod events;
@@ -21,12 +23,15 @@ pub mod gods;
 pub mod homeland;
 pub mod ids;
 pub mod ledger;
+pub mod locale;
 pub mod names;
 pub mod narrate;
 pub mod people;
+pub mod planet;
 pub mod realm;
 pub mod road;
 pub mod save;
+pub mod settlements;
 pub mod sim;
 pub mod systems;
 pub mod valley;

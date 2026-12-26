@@ -18,6 +18,7 @@ use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
+use crate::globe::many::Many;
 use crate::keys::{Act, Acts, Keys};
 use crate::quality::Quality;
 use crate::screen::{Bare, Screen};
@@ -55,6 +56,9 @@ enum Page {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Do {
     Continue,
+    Planet,
+    /// A new world of many villages, watched from above.
+    Many,
     NewWorld,
     Worlds,
     Settings,
@@ -184,7 +188,7 @@ impl Menu {
         let root = match screen {
             Screen::Title => Page::Title,
             Screen::Paused => Page::Pause,
-            Screen::Playing => return None,
+            Screen::Playing | Screen::Planet => return None,
         };
         Some(self.stack.last().map_or(root, |(page, _)| *page))
     }
@@ -248,6 +252,13 @@ fn menu_keys(
     let failed = worlds.as_ref().is_some_and(|w| w.failure.is_some());
     let leaving = menu.then.is_some() || worlds.is_some_and(|w| w.is_opening());
     let was = std::mem::replace(&mut *was_up, *screen != Screen::Playing);
+    // The planet reads its own keys.
+    if *screen == Screen::Planet {
+        if was {
+            input.clear();
+        }
+        return;
+    }
     // Help has no second key.
     let asked = input.just_pressed(keys.of(Act::Help));
     if *screen == Screen::Playing {
@@ -406,6 +417,15 @@ fn act_on(world: &mut World, what: Do) {
             if let Some(entry) = latest.and_then(|list| list.into_iter().next()) {
                 begin(world, Then::Open(entry.path));
             }
+        }
+        Do::Many => {
+            world.insert_resource(Many::start(clock_seed(), 0));
+            world.resource_mut::<Menu>().close_all();
+            world.resource_mut::<Screen>().set_if_neq(Screen::Planet);
+        }
+        Do::Planet => {
+            world.resource_mut::<Menu>().close_all();
+            world.resource_mut::<Screen>().set_if_neq(Screen::Planet);
         }
         Do::NewWorld => {
             let seed = clock_seed();
@@ -699,7 +719,8 @@ fn watch(
     if menu.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
         menu.notice = None;
     }
-    if *screen == Screen::Playing && (!menu.stack.is_empty() || menu.waiting.is_some()) {
+    let gone = matches!(*screen, Screen::Playing | Screen::Planet);
+    if gone && (!menu.stack.is_empty() || menu.waiting.is_some()) {
         menu.close_all();
     }
 }

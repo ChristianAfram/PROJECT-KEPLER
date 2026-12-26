@@ -599,8 +599,9 @@ pub(super) fn most_cited(world: &World, whys: impl Iterator<Item = Far>) -> Vec<
 /// to other lands they have a say too: see [`crate::realm`].
 fn keep_watch(world: &mut World) {
     let forgotten = world.watch_believers();
+    let one_of_many = world.gods.as_ref().is_some_and(|g| g.one_of_many);
     for god in God::ALL {
-        if forgotten[god as usize] && !world.on_a_road {
+        if forgotten[god as usize] && !world.on_a_road && !one_of_many {
             world.forget_god(god);
         }
     }

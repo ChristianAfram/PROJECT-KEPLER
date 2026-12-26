@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
+use crate::coarse::belief::Creed;
 use crate::commands::Command;
 use crate::dice::Dice;
 use crate::events::{EventKind, EventLog, Far};
@@ -168,6 +169,32 @@ impl Faith {
             lost: [None; 2],
             ended: [None; 2],
         }
+    }
+
+    /// What somebody holds by now, of whom only that was counted. `before` is what they
+    /// held when last seen. `raised` and `lowered` are what moved it since, if anything
+    /// did.
+    pub(crate) fn counted(
+        before: Self,
+        held: [i32; 2],
+        raised: [Option<Far>; 2],
+        lowered: [Option<Far>; 2],
+    ) -> Self {
+        let mut now = before;
+        [now.trust, now.fear] = held;
+        now.trust_why = raised[0].unwrap_or(now.trust_why);
+        now.fear_why = raised[1].unwrap_or(now.fear_why);
+        for (n, feeling) in Feeling::ALL.into_iter().enumerate() {
+            if raised[n].is_some() || lowered[n].is_some() {
+                now.lost[n] = lowered[n];
+            }
+            if held[n] >= BELIEVES {
+                now.ended[n] = None;
+            } else if before.of(feeling) >= BELIEVES {
+                now.ended[n] = now.lost[n];
+            }
+        }
+        now
     }
 
     pub fn of(&self, feeling: Feeling) -> i32 {
@@ -338,6 +365,10 @@ pub struct Gods {
     pub shrines: Vec<Shrine>,
     /// Events from this number on have not been judged by `systems::faith` yet.
     pub judged: u32,
+    /// Whether they know other villages, see [`crate::settlements`]: then nobody here
+    /// can tell that a god is forgotten.
+    #[serde(skip)]
+    pub(crate) one_of_many: bool,
 }
 
 impl Gods {
@@ -485,7 +516,7 @@ pub fn did(events: &EventLog, what: EventId, god: God) -> bool {
 }
 
 /// How long a power goes on by itself.
-fn lasts(command: &Command) -> Tick {
+pub(crate) fn lasts(command: &Command) -> Tick {
     match command.bounded() {
         Command::Drought { years } | Command::Cold { years } | Command::Fair { years } => {
             Tick::from(years) * YEAR
@@ -531,6 +562,59 @@ impl World {
             faith: faith.collect(),
             shrines: Vec::new(),
             judged: self.events.len() as u32,
+            one_of_many: false,
+        };
+        for god in God::ALL {
+            let (trust, fear) = gods.mean(god);
+            let told = &mut gods.of_mut(god).told;
+            (told.0, told.1) = (trust, fear);
+        }
+        self.gods = Some(gods);
+    }
+
+    /// Founders from another village bring the gods they had there, who can spend what
+    /// they are given anywhere, and get nothing for a new village.
+    pub(crate) fn gods_follow(&mut self, creed: &Creed) {
+        let founding = EventId(0);
+        let standing = God::ALL.map(|god| {
+            let lost = creed.is_lost(god);
+            let event = if lost {
+                self.emit(EventKind::GodForgotten { god }, &[founding])
+            } else {
+                self.emit(EventKind::GodCame { god, favour: 0 }, &[founding])
+            };
+            Standing {
+                favour: Book::default(),
+                last_believed: self.tick,
+                last_loss: event,
+                last_deed: None,
+                lost: lost.then_some(event),
+                told: (0, 0, event),
+            }
+        });
+        let why = self.here(founding);
+        // Who of them holds how much nobody counted.
+        let mut dice = self.dice("faith of founders");
+        let mut held: BTreeMap<PersonId, [[i32; 2]; 2]> = BTreeMap::new();
+        for god in God::ALL {
+            for feeling in Feeling::ALL {
+                let residents = self.residents.iter();
+                let mut lots: Vec<_> = residents.map(|p| (dice.below(1 << 30), *p)).collect();
+                lots.sort_unstable();
+                let much = creed.drawn(god, feeling, lots.len());
+                for ((_, person), much) in lots.into_iter().zip(much) {
+                    held.entry(person).or_default()[god as usize][feeling as usize] = much;
+                }
+            }
+        }
+        let faith = held.into_iter();
+        let faith = faith.map(|(p, held)| (p, held.map(|[t, f]| Faith::new(t, f, why))));
+        let mut gods = Gods {
+            standing,
+            faith: faith.collect(),
+            shrines: Vec::new(),
+            judged: self.events.len() as u32,
+            one_of_many: true,
         };
         for god in God::ALL {
             let (trust, fear) = gods.mean(god);
@@ -632,6 +716,16 @@ impl World {
 }
 
 impl Standing {
+    /// Let it have so much to spend here, at the cost of the other villages it knows.
+    pub(crate) fn hand(&mut self, favour: i64) {
+        let more = favour - self.held();
+        if more > 0 {
+            self.favour.transfer(Favour::Elsewhere, Favour::Held, more);
+        } else if more < 0 {
+            self.favour.transfer(Favour::Held, Favour::Elsewhere, -more);
+        }
+    }
+
     pub(crate) fn is_forgotten(&self, now: Tick) -> bool {
         self.lost.is_none() && now - self.last_believed >= FORGOTTEN_AFTER
     }

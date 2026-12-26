@@ -1,7 +1,8 @@
 name: ci
 on:
   push:
-    branches: [main]
+    # And the branches on which parts of a milestone are written.
+    branches: [main, 'm[0-9]*/**']
   pull_request:
 
 concurrency:
@@ -50,14 +51,40 @@ jobs:
   sim:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # The gates older than gods and ties, without them and with both.
+        both: ['off', 'on']
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
+      KEPLER_GODS: ${{ matrix.both }}
+      KEPLER_TIES: ${{ matrix.both }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli
+      - name: All but gates W2 and W6, which have the job `world`
+        run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli -- --skip w2_ --skip w6_
+
+  # A thousand years of ten continents, and of ten that no rule was tuned with.
+  world:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        first_seed: [1, 11]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      KEPLER_FIRST_SEED: ${{ matrix.first_seed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test -p kepler-sim --test planet -- --nocapture w2_ w6_
 
   windows:
     runs-on: windows-latest

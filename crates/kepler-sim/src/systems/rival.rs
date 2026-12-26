@@ -197,26 +197,30 @@ impl Character {
     }
 
     /// Chance a day that it answers a prayer.
-    fn heeds(&self) -> f64 {
+    pub(crate) fn heeds(&self) -> f64 {
         0.6 + f64::from(self.kindness) / 2500.0
     }
 
-    fn taste(&self, command: Command) -> u64 {
-        let kind = match command {
-            Command::Drought { .. } => 0,
-            Command::Rain { .. } => 1,
-            Command::GiftGrain { .. } => 2,
-            Command::Cold { .. } => 3,
-            Command::Fair { .. } => 4,
-            Command::OpenStores { .. } => 5,
-            Command::GiftMoney { .. } => 6,
-            Command::Settlers { .. } => 7,
-            Command::Fever { .. } => 8,
-            Command::Strike { .. } => 9,
-            Command::Heal { .. } => 10,
-            Command::Inspire { .. } => 11,
-        };
-        self.likes[kind]
+    pub(crate) fn taste(&self, command: Command) -> u64 {
+        self.likes[kind_of(command)]
+    }
+}
+
+/// The powers in a row.
+pub(crate) fn kind_of(command: Command) -> usize {
+    match command {
+        Command::Drought { .. } => 0,
+        Command::Rain { .. } => 1,
+        Command::GiftGrain { .. } => 2,
+        Command::Cold { .. } => 3,
+        Command::Fair { .. } => 4,
+        Command::OpenStores { .. } => 5,
+        Command::GiftMoney { .. } => 6,
+        Command::Settlers { .. } => 7,
+        Command::Fever { .. } => 8,
+        Command::Strike { .. } => 9,
+        Command::Heal { .. } => 10,
+        Command::Inspire { .. } => 11,
     }
 }
 

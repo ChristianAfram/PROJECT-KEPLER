@@ -142,6 +142,14 @@ impl Timeline {
         }
     }
 
+    /// The seed everything was founded from, lands and planet alike.
+    pub fn seed(&self) -> u64 {
+        match &self.held {
+            Held::Land(sim) => sim.world().seed,
+            Held::Realm(realm) => realm.seed,
+        }
+    }
+
     /// The shown land.
     pub fn world(&self) -> &World {
         &self.held.worlds()[self.shown]

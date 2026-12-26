@@ -962,3 +962,35 @@ fn a_new_world_has_gods_unless_the_player_says_no() {
         assert_eq!(timeline.world().gods.is_some(), gods);
     }
 }
+
+#[test]
+fn the_title_leads_to_the_planet_and_no_menu_answers_there() {
+    let mut game = Game::on(Screen::Title);
+    assert!(game.find(Do::Planet).is_some());
+    game.walk_to(Do::Planet);
+    game.key(KeyCode::Enter);
+    assert_eq!(game.screen(), Screen::Planet);
+    assert_eq!(game.page(), None);
+    assert_eq!(game.find(Do::NewWorld), None, "the title is gone");
+    // The planet's own keys are not the menu's to take.
+    game.key(KeyCode::Escape);
+    assert_eq!(game.screen(), Screen::Planet);
+    game.app.insert_resource(Screen::Title);
+    game.update();
+    game.update();
+    assert!(game.find(Do::Planet).is_some(), "and back");
+}
+
+#[test]
+fn the_title_begins_a_world_of_many_apart_from_the_valley() {
+    let mut game = Game::on(Screen::Title);
+    game.walk_to(Do::Many);
+    game.key(KeyCode::Enter);
+    assert_eq!(game.screen(), Screen::Planet);
+    assert_eq!(game.page(), None);
+    assert!(
+        game.app
+            .world()
+            .contains_resource::<crate::globe::many::Many>()
+    );
+}
