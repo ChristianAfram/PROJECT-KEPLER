@@ -154,7 +154,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
 | 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | done: ways that grow by use and fade, boats, 8,590 to 12,816 places per planet, planet version 2; whole sim and CLI suite green in the agent's run |
 | 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | first form done: the orbit view is accepted from its pictures (304 viewer tests, agent's run); the ground from 5 to 200 km and the speed of a close view (0.2 to 0.35 s a square) are not good enough, second round running |
-| 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | running |
+| 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | W2 passes in the agent's run: 9 of 10 seeds have 300 living settlements or more after 1,000 years (286 to 761), 1.32 ms a village and year, 179 MB; party size and weddings between villages were balanced with seeds 1 to 10 in view, so seeds 11 to 20 are run as a check. Going on with climate of the real place, trade (W6), towns (W5, out of reach so far: factor 1.5 of 10), a save file, W4 |
 | 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
 | 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | done: 12 of 12 fixed, B2 to B5 green in the agent's run (rival ahead in 17 of 40, 13 before two ranges of its character were changed), log +52 % against the player's deeds only (was +61 %); merged into `kepler/m5` (b02a7ba), the orchestrator's own run is under way |
 | 88 | Belief, ties and lasting references in counted villages (`m7/belief`) | opus | high | running |
@@ -163,6 +163,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
 | 89 | M5 check of the fixes of row 87 (read only) | opus | medium | running |
 | 90 | M9 stub for tales and lives, then R1 Tales: gates Y1 and Y2 in the four lands (`m9/tales`) | opus | high | running |
+| 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map`) | sonnet | medium | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
@@ -171,3 +172,6 @@ machine does (4 cores): at most five that build and test, the rest read and desi
 by the engine agent when it is done with speed; milestone 8 uses it. Order after 2.0: R3 One life and R1 Tales before milestone 8 touches the same
 files. S2 is tried before any screen of a life is built. The first ship stays promised in `docs/PLAN.md`: it needs crafts later than iron and letters,
 which package R3 adds after 2.1; if that fails it is cut there and said so. Everything of 2.1 and 2.3 together aims at 0.1 ms a village and year.
+
+**Decided on the world of villages, 26 December 2026.** Climate of the real place comes before trade and towns, because it makes places unlike. Folding
+of old events waits: 179 MB of 2 GB are used, and folding loses causes. `w2` took 96 minutes on the crowded machine: it gets a CI job of its own.
