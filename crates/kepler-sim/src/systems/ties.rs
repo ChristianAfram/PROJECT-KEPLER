@@ -46,7 +46,7 @@ use crate::ledger::Food;
 use crate::people::{Occupation, Person};
 use crate::systems::{System, demography};
 use crate::ties::{
-    Bonds, FEUD_AT, FRIENDS_AT, Feud, GRUDGE_AT, LOVE_AT, PROUD_FEUD_AT, TieKind, Ties, Trait,
+    Bonds, FEUD_AT, FRIENDS_AT, Feud, GRUDGE_AT, LOVE_AT, PROUD_FEUD_AT, Tie, TieKind, Ties, Trait,
 };
 use crate::valley::Valley;
 use crate::world::{StoreBand, World};
@@ -754,20 +754,27 @@ impl Village<'_> {
         } else {
             by
         };
+        // What they were to each other until now, which the coldness undoes.
+        let was = self.ties.get(from, to).copied();
         self.ties.add(from, to, -by, causes[0], self.world.tick);
-        self.name_coldness(from, to, causes);
+        self.name_coldness(from, to, was, causes);
     }
 
-    fn name_coldness(&mut self, from: PersonId, to: PersonId, causes: &[EventId]) {
+    fn name_coldness(
+        &mut self,
+        from: PersonId,
+        to: PersonId,
+        was: Option<Tie>,
+        causes: &[EventId],
+    ) {
         let Some(tie) = self.ties.get(from, to).copied() else {
             return;
         };
         if tie.warmth <= GRUDGE_AT && tie.kind != TieKind::Grudge {
             // How they met says little; what they were to each other a lot.
             let mut causes = causes.to_vec();
-            if matches!(tie.kind, TieKind::Friend | TieKind::Love | TieKind::Kin) {
-                causes.push(tie.why);
-            }
+            let close = |t: &Tie| matches!(t.kind, TieKind::Friend | TieKind::Love | TieKind::Kin);
+            causes.extend(was.filter(close).map(|t| t.why));
             let event = self.log(EventKind::FellOut, &causes, [from, to]);
             let now = self.world.tick;
             self.ties.name(from, to, TieKind::Grudge, event, now);
@@ -1092,6 +1099,21 @@ mod tests {
     }
 
     #[test]
+    fn who_loses_a_friend_remembers_the_friendship() {
+        with(&mut village(), |v| {
+            let [a, b] = two_heads(v);
+            v.warm(a, b, FRIENDS_AT, EventId(0));
+            let friends = *v.ties.get(a, b).expect("friends");
+            assert_eq!(friends.kind, TieKind::Friend);
+            v.slight(a, b, 1000, &[EventId(1)]);
+            let log = v.world.events.iter();
+            let fell_out = log.filter(|e| e.kind == EventKind::FellOut).last();
+            let causes = &fell_out.expect("logged").causes;
+            assert_eq!(causes, &[EventId(1), friends.why]);
+        });
+    }
+
+    #[test]
     fn the_stubborn_accept_no_help_as_peace() {
         for (traits, open) in [(&[][..], false), (&[Trait::Stubborn][..], true)] {
             with(&mut village(), |v| {
@@ -1115,8 +1137,7 @@ mod tests {
         assert_eq!(goer(&world, &could, could[1]), could[3]);
     }
 
-    /// Two grown people of the village who could marry, and somebody who could marry
-    /// the first of them as well.
+    /// Somebody of the village, and two whom they could marry.
     fn could_marry(v: &Village) -> [PersonId; 3] {
         let world = &*v.world;
         let free = |p: &&PersonId| demography::may_marry(world, world.person(**p));
@@ -1134,7 +1155,7 @@ mod tests {
     #[test]
     fn who_comes_to_love_the_one_who_loves_them_is_loved_back() {
         with(&mut village(), |v| {
-            let [a, b, other] = could_marry(v);
+            let [b, a, other] = could_marry(v);
             // B loves somebody and A loves B. Then the other is gone.
             v.warm(b, other, LOVE_AT, EventId(0));
             v.warm(a, b, LOVE_AT, EventId(0));
