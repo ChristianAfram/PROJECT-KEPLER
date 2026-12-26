@@ -432,6 +432,8 @@ impl Gods {
 /// | lightning | 120 |
 /// | healing | 40 |
 /// | an idea | 80 |
+/// | a dream | 60 |
+/// | living a life | nothing |
 pub fn price(command: &Command) -> i64 {
     match command.bounded() {
         Command::Drought { years } | Command::Cold { years } => 250 * i64::from(years),
@@ -445,6 +447,8 @@ pub fn price(command: &Command) -> i64 {
         Command::Strike { .. } => 120,
         Command::Heal { .. } => 40,
         Command::Inspire { .. } => 80,
+        Command::Dream { .. } => 60,
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => 0,
     }
 }
 

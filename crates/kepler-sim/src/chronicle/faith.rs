@@ -129,6 +129,12 @@ fn seen(world: &World, command: Command) -> String {
         Command::Inspire { person: id, work } => {
             format!("{} woke with the idea of a {}", person(id), work.title())
         }
+        Command::Dream { person: id, .. } => {
+            format!("{} dreamt of how it was in the old days", person(id))
+        }
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {
+            "Somebody was not quite themselves".into()
+        }
     }
 }
 
@@ -178,6 +184,8 @@ fn sent_thing(command: Command) -> &'static str {
         Command::Strike { .. } => "the lightning",
         Command::Heal { .. } => "the healing",
         Command::Inspire { .. } => "the new idea",
+        Command::Dream { .. } => "the dream",
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => "the borrowed life",
     }
 }
 

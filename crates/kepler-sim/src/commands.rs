@@ -18,12 +18,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::Tradition;
-use crate::events::EventKind;
+use crate::events::{EventKind, Refusal};
 use crate::gods::{God, price};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
+use crate::life::Choice;
 use crate::people::{MAX, Occupation};
 use crate::systems::{fire, migration};
+use crate::tales::{Slot, TaleId};
 use crate::works::{Idea, Stage, WorkKind};
 use crate::world::{Regime, World};
 
@@ -70,6 +72,20 @@ pub enum Command {
     /// Put an idea into somebody's head. Whether the village follows is its own
     /// affair.
     Inspire { person: PersonId, work: WorkKind },
+    /// Let somebody dream a story as it truly was in one slot, or with this god as
+    /// the doer of what the other did. Whether the village follows is up to who
+    /// listens to them.
+    Dream {
+        person: PersonId,
+        tale: TaleId,
+        slot: Slot,
+    },
+    /// Live this person's life from now on.
+    Live { person: PersonId },
+    /// Decide something as the person whose life is lived.
+    Choose { choice: Choice },
+    /// Be nobody's hands again.
+    LeaveLife,
 }
 
 /// Something in the village that can be pointed at.
@@ -93,7 +109,13 @@ impl Command {
             Self::GiftMoney { pounds } => pounds,
             Self::Settlers { households } => households,
             Self::Fever { severity } => severity,
-            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => 1,
+            Self::Strike { .. }
+            | Self::Heal { .. }
+            | Self::Inspire { .. }
+            | Self::Dream { .. }
+            | Self::Live { .. }
+            | Self::Choose { .. }
+            | Self::LeaveLife => 1,
         }
     }
 
@@ -127,7 +149,13 @@ impl Command {
             Self::Fever { severity } => Self::Fever {
                 severity: severity.min(MAX_FEVER),
             },
-            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => self,
+            Self::Strike { .. }
+            | Self::Heal { .. }
+            | Self::Inspire { .. }
+            | Self::Dream { .. }
+            | Self::Live { .. }
+            | Self::Choose { .. }
+            | Self::LeaveLife => self,
         }
     }
 
@@ -144,7 +172,13 @@ impl Command {
             Self::GiftMoney { .. } => ("a gift of silver", MAX_GIFT_POUNDS, "pounds"),
             Self::Settlers { .. } => ("a party of settlers", MAX_SETTLERS, "households"),
             Self::Fever { .. } => ("a fever", MAX_FEVER, "in severity"),
-            Self::Strike { .. } | Self::Heal { .. } | Self::Inspire { .. } => return Ok(()),
+            Self::Strike { .. }
+            | Self::Heal { .. }
+            | Self::Inspire { .. }
+            | Self::Dream { .. }
+            | Self::Live { .. }
+            | Self::Choose { .. }
+            | Self::LeaveLife => return Ok(()),
         };
         if (1..=max).contains(&self.amount()) {
             Ok(())
@@ -291,6 +325,12 @@ impl std::fmt::Display for Command {
             Self::Strike { at } => write!(f, "strike {at}"),
             Self::Heal { person } => write!(f, "heal {person}"),
             Self::Inspire { person, work } => write!(f, "inspire {person} {}", work.name()),
+            Self::Dream { person, tale, slot } => {
+                write!(f, "dream {person} {tale} {}", slot.name())
+            }
+            Self::Live { person } => write!(f, "live {person}"),
+            Self::Choose { choice } => write!(f, "choose {choice}"),
+            Self::LeaveLife => f.write_str("leave-life"),
         }
     }
 }
@@ -385,6 +425,21 @@ fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
     });
 }
 
+/// Why nothing can come of a command here, whatever it costs. The older ones are
+/// taken as they always were.
+fn impossible(world: &World, command: Command) -> Option<Refusal> {
+    match command {
+        Command::Dream { .. }
+        | Command::Live { .. }
+        | Command::Choose { .. }
+        | Command::LeaveLife => Some(match world.tales {
+            None => Refusal::NoMyths,
+            Some(_) => Refusal::NotYet,
+        }),
+        _ => None,
+    }
+}
+
 /// What the player orders.
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
@@ -404,6 +459,9 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
 pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[EventId]) -> EventId {
     let command = command.bounded();
     let (tick, price) = (world.tick, price(&command));
+    if let Some(why) = impossible(world, command) {
+        return world.emit(EventKind::CommandRefused { command, why }, causes);
+    }
     if let Some(gods) = &world.gods
         && !gods.can_afford(god, &command)
     {
@@ -473,6 +531,11 @@ pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[Event
         Command::Strike { at } => fire::strike(world, at, event),
         Command::Heal { person } => heal(world, person, event),
         Command::Inspire { person, work } => inspire(world, person, work, event),
+        // Refused above.
+        Command::Dream { .. }
+        | Command::Live { .. }
+        | Command::Choose { .. }
+        | Command::LeaveLife => {}
     }
     event
 }

@@ -177,7 +177,7 @@ pub struct Character {
     /// Share of its favour that it puts into a present, permille.
     pub openhanded: i64,
     /// How much it likes each kind of power, 1..=16.
-    likes: [u64; 12],
+    likes: [u64; 13],
 }
 
 impl Character {
@@ -215,6 +215,11 @@ impl Character {
             Command::Strike { .. } => 9,
             Command::Heal { .. } => 10,
             Command::Inspire { .. } => 11,
+            // It never lives a life, so those need no taste of their own.
+            Command::Dream { .. }
+            | Command::Live { .. }
+            | Command::Choose { .. }
+            | Command::LeaveLife => 12,
         };
         self.likes[kind]
     }

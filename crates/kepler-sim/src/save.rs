@@ -27,11 +27,13 @@ use crate::gods::{Beliefs, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::life::Lives;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
 use crate::road::{Identity, Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
+use crate::tales::Tales;
 use crate::ties::Ties;
 use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
@@ -52,12 +54,14 @@ use crate::world::{
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
 /// Version 9 brought [`World::ties`], which no older world has.
-pub const VERSION: u32 = 9;
+/// Version 10 brought [`World::tales`] and [`World::lives`], which no older world has.
+pub const VERSION: u32 = 10;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
 const BEFORE_GODS: u32 = 7;
 const BEFORE_TIES: u32 = 8;
+const BEFORE_MYTHS: u32 = 9;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -150,6 +154,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     type BeforeGods: DeserializeOwned + Into<Self>;
     /// What version 8 wrote.
     type BeforeTies: DeserializeOwned + Into<Self>;
+    /// What version 9 wrote.
+    type BeforeMyths: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -304,10 +310,11 @@ macro_rules! written_by {
     };
 }
 
-written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> } {});
-written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties> } { powers: Powers });
-written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties> } { powers: Powers, works: Works });
-written_by!(before_ties [serde(default)] { ties: Option<Ties> } { powers: Powers, works: Works, gods: Option<Gods> });
+written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } {});
+written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers });
+written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works });
+written_by!(before_ties [serde(default)] { ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works, gods: Option<Gods> });
+written_by!(before_myths [serde(default)] { tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> });
 
 /// Read an archive in which every world is still an `Old`. One from before there
 /// were works begins to build from now on.
@@ -458,6 +465,7 @@ impl<W: Timeline> Archives<W> {
             BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload, false),
             BEFORE_GODS => read_old::<W::BeforeGods, W>(payload, true),
             BEFORE_TIES => read_old::<W::BeforeTies, W>(payload, true),
+            BEFORE_MYTHS => read_old::<W::BeforeMyths, W>(payload, true),
             _ => postcard::take_from_bytes(payload),
         };
         let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
@@ -561,6 +569,7 @@ impl Timeline for World {
     type BeforeWorks = before_works::OldWorld;
     type BeforeGods = before_gods::OldWorld;
     type BeforeTies = before_ties::OldWorld;
+    type BeforeMyths = before_myths::OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -580,6 +589,7 @@ impl Timeline for World {
             && self.customs.tradition == other.customs.tradition
             && self.gods.is_some() == other.gods.is_some()
             && self.ties.is_some() == other.ties.is_some()
+            && self.tales.is_some() == other.tales.is_some()
     }
 
     fn continues_in(&self, new: &Self) -> bool {
@@ -600,6 +610,7 @@ impl Timeline for World {
         let sim = Sim::found_among(self.homeland, self.seed, tradition, gods);
         let mut world = sim.into_world();
         world.bind(self.bonds());
+        world.tell(self.myths());
         world.build_after(self.works.since);
         let mut sim = Sim::from_world(world);
         for logged in self.commands.iter().take_while(|c| c.tick <= at) {
@@ -662,6 +673,7 @@ impl Timeline for Realm {
     type BeforeWorks = before_works::OldRealm;
     type BeforeGods = before_gods::OldRealm;
     type BeforeTies = before_ties::OldRealm;
+    type BeforeMyths = before_myths::OldRealm;
 
     fn open(self) -> Self {
         self
@@ -691,7 +703,7 @@ impl Timeline for Realm {
         let tradition = self.lands[0].customs.tradition;
         let (gods, ties) = (with_gods(&self.lands[0]), self.lands[0].bonds());
         let past = Realm::found_among(self.seed, tradition, self.road.roads, gods);
-        let mut past = past.with_ties(ties);
+        let mut past = past.with_ties(ties).with_myths(self.lands[0].myths());
         let since = self.lands[0].works.since;
         past.build_after(since);
         // Commands to different lands at one tick do not touch each other.
@@ -732,6 +744,7 @@ impl Timeline for Realm {
                     && w.works.since == self.lands[0].works.since
                     && w.gods.is_some() == self.has_gods()
                     && w.ties.is_some() == self.lands[0].ties.is_some()
+                    && w.tales.is_some() == self.lands[0].tales.is_some()
                     && w.events.iter().all(|e| {
                         e.kind
                             .far_cause()
@@ -817,6 +830,9 @@ fn references_resolve(world: &World) -> bool {
         && works_are_possible(world)
         && gods_are_possible(world)
         && world.ties.as_ref().is_none_or(|t| t.is_possible(world))
+        && world.tales.is_some() == world.lives.is_some()
+        && world.tales.as_ref().is_none_or(|t| t.is_possible(world))
+        && world.lives.as_ref().is_none_or(|l| l.is_possible(world))
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()

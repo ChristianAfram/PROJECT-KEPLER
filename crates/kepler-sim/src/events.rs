@@ -13,7 +13,9 @@ use crate::gods::{Feeling, God, Verdict};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
+use crate::life::Choice;
 use crate::people::Occupation;
+use crate::tales::{About, Slot, TaleId};
 use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand};
 
@@ -498,6 +500,93 @@ pub enum EventKind {
     IdeaPassedOver {
         work: WorkKind,
     },
+
+    // Stories. Only in a world with myths, see [`crate::tales`]. `tale` is the
+    // telling that this event made, or that it is about.
+    /// The village began to tell of something it lived through, the first cause.
+    TaleBorn {
+        tale: TaleId,
+    },
+    /// A story of something that never was, to explain the first cause.
+    TaleMadeUp {
+        tale: TaleId,
+    },
+    /// People from another land brought a story. The first cause is their coming.
+    TaleHeard {
+        tale: TaleId,
+        from: Homeland,
+        /// What made the telling they knew.
+        told: EventId,
+    },
+    /// The first cause is the telling before, the next what made this possible.
+    TaleChanged {
+        tale: TaleId,
+        slot: Slot,
+    },
+    /// Two stories of one thing ran together. The causes are the tellings before.
+    TalesMerged {
+        tale: TaleId,
+    },
+    /// Most know it and it is told at a shrine: children are brought up on it.
+    TaleTaught {
+        tale: TaleId,
+    },
+    TeachingRenewed {
+        tale: TaleId,
+    },
+    /// The same, of a story that others teach with another god or lesson.
+    TeachingSplit {
+        tale: TaleId,
+        from: Homeland,
+        /// What made theirs a teaching.
+        taught: EventId,
+    },
+    TaleForgotten {
+        tale: TaleId,
+    },
+    /// People came upon something old and made out what had happened there.
+    RuinFound {
+        find: Find,
+        read_as: About,
+        /// Whether it is so, by the log. No person knows this.
+        right: bool,
+    },
+
+    // One life, see [`crate::life`]. The first in `people` is whose it is.
+    LifeTaken,
+    LifeLeft,
+    /// The second in `people` has died, and the first is lived on in.
+    LifeHandedOn,
+    /// Nobody was left for the player to live on in.
+    LineEnded,
+    Chosen {
+        choice: Choice,
+    },
+    /// The two spent an evening together because the first had chosen to.
+    KeptCompany,
+    /// A command of which nothing can come here. A root.
+    CommandRefused {
+        command: Command,
+        why: Refusal,
+    },
+}
+
+/// What is left of something that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Find {
+    /// By its place in [`crate::works::Works::built`].
+    Work(u32),
+    /// By its index in [`crate::gods::Gods::shrines`].
+    Shrine(u32),
+}
+
+/// Why nothing can come of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refusal {
+    /// The world was founded without myths.
+    NoMyths,
+    /// This version of the program cannot do it.
+    NotYet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,6 +609,7 @@ impl EventKind {
             Self::Founding
                 | Self::Command(_)
                 | Self::PowerRefused { god: God::You, .. }
+                | Self::CommandRefused { .. }
                 | Self::WeatherTurned { .. }
                 | Self::HeavyRain { .. }
         )
@@ -559,6 +649,8 @@ impl EventKind {
                 (*from, *set_out)
             }
             Self::WayShown { from, kept, .. } => (*from, *kept),
+            Self::TaleHeard { from, told, .. } => (*from, *told),
+            Self::TeachingSplit { from, taught, .. } => (*from, *taught),
             _ => return None,
         };
         Some(Far { land, event })
@@ -571,6 +663,7 @@ impl EventKind {
             Self::Command(_)
                 | Self::RivalDeed(_)
                 | Self::PowerRefused { god: God::You, .. }
+                | Self::CommandRefused { .. }
                 | Self::WeatherTurned { .. }
                 | Self::HeavyRain { .. }
         )

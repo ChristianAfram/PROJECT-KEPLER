@@ -2068,6 +2068,8 @@ fn order_name(command: Command) -> &'static str {
         Command::Strike { .. } => "The lightning",
         Command::Heal { .. } => "The healing",
         Command::Inspire { .. } => "The whispered idea",
+        Command::Dream { .. } => "The dream",
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => "The borrowed life",
     }
 }
 
@@ -2086,6 +2088,8 @@ fn deed_noun(command: Command) -> &'static str {
         Command::Strike { .. } => "lightning",
         Command::Heal { .. } => "healing",
         Command::Inspire { .. } => "whispered idea",
+        Command::Dream { .. } => "dream",
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => "borrowed life",
     }
 }
 

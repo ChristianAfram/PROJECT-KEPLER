@@ -14,6 +14,7 @@ use crate::gods::{God, Gods};
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::life::Lives;
 use crate::names::Names;
 use crate::people::{
     Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
@@ -21,6 +22,7 @@ use crate::people::{
 use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
+use crate::tales::Tales;
 use crate::ties::Ties;
 use crate::valley::Valley;
 use crate::works::Works;
@@ -339,6 +341,10 @@ pub struct World {
     pub gods: Option<Gods>,
     /// `None` in a world whose people mean nothing to each other.
     pub ties: Option<Ties>,
+    /// `None` in a world whose villages tell no stories.
+    pub tales: Option<Tales>,
+    /// The life the player lives. There with the tales or not at all.
+    pub lives: Option<Lives>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -521,6 +527,9 @@ impl World {
         // A world without them has the hash it had before there were any.
         if let Some(ties) = &self.ties {
             bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
+        }
+        if let (Some(tales), Some(lives)) = (&self.tales, &self.lives) {
+            bytes = postcard::to_extend(&(tales, lives), bytes).expect("tales serialise");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -1264,6 +1273,8 @@ impl World {
             works: Works::default(),
             gods: None,
             ties: None,
+            tales: None,
+            lives: None,
             on_a_road: false,
         };
 

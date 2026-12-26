@@ -14,14 +14,19 @@ use crate::clock::Tick;
 use crate::commands::{Command, Mark};
 use crate::customs::{Form, Lesson};
 use crate::events::{
-    ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, StockBand,
+    ArriveReason, DeathReason, Event, EventKind, FoodSource, LeaveReason, Refusal, StockBand,
 };
 use crate::gods::{Feeling, God, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::life::Choice;
 use crate::people::Occupation;
 use crate::stories;
 use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand, World};
+
+mod tales;
+
+pub use tales::{root, told};
 
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {
@@ -485,6 +490,51 @@ fn sentence(world: &World, event: &Event) -> String {
         | EventKind::FeudTakenUp { .. }
         | EventKind::FeudEnded { .. }
         | EventKind::IdeaPassedOver { .. } => stories::between(world, event),
+
+        EventKind::TaleBorn { .. }
+        | EventKind::TaleMadeUp { .. }
+        | EventKind::TaleHeard { .. }
+        | EventKind::TaleChanged { .. }
+        | EventKind::TalesMerged { .. }
+        | EventKind::TaleTaught { .. }
+        | EventKind::TeachingRenewed { .. }
+        | EventKind::TeachingSplit { .. }
+        | EventKind::TaleForgotten { .. }
+        | EventKind::RuinFound { .. } => tales::happened(world, event),
+
+        EventKind::LifeTaken => format!("you began to live the life of {}", whose(world, event)),
+        EventKind::LifeLeft => format!("you left the life of {}", whose(world, event)),
+        EventKind::LifeHandedOn => match event.people.get(1) {
+            Some(dead) => format!(
+                "{} was dead, and you lived on as {}",
+                named(world, *dead),
+                whose(world, event)
+            ),
+            None => format!("you lived on as {}", whose(world, event)),
+        },
+        EventKind::LineEnded => format!(
+            "nobody was left for you to live on in after {}",
+            whose(world, event)
+        ),
+        EventKind::Chosen { choice } => {
+            format!("{} {}", who(world, event), chosen(world, *choice))
+        }
+        EventKind::KeptCompany => match event.people.get(1) {
+            Some(other) => format!(
+                "{} spent the evening with {}",
+                who(world, event),
+                named(world, *other)
+            ),
+            None => format!("{} spent the evening in company", who(world, event)),
+        },
+        EventKind::CommandRefused { command, why } => format!(
+            "nothing came of {}, for {}",
+            power(world, event, *command),
+            match why {
+                Refusal::NoMyths => "this world was founded without stories and lives",
+                Refusal::NotYet => "that cannot be done yet",
+            }
+        ),
     }
 }
 
@@ -524,6 +574,45 @@ fn people(heads: i32) -> String {
 
 fn shrine(article: &str, god: God, built_of: Feeling) -> String {
     format!("{article} shrine of {} to {}", built_of.name(), title(god))
+}
+
+/// "Ada Holm, 34", to end a sentence.
+fn whose(world: &World, event: &Event) -> String {
+    who(world, event).trim_end_matches(',').to_string()
+}
+
+/// What somebody decided, to follow their name.
+fn chosen(world: &World, choice: Choice) -> String {
+    let home = |id| household_name(world, Some(id)).unwrap_or("nobody".into());
+    match choice {
+        Choice::Trade(trade) => match trade {
+            Occupation::Child => "chose to stay a child".into(),
+            Occupation::Farmer => "chose the fields".into(),
+            Occupation::Woodcutter => "chose to cut wood".into(),
+            Occupation::Crafter => "chose a craft".into(),
+            Occupation::Elder => "chose to rest from work".into(),
+            Occupation::Hunter => "chose the hunt".into(),
+            Occupation::Fisher => "chose to fish".into(),
+            Occupation::Herder => "chose the herds".into(),
+        },
+        Choice::Court(who) => format!("chose to court {}", named(world, who)),
+        Choice::Refuse(who) => format!("chose to refuse {}", named(world, who)),
+        Choice::Give(to) => format!("chose to share food with {}", home(to)),
+        Choice::Deny(to) => format!("chose to give {} no food", home(to)),
+        Choice::Quarrel(who) => format!("chose to quarrel with {}", named(world, who)),
+        Choice::Forgive(who) => format!("chose to forgive {}", named(world, who)),
+        Choice::SpeakForWork(work) => format!("chose to speak for {}", one_work(work)),
+        Choice::SpeakForCustom(form) => {
+            format!("chose to speak for a village that {}", form.practice())
+        }
+        Choice::Tell { change: None, .. } => "chose to tell a story as it was told to them".into(),
+        Choice::Tell { .. } => "chose to tell a story another way".into(),
+        Choice::Pray(god) => format!("chose to pray to {}", title(god)),
+        Choice::TurnAway(god) => format!("chose to turn away from {}", title(god)),
+        Choice::Stay => "chose to stay".into(),
+        Choice::Go => "chose to go".into(),
+        Choice::LeadOut => "chose to lead others out".into(),
+    }
 }
 
 /// "Ada Holm, 34, wrongly blamed you for this: the granary is empty".
@@ -713,6 +802,18 @@ fn command_sentence(world: &World, event: &Event, by: God, command: Command) -> 
             let (whom, what) = (named(world, person), one_work(work));
             return format!("{} gave {whom} the idea of {what}", title(by));
         }
+        Command::Dream { person, .. } => {
+            let what = power(world, event, command);
+            return format!("{} sent {} {what}", title(by), named(world, person));
+        }
+        Command::Live { person } => {
+            return format!("{} chose the life of {}", title(by), named(world, person));
+        }
+        Command::Choose { .. } => {
+            let what = power(world, event, command);
+            return format!("{} made {what}", title(by));
+        }
+        Command::LeaveLife => return format!("{} let go of the life lived", title(by)),
     };
     format!("{} {did} {}", title(by), power(world, event, command))
 }
@@ -755,6 +856,10 @@ fn power(world: &World, event: &Event, command: Command) -> String {
                 named(world, person)
             )
         }
+        Command::Dream { tale, slot, .. } => tales::dreamt(world, tale, slot),
+        Command::Live { person } => format!("living the life of {}", named(world, person)),
+        Command::Choose { .. } => "a choice in the life lived".into(),
+        Command::LeaveLife => "leaving the life lived".into(),
     }
 }
 
@@ -875,7 +980,9 @@ mod tests {
     use super::*;
     use crate::clock::YEAR;
     use crate::customs::{CustomKind, Tradition};
+    use crate::events::Find;
     use crate::homeland::Homeland;
+    use crate::tales::{About, Slot, TaleId};
     use crate::valley::Valley;
 
     #[test]
@@ -1160,6 +1267,58 @@ mod tests {
                 EventKind::GodForgotten { god },
             ]);
         }
+        let tale = TaleId {
+            home: Homeland::Valley,
+            nth: 0,
+        };
+        let slots = Slot::ALL.map(|slot| Command::Dream {
+            person: p,
+            tale,
+            slot,
+        });
+        let choice = Choice::Court(p);
+        let lived = [
+            Command::Live { person: p },
+            Command::Choose { choice },
+            Command::LeaveLife,
+        ];
+        for command in slots.into_iter().chain(lived) {
+            let why = Refusal::NotYet;
+            kinds.extend([
+                EventKind::Command(command),
+                EventKind::CommandRefused { command, why },
+            ]);
+        }
+        kinds.extend([
+            EventKind::TaleBorn { tale },
+            EventKind::TaleMadeUp { tale },
+            EventKind::TaleHeard {
+                tale,
+                from: Homeland::Woods,
+                told: EventId(0),
+            },
+            EventKind::TalesMerged { tale },
+            EventKind::TaleTaught { tale },
+            EventKind::TeachingRenewed { tale },
+            EventKind::TeachingSplit {
+                tale,
+                from: Homeland::Woods,
+                taught: EventId(0),
+            },
+            EventKind::TaleForgotten { tale },
+            EventKind::RuinFound {
+                find: Find::Work(0),
+                read_as: About::Fever,
+                right: false,
+            },
+            EventKind::LifeTaken,
+            EventKind::LifeLeft,
+            EventKind::LifeHandedOn,
+            EventKind::LineEnded,
+            EventKind::Chosen { choice },
+            EventKind::KeptCompany,
+        ]);
+        kinds.extend(Slot::ALL.map(|slot| EventKind::TaleChanged { tale, slot }));
         for source in FoodSource::ALL {
             kinds.push(EventKind::FoodWon {
                 source,

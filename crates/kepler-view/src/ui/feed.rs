@@ -182,7 +182,12 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::Command(_)
         | K::PowerRefused {
             god: God::You, ..
-        } => class(Tone::Player, Filter::Player, None),
+        }
+        | K::CommandRefused { .. }
+        | K::LifeTaken
+        | K::LifeLeft
+        | K::LifeHandedOn
+        | K::LineEnded => class(Tone::Player, Filter::Player, None),
         K::Credited { god, verdict, .. } => class(
             Tone::Faith,
             Filter::People,
@@ -201,6 +206,13 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::FoodRefused | K::FellOut | K::FeudBegan { .. } | K::FeudTakenUp { .. } => {
             class(Tone::Hardship, Filter::People, None)
         }
+        K::TaleBorn { .. }
+        | K::TaleMadeUp { .. }
+        | K::TaleHeard { .. }
+        | K::TaleChanged { .. }
+        | K::TaleTaught { .. }
+        | K::TeachingSplit { .. }
+        | K::RuinFound { .. } => class(Tone::Life, Filter::People, None),
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
         K::SoilTurned { .. }
@@ -225,6 +237,11 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::LostFaith { .. }
         | K::Befriended
         | K::IdeaPassedOver { .. }
+        | K::TalesMerged { .. }
+        | K::TeachingRenewed { .. }
+        | K::TaleForgotten { .. }
+        | K::Chosen { .. }
+        | K::KeptCompany
         // Told by the shrine's ruin, if it comes to that.
         | K::ShrineWorn { .. }
         | K::PowerRefused { .. } => None,

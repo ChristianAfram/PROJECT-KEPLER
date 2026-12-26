@@ -7,6 +7,7 @@ use crate::customs::Tradition;
 use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
+use crate::tales::WithMyths;
 use crate::ties::{Bonds, Ties};
 use crate::valley::Valley;
 use crate::world::{StateHash, World};
@@ -51,6 +52,14 @@ impl Sim {
     pub fn with_ties(mut self, bonds: Bonds) -> Self {
         assert_eq!(self.world.tick, 0, "ties are chosen at the founding");
         self.world.bind(bonds);
+        self
+    }
+
+    /// The same founding, with or without stories that are told and lives that can be
+    /// lived. Only for a world in which no time has passed.
+    pub fn with_myths(mut self, myths: WithMyths) -> Self {
+        assert_eq!(self.world.tick, 0, "myths are chosen at the founding");
+        self.world.tell(myths);
         self
     }
 

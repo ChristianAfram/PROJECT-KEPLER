@@ -31,7 +31,7 @@ use kepler_sim::save::{
 use kepler_sim::works::{SOUND, Stage};
 use kepler_sim::{
     Bonds, Command, EventId, EventKind, Far, Homeland, PersonId, Realm, Roads, Sim, WithGods,
-    World, narrate, stories,
+    WithMyths, World, narrate, stories,
 };
 
 /// `--branch` value that means every branch.
@@ -49,7 +49,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 84] = [
+const KINDS: [&str; 101] = [
     "founding",
     "command",
     "weather-turned",
@@ -134,6 +134,23 @@ const KINDS: [&str; 84] = [
     "feud-taken-up",
     "feud-ended",
     "idea-passed-over",
+    "tale-born",
+    "tale-made-up",
+    "tale-heard",
+    "tale-changed",
+    "tales-merged",
+    "tale-taught",
+    "teaching-renewed",
+    "teaching-split",
+    "tale-forgotten",
+    "ruin-found",
+    "life-taken",
+    "life-left",
+    "life-handed-on",
+    "line-ended",
+    "chosen",
+    "kept-company",
+    "command-refused",
 ];
 
 #[derive(Parser)]
@@ -172,6 +189,9 @@ enum Action {
         /// Whether people have ties: friends, lovers, grudges and feuds.
         #[arg(long, default_value_t)]
         ties: Bonds,
+        /// Whether villages tell stories of their past, and a life can be lived there.
+        #[arg(long, default_value_t)]
+        myths: WithMyths,
         /// Overwrite an existing file.
         #[arg(long)]
         force: bool,
@@ -344,6 +364,7 @@ enum Intervention {
     Strike,
     Heal,
     Inspire,
+    Dream,
 }
 
 #[derive(Clone, Copy)]
@@ -450,6 +471,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             customs,
             gods,
             ties,
+            myths,
             force,
         } => {
             if !force && file.exists() {
@@ -461,9 +483,11 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             match (land, roads) {
                 (Lands::All, roads) => {
                     let roads = roads.unwrap_or_default();
-                    realm::found(file, *seed, *customs, roads, *gods, *ties)?
+                    realm::found(file, *seed, *customs, roads, *gods, *ties, *myths)?
                 }
-                (Lands::One(land), None) => found(file, *seed, *land, *customs, *gods, *ties)?,
+                (Lands::One(land), None) => {
+                    found(file, *seed, *land, *customs, *gods, *ties, *myths)?
+                }
                 (Lands::One(_), Some(_)) => {
                     return Err("one land has no roads; pass --land all".into());
                 }
@@ -736,8 +760,10 @@ fn found(
     customs: Tradition,
     gods: WithGods,
     ties: Bonds,
+    myths: WithMyths,
 ) -> Result<String, String> {
-    let sim = Sim::found_among(land, seed, customs, gods).with_ties(ties);
+    let sim = Sim::found_among(land, seed, customs, gods);
+    let sim = sim.with_ties(ties).with_myths(myths);
     let (people, households, hash) = (
         sim.world().residents.len(),
         sim.world().households.len(),
@@ -979,6 +1005,24 @@ fn ordered(what: Intervention, on: &[String]) -> Result<Command, String> {
                 ));
             }
         },
+        Intervention::Dream => match on {
+            [who, tale, slot] => Command::Dream {
+                person: person(who)?,
+                tale: tale
+                    .parse()
+                    .map_err(|e: String| format!("'{tale}' is not a story; {e}"))?,
+                slot: slot
+                    .parse()
+                    .map_err(|e: String| format!("'{slot}' is no part of a story; {e}"))?,
+            },
+            _ => {
+                return Err(format!(
+                    "dream takes a person, a story and a part of it, like p17 valley:t3 doer, \
+                     not '{}'",
+                    on.join(" ")
+                ));
+            }
+        },
     })
 }
 
@@ -987,7 +1031,10 @@ fn ordered(what: Intervention, on: &[String]) -> Result<Command, String> {
 fn followed(world: &World, command: Command, event: EventId) -> impl Iterator<Item = EventId> {
     let pointed = matches!(
         command,
-        Command::Strike { .. } | Command::Heal { .. } | Command::Inspire { .. }
+        Command::Strike { .. }
+            | Command::Heal { .. }
+            | Command::Inspire { .. }
+            | Command::Dream { .. }
     );
     let after = if pointed { world.events.len() } else { 1 };
     world
@@ -1392,6 +1439,23 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::FeudTakenUp { .. } => 81,
         EventKind::FeudEnded { .. } => 82,
         EventKind::IdeaPassedOver { .. } => 83,
+        EventKind::TaleBorn { .. } => 84,
+        EventKind::TaleMadeUp { .. } => 85,
+        EventKind::TaleHeard { .. } => 86,
+        EventKind::TaleChanged { .. } => 87,
+        EventKind::TalesMerged { .. } => 88,
+        EventKind::TaleTaught { .. } => 89,
+        EventKind::TeachingRenewed { .. } => 90,
+        EventKind::TeachingSplit { .. } => 91,
+        EventKind::TaleForgotten { .. } => 92,
+        EventKind::RuinFound { .. } => 93,
+        EventKind::LifeTaken => 94,
+        EventKind::LifeLeft => 95,
+        EventKind::LifeHandedOn => 96,
+        EventKind::LineEnded => 97,
+        EventKind::Chosen { .. } => 98,
+        EventKind::KeptCompany => 99,
+        EventKind::CommandRefused { .. } => 100,
     };
     KINDS[index]
 }

@@ -45,6 +45,7 @@ use crate::road::{
 use crate::systems::economy;
 use crate::systems::migration;
 use crate::systems::people::travel_day;
+use crate::tales::WithMyths;
 use crate::ties::Bonds;
 use crate::valley::Valley;
 use crate::world::{StateHash, StoreBand, World};
@@ -143,6 +144,13 @@ impl Realm {
     pub fn with_ties(mut self, bonds: Bonds) -> Self {
         assert_eq!(self.tick(), 0, "ties are chosen at the founding");
         self.lands.iter_mut().for_each(|w| w.bind(bonds));
+        self
+    }
+
+    /// The same founding, with or without stories and lives in every land.
+    pub fn with_myths(mut self, myths: WithMyths) -> Self {
+        assert_eq!(self.tick(), 0, "myths are chosen at the founding");
+        self.lands.iter_mut().for_each(|w| w.tell(myths));
         self
     }
 
