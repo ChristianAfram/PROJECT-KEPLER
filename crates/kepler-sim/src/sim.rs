@@ -7,6 +7,7 @@ use crate::customs::Tradition;
 use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
+use crate::ties::{Bonds, Ties};
 use crate::valley::Valley;
 use crate::world::{StateHash, World};
 
@@ -42,6 +43,22 @@ impl Sim {
         if gods == WithGods::On {
             world.gods_come();
         }
+        Self { world }
+    }
+
+    /// The same founding, with or without ties between people. Only for a world in
+    /// which no time has passed.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        assert_eq!(self.world.tick, 0, "ties are chosen at the founding");
+        self.world.bind(bonds);
+        self
+    }
+
+    /// This world from here on, had everybody just met: no ties, no feuds and no
+    /// tempers. For telling what they change.
+    pub fn as_strangers(&self) -> Self {
+        let mut world = self.world.clone();
+        world.ties = world.ties.as_ref().map(Ties::of_strangers);
         Self { world }
     }
 

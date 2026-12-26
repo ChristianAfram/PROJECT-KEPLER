@@ -4,6 +4,8 @@
 //! G5 is a CLI command and is not here. The CLI halves of G6 and G7 live in
 //! `kepler-cli`. A gate is never weakened to pass it.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +17,9 @@ use kepler_sim::homeland::Way;
 use kepler_sim::ledger::{Food, Money, Water};
 use kepler_sim::save::{Archive, SaveError, TRUNK, VERSION};
 use kepler_sim::world::{Regime, RiverBand, SoilBand};
-use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Sim, World};
+use kepler_sim::{Bonds, Command, Event, EventId, EventKind, Homeland, PersonId, Sim, World};
+
+use common::{BOTH, Gated};
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -200,9 +204,9 @@ fn g1_same_seed_same_hash_at_every_day_end() {
 fn same_seed_same_hash(land: Homeland) {
     const SEED: u64 = 7;
     const DAYS: i64 = 50 * 360;
-    let mut a = Sim::found(land, SEED);
-    let mut b = Sim::found(land, SEED);
-    let mut other = Sim::found(land, SEED + 1);
+    let mut a = Sim::found(land, SEED).gated();
+    let mut b = Sim::found(land, SEED).gated();
+    let mut other = Sim::found(land, SEED + 1).gated();
     for day in 1..=DAYS {
         a.advance(DAY);
         b.advance(DAY);
@@ -254,7 +258,7 @@ fn nothing_appears_or_vanishes(land: Homeland) {
         (45, Command::Fair { years: 4 }),
         (70, Command::Fever { severity: 1 }),
     ];
-    let mut sim = Sim::found(land, SEED);
+    let mut sim = Sim::found(land, SEED).gated();
     let mut recount = Recount::of_founders(sim.world());
     for month in 1..=YEARS * 12 {
         for (year, command) in commands {
@@ -351,11 +355,11 @@ fn nothing_appears_or_vanishes(land: Homeland) {
 
 #[test]
 fn g2_the_ledger_holds_whatever_amounts_are_ordered() {
-    in_every_land(the_ledger_holds);
+    in_every_land(|land| BOTH.into_iter().for_each(|b| the_ledger_holds(land, b)));
 }
 
-fn the_ledger_holds(land: Homeland) {
-    let mut sim = Sim::found(land, 3);
+fn the_ledger_holds(land: Homeland, bonds: Bonds) {
+    let mut sim = Sim::found(land, 3).with_ties(bonds);
     let mut order = |command| {
         sim.apply(command);
         sim.advance(DAY);
@@ -400,9 +404,16 @@ fn run_to_year_20(mut sim: Sim, commands: &[(i64, Command)]) -> Sim {
 }
 
 fn check_save_at_year_10(land: Homeland, seed: u64, commands: &[(i64, Command)]) {
-    let straight = run_to_year_20(Sim::found(land, seed), commands);
+    for bonds in BOTH {
+        let founded = Sim::found(land, seed).with_ties(bonds);
+        check_save_of(founded, seed, commands);
+    }
+}
 
-    let mut first = Sim::found(land, seed);
+fn check_save_of(founded: Sim, seed: u64, commands: &[(i64, Command)]) {
+    let straight = run_to_year_20(founded.clone(), commands);
+
+    let mut first = founded;
     for &(year, command) in commands.iter().filter(|(y, _)| *y < 10) {
         advance_to(&mut first, year * YEAR);
         first.apply(command);
@@ -450,7 +461,7 @@ fn g3_save_with_commands_before_and_after_resumes_exactly() {
 }
 
 fn small_save() -> Vec<u8> {
-    let mut sim = Sim::new(7);
+    let mut sim = Sim::new(7).gated();
     sim.advance_years(1);
     Archive::new(sim).to_bytes()
 }
@@ -552,7 +563,7 @@ struct Century {
 
 impl Century {
     fn run(land: Homeland, seed: u64) -> Self {
-        let mut sim = Sim::found(land, seed);
+        let mut sim = Sim::found(land, seed).gated();
         let mut counts = Vec::with_capacity(1200);
         let mut breach = None;
         let mut breaches = 0;
@@ -838,7 +849,7 @@ fn g6_every_hunger_death_and_departure_traces_to_weather_or_command() {
 fn every_hunger_death_and_departure_traces(land: Homeland) {
     let mut explained = (0, 0);
     for seed in 1..=5 {
-        let mut sim = Sim::found(land, seed);
+        let mut sim = Sim::found(land, seed).gated();
         sim.advance_years(50);
         let w = sim.world();
         check_graph(seed, w);
@@ -864,7 +875,7 @@ fn every_hunger_death_and_departure_traces(land: Homeland) {
 
 /// Run with commands, each on its day, for `days` in all.
 fn run_with(land: Homeland, seed: u64, commands: &[(i64, Command)], days: i64) -> Sim {
-    let mut sim = Sim::found(land, seed);
+    let mut sim = Sim::found(land, seed).gated();
     for &(day, command) in commands {
         advance_to(&mut sim, day * DAY);
         sim.apply(command);
@@ -1307,7 +1318,7 @@ fn a_branch_diverges_and_its_parent_does_not(land: Homeland) {
     let split = 10 * YEAR;
     let end = 20 * YEAR;
 
-    let mut never = Sim::found(land, SEED);
+    let mut never = Sim::found(land, SEED).gated();
     advance_to(&mut never, split);
     let at_split = never.hash();
 
@@ -1370,13 +1381,17 @@ fn a_branch_diverges_and_its_parent_does_not(land: Homeland) {
 /// Branching at year 10 from a head that has moved on, as `--at-year 10` does.
 #[test]
 fn g7_branch_from_the_past_matches_and_leaves_parent_alone() {
-    in_every_land(a_branch_from_the_past_matches);
+    in_every_land(|land| {
+        for bonds in BOTH {
+            a_branch_from_the_past_matches(land, bonds);
+        }
+    });
 }
 
-fn a_branch_from_the_past_matches(land: Homeland) {
+fn a_branch_from_the_past_matches(land: Homeland, bonds: Bonds) {
     const SEED: u64 = 7;
     let split = 10 * YEAR;
-    let mut sim = Sim::found(land, SEED);
+    let mut sim = Sim::found(land, SEED).with_ties(bonds);
     sim.apply(Command::GiftGrain { tons: 20 });
     advance_to(&mut sim, split);
     let at_split = sim.hash();
@@ -1410,7 +1425,7 @@ fn a_branch_from_the_past_matches(land: Homeland) {
 /// (seed, person, when they left, when they returned).
 fn find_returner(land: Homeland) -> (u64, PersonId, Tick, Tick) {
     for seed in 1..=20 {
-        let mut sim = Sim::found(land, seed);
+        let mut sim = Sim::found(land, seed).gated();
         let mut seen = 0;
         for _ in 0..1200 {
             sim.advance(MONTH);
@@ -1450,7 +1465,7 @@ fn a_returner_is_the_same_person(land: Homeland) {
     let (seed, id, left_at, back_at) = find_returner(land);
 
     // Determinism lets us go back and look at them just before they left.
-    let mut sim = Sim::found(land, seed);
+    let mut sim = Sim::found(land, seed).gated();
     advance_to(&mut sim, left_at - 1);
     let person = sim.world().person(id);
     let (name, born) = (person.name(), person.born);

@@ -22,8 +22,8 @@ use kepler_sim::{
 };
 
 use super::super::{Selection, date_text, faith};
-use super::creed;
 use super::work::{self, Deed};
+use super::{bonds, creed};
 use crate::settlement::projects;
 
 /// Rows of a history built at first, and added by "show older".
@@ -46,6 +46,13 @@ pub enum Tone {
     Bad,
 }
 
+/// A part of a page that is shut until asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Family,
+    Life,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Series {
     Residents,
@@ -63,6 +70,14 @@ pub enum Block {
         lead: Option<String>,
         words: String,
         to: Selection,
+    },
+    /// One tie of a person: who, what they are to each other, and why.
+    Bond {
+        what: String,
+        name: String,
+        person: PersonId,
+        why: String,
+        event: EventId,
     },
     Fact {
         name: &'static str,
@@ -94,6 +109,9 @@ pub enum Block {
     },
     /// The "show older" button.
     More,
+    /// A heading that opens and shuts what follows it, up to `FoldEnd`.
+    Fold(Section, String),
+    FoldEnd,
     /// A row of buttons for what the page is of.
     Deeds(Vec<Deed>),
     /// The second press that a strike asks for, or not.
@@ -484,7 +502,7 @@ fn went_to(world: &World, id: HouseholdId, at: Tick) -> Option<Homeland> {
         })
 }
 
-fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
+pub(super) fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
     let household = world.household(id);
     let state = match household.status {
         HouseholdStatus::Resident => count(household.members.len(), "person", "people"),
@@ -621,13 +639,20 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         Status::Dead { .. } => {}
     }
 
+    // With ties, who they are to others stands first and long lists are shut.
+    let bound = world.ties.is_some();
+    bonds::of_person(world, person, &mut blocks);
     creed::of_person(world, realm, person, &mut blocks);
     work::of_person(world, person, &mut blocks);
 
     blocks.push(Block::Heading("Household".into()));
     blocks.push(household_link(world, person.household, None));
 
-    blocks.push(Block::Heading("Family".into()));
+    blocks.push(if bound {
+        Block::Fold(Section::Family, "Family".into())
+    } else {
+        Block::Heading("Family".into())
+    });
     let family = family(world, realm, person.id);
     let before = blocks.len();
     if let Some((what, id)) = family.partner {
@@ -651,7 +676,12 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         )));
     }
 
-    history(world, &mut blocks, world.events.history(person.id), limit);
+    if bound {
+        blocks.push(Block::FoldEnd);
+        bonds::their_life(world, person.id, limit, &mut blocks);
+    } else {
+        history(world, &mut blocks, world.events.history(person.id), limit);
+    }
     Page {
         title: person.name(),
         subtitle,
@@ -761,6 +791,8 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
             }))
         }
     }
+
+    bonds::of_household(world, id, &mut blocks);
 
     if !household.members.is_empty() {
         blocks.push(Block::Heading("Members".into()));
