@@ -131,7 +131,7 @@ impl Site {
 
 /// Points a full measure of each good thing is worth to the people of a land:
 /// water, soil, wood, harbour, crossing.
-fn worth(homeland: Homeland) -> [f64; 5] {
+pub(crate) fn worth(homeland: Homeland) -> [f64; 5] {
     match homeland {
         Homeland::Valley => [240.0, 380.0, 90.0, 190.0, 100.0],
         // All that grows there grows from the river.

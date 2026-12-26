@@ -28,10 +28,14 @@ pub struct Sky {
     /// When it last came or went, how many days late, and under which regime.
     pub(super) turned: Option<(Tick, i32, EventId)>,
     /// Commands that hold the weather, as in `WeatherState::held`. Their events, and
-    /// the one that made this regime, are in the log of the full world.
+    /// the one that made this regime, are in the log of the full world, or if marked
+    /// [`HERE`] in that of the counts.
     pub(super) held: Vec<HeldWeather>,
     pub(super) forced_by: Option<EventId>,
 }
+
+/// Marks the event of a held weather that is told in the log of the counts.
+pub(super) const HERE: u32 = 1 << 31;
 
 /// Micrometres of depth over the catchment, as in `ledger::Water`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,6 +212,14 @@ impl Sky {
     }
 }
 
+/// What rain falls on, and where a river comes from.
+pub(super) struct Ground<'a> {
+    pub profile: &'a Profile,
+    pub land: &'a Land,
+    /// As [`water`](crate::locale::Locale::water) of the place.
+    pub water: f64,
+}
+
 impl Waters {
     pub fn soil_permille(&self) -> i64 {
         self.soil_um * 1000 / SOIL_CAPACITY_UM
@@ -221,13 +233,17 @@ impl Waters {
     /// The day that ends at `now`. `watered_ha` is the crop that drinks from the river.
     pub(super) fn pass(
         &mut self,
-        profile: &Profile,
-        land: &Land,
+        ground: &Ground,
         sky: &Sky,
         now: Tick,
         rain_um: i64,
         watered_ha: f64,
     ) {
+        let Ground {
+            profile,
+            land,
+            water,
+        } = *ground;
         let warm = f64::from(sky.now_mc) / 1000.0;
         self.came_um += rain_um;
         let mut fallen = rain_um;
@@ -255,7 +271,7 @@ impl Waters {
             let days = (YEAR / DAY) as f64;
             let season = 1.0 + mountains.melt_swing * (TAU * (day - h::MELT_PEAK_DAY) / days).cos();
             let factor = rain_factor(&profile.climate, sky.regime);
-            let um = (mountains.year_um / days * season * factor).round() as i64;
+            let um = (mountains.year_um * water / days * season * factor).round() as i64;
             let springs = um * mountains.springs_permille / 1000;
             self.came_um += um;
             self.streams_um += um;

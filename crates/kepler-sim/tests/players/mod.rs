@@ -78,7 +78,8 @@ fn help(world: &World, gods: &Gods) -> Option<Command> {
         EventKind::HouseBurned | EventKind::WorkScarce => Command::GiftMoney { pounds: 400 },
         _ => grain,
     };
-    [wanted, grain].into_iter().find(|c| price(c) <= held)
+    let can = |c: &Command| gods.can_afford(God::You, c);
+    [wanted, grain].into_iter().find(can)
 }
 
 /// Lightning out of a clear sky on those who hold with the other god, and a fever
@@ -91,7 +92,8 @@ fn harm(world: &World, gods: &Gods) -> Option<Command> {
         return None;
     }
     let fever = Command::Fever { severity: 1 };
-    if gods.of(God::You).held() >= 3 * price(&fever) {
+    let forgotten = gods.of(God::You).lost.is_some();
+    if !forgotten && gods.of(God::You).held() >= 3 * price(&fever) {
         return Some(fever);
     }
     let holds = |p: &Person, god| gods.faith(p.id, god).map_or(0, |f| f.trust + f.fear);

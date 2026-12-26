@@ -23,6 +23,7 @@ pub mod gods;
 pub mod homeland;
 pub mod ids;
 pub mod ledger;
+pub mod locale;
 pub mod names;
 pub mod narrate;
 pub mod people;

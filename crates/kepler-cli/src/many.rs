@@ -6,6 +6,7 @@ use std::time::Instant;
 use kepler_sim::Homeland;
 use kepler_sim::coarse::{Counts, hash_all};
 use kepler_sim::continent::Continent;
+use kepler_sim::gods::WithGods;
 use kepler_sim::planet::Planet;
 use kepler_sim::settlements::{Life, Settlement, Settlements, SiteId};
 
@@ -16,11 +17,11 @@ const LIMIT_S: f64 = 600.0;
 const SETTLEMENT_YEARS: f64 = 1_000_000.0;
 const LIMIT_KB: u64 = 2_000_000;
 
-pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
+pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32, gods: WithGods) -> Report {
     let started = Instant::now();
     let lands = Homeland::ALL.iter().cycle();
     let sites = (0..settlements).map(SiteId).zip(lands.copied());
-    let mut world = Settlements::found(seed, &sites.collect::<Vec<_>>());
+    let mut world = Settlements::found_among(seed, &sites.collect::<Vec<_>>(), gods);
     // All of them stay within a year of each other.
     for _ in 0..years {
         world.advance_months(12, threads as usize);
@@ -31,12 +32,12 @@ pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32) -> Report {
     let work = f64::from(settlements) * years as f64;
     let limit = LIMIT_S * work / SETTLEMENT_YEARS;
     let all: Vec<&Counts> = world.all().iter().filter_map(counts).collect();
-    let wrong: Vec<String> = all.iter().flat_map(|c| c.audit()).collect();
+    let wrong = world.audit();
     let residents: i64 = all.iter().map(|c| c.heads()).sum();
     let told: usize = all.iter().map(|c| c.log.entries().len()).sum();
     let passed = wall <= limit && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
     let text = format!(
-        "settlements: {settlements}, coarse model\n\
+        "settlements: {settlements}, coarse model, gods {gods}\n\
          years: {years}\n\
          threads: {threads}\n\
          wall time: {wall:.2} s\n\
@@ -75,10 +76,11 @@ fn counts(settlement: &Settlement) -> Option<&Counts> {
 }
 
 /// The land fills only with time, so the limit is that for the years which were lived.
-pub fn world(years: i64, seed: u64, threads: u32) -> Result<Report, String> {
+pub fn world(years: i64, seed: u64, threads: u32, gods: WithGods) -> Result<Report, String> {
     let threads = threads as usize;
     let planet = Planet::new(seed);
-    let mut land = Continent::new(planet).ok_or("no continent has room for four villages")?;
+    let mut land =
+        Continent::among(planet, gods).ok_or("no continent has room for four villages")?;
     let (started, cpu_before) = (Instant::now(), cpu_seconds());
     let (mut lived, mut between) = (0, 0.0);
     for _ in 0..years {
@@ -105,7 +107,7 @@ pub fn world(years: i64, seed: u64, threads: u32) -> Result<Report, String> {
     let limit = LIMIT_S * lived as f64 / SETTLEMENT_YEARS;
     let passed = wall <= limit && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
     let text = format!(
-        "planet: seed {seed}\n\
+        "planet: seed {seed}, gods {gods}\n\
          years: {years}\n\
          threads: {threads}\n\
          settlements: {living} at the end, {all} founded in all, {lived} years lived in them\n\

@@ -34,6 +34,7 @@ use crate::events::{EventKind, FoodSource, StockBand};
 use crate::homeland::{Breeds, Living, Way};
 use crate::ids::EventId;
 use crate::ledger::Food;
+use crate::locale::Locale;
 use crate::people::Occupation;
 use crate::systems::agriculture::{
     count_day, growing_trouble, main_regimes, warmth_factor, water_factor, with_works,
@@ -120,18 +121,18 @@ pub(super) fn note_work(livings: &mut LivingsState, trade: Occupation, minutes: 
 }
 
 /// Grams a full stock or a perfect season stands for on this land.
-pub(crate) fn full_stock(living: &Living, land: &Land) -> f64 {
+pub(crate) fn full_stock(living: &Living, land: &Land, locale: Option<&Locale>) -> f64 {
     let habitat = if living.of_forest {
         f64::from(land.forest_permille) / 1000.0
     } else {
         1.0
     };
-    living.full_g * habitat
+    living.full_g * habitat * locale.map_or(1.0, |l| l.holds(living))
 }
 
 /// The same with what the village cleared or fenced since the founding.
 fn carried(world: &World, living: &Living) -> f64 {
-    full_stock(living, &world.land) * cleared(world, living)
+    full_stock(living, &world.land, world.locale.as_ref()) * cleared(world, living)
 }
 
 fn cleared(world: &World, living: &Living) -> f64 {
@@ -207,7 +208,7 @@ fn live(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f64
 /// What the temperature would be in this season without a regime, roughly: the
 /// feed cannot suffer from cold in a month in which it never grows.
 fn seasonal_warmth(world: &World) -> f64 {
-    let climate = &world.homeland.profile().climate;
+    let climate = &world.climate();
     let day = (world.tick.rem_euclid(YEAR) / DAY - 15) as f64;
     let wave = (std::f64::consts::TAU * day / (YEAR / DAY) as f64).cos();
     climate.mean_c - climate.year_swing_c * wave
@@ -290,7 +291,7 @@ fn judge(world: &mut World, n: usize, living: &Living, breeds: &Breeds, full: f6
     let grams = world.livings.stocks[n].grams;
     let permille = (grams / full * 1000.0).round() as i32;
     // Room that a clearing makes for more does not make what there is scarce.
-    let share = grams / full_stock(living, &world.land);
+    let share = grams / full_stock(living, &world.land, world.locale.as_ref());
     let source = living.source;
     match world.livings.stocks[n].scarce {
         None if share < breeds.scarce.0 => {
@@ -515,7 +516,7 @@ mod tests {
         let Way::Breeds(breeds) = &living.way else {
             panic!("game breeds");
         };
-        let full = full_stock(living, &world.land);
+        let full = full_stock(living, &world.land, world.locale.as_ref());
         world.livings.stocks[game].grams = 0.2 * full;
         world.weather.temperature_c = living.warmth.1;
         let mut before = 0.0;
@@ -548,7 +549,7 @@ mod tests {
         assert!((spared(&world, breeds) - thin).abs() < 1e-9);
 
         // Below that, no amount of work brings anything in.
-        let full = full_stock(living, &world.land);
+        let full = full_stock(living, &world.land, world.locale.as_ref());
         world.livings.stocks[herd].grams = 0.99 * thin * full;
         let mut minutes = 100_000;
         take(&mut world, herd, living, breeds, full, 10, &mut minutes);

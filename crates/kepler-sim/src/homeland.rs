@@ -81,7 +81,7 @@ impl Profile {
 
 // ---- climate and water -----------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct RegimeRow {
     pub regime: Regime,
     /// Long-run share of the time. 0 comes only by command.
@@ -92,7 +92,7 @@ pub struct RegimeRow {
     pub warmth_c: f64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Climate {
     pub regimes: [RegimeRow; 5],
     /// The regime under which the land yields most food, or as much as under any
@@ -115,7 +115,7 @@ pub struct Climate {
 }
 
 /// Days of the year (0-based) on which the running mean usually crosses 0 C.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Winter {
     pub ends: i32,
     pub begins: i32,

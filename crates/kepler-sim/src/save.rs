@@ -27,6 +27,7 @@ use crate::gods::{Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::locale::Locale;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
 use crate::road::{Journey, Load, Road, longest_way};
@@ -263,6 +264,8 @@ macro_rules! written_by {
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
+                #[serde(skip)]
+                locale: Option<Locale>,
             }
 
             #[derive(Deserialize)]
@@ -747,7 +750,7 @@ impl Realm {
         let travellers = travellers.into_iter().filter(|_| self.has_gods());
         every.all(|f| {
             let there = |why| self.event(why).is_some();
-            there(f.trust_why) && there(f.fear_why)
+            f.reasons().all(there)
         }) && self.beliefs.keys().copied().eq(travellers)
     }
 

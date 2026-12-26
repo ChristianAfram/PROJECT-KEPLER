@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 to 4 are done (version 1.1). Now two tracks of `docs/PLAN.md`: version 1.2 Faith (`kepler/m5`, gates B1 to B7) and the test of the planet engine (`kepler/engine`, gates E1 to E4).
-**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). PR #9 (1.1) is merged.
+**Milestone:** 0 to 4 are done (version 1.1, on `main`). Under way at the same time: 5 Faith (`kepler/m5`), 6 Blood (`m6/both`, `m6/view2`), 7 World (`kepler/engine`, `m7/*`), 9 Myth (`m9/tales`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
+**Next action:** merge the viewer and these docs into `kepler/m5` once its tests and the check of the review fixes are green, run B1 to B7, open its PR. Then `m6/both` with `m6/view2` (T1 to T5 and the old gates with gods and ties on), then milestone 7. No release in between: everything is published at once at the end (the human, 25 December 2026).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -139,12 +139,45 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 64 | Planet engine: coarse settlements, E1, E2, E4 (`kepler/engine`) | opus | high | first part done: 2.13 ms a settlement and year (limit 2.4), 706 MB; E1 to be run on an idle machine; E2 not met as written (B4), E2b added |
 | 65 | M5 shrines as models (`m5/shrines`) | sonnet | medium | done; pictures looked at, trust and fear differ from 60 m |
 | 66 | M6 ties between people: friendship, grudge, love, feud (`m6/ties`) | opus | high | T1 to T4 pass, T5 1.3x met in total; log of one world at +32.4 % of 33 %. Same agent now joins it with gods (row 70) |
-| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | running |
+| 67 | M5 blame, thanks, trust and fear, prayer; balance B2 to B5 (`m5/faith`) | opus | high | done: B1 to B5 green in the agent's run (rival ahead in 17 of 40), six review points fixed; the log limit is met only against an easier baseline, see `BLOCKERS.md` B5; merged into `kepler/m5` with the chronicle, whole sim and CLI suite run by the orchestrator: 305 of 305 |
 | 68 | M5 rival, shrines and feasts in the sim (`m5/rival`) | sonnet | medium | merged into `kepler/m5`; read by the orchestrator; B5 not measured yet, belongs to row 67 |
 | 69 | M5 viewer: shrines, prayer, favour, pages of belief (`m5/view`) | sonnet | medium | merged into `kepler/m5`; 295 viewer tests pass; pictures looked at, five things to polish (row 73) |
-| 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | running |
+| 70 | M6 ties joined with gods (save 9), old gates with ties on, smaller log (`m6/ties`) | opus | high | done: hashes without ties unchanged in 20 of 20 worlds, log +16 to +25 %. With ties ON two old gates are red: works W1 (snow 5 of 10, needs 8; woods exactly 8) and G6 coverage in the valley. Not merged; row 76 |
 | 71 | M5 chronicle tells of faith and the rival (`m5/chronicle`) | sonnet | medium | done, second pass in row 74 |
-| 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | running |
-| 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | running |
-| 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | running; row 71 done, merges once `m5/faith` is green (four faith tests fail with the rival) |
-| 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | next free slot, brief written |
+| 72 | Planet engine: E2b over 200 seeds, more speed, E3 people from counts and back, E4 (`kepler/engine`) | opus | high | done: E2b met (worst line: valley hunger +8.7 % of 10), E3 and E4 pass, E2 as written still not met (B4), 2.18 ms a settlement and year |
+| 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | done: 287 + 9 viewer tests; pictures of real play looked at and good; merges with `m5/faith`, which it contains |
+| 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | done: one voice, worst land 1.32 times the entries (limit 1.35); merges once `m5/faith` is green |
+| 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
+| 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones; a rival that does more than give grain; the first log comparison (B5 in `BLOCKERS.md`) | opus | high | running (`m6/both`) |
+| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass done (305 tests, agent's run), pictures looked at and good |
+| 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | done: 1.39 ms a village and year over the full E1 (1.72 before), 640 MB, same outcome as before by hash; wall time 1,344 s on two threads of a crowded machine, so E1 is still open until the orchestrator runs it on an idle one |
+| 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
+| 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | done: ways that grow by use and fade, boats, 8,590 to 12,816 places per planet, planet version 2; whole sim and CLI suite green in the agent's run |
+| 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | first form done: the orbit view is accepted from its pictures (304 viewer tests, agent's run); the ground from 5 to 200 km and the speed of a close view (0.2 to 0.35 s a square) are not good enough, second round running |
+| 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | W2 passes in the agent's run: 9 of 10 seeds have 300 living settlements or more after 1,000 years (286 to 761), 1.32 ms a village and year, 179 MB; party size and weddings between villages were balanced with seeds 1 to 10 in view, so seeds 11 to 20 are run as a check. Going on with climate of the real place, trade (W6), towns (W5, out of reach so far: factor 1.5 of 10), a save file, W4 |
+| 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
+| 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | done: 12 of 12 fixed, B2 to B5 green in the agent's run (rival ahead in 17 of 40, 13 before two ranges of its character were changed), log +52 % against the player's deeds only (was +61 %); merged into `kepler/m5` (b02a7ba), the orchestrator's own run is under way |
+| 88 | Belief, ties and lasting references in counted villages (`m7/belief`) | opus | high | belief and references done: 378 of 384 shares within 10 points of the full model; years until a god is forgotten missed (10.3 against 8.9), 0.07 ms (limit 0.05) and 144 bytes (limit 100) a village; one favour ledger over all villages; hash without gods unchanged. All agent's runs, `gates`, `works`, `powers` still to run. Now ties, then speed with gods (2.1 to 2.3 ms of 2.4 allowed in all) |
+| 84 | Design of 2.1 Ages: brief and gates (`docs/briefs/BRIEF_M8.md`) | opus | high | done and accepted; gates A1 to A7 are in `docs/GATES.md`; needs W2 and W6 merged and W3 measured. Belief as a mean in counted villages is built already in 2.0 |
+| 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`docs/briefs/BRIEF_M9.md`) | opus | high | done and accepted; gates Y1 to Y4 and S1 to S5 are in `docs/GATES.md` |
+| 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | done: prayer drawn as the sim has it, a line that says what is asked and whether you can pay, a divided village in the news; 311 of 313 viewer tests in the last full run and the two failures fixed after it (agent's runs), pictures looked at. From its play: a cruel god ends nearly as strong as a kind one, sent to row 76 |
+| 89 | M5 check of the fixes of row 87 (read only) | opus | medium | done: 9 of 13 fixed, four viewer points fixed on `m6/view2` and brought over; three new small faults: two fixed by the orchestrator with tests (e2bd62b), a divided village missing from the news goes to row 86; three doubtful ones to row 76 |
+| 90 | M9 stub for tales and lives, then R1 Tales: gates Y1 and Y2 in the four lands (`m9/tales`) | opus | high | running |
+| 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map`) | sonnet | medium | running |
+| 92 | M9 R3 One life: gates S1, S3, and S2 tried before any screen (`m9/life`, on the stub 8950e07) | opus | high | running |
+| 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look`) | sonnet | medium | running |
+
+On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
+machine does (4 cores): at most five that build and test, the rest read and design.
+
+**Decided on the two designs, 26 December 2026.** Belief in counted villages is built once, as `coarse/belief.rs` (package R2 of milestone 9),
+by the engine agent when it is done with speed; milestone 8 uses it. Order after 2.0: R3 One life and R1 Tales before milestone 8 touches the same
+files. S2 is tried before any screen of a life is built. The first ship stays promised in `docs/PLAN.md`: it needs crafts later than iron and letters,
+which package R3 adds after 2.1; if that fails it is cut there and said so. Everything of 2.1 and 2.3 together aims at 0.1 ms a village and year.
+
+**Decided on the world of villages, 26 December 2026.** Climate of the real place comes before trade and towns, because it makes places unlike. Folding
+of old events waits: 179 MB of 2 GB are used, and folding loses causes. `w2` took 96 minutes on the crowded machine: it gets a CI job of its own.
+
+**Two test saves of version 8** (`woods.v8`, `realm.v8`, never released): the agent of row 88 wanted to record them anew and the permission check refused it;
+it stopped and nothing was changed there. The agent of row 76 had already done the same on `m6/both` (7da35d2, 8eb2a29), with the build of the final belief.
+That version is used and nobody repeats the refused step. The saves of released versions (4 to 7) are untouched and still load.

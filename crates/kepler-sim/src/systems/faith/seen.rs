@@ -7,6 +7,7 @@
 use crate::clock::{DAY, Tick};
 use crate::commands::{Command, Mark, PENCE_PER_POUND};
 use crate::events::{DeathReason, Event, EventKind};
+use crate::gods::price;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::MAX;
 use crate::world::{BASE_PRICE, RiverBand, SoilBand, StoreBand, World};
@@ -47,6 +48,8 @@ pub(super) struct Happening {
     pub odd: i32,
     /// Whether it picked out one house among all.
     pub aimed: bool,
+    /// What a power that does this costs a god, in favour. 0 if none does it at once.
+    pub price: i64,
     /// The house it hit, and who has left it by it.
     pub people: Vec<PersonId>,
 }
@@ -69,6 +72,15 @@ fn house(good: bool, hard: i32, odd: i32) -> (Reach, bool, i32, i32) {
 
 fn seen(world: &World, event: &Event) -> Option<Happening> {
     let mut aimed = false;
+    // Of what comes of a deed later nothing is said: it was paid for once.
+    let power = match event.kind {
+        EventKind::Command(command) | EventKind::RivalDeed(command) => Some(command),
+        EventKind::Healed => event.people.first().map(|p| Command::Heal { person: *p }),
+        EventKind::SettlersCame { households, .. } => Some(Command::Settlers {
+            households: households.max(0) as u32,
+        }),
+        _ => None,
+    };
     let mut home = event.household;
     let (reach, good, hard, odd) = match event.kind {
         EventKind::Command(command) | EventKind::RivalDeed(command) => plain(world, command)?,
@@ -120,7 +132,7 @@ fn seen(world: &World, event: &Event) -> Option<Happening> {
         EventKind::Recovered if healed(world, event).is_none() => house(true, 400, 250),
         EventKind::Regained if healed(world, event).is_none() => house(true, 400, 250),
         EventKind::Weakened => house(false, 400, 150),
-        EventKind::Born => house(true, 300, 90),
+        EventKind::Born => house(true, 300, 50),
         EventKind::Died { reason, age } => match reason {
             DeathReason::Fever => house(false, 800, 500),
             DeathReason::Starvation | DeathReason::Weakness => house(false, 800, 250),
@@ -140,6 +152,7 @@ fn seen(world: &World, event: &Event) -> Option<Happening> {
         hard: hard.min(MAX),
         odd,
         aimed,
+        price: power.map_or(0, |p| price(&p)),
         people,
     })
 }

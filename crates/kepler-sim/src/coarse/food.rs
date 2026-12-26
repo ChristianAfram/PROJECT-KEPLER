@@ -8,14 +8,16 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::belief::Kind;
 use super::log::Told;
-use super::numbers::{agriculture as a, economy as e, people as p};
+use super::numbers::{agriculture as a, economy as e, people as p, seen as s};
 use super::{Counts, Hearths, Lived, trade_slot};
 use crate::clock::{DAY, Date, MONTH, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::homeland::{Breeds, Caravans, Drinks, Living, Way};
 use crate::ids::EventId;
 use crate::people::{Occupation, daily_need};
+use crate::systems::economy::Outlook;
 use crate::systems::economy::SPARE_DAYS;
 use crate::systems::livings::full_stock;
 use crate::works::{Gains, Sites};
@@ -151,6 +153,20 @@ const fn hours(from: i64, to: i64) -> u32 {
     ((1 << to) - 1) & !((1 << from) - 1)
 }
 
+/// `systems::economy::price_target`.
+fn price_target(lasting: i64, horizon: i64) -> i64 {
+    let wanted = horizon + SPARE_DAYS;
+    let surplus = lasting - horizon;
+    if lasting < wanted {
+        BASE_PRICE + (e::PRICE_MAX - BASE_PRICE) * (wanted - lasting) / wanted
+    } else if surplus <= e::GLUT_FROM_DAYS {
+        BASE_PRICE
+    } else {
+        let depth = surplus.min(e::GLUT_FULL_DAYS) - e::GLUT_FROM_DAYS;
+        BASE_PRICE - (BASE_PRICE - e::PRICE_MIN) * depth / (e::GLUT_FULL_DAYS - e::GLUT_FROM_DAYS)
+    }
+}
+
 impl Counts {
     // ---- work --------------------------------------------------------------
 
@@ -216,6 +232,7 @@ impl Counts {
     /// which trades.
     fn crew(&self, month: u8, short: usize) -> (i64, [bool; 6]) {
         let one_in = match self.works.sites() {
+            Sites::Upkeep | Sites::Quiet if self.builds_a_shrine() => 4,
             Sites::Homes | Sites::Building => 4,
             Sites::Upkeep => 12,
             Sites::Quiet => 0,
@@ -258,13 +275,24 @@ impl Counts {
         ((f64::from(self.sky.now_mc) / 1000.0 - none) / (full - none)).clamp(0.0, 1.0)
     }
 
-    pub(super) fn people_need(&self) -> i64 {
+    /// Of all who live here, grams a day.
+    pub fn people_need(&self) -> i64 {
         self.need
+    }
+
+    fn fertility(&self) -> f64 {
+        self.locale.map_or(1.0, |l| l.soil)
+    }
+
+    /// Grams on a hectare after a perfect season.
+    fn perfect_yield(&self, gains: &Gains) -> f64 {
+        let perfect = self.homeland.profile().crop.perfect_g_per_ha;
+        perfect * self.fertility() * gains.harvest as f64 / 1000.0
     }
 
     fn needed_ha(&self) -> f64 {
         let year = (self.people_need() * YEAR / DAY) as f64;
-        year / self.homeland.profile().crop.net_middling_g_per_ha
+        year / (self.homeland.profile().crop.net_middling_g_per_ha * self.fertility())
     }
 
     fn sowing_days(&self) -> f64 {
@@ -396,7 +424,7 @@ impl Counts {
                 }
             }
             FieldStage::Growing if harvest => {
-                let perfect = crop.perfect_g_per_ha * gains.harvest as f64 / 1000.0;
+                let perfect = self.perfect_yield(gains);
                 let grown = self.fields.growth as f64 / PART;
                 let standing = self.sown_ha() * perfect * grown;
                 self.fields.standing_g = standing.round() as i64;
@@ -412,7 +440,7 @@ impl Counts {
 
     fn bring_home(&mut self, gains: &Gains) {
         let grams = self.fields.harvested_g;
-        let perfect = self.homeland.profile().crop.perfect_g_per_ha * gains.harvest as f64 / 1000.0;
+        let perfect = self.perfect_yield(gains);
         let share = grams as f64 / (self.sown_ha() * perfect).max(1.0);
         let told = Told::Harvest {
             kg: (grams / 1000) as u32,
@@ -424,7 +452,9 @@ impl Counts {
         because.reverse();
         because.sort_by_key(|c| !self.hindered(*c));
         because.push(self.market.haul);
+        let before = self.fields.harvested_at.and_then(|_| self.last_harvest());
         let event = self.tell(told, &because);
+        self.judge_harvest(event, (share * 1000.0).round() as i32, before);
         self.fields.stage = FieldStage::Fallow;
         self.fields.standing_g = 0;
         self.fields.harvested_at = Some(self.tick);
@@ -434,6 +464,29 @@ impl Counts {
         {
             self.market.haul = event;
         }
+    }
+
+    /// How good the last one was, permille, if anybody wants to know.
+    fn last_harvest(&self) -> Option<i32> {
+        self.belief.as_ref()?;
+        let mut told = self.log.entries().iter().rev();
+        told.find_map(|e| match e.told {
+            Told::Harvest { permille, .. } => Some(i32::from(permille)),
+            _ => None,
+        })
+    }
+
+    fn judge_harvest(&mut self, event: EventId, now: i32, before: Option<i32>) {
+        let (good, hard, odd) = if now < s::POOR_HARVEST {
+            (false, 300 + s::POOR_HARVEST - now, 400)
+        } else if before.is_some_and(|b| b < s::POOR_HARVEST) {
+            (true, 500, 400)
+        } else if now >= s::RICH_HARVEST {
+            (true, 250, 200)
+        } else {
+            return;
+        };
+        self.happens(event, Kind::Harvest, good, hard, odd);
     }
 
     fn hindered(&self, cause: EventId) -> bool {
@@ -473,7 +526,7 @@ impl Counts {
         } else {
             1.0
         };
-        full_stock(living, &self.land) * cleared
+        full_stock(living, &self.land, self.locale.as_ref()) * cleared
     }
 
     /// A day of what lives and ripens. `minutes` by trade, of which the hunters turn
@@ -613,7 +666,8 @@ impl Counts {
     }
 
     fn judge(&mut self, n: usize, living: &Living, breeds: &Breeds) {
-        let share = self.stocks[n].grams as f64 / full_stock(living, &self.land);
+        let share =
+            self.stocks[n].grams as f64 / full_stock(living, &self.land, self.locale.as_ref());
         let permille = (share * 1000.0).round() as u16;
         let source = living.source;
         let weather = self.sky.regime_event;
@@ -766,7 +820,7 @@ impl Counts {
         grams.reduce(|a, b| a + b)
     }
 
-    fn edible(&self, gains: &Gains) -> i64 {
+    pub(super) fn edible(&self, gains: &Gains) -> i64 {
         (self.market.store_g - self.seed_reserve(gains)).max(0)
     }
 
@@ -785,8 +839,7 @@ impl Counts {
     }
 
     /// `systems::economy::lasting_days`.
-    fn lasting_days(&self, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
-        let held = self.edible(gains);
+    fn lasting_days(&self, held: i64, gains: &Gains, need: i64, horizon: i64) -> (i64, i64) {
         let next = self.herd_haul(gains, horizon);
         let ahead = self.ahead(gains, furthest(horizon, next));
         // Days that the food of `day` lasts, or, if it is enough, what is over.
@@ -818,7 +871,7 @@ impl Counts {
         (to_haul.min(foreseen), covered(to_haul.min(after)))
     }
 
-    fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
+    pub(super) fn lacking(&self, gains: &Gains, need: i64, horizon: i64) -> i64 {
         let held = self.edible(gains);
         let spare = self.customs.spare_days();
         let next = self.herd_haul(gains, horizon);
@@ -852,7 +905,7 @@ impl Counts {
                 self.trade(self.lacking(gains, need, horizon));
             }
         }
-        let (lasting, covered) = self.lasting_days(gains, need, horizon);
+        let (lasting, covered) = self.lasting_days(self.edible(gains), gains, need, horizon);
         self.market.covered = covered;
         self.market.days_of_food = lasting;
         self.move_price(lasting, horizon);
@@ -885,18 +938,25 @@ impl Counts {
         self.live_through(Lived::TradersCame, self.market.band_event);
     }
 
+    /// `systems::economy::outlook_of`.
+    pub(crate) fn outlook(&self) -> Outlook {
+        let gains = self.works.gains();
+        let horizon = self.horizon_days();
+        let next = horizon + YEAR / DAY;
+        let haul = self.herd_haul(&gains, horizon);
+        let ahead = self.ahead(&gains, furthest(horizon, haul));
+        let coming = self.checkpoints(horizon);
+        Outlook {
+            held: self.edible(&gains),
+            need: self.people_need().max(daily_need(18)),
+            horizon,
+            coming: coming.map(|day| (day, ahead.food(day))).collect(),
+            after: haul.map(|haul| (next, haul + ahead.food(next))),
+        }
+    }
+
     fn move_price(&mut self, lasting: i64, horizon: i64) {
-        let wanted = horizon + SPARE_DAYS;
-        let surplus = lasting - horizon;
-        let target = if lasting < wanted {
-            BASE_PRICE + (e::PRICE_MAX - BASE_PRICE) * (wanted - lasting) / wanted
-        } else if surplus <= e::GLUT_FROM_DAYS {
-            BASE_PRICE
-        } else {
-            let depth = surplus.min(e::GLUT_FULL_DAYS) - e::GLUT_FROM_DAYS;
-            BASE_PRICE
-                - (BASE_PRICE - e::PRICE_MIN) * depth / (e::GLUT_FULL_DAYS - e::GLUT_FROM_DAYS)
-        };
+        let target = price_target(lasting, horizon);
         let price = self.market.price;
         let step = (price * e::PRICE_STEP_PERCENT / 100).max(1);
         self.market.price += (target - price).clamp(-step, step);
@@ -942,6 +1002,11 @@ impl Counts {
         }
         let days = lasting.max(0) as u32;
         let mut because = vec![self.market.haul, self.market.band_event];
+        if band == StoreBand::Ample || old == StoreBand::Empty {
+            // What came from others in this need.
+            because.extend(self.loads.came.filter(|c| *c > self.market.band_event));
+            because.reverse();
+        }
         let (told, lesson) = match band {
             StoreBand::Empty => (Told::StoreEmpty, Lesson::StoreEmpty),
             StoreBand::Low => (Told::StoreLow { days }, Lesson::StoreLow),
@@ -962,6 +1027,11 @@ impl Counts {
         self.learn(lesson, event);
         if crowd.is_some() && band == StoreBand::Low {
             self.learn(Lesson::Crowded, event);
+        }
+        match band {
+            StoreBand::Empty => self.happens(event, Kind::StoreEmpty, false, 500, 250),
+            StoreBand::Ample => self.happens(event, Kind::StoreFilled, true, 300, 300),
+            StoreBand::Low => {}
         }
     }
 

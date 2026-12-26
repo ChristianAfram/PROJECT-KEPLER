@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod believe;
 mod compare;
 mod many;
 mod planet;
@@ -292,6 +293,10 @@ enum Action {
         /// first of `--seed`.
         #[arg(long, group = "many", conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
         settlements: Option<u32>,
+        /// Whether there are gods: on or off. With them `--compare` holds what people
+        /// believe against the full model, for three players each.
+        #[arg(long, default_value_t, requires = "many")]
+        gods: WithGods,
         /// Hold the coarse model against the full one over so many seeds of every land,
         /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
         #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
@@ -589,18 +594,22 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             seed,
             land,
             settlements,
+            gods,
             compare,
             world,
             threads,
         } => {
             if *world {
-                return many::world(*years, *seed, *threads);
+                return many::world(*years, *seed, *threads, *gods);
             }
             if let Some(seeds) = compare {
-                return Ok(compare::bench(*seeds, *years, *threads));
+                return Ok(match gods {
+                    WithGods::Off => compare::bench(*seeds, *years, *threads),
+                    WithGods::On => believe::bench(*seeds, *years, *threads),
+                });
             }
             return Ok(match (settlements, land) {
-                (Some(settlements), _) => many::bench(*settlements, *years, *seed, *threads),
+                (Some(settlements), _) => many::bench(*settlements, *years, *seed, *threads, *gods),
                 (None, Lands::One(land)) => bench(*years, *seed, *land),
                 (None, Lands::All) => realm::bench(*years, *seed),
             });

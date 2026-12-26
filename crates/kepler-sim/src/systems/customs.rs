@@ -116,7 +116,7 @@ fn rule(kind: CustomKind) -> Rule {
                 // Who dreads a god keeps its day, and who has much to thank for feasts.
                 (
                     Form::WeeklyDay,
-                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 2)],
+                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
                 ),
                 (Form::MiddayRest, &[(L::Heat, 1)]),
                 (Form::Fireside, &[(L::Frost, 1)]),
@@ -272,7 +272,7 @@ fn plentiful_stock(world: &World) -> Option<EventId> {
 
 /// Heat and frost of the month that ended.
 fn feel_the_season(world: &mut World) {
-    let climate = &world.homeland.profile().climate;
+    let climate = &world.climate();
     let now = &world.weather;
     let off_season_c = weather::warmth(climate, now.regime);
     let felt = if now.mean_c >= HEAT_C {

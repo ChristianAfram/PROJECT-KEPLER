@@ -39,6 +39,9 @@ const FALLS: f64 = 0.5;
 pub const RETHINK: i64 = 20;
 /// Years after which a route that nobody goes is forgotten.
 const FORGOTTEN: i64 = 30;
+/// Beams over a stream, and stone piers in a river.
+const STREAM_BRIDGE_PENCE: i64 = 4_000;
+const RIVER_BRIDGE_PENCE: i64 = 70_000;
 /// Routes named as the makers of a way.
 const MAKERS: usize = 3;
 
@@ -138,6 +141,8 @@ pub struct Route {
     /// Days in this direction, and back.
     pub there: f64,
     pub back: f64,
+    /// Of its poorest stretch. A route within one cell needs no way.
+    pub grade: Grade,
     pub opened: Tick,
     pub last_used: Tick,
     /// Loads since the last reckoning.
@@ -163,6 +168,19 @@ pub struct Near {
     /// Days there, and days back.
     pub days: f64,
     pub back: f64,
+}
+
+/// A bridge that somebody has a use for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wanted {
+    pub link: Link,
+    /// Whose loads go there most.
+    pub by: Pair,
+    /// Of all, in a year.
+    pub loads: f64,
+    /// For each of them, one way.
+    pub saves_days: f64,
+    pub pence: i64,
 }
 
 /// A place where nobody lives.
@@ -463,6 +481,14 @@ impl Ways {
         }))
     }
 
+    /// The way that loads go from one village to another: its days, and the grade of
+    /// its poorest stretch.
+    pub fn route(&self, from: SiteId, to: SiteId) -> Option<(f64, Grade)> {
+        let route = self.history.routes.get(&(from.min(to), from.max(to)))?;
+        let days = if from < to { route.there } else { route.back };
+        Some((days, route.grade))
+    }
+
     /// Loads go from one village to another. Gives the days it takes; `None` if
     /// one of them is empty or no way leads there.
     pub fn carry(
@@ -483,10 +509,12 @@ impl Ways {
             return None;
         }
         let (cells, there, back) = self.plan(planet, pair)?;
+        let grade = poorest(&cells, &self.history.ways);
         let route = Route {
             cells,
             there,
             back,
+            grade,
             opened: now,
             last_used: now,
             loads,
@@ -590,6 +618,7 @@ impl Ways {
                 && let (Some(a), Some(b)) = (planet.site(pair.0), planet.site(pair.1))
             {
                 let cells = route.cells.clone();
+                route.grade = poorest(&cells, ways);
                 (route.there, route.back) = both_ways(planet, a, b, cells, |l| ways.get(&l));
             }
         }
@@ -597,6 +626,7 @@ impl Ways {
             let planned = self.plan(planet, pair);
             if let (Some(plan), Some(route)) = (planned, self.history.routes.get_mut(&pair)) {
                 (route.cells, route.there, route.back) = plan;
+                route.grade = poorest(&route.cells, &self.history.ways);
             }
         }
         let mut changes: Vec<Change> = changes.into_values().collect();
@@ -619,6 +649,46 @@ impl Ways {
             };
             way.grade >= least && way.crossing != Some(Crossing::Bridge)
         })
+    }
+
+    /// Where bridges are wanted, and by whom most: those whose loads since the last
+    /// reckoning cross there most often.
+    pub fn bridges_wanted(&self, planet: &Planet) -> Vec<Wanted> {
+        let mut most: BTreeMap<Link, (f64, Pair)> = BTreeMap::new();
+        let ways = &self.history.ways;
+        for at in ways.keys().filter(|at| self.wants_bridge(planet, **at)) {
+            most.insert(*at, (0.0, (SiteId(0), SiteId(0))));
+        }
+        if most.is_empty() {
+            return Vec::new();
+        }
+        for (pair, route) in self.history.routes.iter().filter(|(_, r)| r.loads > 0.0) {
+            for step in route.cells.windows(2) {
+                if let Some(by) = most.get_mut(&link(step[0], step[1]))
+                    && route.loads > by.0
+                {
+                    *by = (route.loads, *pair);
+                }
+            }
+        }
+        let used = most.into_iter().filter(|(_, (loads, _))| *loads > 0.0);
+        let wanted = used.filter_map(|(at, (_, by))| {
+            let way = ways.get(&at)?;
+            let (a, b) = at;
+            let river = planet.step(a, b, planet.sphere.distance_km(a, b)).river;
+            let now = way.crossing.map_or(1.0, Crossing::takes);
+            Some(Wanted {
+                link: at,
+                by,
+                loads: way.used * (1.0 - KEPT),
+                saves_days: river * (now - Crossing::Bridge.takes()),
+                pence: match self::river(planet, at)? {
+                    Flow::River => RIVER_BRIDGE_PENCE,
+                    _ => STREAM_BRIDGE_PENCE,
+                },
+            })
+        });
+        wanted.collect()
     }
 
     /// Somebody has paid for a bridge and built it. It stands as long as the way
@@ -690,6 +760,12 @@ fn set_cost(costs: &mut [f64], planet: &Planet, at: Link, way: Option<&Way>) -> 
         costs[k] = days;
     }
     Ok(())
+}
+
+fn poorest(cells: &[CellId], ways: &BTreeMap<Link, Way>) -> Grade {
+    let steps = cells.windows(2).map(|s| ways.get(&link(s[0], s[1])));
+    let grades = steps.map(|w| w.map_or(Grade::Faint, |w| w.grade));
+    grades.min().unwrap_or(Grade::Road)
 }
 
 /// Days from door to door on the way that `cells` tell, there and back. Added up

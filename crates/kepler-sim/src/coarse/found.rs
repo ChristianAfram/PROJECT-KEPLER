@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::belief::Creed;
 use super::log::{MAX_CAUSES, Told};
 use super::look::{Unwatched, given_name, surname_drawn};
 use super::numbers::{demography as d, migration as m};
@@ -26,6 +27,7 @@ use crate::events::{EventKind, FoodSource};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, PersonId, SettlementId, Who};
 use crate::ledger::{Food, Money};
+use crate::locale::Locale;
 use crate::people::{Activity, Occupation, Person, Place, Sex, Status};
 use crate::systems::livings::full_stock;
 use crate::valley::Valley;
@@ -155,6 +157,8 @@ pub struct Founding {
     pub paid: i64,
     /// In the order of `CustomKind::ALL`.
     pub customs: [Form; 6],
+    /// Where there are gods: what they hold of them.
+    pub creed: Option<Creed>,
 }
 
 impl Founding {
@@ -174,10 +178,10 @@ impl Founding {
     }
 
     /// The village on its first day.
-    pub(super) fn world(&self, land: Homeland, seed: u64) -> World {
+    pub(super) fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>) -> World {
         let founding = EventId(0);
         let valley = Valley::generate_in(land, seed);
-        let mut world = World::untouched(seed, &valley, Tradition::Living, self.tick);
+        let mut world = World::untouched(seed, &valley, locale, Tradition::Living, self.tick);
         for (custom, form) in world.customs.held.iter_mut().zip(self.customs) {
             (custom.form, custom.since) = (form, self.tick);
         }
@@ -232,6 +236,9 @@ impl Founding {
             }
         }
         world.census.founders = world.people.len() as i64;
+        if let Some(creed) = &self.creed {
+            world.gods_follow(creed);
+        }
         world
     }
 }
@@ -240,7 +247,7 @@ impl Founding {
 
 impl Counts {
     /// At the turn of the year: who would go, and why. `None` while all have a place.
-    pub fn wish(&self) -> Option<Wish> {
+    pub fn who_would_go(&self) -> Option<Wish> {
         let heads = self.heads() as usize;
         let most = (heads / ONE_IN).min(heads.saturating_sub(LEAST_LEFT));
         let grown = |g: &&usize| {
@@ -349,7 +356,7 @@ impl Counts {
                     && home.souls.iter().all(|s| !s.weak)
                     && home.works()
                     && home.may_travel(&all, now)
-                    && self.is_pressed(home, wish.why)
+                    && self.is_driven(home, wish.why)
             })
             .collect();
         // The poorest have least to lose.
@@ -368,7 +375,7 @@ impl Counts {
     }
 
     /// Whether what is behind the wish touches this home.
-    fn is_pressed(&self, home: &Home, why: Why) -> bool {
+    fn is_driven(&self, home: &Home, why: Why) -> bool {
         let days = |grams: i64| grams / home.need.max(1);
         let month = 30 * home.need * self.market.price / 1000;
         match why {
@@ -659,7 +666,8 @@ impl Unwatched {
         if let Some(living) = herds.find(|l| l.source == FoodSource::Herd) {
             // As many for each as the first villages of such a land began with.
             let firsts = land.profile().founding.households as i64 * 4;
-            let wanted = full_stock(living, &counts.land) as i64 * gone / firsts;
+            let wanted =
+                full_stock(living, &counts.land, counts.locale.as_ref()) as i64 * gone / firsts;
             let purse = (treasury - paid) * BEASTS_PERCENT / 100;
             beasts_bought = (wanted - beasts).clamp(0, purse.max(0) * 1000 / BASE_PRICE);
             paid += beasts_bought * BASE_PRICE / 1000;
@@ -678,6 +686,7 @@ impl Unwatched {
             beasts_bought,
             paid,
             customs: counts.customs.forms(),
+            creed: counts.creed(),
         };
         counts.food.founders += founding.food();
         counts.money.founders += founding.money();
