@@ -64,6 +64,9 @@ const COLOUR_DAY: f32 = 1.10;
 const COLOUR_GREY: f32 = 1.0;
 const COLOUR_NIGHT: f32 = 0.72;
 
+/// Parts of a step that the curve's points are told to.
+const GRAIN: f32 = 4096.0;
+
 /// Steps by which the exposure is opened (or closed, below 0) when the picture
 /// measures `mean`.
 pub fn correction(mean: f32, night: bool) -> f32 {
@@ -80,7 +83,13 @@ fn curve(night: bool) -> LinearSpline<Vec2> {
         wanted + CLOSES / GOES,
         METERED.1,
     ];
-    LinearSpline::new(bends.map(|mean| Vec2::new(mean, mean + correction(mean, night))))
+    // Bevy wants each piece to begin exactly where the last one ended, which only
+    // numbers that add up without rounding do.
+    let exact = |v: f32| (v * GRAIN).round() / GRAIN;
+    LinearSpline::new(bends.map(|mean| {
+        let mean = exact(mean);
+        Vec2::new(mean, exact(mean + correction(mean, night)))
+    }))
 }
 
 #[derive(Resource)]
@@ -89,16 +98,17 @@ struct Curves {
     night: Handle<AutoExposureCompensationCurve>,
 }
 
-fn make_curves(
-    mut commands: Commands,
-    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
-) -> Result {
-    let mut add = |night| -> Result<_> {
-        Ok(curves.add(AutoExposureCompensationCurve::from_curve(curve(night))?))
-    };
-    let (day, night) = (add(false)?, add(true)?);
-    commands.insert_resource(Curves { day, night });
-    Ok(())
+/// Should Bevy refuse a curve, the eye does not adapt and the game goes on.
+fn make_curves(mut commands: Commands, mut curves: ResMut<Assets<AutoExposureCompensationCurve>>) {
+    let [day, night] =
+        [false, true].map(|night| AutoExposureCompensationCurve::from_curve(curve(night)));
+    match (day, night) {
+        (Ok(day), Ok(night)) => commands.insert_resource(Curves {
+            day: curves.add(day),
+            night: curves.add(night),
+        }),
+        (day, night) => warn!("the eye does not adapt: {:?} {:?}", day.err(), night.err()),
+    }
 }
 
 /// How the eye adapts in this kind of run.
@@ -117,7 +127,7 @@ fn eye(curve: Handle<AutoExposureCompensationCurve>, hurried: bool) -> AutoExpos
 fn adapt(
     mut commands: Commands,
     setting: Res<Setting>,
-    curves: Res<Curves>,
+    curves: Option<Res<Curves>>,
     daylight: Res<Daylight>,
     plan: Option<Res<Capture>>,
     camera: Single<Entity, With<MainCamera>>,
@@ -128,10 +138,10 @@ fn adapt(
         return;
     }
     let mut camera = commands.entity(*camera);
-    if !wanted.0 {
+    let Some(curves) = curves.filter(|_| wanted.0) else {
         camera.remove::<AutoExposure>();
         return;
-    }
+    };
     let curve = if wanted.1 { &curves.night } else { &curves.day };
     let hurried = plan.is_some_and(|p| p.frames.is_some());
     camera.insert(eye(curve.clone(), hurried));
@@ -229,7 +239,8 @@ mod tests {
                 let off = at.y - at.x - correction(at.x, night);
                 assert!(off.abs() < 1e-3, "{at} {off}");
             }
-            assert!(AutoExposureCompensationCurve::from_curve(curve(night)).is_ok());
+            let told = AutoExposureCompensationCurve::from_curve(curve(night));
+            assert!(told.is_ok(), "{:?}", told.err());
         }
     }
 
