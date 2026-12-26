@@ -157,6 +157,16 @@ impl Biome {
         }
     }
 
+    /// The two tones, linear, that a kind of ground varies between.
+    pub fn tones(&self, kind: usize) -> [Vec3; 2] {
+        self.cover[kind].tones.map(Vec3::from)
+    }
+
+    /// How much of the far woods is spruce.
+    pub fn fir(&self) -> f32 {
+        self.fir
+    }
+
     /// The number the shaders know the land by.
     pub fn id(&self) -> f32 {
         self.id

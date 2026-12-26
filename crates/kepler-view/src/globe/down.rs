@@ -34,11 +34,13 @@ use kepler_sim::planet::sphere::compass;
 use kepler_sim::valley::Valley;
 
 use super::camera::{GlobeView, NEAREST_KM, Orbit, Pose};
-use super::cube::sim;
+use super::cube::{render_f32, sim};
 use super::dale::Dale;
 use super::data::Terrain;
 use super::many::{Ask, Guest, Many, Pace};
+use super::material::{self, Likeness};
 use super::noise::smooth;
+use super::patch::with_mips;
 use super::{Atlas, Globe, GlobeCamera, OfGlobe, Settled, sun};
 use crate::bridge::walk::walk_in;
 use crate::bridge::{Phase, Timeline};
@@ -47,19 +49,25 @@ use crate::made::Made;
 use crate::moving::{Moving, Unprepared};
 use crate::scans::Scans;
 use crate::screen::Screen;
+use crate::terrain::{LIKENESS_SIDE, Look, likeness};
 use crate::ui::SlotRoot;
 use crate::ui::look::Solid;
+use crate::worn::Worn;
 
 /// Below this the village the eye falls to is opened, and above that its scene goes.
 const OPENS_KM: f64 = 20.0;
 const CLEARS_KM: f64 = 26.0;
 /// Where the eye waits while the village does not stand yet.
 const WAITS_KM: f64 = 2.4;
+/// Below this somebody is in the street.
+const STREET_KM: f64 = 0.05;
 /// Where the village's camera takes over on the way down, and gives back on the way up.
 const HANDS_KM: (f64, f64) = (1.2, 1.4);
 /// Below the first height only the village's picture shows, above the other only the
 /// planet's.
 pub const BLEND_KM: (f64, f64) = (0.4, 1.5);
+/// Lower than this nobody sees the planet's ground.
+const REPAINTS_KM: f64 = 0.25;
 /// Over these heights the viewer's sun goes over into the village's own.
 const SUN_KM: (f64, f64) = (4.0, 16.0);
 /// And over so many seconds, if the village opens later than that.
@@ -75,9 +83,12 @@ pub struct Near {
     /// 0 is the viewer's light, 1 the village's.
     pub share: f64,
     eased: f32,
+    /// How the village's land looks from above, and where.
+    pub likeness: Option<(Handle<Image>, Likeness)>,
 }
 
-type Shaped = (Guest, Valley, Arc<Dale>, Made);
+/// With the likeness and how many smaller copies lie behind it.
+type Shaped = (Guest, Valley, Arc<Dale>, Made, (Vec<u8>, u32));
 
 impl Near {
     pub fn sun(&self, own: DVec3) -> DVec3 {
@@ -129,6 +140,9 @@ pub struct Down {
     pub then: Option<GlobeView>,
     /// And which of the two pictures it wants alone: 1 the planet's, 0 the village's.
     only: Option<f64>,
+    /// Since when it falls from [`OPENS_KM`], and how long the flight alone took,
+    /// seconds.
+    fall: Option<(Instant, f64)>,
 }
 
 impl Down {
@@ -242,15 +256,58 @@ fn shape(terrain: Arc<Terrain>, guest: Guest) -> Task<Option<Shaped>> {
         let dale = terrain.dale(site);
         let (scene, waters) = dale.scene(&terrain, valley);
         let ground = since.elapsed();
-        let made = Made::of(&scene, &waters, guest.sim.world());
+        let mut made = Made::of(&scene, &waters, guest.sim.world());
+        let likeness = with_mips(std::mem::take(&mut made.likeness), LIKENESS_SIDE, true);
         info!(
             "village {} shaped in {:.1} s, {:.1} of them for its ground",
             guest.village,
             since.elapsed().as_secs_f32(),
             ground.as_secs_f32()
         );
-        Some((guest, scene, dale, made))
+        Some((guest, scene, dale, made, likeness))
     })
+}
+
+/// Repaint how the village's land looks from above when its season has moved on, for
+/// whoever rises from it.
+fn repaint(
+    down: Res<Down>,
+    orbit: Option<Res<Orbit>>,
+    timeline: Res<Timeline>,
+    worn: Option<Res<Worn>>,
+    images: Option<ResMut<Assets<Image>>>,
+    mut near: ResMut<Near>,
+    mut painted: Local<Option<(u32, Look)>>,
+    mut task: Local<Option<Task<(Vec<u8>, u32)>>>,
+) {
+    if let Some(mut images) = images
+        && let Some(done) = task.as_mut().and_then(|t| block_on(poll_once(t)))
+    {
+        *task = None;
+        if let Some((picture, _)) = &mut near.likeness {
+            *picture = images.add(material::picture(done.0, LIKENESS_SIDE, done.1, true));
+        }
+    }
+    let (Some(worn), Some(orbit), Some(village)) = (worn, orbit, down.village) else {
+        return;
+    };
+    if !down.stands() || timeline.village() != Some(village) {
+        *painted = None;
+        return;
+    }
+    let look = Look::of(timeline.world());
+    // What was made with the village is as it was found.
+    let last = painted.get_or_insert((village, look));
+    if *last == (village, look) || task.is_some() || orbit.shown.height_km < REPAINTS_KM {
+        return;
+    }
+    *last = (village, look);
+    let (valley, world) = (timeline.valley().clone(), timeline.world().clone());
+    let worn = worn.clone();
+    *task =
+        Some(AsyncComputeTaskPool::get().spawn(async move {
+            with_mips(likeness(&valley, &world, &worn), LIKENESS_SIDE, true)
+        }));
 }
 
 /// Open the village the eye falls to, and take it down when the eye is far away.
@@ -311,9 +368,19 @@ fn approach(world: &mut World) {
             None => down.stage = Stage::Shaping(task),
             Some(None) => down.stage = Stage::Above,
             Some(_) if is_slow => down.stage = Stage::Above,
-            Some(Some((guest, valley, dale, made))) => {
+            Some(Some((guest, valley, dale, made, (likeness, levels)))) => {
                 down.stage = Stage::Building;
+                let at = Likeness {
+                    middle: (render_f32(dale.middle()) * RADIUS_KM as f32).extend(0.0),
+                    east: render_f32(dale.compass().0).extend(0.0),
+                    north: render_f32(dale.compass().1).extend(0.0),
+                };
                 (down.village, down.dale) = (Some(guest.village), Some(dale));
+                if let Some(mut images) = world.get_resource_mut::<Assets<Image>>() {
+                    let likeness = material::picture(likeness, LIKENESS_SIDE, levels, true);
+                    let likeness = images.add(likeness);
+                    world.resource_mut::<Near>().likeness = Some((likeness, at));
+                }
                 walk_in(world, guest, valley);
                 world.insert_resource(made);
                 world.resource_mut::<Moving>().slowly();
@@ -409,6 +476,16 @@ fn lead(
     let dt = f64::from(time.delta_secs().clamp(1e-3, 0.1));
     let stands = down.stands();
     let height = orbit.shown.height_km;
+    if height >= OPENS_KM {
+        down.fall = Some((Instant::now(), 0.0));
+    } else if let Some((since, flown)) = &mut down.fall {
+        *flown += dt;
+        if height < STREET_KM {
+            let (took, flown) = (since.elapsed().as_secs_f64(), *flown);
+            info!("from {OPENS_KM} km to the street in {took:.1} s, {flown:.1} s of them flown");
+            down.fall = None;
+        }
+    }
     if !down.here {
         let falls_to = height < 1.5 * OPENS_KM && fallen_to(&many, &orbit).is_some();
         orbit.floor = match (falls_to, stands) {
@@ -419,6 +496,7 @@ fn lead(
     let Some(dale) = down.dale.clone() else {
         near.share = 0.0;
         near.eased = 0.0;
+        near.likeness = None;
         return;
     };
 
@@ -730,6 +808,7 @@ impl Plugin for DownPlugin {
                         .run_if(|trip: Res<trip::Trip>| !trip.heights.is_empty())
                         .after(Phase::Input)
                         .before(approach),
+                    repaint.after(Phase::Show),
                     lead.after(Phase::Show).before(Globe::Picture),
                     (follow, layers, interfaces).chain().after(Globe::Picture),
                 ),

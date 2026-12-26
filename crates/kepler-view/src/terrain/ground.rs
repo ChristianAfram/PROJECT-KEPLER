@@ -7,6 +7,7 @@
 //! village's floor.
 
 use bevy::prelude::*;
+use kepler_sim::World;
 use kepler_sim::clock::Date;
 use kepler_sim::ledger::Water;
 use kepler_sim::valley::{SIZE_M, Valley};
@@ -40,7 +41,7 @@ pub(super) struct Snow(pub u8);
 
 /// What the ground's colour depends on besides the valley.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
-pub(super) struct Look {
+pub(crate) struct Look {
     month: u8,
     /// Dryness of the soil in steps, 0..=8.
     dry: u8,
@@ -89,8 +90,23 @@ fn bare_weights(valley: &Valley, p: [f32; 2], slope: f32, river_m: f32, green_m:
     land_weights(bare, rock, damp, 0.0)
 }
 
+fn of_what(valley: &Valley, p: [f32; 2], normal: Vec3, column: &RiverRows) -> [f32; 4] {
+    let slope = normal.x.hypot(normal.z) / normal.y;
+    let river_m = column.distance(p);
+    match valley.homeland.profile().terrain.green_half {
+        Some(green) => bare_weights(valley, p, slope, river_m, green),
+        None => weights(valley, p, slope, river_m),
+    }
+}
+
+/// What a point is made of and how it leans, see [`land_weights`].
+pub(super) fn made_of(valley: &Valley, p: [f32; 2], column: &RiverRows) -> ([f32; 4], Vec3) {
+    let n = normal(valley, p, CELLS_M[0]);
+    (of_what(valley, p, n, column), n)
+}
+
 /// Coarse distance to the river for each point of a column of the grid.
-struct RiverRows<'a> {
+pub(super) struct RiverRows<'a> {
     near: Vec<&'a [f32; 2]>,
     /// Farther than this, the river is just far.
     reach: f32,
@@ -99,7 +115,7 @@ struct RiverRows<'a> {
 impl<'a> RiverRows<'a> {
     const REACH_M: f32 = 500.0;
 
-    fn around(valley: &'a Valley, x: f32) -> Self {
+    pub fn around(valley: &'a Valley, x: f32) -> Self {
         let green = valley.homeland.profile().terrain.green_half;
         let reach = green.map_or(Self::REACH_M, |half| half + Self::REACH_M);
         let near = valley
@@ -134,13 +150,7 @@ fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
             let near =
                 (x - valley.square[0]).abs() <= NEAR_M && (y - valley.square[1]).abs() <= NEAR_M;
             let n = normal(valley, p, if near { CELLS_M[0] } else { CELLS_M[1] });
-            let slope = (n.x.hypot(n.z)) / n.y;
-            let river_m = column.distance(p);
-            let made_of = match valley.homeland.profile().terrain.green_half {
-                Some(green) => bare_weights(valley, p, slope, river_m, green),
-                None => weights(valley, p, slope, river_m),
-            };
-            mesh.weighted(space::ground(valley, p), n, made_of);
+            mesh.weighted(space::ground(valley, p), n, of_what(valley, p, n, column));
         }
     }
     let wide = xs.len() as u32;
@@ -214,6 +224,34 @@ pub(super) fn spawn(
     ));
 }
 
+impl Look {
+    /// As the sim has it now, whatever lay here before.
+    pub fn of(world: &World) -> Self {
+        let date = Date::at(world.tick);
+        let biome = Biome::of(world.homeland);
+        let snow = if world.homeland.profile().waters.snow_lies {
+            snow_of_pack(world.water.balance(Water::Snowpack))
+        } else {
+            snow_wanted(biome, date, world.weather.temperature_c)
+        };
+        let parched = match biome.dry_by_river {
+            Some((dry, moist)) => smooth(dry, moist, super::river::level_of(world) as f32),
+            None => smooth(130.0, 450.0, world.hydrology.soil_permille as f32),
+        };
+        Self {
+            month: date.month,
+            dry: (8.0 * (1.0 - parched)).round() as u8,
+            snow,
+        }
+    }
+
+    /// The green of the month, and dryness and snow as shares of 1.
+    pub fn shares(&self, biome: &Biome) -> (Vec3, f32, f32) {
+        let [dry, snow] = [self.dry, self.snow].map(|v| f32::from(v) / 8.0);
+        (biome.tint(self.month), dry, snow)
+    }
+}
+
 /// Snow that hides the ground entirely, as millimetres of water: about 20 cm.
 const COVERED_MM: f64 = 20.0;
 
@@ -255,29 +293,15 @@ pub(super) fn follow(
     mut last: Local<Visited<Option<(i64, u8)>>>,
 ) {
     let world = timeline.world();
-    let date = timeline.date();
-    let biome = Biome::of(world.homeland);
-    let snow = if world.homeland.profile().waters.snow_lies {
-        snow_of_pack(world.water.balance(Water::Snowpack))
-    } else {
-        let wanted = snow_wanted(biome, date, world.weather.temperature_c);
+    let mut look = Look::of(world);
+    if !world.homeland.profile().waters.snow_lies {
         let day = world.tick.div_euclid(kepler_sim::clock::DAY);
         let last = last.of(&timeline);
-        let snow = lying(*last, day, wanted);
-        *last = Some((day, snow));
-        snow
-    };
-    let parched = match biome.dry_by_river {
-        Some((dry, moist)) => smooth(dry, moist, super::river::level(&timeline) as f32),
-        None => smooth(130.0, 450.0, world.hydrology.soil_permille as f32),
-    };
-    let look = Look {
-        month: date.month,
-        dry: (8.0 * (1.0 - parched)).round() as u8,
-        snow,
-    };
+        look.snow = lying(*last, day, look.snow);
+        *last = Some((day, look.snow));
+    }
     shown.set_if_neq(look);
-    snow_lies.set_if_neq(Snow(snow));
+    snow_lies.set_if_neq(Snow(look.snow));
 }
 
 /// Hand the look to the scanned materials.

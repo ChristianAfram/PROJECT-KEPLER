@@ -24,6 +24,15 @@ struct Ground {
     // Along the square's sides on the ground.
     right: vec4<f32>,
     above: vec4<f32>,
+    village: Likeness,
+}
+
+// Where the likeness of a village's land lies: its middle in kilometres and how much
+// it counts, and east and north there.
+struct Likeness {
+    middle: vec4<f32>,
+    east: vec4<f32>,
+    north: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> ground: Ground;
@@ -37,6 +46,10 @@ struct Ground {
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var traits: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var waves: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var wrapped: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var likeness: texture_2d<f32>;
+
+// As in terrain/likeness.rs.
+const LIKENESS_KM: f32 = 16.0;
 
 struct Vertex {
     @builtin(instance_index) instance: u32,
@@ -175,7 +188,7 @@ fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32, mou
     return Look(base, up, 1.0 - foam, ruffle, 1.0, 1.0);
 }
 
-fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: vec3<f32>, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>) -> Look {
+fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: vec3<f32>, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>, village: vec4<f32>, held: f32) -> Look {
     let shore = clamp(eased(told.r, ground.reading.y), -TOLD_KM, TOLD_KM);
     let river = eased(told.g, ground.reading.z);
     // Towards the sea a river widens.
@@ -210,7 +223,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let green = smoothstep(0.25, 0.7, damp);
     let by_river = smoothstep(0.02, 0.8, river);
     let force = (0.10 + 0.12 * green + 1.1 * kind.r) * mix(0.2, 1.0, by_river) * mix(0.35, 1.0, smoothstep(0.0, TOLD_KM, shore));
-    let dunes = kind.g * smoothstep(0.08, TOLD_KM, shore) * smoothstep(0.1, 0.5, river);
+    let dunes = (1.0 - held) * kind.g * smoothstep(0.08, TOLD_KM, shore) * smoothstep(0.1, 0.5, river);
     let hills = relief(waves, wrapped, at, up, start, force * (1.0 - 0.95 * dunes), green, pixel);
     var slope = hills.slope;
     let crest = hills.crest;
@@ -236,7 +249,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
 
     // Rock where it is steep, in beds and with scree below.
     let beds = noise(at * vec3<f32>(1.0, 2.6, 1.0), 0.5, 6, pixel).w;
-    let rock = smoothstep(0.24, 0.66, steep * (0.55 + 0.9 * rocky) + 0.10 * beds) * smoothstep(0.05, 0.4, rocky);
+    let rock = (1.0 - held) * smoothstep(0.24, 0.66, steep * (0.55 + 0.9 * rocky) + 0.10 * beds) * smoothstep(0.05, 0.4, rocky);
     let stone = mix(vec3<f32>(0.080, 0.069, 0.060), vec3<f32>(0.20, 0.172, 0.142), smoothstep(-0.75, 0.75, 0.7 * beds + 0.7 * crest));
     base = mix(base, stone * (1.0 + 0.4 * small.w), 0.92 * rock);
 
@@ -273,6 +286,10 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let channel = smoothstep(0.055, 0.02, old) * flat_floor * seen(0.12, pixel);
     base = mix(base, vec3<f32>(0.042, 0.066, 0.024), 0.6 * channel * smoothstep(0.1, 0.3, damp));
 
+    // Round a village that stands its own land shows through.
+    base = mix(base, village.rgb * (1.0 + 0.25 * small.w), held);
+    slope *= 1.0 - 0.75 * held;
+
     // Woods, with frayed edges, thickest in the hollows, thin on the rock.
     let fray = noise(at + 4.0, 0.5, 7, pixel);
     let riparian = 0.5 * smoothstep(0.10 + half_wide, 0.0, river) * step(0.0005, half_wide) * smoothstep(0.15, 0.4, damp);
@@ -280,20 +297,22 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let clumps = noise(at + 8.0, 0.11, 4, pixel);
     // None on the sand or in the water.
     let dry_land = smoothstep(0.05, 0.13, shore) * mix(1.0, smoothstep(0.0, 0.012, river - half_wide), clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0));
-    let stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
+    var stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
         - 0.35 * bare + riparian - 0.25 * channel - 3.0 * dunes - 1.5 * (1.0 - dry_land);
+    stand = mix(stand, 2.4 * village.a - 1.2 + 0.25 * clumps.w - 1.5 * (1.0 - dry_land), held);
     // Here a wood ends at a line, there it thins out over half a kilometre.
     let thins = 0.04 + 0.34 * smoothstep(-0.15, 0.4, noise(at + 16.0, 4.3, 3, pixel).w);
     let sharp = thins * smoothstep(0.003, 0.02, pixel) + 0.03;
     var cover = smoothstep(-sharp, sharp, stand);
     // Scrub and young trees around it.
-    let scrub = smoothstep(-0.65, 0.05, stand) * max(green, 0.25) * (1.0 - rock);
+    let scrub = smoothstep(-0.65, 0.05, stand) * max(green, 0.25) * (1.0 - rock) * (1.0 - 0.95 * held);
     base = mix(base, vec3<f32>(0.056, 0.066, 0.028) * (1.0 + 0.5 * small.w + 0.5 * clumps.w), 0.62 * scrub);
     let conifer = vec3<f32>(0.017, 0.029, 0.017);
     let broadleaf = vec3<f32>(0.034, 0.050, 0.018);
     let jungle = vec3<f32>(0.018, 0.043, 0.015);
     var trees = mix(conifer, broadleaf, smoothstep(0.0, 12.0, mean + 8.0 * kinds.w + 3.0 * crest));
     trees = mix(trees, jungle, smoothstep(19.0, 24.0, mean));
+    trees = mix(trees, village.rgb, held * smoothstep(0.4, 0.8, village.a));
     trees *= 1.0 + 0.30 * kinds.w + 0.75 * clumps.w;
     // The crowns of a wood make a rough skin that light rakes over.
     let skin = (clumps.xyz * 0.11 * 0.55 + small.xyz * 0.19 * 0.16);
@@ -327,7 +346,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
             base *= mix(1.0, lit * mix(0.62, 1.15, tuft.tint), 0.75 * low * tuft.cover);
         }
         // In a wood they close; bushes and lone trees are strewn over the open.
-        let strewn = (0.03 + 0.30 * scrub + 0.10 * smoothstep(0.1, 0.5, small.w)) * smoothstep(0.12, 0.45, damp) * (1.0 - rock) * dry_land;
+        let strewn = (0.03 + 0.30 * scrub + 0.10 * smoothstep(0.1, 0.5, small.w)) * smoothstep(0.12, 0.45, damp) * (1.0 - rock) * dry_land * (1.0 - 0.9 * held);
         let dense = clamp(max(0.97 * smoothstep(-0.12, 0.10, stand), strewn), 0.0, 1.0);
         let tree = crown(q, to_eye, dense, rim);
         let other = crown(q, to_sun, dense, 0.35);
@@ -349,7 +368,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let drifts = noise(at + 11.0, 3.4, 7, pixel).w;
     var lying = smoothstep(0.8, -3.2, warm + 7.0 * drifts + 5.5 * crest + 9.0 * steep - 2.0);
     lying *= 1.0 - 0.92 * smoothstep(0.42, 0.62, steep + 0.14 * beds);
-    lying *= 1.0 - 0.72 * cover;
+    lying *= (1.0 - 0.72 * cover) * (1.0 - held);
     let white = vec3<f32>(0.66, 0.70, 0.76) * (1.0 + 0.10 * drifts + 0.06 * small.w);
     base = mix(base, white, 0.95 * lying);
 
@@ -427,6 +446,10 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let warmth = textureSample(climate, clamped, select(in.uv, coarse, is_near)) * 80.0 - 40.0;
     let told = textureSample(fields, clamped, in.uv);
     let kind = textureSample(traits, clamped, coarse);
+    let from_village = in.world - ground.village.middle.xyz;
+    let laid = vec2<f32>(dot(from_village, ground.village.east.xyz), -dot(from_village, ground.village.north.xyz)) / LIKENESS_KM;
+    let village = textureSample(likeness, clamped, laid + 0.5);
+    let held = ground.village.middle.w * smoothstep(0.49, 0.36, length(laid)) * step(length(from_village), LIKENESS_KM);
     let up = normalize(in.world);
     let sun = sun_way();
     let eye = in.world - view.world_position;
@@ -441,7 +464,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let foot = vec2<f32>(length(dpdx(in.world)), length(dpdy(in.world)));
         let narrow = max(0.8 * sqrt(foot.x * foot.y), 1e-4);
         let wide = max(0.45 * max(foot.x, foot.y), narrow);
-        look = near_look(in.world, up, narrow, wide, -view_way, place, colour, lean, warmth, told, kind);
+        look = near_look(in.world, up, narrow, wide, -view_way, place, colour, lean, warmth, told, kind, village, held);
     } else {
         look = far_look(in.world, up, pixel, colour, lean, warmth);
     }

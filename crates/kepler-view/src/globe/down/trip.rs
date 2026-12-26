@@ -107,7 +107,8 @@ pub(super) fn go(
         orbit.soft = true;
     }
     let is_side = down.here == (height < HANDS_KM.0);
-    let wants_village = height < OPENS_KM;
+    // Whoever stops just below that height has not fallen far enough to be sure.
+    let wants_village = height < 0.5 * OPENS_KM;
     let is_ready = if wants_village {
         down.stands()
     } else {

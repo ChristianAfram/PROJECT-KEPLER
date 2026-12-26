@@ -7,7 +7,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::shader::{ShaderRef, load_shader_library};
@@ -31,6 +31,9 @@ pub struct Ground {
     pub right: Vec4,
     #[uniform(0)]
     pub above: Vec4,
+    /// The land of a village that stands.
+    #[uniform(0)]
+    pub village: Likeness,
     #[texture(1)]
     #[sampler(2)]
     pub albedo: Handle<Image>,
@@ -48,6 +51,18 @@ pub struct Ground {
     #[texture(9, dimension = "3d")]
     #[sampler(10)]
     pub waves: Handle<Image>,
+    /// How that land looks from above, see `terrain::likeness`.
+    #[texture(11)]
+    pub likeness: Handle<Image>,
+}
+
+/// Where the likeness of a village's land lies: its middle, and east and north there.
+/// The fourth of the middle is how much it counts.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Likeness {
+    pub middle: Vec4,
+    pub east: Vec4,
+    pub north: Vec4,
 }
 
 /// What the ground's shader is told of a square besides its pictures.

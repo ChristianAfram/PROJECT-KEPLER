@@ -23,11 +23,12 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use kepler_sim::clock::Date;
 use kepler_sim::valley::{Field, Valley};
 use kepler_sim::world::{FieldStage, World};
 
 use super::ground::{Snow, normal};
-use super::{Builder, apart, hash, srgb};
+use super::{Builder, apart, hash, smooth, srgb};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
@@ -122,6 +123,37 @@ fn strips(field: &Field) -> (usize, f32, f32) {
         field.size[0] / count as f32,
         field.size[1] * 0.5 - MARGIN_M,
     )
+}
+
+/// The mean colours, linear, of the strips of every field as `fields.wesl` has them
+/// from far off; `dry` is how parched the soil is.
+pub(super) fn colours<'a>(
+    valley: &'a Valley,
+    world: &World,
+    dry: f32,
+) -> impl Iterator<Item = (&'a Field, Vec<Vec3>)> {
+    let season = Season::of(world, Date::at(world.tick).month);
+    let plot = &Biome::of(valley.homeland).plot;
+    let soil = Vec3::from(plot.soil_wet).lerp(plot.soil_dry.into(), dry);
+    let count = valley.fields.len();
+    let colour = move |strip: Strip| match strip {
+        Strip::Bare => soil,
+        Strip::Sown => soil * 0.82,
+        Strip::Crop(growth) => {
+            let grown = f32::from(growth) / 40.0;
+            let green = Vec3::new(0.150, 0.215, 0.040);
+            let leaf = green.lerp(Vec3::new(0.075, 0.130, 0.036), smooth(0.25, 0.75, grown));
+            let leaf = leaf.lerp(Vec3::new(0.340, 0.250, 0.095), dry * 0.65);
+            (soil * 0.85).lerp(leaf, smooth(0.02, 0.45, grown))
+        }
+        Strip::Ripe(_) => Vec3::new(0.405, 0.255, 0.060).lerp(Vec3::new(0.480, 0.350, 0.130), dry),
+        Strip::Stubble => soil.lerp(Vec3::new(0.390, 0.285, 0.115), 0.55),
+    };
+    valley.fields.iter().enumerate().map(move |(n, field)| {
+        let many = strips(field).0;
+        let of = |k| colour(season.strip(n, count, k, many));
+        (field, (0..many).map(of).collect())
+    })
 }
 
 /// A place in the field's own frame, on the ground.

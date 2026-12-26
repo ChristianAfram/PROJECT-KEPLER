@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use kepler_sim::Homeland;
+use kepler_sim::World;
 use kepler_sim::valley::{GRID, SIZE_M, Valley};
 use kepler_sim::world::RiverBand;
 
@@ -255,7 +256,11 @@ pub(crate) fn sea(valley: &Valley, waters: &[usize]) -> Option<Mesh> {
 
 /// The level in steps, so that the river is not rebuilt for a hair's breadth.
 pub(super) fn level(timeline: &Timeline) -> i32 {
-    timeline.world().hydrology.river_level_mm / STEP_MM * STEP_MM
+    level_of(timeline.world())
+}
+
+pub(super) fn level_of(world: &World) -> i32 {
+    world.hydrology.river_level_mm / STEP_MM * STEP_MM
 }
 
 fn stream(timeline: &Timeline, snow: &Snow) -> Stream {

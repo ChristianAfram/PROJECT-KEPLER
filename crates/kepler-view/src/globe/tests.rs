@@ -137,6 +137,17 @@ fn squares_of_any_two_levels_meet_without_a_gap() {
     println!("the widest gap takes {:.0} % of its skirt", worst * 100.0);
 }
 
+/// The nearest point eastwards whose square lies clear of every village's ring.
+fn open_land(terrain: &Terrain, from: DVec3) -> DVec3 {
+    let (east, _) = kepler_sim::planet::sphere::compass(sim(from));
+    let steps =
+        (0..60).map(|km| (from + DVec3::from(east) * f64::from(km) / RADIUS_KM).normalize());
+    let mut clear = steps.filter(|d| terrain.round(*d, 3.0).is_empty());
+    clear.next().expect("land between the villages")
+}
+
+/// Of the planet where no village may stand, and of the village's valley where one
+/// does: `dale` holds that to the valley the sim lives in.
 #[test]
 fn every_point_of_the_ground_lies_on_the_sims_surface() {
     let terrain = terrain();
@@ -145,12 +156,27 @@ fn every_point_of_the_ground_lies_on_the_sims_surface() {
     let mut dice = 0.618_f64;
     let (mut most_fine, mut most_between) = (0.0_f64, 0.0_f64);
     let (mut between, mut count) = (0.0, 0.0);
-    for site in &sites {
+    let villages = sites.iter().map(|s| (DVec3::from(s.place), true));
+    let open = sites
+        .iter()
+        .map(|s| (open_land(&terrain, DVec3::from(s.place)), false));
+    for (place, is_village) in villages.chain(open) {
+        let truth = |d: DVec3| {
+            if is_village {
+                terrain.round(d, 0.0).spot(d, true).surface
+            } else {
+                planet.spot(sim(d)).surface
+            }
+        };
         for level in [VALLEYS_FROM, DEEPEST] {
-            let key = holding(DVec3::from(site.place), level);
+            // A larger square always holds some village.
+            if !is_village && level < DEEPEST {
+                continue;
+            }
+            let key = holding(place, level);
             let (heights, points) = patch::shape(&terrain, key);
             for (k, p) in points.iter().enumerate().step_by(7) {
-                let true_m = planet.spot(sim(p.normalize())).surface;
+                let true_m = truth(p.normalize());
                 most_fine = most_fine.max((heights[k] * 1_000.0 - true_m).abs());
             }
             if level < DEEPEST {
@@ -163,7 +189,7 @@ fn every_point_of_the_ground_lies_on_the_sims_surface() {
                 dice = (dice * 991.0).fract();
                 let v = dice;
                 let flat = patch::mesh_height(&heights, u, v) * 1_000.0;
-                let off = (flat - planet.spot(sim(key.dir(u, v))).surface).abs();
+                let off = (flat - truth(key.dir(u, v))).abs();
                 most_between = most_between.max(off);
                 between += off;
                 count += 1.0;

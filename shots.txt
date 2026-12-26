@@ -1,0 +1,8 @@
+down_h1 --width 640 --height 360 --quality low --many 0 --trip 8,3,1.4,1.0,0.7,0.5,0.03,0.7,3,30
+down_h2 --width 1600 --height 900 --quality high --many 0 --trip 200
+down_h3 --width 1600 --height 900 --quality high --many 0 --trip 25
+down_h4 --width 1600 --height 900 --quality high --many 0 --trip 6
+down_h5 --width 1600 --height 900 --quality high --many 0 --trip 2
+down_h6 --width 1600 --height 900 --quality high --many 0 --trip 1.0
+down_h7 --width 1600 --height 900 --quality high --many 0 --trip 0.6
+down_h8 --width 1600 --height 900 --quality high --many 0 --trip 0.15

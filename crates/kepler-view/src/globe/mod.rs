@@ -161,6 +161,7 @@ struct Scene {
     squares: BTreeMap<Key, Square>,
     shown: Vec<Key>,
     season: Vec4,
+    likeness: (Handle<Image>, material::Likeness),
     frame: u64,
 }
 
@@ -379,6 +380,7 @@ fn prepare(
         squares: BTreeMap::new(),
         shown: Vec::new(),
         season: Vec4::from_array(shares),
+        likeness: default(),
         frame: 0,
     });
     commands.insert_resource(Atlas {
@@ -483,15 +485,27 @@ fn stream(
     let pose = pose_of(&world, &orbit);
     let sight = lod::Sight::of(&pose, f64::from(size.x), f64::from(size.y), pose.lens);
 
-    // The season turns slowly: told to every square when it can be seen.
+    // The season turns slowly: told to every square when it can be seen. So does the
+    // land of a village that somebody comes to.
     let season = near.season(sun::seasons(minutes(&hour, timeline.as_deref())));
-    if season.distance(scene.season) > 0.02 {
+    let mut likeness = match &near.likeness {
+        Some((picture, at)) => (picture.clone(), *at),
+        None => (scene.blank.clone(), default()),
+    };
+    likeness.1.middle.w = near.share as f32;
+    let last = (scene.likeness.1.middle.w, likeness.1.middle.w);
+    let turns = (last.0 - last.1).abs() > 0.02 || last.0 != last.1 && last.1.fract() == 0.0;
+    if season.distance(scene.season) > 0.02 || likeness.0 != scene.likeness.0 || turns {
         scene.season = season;
+        scene.likeness = likeness;
+        let (picture, at) = scene.likeness.clone();
         for square in scene.squares.values() {
             if let Square::Ready { material, .. } = square
                 && let Some(mut material) = materials.get_mut(material)
             {
                 material.season = season;
+                material.likeness = picture.clone();
+                material.village = at;
             }
         }
     }
@@ -526,6 +540,8 @@ fn stream(
         let told = material::told(patch.key);
         let material = materials.add(Ground {
             season: scene.season,
+            village: scene.likeness.1,
+            likeness: scene.likeness.0.clone(),
             square: told.square,
             reading: told.reading,
             right: told.right,
