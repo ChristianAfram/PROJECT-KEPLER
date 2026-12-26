@@ -9,6 +9,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
 use kepler_sim::clock::{Date, Tick, YEAR};
+use kepler_sim::events::DeathReason;
 use kepler_sim::gods::{Feeling, God, Gods, Verdict, price};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Command, Event, EventId, EventKind, World};
@@ -25,6 +26,8 @@ pub const RIVAL: Color = Color::srgb(0.66, 0.72, 0.98);
 pub const FAITH: Color = Color::srgb(0.96, 0.64, 0.80);
 /// The note of a kept world that its player has been told of the rival's end.
 const TOLD_WON: &str = "faith.won";
+/// The note of when the end of the player that they have seen came about.
+pub(crate) const TOLD_LOST: &str = "faith.lost";
 /// Above the panels, below the menus.
 const END_LAYER: i32 = 40;
 
@@ -144,7 +147,11 @@ fn clause(world: &World, event: &Event) -> String {
             feeling.name()
         ),
         EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", subject(), name(*god))
+            // A name with an age or with others after it is closed by a comma.
+            let subject = who(world, event);
+            let comma = if subject.contains(", ") { "," } else { "" };
+            let subject = subject.trim_end_matches(',');
+            format!("{subject}{comma} turned away from {}", name(*god))
         }
         EventKind::VillageFaithTurned {
             god,
@@ -198,16 +205,29 @@ pub fn held(world: &World) -> Option<i64> {
     world.gods.as_ref().map(|gods| gods.of(God::You).held())
 }
 
-/// Favour that is missing for a command; `None` if it can be had.
+/// Whether nobody believes in you any more, in any land: your powers are gone.
+pub fn gone(world: &World) -> bool {
+    let you = world.gods.as_ref().map(|gods| gods.of(God::You));
+    you.is_some_and(|you| you.lost.is_some())
+}
+
+/// What is said where the powers were.
+pub const GONE: &str = "Nobody believes in you any more: your powers are gone.";
+
+/// Favour that is missing for a command; `None` if it can be had. Nothing can
+/// be had by a god who is forgotten.
 pub fn short(world: &World, command: &Command) -> Option<i64> {
     let held = held(world)?;
     let price = price(command);
-    (price > held).then(|| price - held)
+    (gone(world) || price > held).then(|| (price - held).max(0))
 }
 
 /// What a power costs and whether that can be paid, and if so in which tone.
 pub fn cost_line(world: &World, command: &Command) -> Option<(String, bool)> {
     let held = held(world)?;
+    if gone(world) {
+        return Some((GONE.into(), true));
+    }
     let price = price(command);
     Some(match short(world, command) {
         None => (format!("Costs {price} favour. You have {held}."), false),
@@ -254,6 +274,10 @@ fn pale_buttons(
 #[derive(Component)]
 struct Strip;
 
+/// The rounded ground of the strip.
+#[derive(Component)]
+struct Pill;
+
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Figure {
     Favour(God),
@@ -295,14 +319,14 @@ fn side(commands: &mut Commands, pill: Entity, god: God) {
         .spawn((
             Node {
                 align_items: AlignItems::Center,
-                column_gap: px(10),
+                column_gap: px(8),
                 ..default()
             },
             ChildOf(pill),
         ))
         .id();
     commands.spawn((
-        label(title, theme::BODY, color(god)),
+        label(title, theme::SMALL, color(god)),
         TextLayout::no_wrap(),
         ChildOf(half),
     ));
@@ -319,7 +343,7 @@ fn side(commands: &mut Commands, pill: Entity, god: God) {
                 ..default()
             },
             children![
-                number(which, theme::TITLE, theme::INK),
+                number(which, theme::BODY, theme::INK),
                 number(under, theme::SMALL, theme::SOFT),
             ],
             ChildOf(half),
@@ -338,7 +362,8 @@ fn spawn_strip(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
             Node {
                 position_type: PositionType::Absolute,
                 display: Display::None,
-                top: px(38),
+                // Under both lines of the figures on the right, with air.
+                top: px(46),
                 left: px(0),
                 right: px(0),
                 justify_content: JustifyContent::Center,
@@ -350,10 +375,11 @@ fn spawn_strip(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
         .id();
     let pill = commands
         .spawn((
+            Pill,
             Node {
                 align_items: AlignItems::Center,
-                column_gap: px(14),
-                padding: UiRect::axes(px(14), px(3)),
+                column_gap: px(10),
+                padding: UiRect::axes(px(11), px(1)),
                 border: UiRect::all(px(1)),
                 border_radius: BorderRadius::all(px(18)),
                 ..default()
@@ -448,17 +474,75 @@ fn lost(worlds: &[&World]) -> Lost {
             n - 1
         ),
     };
-    let mut why = format!("{}.", told(world, event));
+    let mut why = match event.kind {
+        EventKind::Died { reason, age } => death(world, event, reason, age),
+        _ => format!("{}.", told(world, event)),
+    };
     if matches!(event.kind, EventKind::LostFaith { .. })
         && let Some(cause) = event.causes.first().and_then(|c| world.events.get(*c))
     {
-        why = format!("{why} It came after this: {}.", clause(world, cause));
+        why = format!("{why} {}", came_after(world, cause));
     }
     Lost {
         who,
         why,
         tick: event.tick,
     }
+}
+
+/// What led to the last loss of faith, as a sentence of its own.
+fn came_after(world: &World, cause: &Event) -> String {
+    // "blamed you for this: somebody died" reads as two sentences run together.
+    if let EventKind::Credited { what, .. } = cause.kind
+        && let Some(what) = world.events.get(what).filter(|e| e.id < cause.id)
+        && let EventKind::Died { reason, age } = what.kind
+    {
+        let loss = death(world, what, reason, age);
+        return format!("It came after a death you were blamed for. {loss}");
+    }
+    format!("It came after this: {}.", clause(world, cause))
+}
+
+/// Who fired the fever that took somebody, if the log leads back to it.
+fn fever_of(world: &World, event: &Event, steps: u32) -> Option<God> {
+    match event.kind {
+        EventKind::Command(Command::Fever { .. }) => Some(God::You),
+        EventKind::RivalDeed(Command::Fever { .. }) => Some(God::Rival),
+        _ => event
+            .causes
+            .iter()
+            .take_while(|_| steps > 0)
+            .find_map(|id| {
+                let cause = world.events.get(*id).filter(|c| c.id < event.id)?;
+                fever_of(world, cause, steps - 1)
+            }),
+    }
+}
+
+/// The end of a life in one sentence, from the cause the log has.
+fn death(world: &World, event: &Event, reason: DeathReason, age: i32) -> String {
+    let first = event.people.first();
+    let name = first.and_then(|p| world.people.get(p.index()));
+    let name = name.map_or("Somebody".into(), |p| p.name());
+    let age = match age {
+        ..1 => "not yet a year old".into(),
+        1 => "one year old".into(),
+        n => format!("{n} years old"),
+    };
+    let how: &str = match reason {
+        DeathReason::Starvation => "starved for want of food",
+        DeathReason::Weakness => "was too weak from hunger to live through what came next",
+        DeathReason::OldAge => "died quietly of old age",
+        DeathReason::Misfortune => {
+            "was lost to one of those accidents and illnesses that spare no village"
+        }
+        DeathReason::Fever => match fever_of(world, event, 3) {
+            Some(God::You) => "died of the fever that you sent",
+            Some(God::Rival) => "died of the fever that the rival god sent",
+            None => "was carried off by a fever",
+        },
+    };
+    format!("{name}, {age}, {how}.")
 }
 
 /// `worlds` are all the lands held: you have lost when no land remembers you.
@@ -541,14 +625,20 @@ fn close(
         let Ok(up) = parents.get(at) else { return };
         at = up.parent();
     };
-    match which {
-        Screenful::Lost => closed.lost = true,
+    // Kept with the world, so that no change of land and no load brings it back.
+    let note = match which {
+        Screenful::Lost => {
+            closed.lost = true;
+            let lost = ending.lost.as_ref();
+            lost.map(|lost| (TOLD_LOST, lost.tick.to_string()))
+        }
         Screenful::Won => {
             closed.won = true;
-            if let (Some(mut here), Some(event)) = (here, ending.won) {
-                here.notes.insert(TOLD_WON.into(), event.0.to_string());
-            }
+            ending.won.map(|event| (TOLD_WON, event.0.to_string()))
         }
+    };
+    if let (Some(mut here), Some((key, value))) = (here, note) {
+        here.notes.insert(key.into(), value);
     }
     if let Some(speed) = closed.speed.take() {
         timeline.set_speed(speed);
@@ -685,13 +775,18 @@ fn show_end(
     }
     let playing = screen.is_none_or(|s| *s == Screen::Playing);
     let kept = here.as_ref().is_some_and(|h| h.is_kept());
-    let told_won = ending.won.is_some_and(|event| {
-        let note = here.as_ref().and_then(|h| h.notes.get(TOLD_WON));
-        note.is_some_and(|n| *n == event.0.to_string())
-    });
+    let told = |key: &str, value: String| {
+        let note = here.as_ref().and_then(|h| h.notes.get(key));
+        note.is_some_and(|n| *n == value)
+    };
+    let told_won = ending
+        .won
+        .is_some_and(|event| told(TOLD_WON, event.0.to_string()));
+    let lost = ending.lost.as_ref();
+    let told_lost = lost.is_some_and(|lost| told(TOLD_LOST, lost.tick.to_string()));
     let due = if !playing {
         None
-    } else if ending.lost.is_some() && !closed.lost {
+    } else if ending.lost.is_some() && !closed.lost && !told_lost {
         Some(Screenful::Lost)
     } else if ending.won.is_some() && !closed.won && !told_won {
         Some(Screenful::Won)
@@ -750,6 +845,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kepler_sim::{Homeland, Sim, Tradition, WithGods};
 
+    use super::super::Selection;
     use super::*;
     use crate::bridge::{BridgePlugin, install};
 
@@ -833,6 +929,168 @@ mod tests {
         assert!(refusal(world, 750, 300).contains("Nothing happened"));
     }
 
+    /// The bar as the program lays it out, in a window of so many logical pixels.
+    fn laid_out(wide: u32, high: u32) -> App {
+        use bevy::input::InputPlugin;
+        use bevy::picking::{backend::PointerHits, events::PointerState, hover::HoverMap};
+        use bevy::window::{PrimaryWindow, WindowPlugin};
+
+        // What layout and words need, without anything that draws.
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            InputPlugin,
+            WindowPlugin {
+                primary_window: None,
+                ..default()
+            },
+            bevy::image::ImagePlugin::default(),
+            bevy::camera::CameraPlugin,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<TextureAtlasLayout>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+        .init_resource::<PointerState>()
+        .init_resource::<HoverMap>()
+        .add_message::<bevy::picking::pointer::PointerInput>()
+        .add_message::<PointerHits>()
+        .add_plugins((BridgePlugin, super::super::time::TimePlugin, FaithPlugin))
+        .init_resource::<Selection>()
+        .add_systems(
+            PreStartup,
+            (super::super::spawn_slots, super::super::look::load_type),
+        );
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 0);
+        let window = Window {
+            resolution: (wide, high).into(),
+            ..default()
+        };
+        app.world_mut().spawn((window, PrimaryWindow));
+        // The renderer, which there is none of, would say how large the
+        // camera's picture is.
+        let camera = app.world_mut().spawn(Camera2d).id();
+        let mut camera = app.world_mut().get_mut::<Camera>(camera).expect("camera");
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(wide, high),
+            scale_factor: 1.0,
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        for _ in 0..3 {
+            app.update();
+        }
+        app
+    }
+
+    /// Left, top, right and bottom.
+    fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
+        let scale = node.inverse_scale_factor;
+        Rect::from_center_size(at.translation * scale, node.size * scale)
+    }
+
+    #[test]
+    fn the_bar_of_the_gods_touches_nothing() {
+        for (wide, high) in [(1280, 720), (1536, 864), (1920, 1080)] {
+            let mut app = laid_out(wide, high);
+            // Favour and believers in the thousands.
+            let world = app.world_mut();
+            let mut figures = world.query::<(&Figure, &mut Text)>();
+            for (which, mut text) in figures.iter_mut(world) {
+                if matches!(which, Figure::Favour(_) | Figure::Believers(_)) {
+                    text.0 = "8888".into();
+                }
+            }
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let mut pills =
+                world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Pill>>();
+            let (node, at) = pills.single(world).expect("the bar");
+            let pill = rect(node, at);
+            assert!(pill.width() > 300.0, "{wide}: laid out, {pill:?}");
+            assert!(
+                (pill.center().x - wide as f32 / 2.0).abs() < 8.0,
+                "{pill:?}"
+            );
+            // Between the panels at the sides, which begin further down.
+            assert!(
+                pill.min.x >= 362.0 && pill.max.x <= wide as f32 - 362.0,
+                "{pill:?}"
+            );
+            // Clear of every word of the bar above it.
+            let mut words = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform, &Text), Without<Figure>>();
+            let mut seen = 0;
+            for (node, at, text) in words.iter(world) {
+                let word = rect(node, at);
+                if text.0.is_empty() || word.is_empty() || word.center().y > pill.min.y {
+                    continue;
+                }
+                seen += 1;
+                let apart = pill.inflate(4.0).intersect(word).is_empty();
+                assert!(apart, "{wide}: {} {word:?} {pill:?}", text.0);
+            }
+            assert!(seen > 8, "{wide}: only {seen} words above");
+        }
+    }
+
+    #[test]
+    fn your_own_end_is_shown_once_in_all_four_lands_and_after_a_load() {
+        use kepler_sim::{Realm, Roads};
+        // Lived through by the sim alone: in this world you are forgotten in
+        // year 21 if you never act.
+        let mut realm = Realm::found_among(5, Tradition::Living, Roads::Open, WithGods::On);
+        realm.advance_on(4, 22 * kepler_sim::clock::YEAR);
+        let lands = Homeland::ALL.map(|land| realm.land(land));
+        assert!(judge(&lands).lost.is_some(), "not forgotten");
+        let open = |here: Here| {
+            let mut app = App::new();
+            crate::bridge::install_realm(&mut app, realm.clone(), Homeland::Valley, 1);
+            app.add_plugins((MinimalPlugins, BridgePlugin, FaithPlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+                .insert_resource(here);
+            app.update();
+            app.update();
+            app
+        };
+        let screens = |app: &mut App| {
+            let world = app.world_mut();
+            world.query::<&Screenful>().iter(world).count()
+        };
+        let mut app = open(Here::default());
+        assert_eq!(screens(&mut app), 1);
+        assert_eq!(app.world().resource::<Timeline>().speed(), 0);
+        let world = app.world_mut();
+        let mut go_on = world.query_filtered::<Entity, With<GoOn>>();
+        let button = go_on.single(world).expect("go on watching");
+        world.trigger(Activate { entity: button });
+        app.update();
+        app.update();
+        for land in [Homeland::Desert, Homeland::Snow, Homeland::Valley] {
+            assert!(app.world_mut().resource_mut::<Timeline>().show(land));
+            app.update();
+            app.update();
+            assert_eq!(screens(&mut app), 0, "{land}");
+            assert_eq!(app.world().resource::<Timeline>().speed(), 1, "{land}");
+        }
+        // The notes are what is kept with a world and read with it again.
+        let here = app.world().resource::<Here>().clone();
+        assert!(here.notes.contains_key(TOLD_LOST));
+        let mut again = open(here);
+        assert_eq!(screens(&mut again), 0);
+        assert_eq!(screens(&mut open(Here::default())), 1);
+    }
+
     /// A world in which the last who believed has died and you are forgotten.
     fn forgotten() -> World {
         let mut sim = sim(WithGods::On);
@@ -862,7 +1120,15 @@ mod tests {
             .expect("death");
         let name = world.person(death.people[0]).name();
         assert!(lost.who.contains(&name), "{}", lost.who);
-        assert!(lost.why.contains("died"), "{}", lost.why);
+        let how = [
+            "starved",
+            "weak",
+            "old age",
+            "accidents and illnesses",
+            "fever",
+        ];
+        assert!(how.iter().any(|h| lost.why.contains(h)), "{}", lost.why);
+        assert!(!lost.why.contains("misfortune"), "{}", lost.why);
         assert_eq!(lost.tick, death.tick);
         assert_eq!(end.won, None);
         // One land that still remembers you is enough.

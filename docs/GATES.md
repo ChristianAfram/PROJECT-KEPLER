@@ -155,3 +155,45 @@ Written before the works were built. "Grown" means a world with living customs a
 | T3 They are inherited | In at least 20 of 40 runs of 100 years a feud outlives both people who began it, and at least half of all feuds end, each with its cause. | same, `t3` |
 | T4 Stories | Every land and seed gives at least 10 stories in 100 years: 4 or more linked events about the same people or houses, over at least 2 years, each with a turn. No two of a world are of the same events. | same, `t4` |
 | T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace` |
+
+## Milestone 7: world (written before it was built)
+
+| Gate | Passes when | Command |
+|---|---|---|
+| W1 A land that makes sense | 20 seeds, each at most 10 s: 25 to 45 % land; every river runs downhill to a sea or lake; it is wet where wind meets mountains and dry behind them, warm at the equator, cold at the poles and on heights; every people finds at least 100 good sites. Same seed, same planet. | `cargo test -p kepler-sim --test planet w1` |
+| W2 Villages found villages | 10 seeds, 1,000 years from the first villages: at least 300 settlements in 8 of 10. Each has a founding event with its cause, and its founders, food and money leave the books of the mother village. | same, `w2` |
+| W3 Fast enough with everything on | 1,000 settlements, 1,000 years with founding, trade and roads: at most 10 minutes on 4 cores and 2 GB. | `kepler-cli bench --world --years 1000` |
+| W4 Any village can be entered | Any settlement opens in full in at most 2 s, and closes again; gates E3 and E4 hold in the whole world. | `cargo test -p kepler-sim --test planet w4` |
+| W5 Towns grow for a reason | Year 1,000, 8 of 10 seeds: the largest settlement has 10 times the people of the middle one, and the largest tenth is well placed (a great river, a harbour, or three ways that meet) twice as often as all of them. Fixed on 25 December 2026, before any town had grown: a great river carries at least 500 m³/s, a harbour is on the sea, and the ways that meet are roads, the highest grade. | same, `w5` |
+| W6 Roads carry life | 10 seeds: in years of hunger, villages with a road to a full neighbour lose fewer people than those without; every load is on both books. | same, `w6` |
+| W7 Shown | From the world to a street without a loading screen, every settlement on the map, each with its page. The look and 60 fps are `needs-human`. | `cargo test -p kepler-view world` |
+
+## Milestone 8: ages (version 2.1)
+Written on 26 December 2026, before any code. `ages` = `kepler-cli ages --planets 10 --lucks 4 --years 1000`: 40 worlds. Tuned on
+planets 11 to 30, judged on 1 to 10. Terms are those of `docs/briefs/BRIEF_M8.md`.
+
+| Gate | Passes when | Command | Luck or cheating, closed by |
+|---|---|---|---|
+| A1 No two alike | Each planet's first luck passes 5 ages or more; no two of the 10 in the same order. | `ages --gate a1` | Mere dice: on 8 of 10 planets its four lucks are nearer in order to each other than to other planets. The ten names are fixed. |
+| A2 Born of need | Every `CraftFound` cites memories under 12 years old and a thing at hand; in 30 of 40 worlds a craft is lost and found again. | `ages --gate a2` | Citing anything: forget the cited memories, live the year again, and it does not come in 100 of 100. |
+| A3 States arise | 30 of 40 worlds have a state of 5 settlements for 50 years; each origin makes 3 to 50 % of bonds. | `ages --gate a3` | One empire everywhere: in at most 4 of 40 one root holds 80 % of people in year 1,000. |
+| A4 Falls have causes | Every fall (a root of 5 or more loses half in 20 years) walks back to weather, a command or a founding; 30 of 40 worlds have one. | `ages --gate a4` | Decoration: forget the cited dealings and the bond holds 5 years more in 80 of 100; forget as many others, in at most 30. |
+| A5 War adds up | People, food and silver exact at every month end, each fallen soul counted once; war is 1 to 10 % of deaths in 30 of 40 worlds; every war ends in 10 years, with its cause. | `ages --gate a5` | No wars: the 1 %. War that pays: in 70 of 100 both sides together have fewer people a year later than if the march is called off. |
+| A6 A choice | 40 runs of 200 years: who anoints ends with more believers than who only helps in 30 to 70 %, and loses half of them by a fall in 10 or more. | `ages --gate a6` | Tuned players: their scripts are frozen with the gate. B5 still holds. |
+| A7 True and cheap | 200 villages, a century, full against counted: shares that know each craft, have a bond, lost people to war differ by at most 15 points. Ages cost at most 0.15 ms. W3, E3, E4 and older gates pass. | `ages --gate a7`, `bench --world --years 1000` | 15 points is three standard errors at 200. Cheap because nothing happens: timed on the worlds of A3 to A5. |
+
+## Milestone 9: myth (2.3), flesh and stars (3.0)
+Written on 26 December 2026, before any code; none of these limits has been tried yet. World: 40 villages, seeds 1..=10, 600 years, the
+players of milestone 5. `cargo test -p kepler-sim --release --test myth y1` and `--test life s1`, unless said. Terms: `docs/briefs/BRIEF_M9.md`.
+
+| Gate | Passes when | Luck or cheating, closed by |
+|---|---|---|
+| Y1 Rooted | At every year end every held telling walks back to a logged event or is marked made up, and facts plus changes give the telling held; also after save, look and look away. | Marking all, or hanging all on one event: made up at most 30 %, founding 10 %, any kind of root 40 %; slots match the root at birth. |
+| Y2 Drift by rule | Of one root in two villages after 300 years, 2 to 4 of 6 slots differ on average; each change was possible that day. | Noise: held against another village's state, at most 60 % of Doer and Lesson changes would have been. |
+| Y3 Teachings rule | The taught form is kept 1.5 times as often as in the same worlds without myths; splits in 5 of 10 seeds; B1 to B5 hold; 0.05 ms, 8 bytes (`kepler-cli bench --settlements 1000 --years 1000 --myths on`). | Teaching what is done anyway: only forms not in force when taught count. |
+| Y4 Misread | 50 finds or more, 20 to 80 % read wrongly and marked, no reading over 50 %; the page equals the log (`cargo test -p kepler-view told`). | Dice: the same ruin before a people of fever and one of hunger is read as each knows it, 20 of 20. |
+| S1 Lawful | 10 scripted lives: same hash twice, on one and four threads, through a save in mid-life; ledgers exact. | Idle choices: each of the 8 changes the state. A life without choices equals the watched village in people, books and months. |
+| S2 500 years on | In 8 of 10 seeds a lasting thing (a place lived in, a form kept, a work shunned, whose god is held to) has a chain of at most 40 causes to a `Choose`; in reruns with other luck from the next day it is there in 7 of 10 with that choice, in at most 3 of 10 without. About 20 minutes on 4 cores. | Everything changes everything: hence the reruns without it. Picking afterwards: it is named from the first run; coin flips pass a seed in 3 %. Things that name the life itself do not count. |
+| S3 A game | Peacemaker, climber, wanderer, 20 lives each: none is best in children, silver and tellers at once; 20 to 60 % of requests refused; every death goes to a living heir by rule or ends the line; 8 of 20 lines reach a third life. | Refusal by dice: friends agree twice as often as strangers. |
+| S4 Told truly | Histories equal every month to the split, each difference in one log only; same world, same film; captions equal the log, village shots have their replay's hash (`cargo test -p kepler-view histories`, `film`). | Empty lists: 12 shots of 5 kinds; drought against none gives 10 differences. |
+| S5 An earned end | 20 seeds, no player, 6,000 years: 4 to 16 ships, each with 5 crafts and their needs in its chain, crew, food and metal exact; an end only with nobody alive. | A ship by date: without one of its crafts none leaves, 20 of 20; first ships lie 500 years apart or more, earliest to latest. |
