@@ -159,7 +159,7 @@ pub struct Faith {
 
 impl Faith {
     /// Somebody who begins with this.
-    fn new(trust: i32, fear: i32, why: Far) -> Self {
+    pub fn new(trust: i32, fear: i32, why: Far) -> Self {
         Self {
             trust,
             fear,

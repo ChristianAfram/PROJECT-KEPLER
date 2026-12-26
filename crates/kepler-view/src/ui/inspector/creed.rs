@@ -296,12 +296,7 @@ mod tests {
             land: world.homeland,
             event: EventId(0),
         };
-        let of = |trust, fear| Faith {
-            trust,
-            fear,
-            trust_why: why,
-            fear_why: why,
-        };
+        let of = |trust, fear| Faith::new(trust, fear, why);
         let believer = of(800, 150);
         let unmoved = of(0, 0);
         let gods = world.gods.as_mut().expect("gods");
