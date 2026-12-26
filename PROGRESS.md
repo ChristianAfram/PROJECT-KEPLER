@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 4 are done (version 1.1, on `main`). Under way at the same time: 5 Faith (`kepler/m5`), 6 Blood (`m6/both`, `m6/view2`), 7 World (`kepler/engine`, `m7/*`), 9 Myth (`m9/tales`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
-**Next action:** merge the viewer and these docs into `kepler/m5` once its tests and the check of the review fixes are green, run B1 to B7, open its PR. Then `m6/both` with `m6/view2` (T1 to T5 and the old gates with gods and ties on), then milestone 7. No release in between: everything is published at once at the end (the human, 25 December 2026).
+**Next action:** PR #10 (version 1.2, `kepler/m5`) is open as a draft: merge it when CI and the last local runs (`faith` log size, `gates`, `realm`) are green. Then `m6/both` with `m6/view2` and `m6/look` (T1 to T5 and the old gates with gods and ties on), then milestone 7. No release in between: everything is published at once at the end (the human, 25 December 2026).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
