@@ -369,13 +369,11 @@ impl Known {
         self.set(person, self.of(person) | 1 << seat);
     }
 
-    /// Nobody knows what was in this seat any more.
-    pub(crate) fn clear(&mut self, seat: u8) {
+    fn clear(&mut self, seat: u8) {
         self.row.iter_mut().for_each(|k| *k &= !(1 << seat));
     }
 
-    /// Whoever knows one story knows the other too.
-    pub(crate) fn join(&mut self, one: u8, other: u8) {
+    fn join(&mut self, one: u8, other: u8) {
         self.row
             .iter_mut()
             .for_each(|k| *k |= (*k >> one & 1) << other);
@@ -421,8 +419,11 @@ pub struct Tales {
     pub facts: BTreeMap<TaleId, Facts>,
     /// What people from other lands are called of whom stories are told here.
     pub names: BTreeMap<Hero, String>,
-    /// Which of the stories held each resident knows.
+    /// Which of the stories held each resident knows. Whoever has died or left since
+    /// the last year end is still in it.
     pub known: Known,
+    /// The same of those who left lately and may tell them elsewhere.
+    pub(crate) away: BTreeMap<PersonId, u8>,
     /// Events of the log already looked at.
     pub(crate) heard: usize,
 }
@@ -440,6 +441,31 @@ impl Tales {
     /// How many know the story in this seat.
     pub fn knowing(&self, seat: u8) -> usize {
         self.known.with(seat)
+    }
+
+    /// How many of those who live here today know it, at any time of the year.
+    pub fn known_to(&self, world: &World, seat: u8) -> usize {
+        let here = world.residents.iter();
+        here.filter(|p| self.knows(**p, seat)).count()
+    }
+
+    /// Whether they know it, or did when they left.
+    pub(crate) fn knew(&self, person: PersonId, seat: u8) -> bool {
+        let away = self.away.get(&person).copied().unwrap_or(0);
+        (self.known.of(person) | away) >> seat & 1 != 0
+    }
+
+    /// Nobody knows what was in this seat any more.
+    pub(crate) fn clear(&mut self, seat: u8) {
+        self.known.clear(seat);
+        self.away.values_mut().for_each(|k| *k &= !(1 << seat));
+    }
+
+    /// Whoever knows one story knows the other too.
+    pub(crate) fn join(&mut self, one: u8, other: u8) {
+        self.known.join(one, other);
+        let away = self.away.values_mut();
+        away.for_each(|k| *k |= (*k >> one & 1) << other);
     }
 
     pub fn knows(&self, person: PersonId, seat: u8) -> bool {
@@ -494,6 +520,7 @@ impl Tales {
             && self
                 .known
                 .people()
+                .chain(self.away.iter().map(|(p, k)| (*p, *k)))
                 .all(|(p, k)| person(p) && k & !seats == 0)
             && self.heard <= world.events.len()
     }

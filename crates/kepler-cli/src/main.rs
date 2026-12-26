@@ -1499,7 +1499,7 @@ fn told_tales(lands: &[World], world: &World) -> String {
             home: world.homeland,
             nth: held.tale,
         };
-        let known = tales.knowing(held.seat) * 100 / world.residents.len().max(1);
+        let known = tales.known_to(world, held.seat) * 100 / world.residents.len().max(1);
         let taught = if held.taught.is_some() {
             ", taught"
         } else {

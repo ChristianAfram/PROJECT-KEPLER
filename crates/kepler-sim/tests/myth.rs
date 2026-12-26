@@ -468,8 +468,13 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
 fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
     let (lands, now) = (realm.lands(), realm.tick());
     for (n, world) in lands.iter().enumerate() {
-        for (_, id, _, facts) in held(world) {
+        for (held, id, _, facts) in held(world) {
             counted.held += 1;
+            let tales = world.tales.as_ref().expect("stories");
+            if tales.knowing(held.seat) > world.residents.len() {
+                let what = format!("{id} is known to more than live there");
+                counted.wrong.push(what);
+            }
             *counted.about.entry(kind_of(facts.about)).or_default() += 1;
             counted.made_up += usize::from(facts.root == Root::MadeUp);
             counted.found += usize::from(facts.root == Root::Found);

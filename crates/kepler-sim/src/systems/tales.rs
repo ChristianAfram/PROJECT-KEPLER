@@ -119,10 +119,8 @@ impl System for TalesSystem {
             return;
         };
         let news = news::since(world, tales.heard);
-        if world.residents.is_empty() {
-            tales.known = Known::default();
-        } else {
-            tell_at_home(world, &mut tales);
+        tell_at_home(world, &mut tales);
+        if !world.residents.is_empty() {
             change_some(world, &mut tales);
             run_together(world, &mut tales);
             tell_of(world, &mut tales, news);
@@ -144,29 +142,33 @@ fn listeners(world: &World) -> impl Iterator<Item = PersonId> {
 
 fn tell_at_home(world: &mut World, tales: &mut Tales) {
     let now = world.tick;
+    // Whoever came back still knows what they knew.
+    for (p, known) in std::mem::take(&mut tales.away) {
+        match world.person(p).status {
+            Status::Resident => tales.known.set(p, tales.known.of(p) | known),
+            Status::Away { since } | Status::Moved { at: since, .. }
+                if now - since < ON_THE_WAY =>
+            {
+                tales.away.insert(p, known);
+            }
+            _ => {}
+        }
+    }
     // What the last who knew a story did here, if they are gone.
     let mut gone: [Option<EventId>; MOST_HELD] = [None; MOST_HELD];
-    let mut left = Vec::new();
-    for (p, known) in tales.known.people() {
-        let stays = match world.person(p).status {
-            Status::Resident => true,
-            Status::Away { since } => now - since < ON_THE_WAY,
-            Status::Moved { at, .. } => now - at < ON_THE_WAY,
-            Status::Dead { .. } => false,
-        };
-        if stays {
-            continue;
+    let here = |p: PersonId| world.person(p).is_resident();
+    let left: Vec<(PersonId, u8)> = tales.known.people().filter(|(p, _)| !here(*p)).collect();
+    for (p, known) in left {
+        tales.known.set(p, 0);
+        if !matches!(world.person(p).status, Status::Dead { .. }) {
+            tales.away.insert(p, known);
         }
-        left.push(p);
         let last = world.events.history(p).last().copied();
         for (seat, gone) in gone.iter_mut().enumerate() {
             if known >> seat & 1 != 0 {
                 *gone = (*gone).max(last);
             }
         }
-    }
-    for p in left {
-        tales.known.set(p, 0);
     }
     let listeners: Vec<(PersonId, HouseholdId)> = listeners(world)
         .map(|p| (p, world.person(p).household))
@@ -240,7 +242,7 @@ fn forget(world: &mut World, tales: &mut Tales, seat: u8, why: Option<EventId>) 
     let causes: Vec<EventId> = why.into_iter().chain([tale.event]).collect();
     let tale = id(world, held.tale);
     world.emit(EventKind::TaleForgotten { tale }, &causes);
-    tales.known.clear(seat);
+    tales.clear(seat);
 }
 
 fn id(world: &World, nth: u32) -> TaleId {
@@ -351,9 +353,9 @@ fn run_together(world: &mut World, tales: &mut Tales) {
         telling,
     };
     let slots: Vec<Slot> = x.telling.differs(&telling).collect();
-    tales.known.join(other.seat, main.seat);
+    tales.join(other.seat, main.seat);
     tales.held.retain(|h| h.seat != other.seat);
-    tales.known.clear(other.seat);
+    tales.clear(other.seat);
     let at = tales.held.iter().position(|h| h.seat == main.seat);
     let at = at.unwrap_or(0);
     retell(world, tales, at, new, &slots);
@@ -758,7 +760,7 @@ pub(crate) struct Carried {
 /// The story that most of these people know, as it was told when they set out.
 pub(crate) fn carried(world: &World, by: &[PersonId], set_out: Tick) -> Option<Carried> {
     let tales = world.tales.as_ref()?;
-    let knowing = |h: &Held| by.iter().filter(|p| tales.knows(**p, h.seat)).count();
+    let knowing = |h: &Held| by.iter().filter(|p| tales.knew(**p, h.seat)).count();
     let known = tales.held.iter().map(|h| (knowing(h), h));
     let known = known.filter(|(heads, _)| *heads > 0);
     // Of equals the one told longest.
@@ -1050,6 +1052,30 @@ mod tests {
             let told = tales.get(tales.held[1].tale).unwrap();
             assert_eq!(tales.facts(told).unwrap().root, Root::Found);
         }
+    }
+
+    #[test]
+    fn who_leaves_no_longer_counts_but_takes_the_story_along() {
+        let mut world = world(0);
+        told(&mut world, About::Fire, Moral::Nothing);
+        let mut tales = world.tales.take().unwrap();
+        let gone = world.residents.remove(0);
+        world.people[gone.index()].status = Status::Away { since: world.tick };
+        tell_at_home(&mut world, &mut tales);
+        assert!(!tales.knows(gone, 0) && tales.knew(gone, 0));
+        assert!(tales.knowing(0) <= world.residents.len());
+        world.tick += ON_THE_WAY;
+        tell_at_home(&mut world, &mut tales);
+        assert!(!tales.knew(gone, 0));
+        // An empty village tells nothing.
+        world.residents.clear();
+        for person in &mut world.people {
+            person.status = Status::Away { since: world.tick };
+        }
+        tell_at_home(&mut world, &mut tales);
+        assert!(tales.held.is_empty());
+        let last = world.events.iter().last().unwrap();
+        assert!(matches!(last.kind, EventKind::TaleForgotten { .. }));
     }
 
     /// Two villages alike but for one work that fell, and the same story in both.
