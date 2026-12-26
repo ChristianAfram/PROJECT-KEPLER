@@ -32,6 +32,11 @@ const EDGE_M: f32 = 14.0;
 const HILL_M: (f32, f32) = (45.0, 110.0);
 /// How far the walls at the edge of the map reach down, metres.
 const SKIRT_M: f32 = 600.0;
+/// Between these distances from the village the ground of the far woods rises to
+/// the height of their crowns, give or take, metres.
+const CANOPY_GEOM_M: (f32, f32) = (5_200.0, 6_400.0);
+const CANOPY_M: f32 = 14.0;
+const CANOPY_RAGGED_M: f32 = 9.0;
 
 /// The snow lying now, in steps of 0..=8, for whatever else turns white.
 #[derive(Resource, Default, PartialEq)]
@@ -65,6 +70,15 @@ fn lines(centre: f32) -> Vec<f32> {
         out.extend((1..=steps).map(|i| ends[0] + (ends[1] - ends[0]) * i as f32 / steps as f32));
     }
     out
+}
+
+/// Where no tree is planted any more the woods are still as high as trees: how
+/// far the ground is lifted there, so that a wooded ridge has a ragged crest and
+/// one wood stands before another. Nothing stands on this ground.
+fn far_canopy(p: [f32; 2], out_m: f32, woods: f32) -> f32 {
+    let far = smooth(CANOPY_GEOM_M.0, CANOPY_GEOM_M.1, out_m);
+    let thick = smooth(0.45, 0.85, woods + 0.25 * noise(p, 190.0, 8));
+    far * thick * (CANOPY_M + CANOPY_RAGGED_M * noise(p, 75.0, 9))
 }
 
 /// What a point is made of, as the shader wants it.
@@ -139,7 +153,11 @@ fn chunk(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
                 Some(green) => bare_weights(valley, p, slope, river_m, green),
                 None => weights(valley, p, slope, river_m),
             };
-            mesh.weighted(space::ground(valley, p), n, made_of);
+            let mut at = space::ground(valley, p);
+            if valley.homeland.profile().terrain.green_half.is_none() {
+                at.y += far_canopy(p, apart(p, valley.square), made_of[0]);
+            }
+            mesh.weighted(at, n, made_of);
         }
     }
     let wide = xs.len() as u32;
@@ -280,7 +298,7 @@ pub(super) fn dress(
         tint: Biome::of(timeline.world().homeland).tint(look.month),
         dry: f32::from(look.dry) / 8.0,
         snow: f32::from(look.snow) / 8.0,
-        wet: smooth(0.0, 1_500.0, timeline.world().weather.rain_um_h as f32),
+        wet: wetness(timeline.world().weather.rain_um_h as f32),
         plain: f32::from(setting.level() == Quality::Low),
     };
     if lands
@@ -310,9 +328,29 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
+/// How wet the ground and roofs look. Any rain at all soaks the face of
+/// things; a downpour only fills what is left.
+fn wetness(rain_um_h: f32) -> f32 {
+    if rain_um_h > 0.0 {
+        0.65 + 0.35 * smooth(0.0, 1_500.0, rain_um_h)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_far_woods_stand_above_the_ground() {
+        for p in [[10.0, 20.0], [900.0, 4_000.0], [31_000.0, 12_000.0]] {
+            assert_eq!(far_canopy(p, 3_000.0, 1.0), 0.0);
+            assert_eq!(far_canopy(p, 9_000.0, 0.0), 0.0);
+            let high = far_canopy(p, 9_000.0, 1.0);
+            assert!((4.0..=24.0).contains(&high), "{high}");
+        }
+    }
     use kepler_sim::Homeland;
 
     #[test]
@@ -395,5 +433,13 @@ mod tests {
             assert_eq!((season.snow, season.dry), (1.0, 0.5));
             assert_eq!(season.tint, Biome::of(Homeland::Valley).tint(1));
         }
+    }
+
+    #[test]
+    fn any_rain_wets_the_ground_and_more_rain_no_less() {
+        assert_eq!(wetness(0.0), 0.0);
+        assert!(wetness(1.0) >= 0.65);
+        assert!(wetness(400.0) <= wetness(900.0));
+        assert_eq!(wetness(5_000.0), 1.0);
     }
 }

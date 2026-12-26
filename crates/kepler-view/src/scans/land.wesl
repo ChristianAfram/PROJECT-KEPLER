@@ -5,13 +5,13 @@
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::view,
+    mesh_view_bindings::{lights, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import kepler_view::scans::meadow::{
     hash, noise, sloped, detail, lum, breadth, patches, turned, meadow, growth, turf,
-    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
+    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M, FOOT_SPAN_M,
 };
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32 }
@@ -61,6 +61,38 @@ struct Homeland {
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var own_colours: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109) var own_normals: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var own_arms: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var footings: texture_2d<f32>;
+
+// How deep a lane is worn and a wheel presses, as slopes of the ground.
+const SUNK: f32 = 0.13;
+const RUT_DEEP: f32 = 0.08;
+const PROBE_M: f32 = 0.8;
+// Clumps of the meadow that are still seen where no blade is: their size, how
+// far they throw their shade, and how much of the light it takes.
+const CLUMP_M: f32 = 1.5;
+const CLUMP_SHADE_M: f32 = 0.75;
+const CLUMP_SHADE: f32 = 0.36;
+// And the rank patches that hold them: their size.
+const PATCH_M: f32 = 6.0;
+// What the wet keeps of the light on each kind of ground.
+const SOAKED: f32 = 0.34;
+const SOAKED_BARE: f32 = 0.54;
+// How much of the sky a soaked lane or paving gives back, away from puddles:
+// the mud on it, and the film of water on it.
+const MIRE: vec3<f32> = vec3<f32>(0.036, 0.027, 0.018);
+const GLOSS_MUD: f32 = 0.12;
+const GLOSS_FILM: f32 = 0.5;
+
+// How low a lane lies at so many metres inside it: its bed, and two ruts.
+fn sunk(into: f32) -> f32 {
+    return SUNK * smoothstep(-0.5, 0.7, into)
+        + RUT_DEEP * smoothstep(0.1, 0.35, into) * (1.0 - smoothstep(0.6, 1.0, into));
+}
+
+// Where a clump stands, 0..1, of clumps of this size.
+fn tuft_at(at: vec2<f32>, metres: f32) -> f32 {
+    return smoothstep(0.50, 0.78, noise(at / metres) * 0.72 + noise(at / (metres * 0.37)) * 0.28);
+}
 
 // Beyond these distances from the village the woods are drawn as a canopy, but
 // whoever stands in them sees their floor.
@@ -224,7 +256,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let fray = 0.16 * (detail(at, 1.9, footprint) - 0.5) + 0.12 * (detail(at, 0.5, footprint) - 0.5);
     // Metres inside each, negative outside.
     let into = (raw + fray - 0.5) * 2.0 * REACH_M;
-    let cobbles = smoothstep(-0.25, 0.35, into.g);
+    // The rim of the paving is ragged: grass and earth have crept over it.
+    let cobbles = smoothstep(-0.25, 0.35, into.g
+        + 1.7 * (detail(at, 4.1, footprint) - 0.55) + 0.9 * (detail(at, 1.2, footprint) - 0.5));
     // A margin of grass is left round every field.
     let soil = smoothstep(1.7, 2.4, into.b) * (1.0 - cobbles);
     let lane = smoothstep(-0.35, 0.45, into.r);
@@ -381,7 +415,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                     }
                 }
                 case 5, 7: { colour = first; }
-                case 6: { colour = first * (0.75 + 0.5 * detail(at, 4.0, footprint)); }
+                case 6: {
+                    colour = first * (0.75 + 0.5 * detail(at, 4.0, footprint))
+                        * (0.7 + 0.6 * detail(at, 11.0, footprint));
+                }
                 case 8: { colour = mix(first, second, smoothstep(0.3, 0.7, small)) * (0.85 + 0.3 * broad); }
                 default: {}
             }
@@ -401,7 +438,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Dark wet earth at the water's edge.
     colour *= 1.0 - 0.45 * smoothstep(0.8, 1.0, damp) * (1.0 - snow);
     // Ruts are darker, the earth between them paler.
-    colour *= 1.0 - 0.28 * rut * (1.0 - snow) * (1.0 - cobbles);
+    colour *= 1.0 - 0.18 * rut * (1.0 - snow) * (1.0 - cobbles);
     // Trodden snow turns to slush.
     colour = mix(colour, vec3(0.20, 0.17, 0.14), snow * max(lane, 0.6 * trodden) * 0.55);
 
@@ -409,14 +446,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     colour *= 0.88 + 0.24 * noise(at / 1490.0);
     colour *= clamp(1.0 + 0.22 * (lum(aerial) - 1.0), 0.8, 1.25);
 
-    // Rain darkens everything; on bare earth it stands in puddles.
+    // Rain darkens everything, bare ground most; water stands in the ruts and
+    // the low places of what is walked on.
     let wet = season.wet * (1.0 - snow);
-    colour *= 1.0 - (0.28 + 0.2 * (earth + soil)) * wet;
-    rough = mix(rough, 0.74, wet * 0.6 * (1.0 - open));
-    let hollow = detail(at, 2.3, footprint) * 0.7 + detail(at, 0.8, footprint) * 0.3 + 0.16 * rut;
-    let puddle = smoothstep(0.72, 0.77, hollow) * earth * smoothstep(0.05, 0.5, wet);
-    colour = mix(colour, vec3(0.045, 0.035, 0.025), puddle * 0.75);
-    rough = mix(rough, 0.16, puddle);
+    let hard = clamp(earth + soil + paved, 0.0, 1.0);
+    colour *= 1.0 - mix(SOAKED, SOAKED_BARE, hard) * wet;
+    // Its sheen lies in patches, as the water does: a film here, mud there.
+    let film = smoothstep(0.35, 0.68, detail(at, 3.4, footprint) * 0.6 + detail(at, 9.0, footprint) * 0.4);
+    colour *= 1.0 - 0.3 * wet * hard * (1.0 - film);
+    rough = mix(rough, mix(0.9, 0.65, film), wet * hard);
+    rough = mix(rough, 0.74, wet * 0.4 * (1.0 - open) * (1.0 - hard));
+    // Rain turns what was trodden onto the paving to mire between the stones.
+    let mire = smoothstep(0.38, 0.62, detail(at, 7.0, footprint) * 0.6 + detail(at, 2.2, footprint) * 0.4);
+    colour = mix(colour, MIRE, wet * paved * (0.3 + 0.55 * mire));
+    let hollow = detail(at, 4.2, footprint) * 0.65 + detail(at, 0.8, footprint) * 0.35
+        + 0.30 * rut + 0.05 * lane;
+    let puddle = smoothstep(0.73, 0.78, hollow) * clamp(earth + 0.5 * paved, 0.0, 1.0)
+        * smoothstep(0.05, 0.5, wet);
+    colour = mix(colour, vec3(0.040, 0.032, 0.024), puddle * 0.7);
+    rough = mix(rough, 0.07, puddle);
     slope *= 1.0 - puddle;
 
     // Gullies and shoulders, so that far hills are not smooth domes.
@@ -429,17 +477,90 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour *= 1.0 + 0.45 * remote * (here - 0.5);
     }
 
-    // Tussocks and dips, for the low sun to rake over.
+    // A sun near the horizon rakes every tilt into black and white: the meadow
+    // keeps only a part of its own.
+    var low_sun = 1.0;
+    if lights.n_directional_lights > 0u {
+        low_sun = mix(0.3, 1.0, smoothstep(0.1, 0.6, lights.directional_lights[0].direction_to_light.y));
+    }
+
+    // Tussocks and dips at three sizes, for the sun to rake over.
     if open > 0.05 && season.plain < 0.5 {
-        for (var i = 0; i < 2; i++) {
-            let metres = select(9.7, 2.1, i == 0);
-            let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / metres));
+        var sizes = array<vec3<f32>, 3>(vec3(2.1, 0.09, 0.22), vec3(7.3, 0.04, 0.09), vec3(23.0, 0.03, 0.08));
+        for (var i = 0; i < 3; i++) {
+            let one = sizes[i];
+            let seen = open * (1.0 - snow) * (1.0 - smoothstep(0.2, 0.6, footprint / one.x));
             if seen <= 0.0 { continue; }
-            let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / metres + 7.0);
+            let lump = sloped(vec2(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8) / one.x + 7.0 + f32(i) * 13.0);
             let back = vec2(lump.y * 0.8 + lump.z * 0.6, lump.z * 0.8 - lump.y * 0.6);
-            relief += vec2(-back.x, back.y) * select(0.05, 0.11, i == 0) * seen;
-            colour *= 1.0 + 0.30 * (lump.x - 0.5) * seen;
+            relief += vec2(-back.x, back.y) * one.y * seen * low_sun;
+            colour *= 1.0 + one.z * (lump.x - 0.5) * seen;
         }
+        // Faint ways that feet have worn across the grass near the houses.
+        let near_home = 1.0 - smoothstep(200.0, 340.0, length(at));
+        let sway = vec2(noise(at / 23.0 + 2.0), noise(at / 23.0 + 19.0)) - 0.5;
+        let off = abs(noise((at + 18.0 * sway) / 58.0 + 77.0) - 0.5);
+        let way = (1.0 - smoothstep(0.006, 0.024, off)) * smoothstep(0.38, 0.62, noise(at / 70.0 + 8.0))
+            * near_home * open * (1.0 - snow) * (1.0 - smoothstep(0.6, 1.8, footprint));
+        colour = mix(colour, home.first[PATH].rgb * (1.0 - 0.4 * season.wet), way * (0.15 + 0.35 * detail(at, 1.3, footprint)));
+    }
+
+    // Lanes lie below the grass beside them, pressed down by wheels and feet.
+    if inside > 0.0 && into.r > -1.6 && snow < 0.9 {
+        let seen = (1.0 - smoothstep(0.25, 0.9, footprint)) * (1.0 - cobbles) * (1.0 - snow);
+        if seen > 0.0 {
+            let east = textureSampleLevel(worn_map, clamped, map + vec2(PROBE_M / SPAN_M, 0.0), 0.0).r;
+            let north = textureSampleLevel(worn_map, clamped, map + vec2(0.0, PROBE_M / SPAN_M), 0.0).r;
+            let here = sunk(into.r);
+            let low = vec2(sunk((east + fray - 0.5) * 2.0 * REACH_M), sunk((north + fray - 0.5) * 2.0 * REACH_M));
+            // Downhill is towards the deeper.
+            relief += (low - here) * 2.2 * seen;
+        }
+    }
+
+    // The meadow keeps its clumps and their shade where its blades are gone:
+    // tussocks, and rank patches that throw theirs further.
+    if open > 0.01 && snow < 0.9 && season.plain < 0.5 && lights.n_directional_lights > 0u {
+        let sun = lights.directional_lights[0].direction_to_light;
+        // Tussocks stand in some places and not in others.
+        let some = 0.2 + 0.8 * smoothstep(0.32, 0.68, noise(at / 29.0 + 4.0) * 0.65 + noise(at / 11.0) * 0.35);
+        // Longer under a low sun.
+        let long = 1.0 / clamp(sun.y * 1.6, 0.45, 1.5);
+        let toward = normalize(sun.xz + vec2(0.0001)) * long;
+        let clear = smoothstep(0.05, 0.3, sun.y) * (1.0 - wet * 0.6);
+        // Under a low sun the tilted ground already shades itself: both at
+        // once are holes.
+        let low = mix(0.35, 1.0, smoothstep(0.2, 0.7, sun.y));
+        for (var i = 0; i < 2; i++) {
+            let metres = select(PATCH_M, CLUMP_M, i == 0);
+            // The patches go sooner than their size asks: from high up they
+            // are spots on a hide.
+            let gone = select(vec2(0.08, 0.25), vec2(0.15, 0.55), i == 0);
+            let seen = open * (1.0 - snow) * (1.0 - smoothstep(gone.x, gone.y, footprint / metres));
+            if seen <= 0.01 { continue; }
+            let q = at + f32(i) * 137.0;
+            // Pulled about, or every clump is the same round spot.
+            let p = q + (vec2(noise(q / (metres * 2.1) + 3.0), noise(q / (metres * 2.1) + 31.0)) - 0.5)
+                * metres * 1.7;
+            let here = tuft_at(p, metres);
+            let shade = max(tuft_at(p + toward * CLUMP_SHADE_M * (1.0 + f32(i)), metres) - here, 0.0);
+            let force = seen * low * some * select(0.2, 1.0, i == 0);
+            colour *= mix(vec3(1.0), vec3(0.85, 0.93, 0.78), force * here)
+                * (1.0 + force * (0.16 * (here - 0.3) - CLUMP_SHADE * shade * (0.45 + 0.55 * clear)));
+        }
+    }
+
+    // The foot of walls and fences: shut off from the sky, and trodden bare.
+    let foot = vec2(at.x, -at.y) / FOOT_SPAN_M + 0.5;
+    let shut = textureSampleLevel(footings, clamped, foot, 0.0).r
+        * f32(all(abs(foot - 0.5) < vec2(0.499)))
+        * (1.0 - smoothstep(1.0, 4.0, footprint));
+    if shut > 0.0 {
+        let bare = smoothstep(0.35, 0.75, shut + 0.55 * (detail(at, 0.9, footprint) - 0.5))
+            * (1.0 - snow) * (1.0 - cobbles);
+        colour = mix(colour, home.first[PATH].rgb * 0.8 * (1.0 - 0.45 * wet), 0.7 * bare);
+        colour *= 1.0 - 0.34 * shut;
+        ao *= 1.0 - 0.6 * shut;
     }
 
     if far_woods > 0.0 {
@@ -480,8 +601,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = vec4(colour, 1.0);
     pbr.material.perceptual_roughness = rough;
     pbr.material.metallic = 0.0;
-    // Only standing water mirrors the sky; soaked ground just darkens.
-    pbr.material.reflectance *= 1.0 - 0.7 * wet * (1.0 - puddle);
+    // Soaked grass only darkens; wet earth and stone shine, water mirrors.
+    pbr.material.reflectance *= 1.0 - wet * (1.0 - puddle) * mix(0.7, mix(0.8, 0.5, film), hard);
+    // Or the whole square would be one pale mirror of the sky.
+    pbr.specular_occlusion *= mix(1.0, mix(GLOSS_MUD, GLOSS_FILM, film), wet * hard * (1.0 - puddle));
     pbr.diffuse_occlusion *= mix(ao, 1.0, smoothstep(0.1, 1.0, footprint));
 
     var out: FragmentOutput;
