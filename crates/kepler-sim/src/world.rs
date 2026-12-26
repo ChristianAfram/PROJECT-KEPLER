@@ -429,7 +429,7 @@ impl World {
     }
 
     /// What newborns and newcomers are called.
-    fn names(&self) -> &'static Names {
+    pub(crate) fn names(&self) -> &'static Names {
         if self.works.since > 0 {
             Names::of_old()
         } else {
@@ -979,7 +979,7 @@ impl World {
     }
 
     /// The only way to get a plot, so that `holders` misses nobody.
-    fn take_plot(&mut self, home: HouseholdId, plot: u32) {
+    pub(crate) fn take_plot(&mut self, home: HouseholdId, plot: u32) {
         self.households[home.index()].plot = Some(plot);
         self.holders.insert(plot, home);
     }
@@ -1141,8 +1141,12 @@ impl World {
             left: t.left,
             arrived: t.arrived,
         });
+        self.begin_month();
+    }
+
+    pub(crate) fn begin_month(&mut self) {
         self.tally = MonthTally {
-            rain_before: rained,
+            rain_before: self.water.volume(Water::Sky) + self.water.volume(Water::Summoned),
             ..MonthTally::default()
         };
     }

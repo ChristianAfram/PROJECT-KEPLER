@@ -1,0 +1,411 @@
+//! The history of a far settlement: what still explains the present, by the month
+//! or summed up by the year.
+//!
+//! `approximate`, all of it: an entry counts heads and names nobody. Births, deaths
+//! of age and mishap, weddings and food are told once a year; what turns the life of
+//! the settlement is told in the month it happens.
+
+use serde::{Deserialize, Serialize};
+
+use super::Lived;
+use crate::clock::Tick;
+use crate::customs::{Form, Lesson};
+use crate::events::{ArriveReason, FoodSource, LeaveReason};
+use crate::ids::EventId;
+use crate::works::WorkKind;
+use crate::world::Regime;
+
+/// Food in kilograms, money in pence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Told {
+    /// The land itself, and that people settled it. The only root but the weather.
+    Land,
+    /// From here on the settlement is counted and not simulated person by person.
+    TakenOver {
+        residents: u32,
+        homes: u32,
+    },
+    Weather {
+        regime: Regime,
+    },
+    /// `permille` of a perfect season.
+    Harvest {
+        kg: u32,
+        lost_kg: u32,
+        permille: u16,
+    },
+    /// A year of one of the other livings, and how full the stock was at the end.
+    Won {
+        source: FoodSource,
+        kg: u32,
+        permille: u16,
+    },
+    Scarce {
+        source: FoodSource,
+        permille: u16,
+    },
+    Recovered {
+        source: FoodSource,
+        permille: u16,
+    },
+    /// A year of caravans.
+    Traders {
+        kg: u32,
+        pence: u32,
+    },
+    StoreLow {
+        days: u32,
+    },
+    StoreEmpty,
+    StoreFilled {
+        days: u32,
+    },
+    PriceRose {
+        from: u32,
+        to: u32,
+    },
+    PriceFell {
+        from: u32,
+        to: u32,
+    },
+    /// Eaten and spoiled in a year, and sold beyond the map.
+    Kept {
+        eaten: u32,
+        spoiled: u32,
+        sold: u32,
+    },
+    Born {
+        heads: u16,
+    },
+    Wed {
+        couples: u16,
+    },
+    /// Of age, a mishap or an illness, in a year.
+    Died {
+        heads: u16,
+    },
+    /// Of hunger or the weakness it left, in a month.
+    Starved {
+        heads: u16,
+    },
+    Left {
+        heads: u16,
+        reason: LeaveReason,
+    },
+    /// `back`: how many of them had lived here before. The others are numbered from
+    /// `first` on.
+    Came {
+        heads: u16,
+        back: u16,
+        reason: ArriveReason,
+        first: u32,
+    },
+    /// Orphans and lone old people found another home.
+    TakenIn {
+        heads: u16,
+    },
+    Custom {
+        from: Form,
+        to: Form,
+        lesson: Lesson,
+        years: u8,
+    },
+    Idea {
+        work: WorkKind,
+    },
+    Begun {
+        work: WorkKind,
+        nth: u8,
+        pence: u32,
+    },
+    Finished {
+        work: WorkKind,
+        nth: u8,
+    },
+    Worn {
+        work: WorkKind,
+        nth: u8,
+    },
+    Mended {
+        work: WorkKind,
+        nth: u8,
+    },
+    Ruined {
+        work: WorkKind,
+        nth: u8,
+    },
+    HouseBurned,
+    StoreBurned {
+        kg: u32,
+    },
+    // Only told to a full world, by `look`:
+    /// What speaks for a work, once a year each.
+    Lived {
+        what: Lived,
+    },
+    /// From here on people are simulated one by one again.
+    Looked {
+        residents: u32,
+        homes: u32,
+    },
+}
+
+impl Told {
+    /// For what a full world tells in no other way. No full stop at the end.
+    pub(crate) fn sentence(&self) -> String {
+        let of = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let people = |n: u32| of(n, "person", "people");
+        let homes = |n: u32| of(n, "household", "households");
+        let tonnes = |kg: u32| format!("{:.1} t", f64::from(kg) / 1000.0);
+        let pounds = |pence: u32| format!("{:.2} pounds", f64::from(pence) / 100.0);
+        match *self {
+            Self::Land => "people settled the land".into(),
+            Self::TakenOver {
+                residents,
+                homes: n,
+            } => format!(
+                "nobody watched the village any more, {} in {}; from here on only heads \
+                 and sums are recorded",
+                people(residents),
+                homes(n)
+            ),
+            Self::Looked {
+                residents,
+                homes: n,
+            } => format!(
+                "the village was watched again, {} in {}; who was born and died unseen, and \
+                 when those who live here moved, married or fell on hard times, is not recorded",
+                people(residents),
+                homes(n)
+            ),
+            Self::Weather { .. } => "the weather turned".into(),
+            Self::Harvest { kg, .. } => format!("the harvest brought in {}", tonnes(kg)),
+            Self::Won { kg, .. } => format!("a year's work off the fields gave {}", tonnes(kg)),
+            Self::Scarce { .. } => "what the land gives grew scarce".into(),
+            Self::Recovered { .. } => "what the land gives was plentiful again".into(),
+            Self::Traders { kg, pence } => format!(
+                "traders sold the village {} in that year, for {}",
+                tonnes(kg),
+                pounds(pence)
+            ),
+            Self::StoreLow { .. } => "the common store ran low".into(),
+            Self::StoreEmpty => "the common store ran bare".into(),
+            Self::StoreFilled { .. } => "the common store was filled again".into(),
+            Self::PriceRose { .. } => "food grew dearer".into(),
+            Self::PriceFell { .. } => "food grew cheaper".into(),
+            Self::Kept {
+                eaten,
+                spoiled,
+                sold,
+            } => format!(
+                "since the last count {} were eaten, {} spoiled and {} sold",
+                tonnes(eaten),
+                tonnes(spoiled),
+                tonnes(sold)
+            ),
+            Self::Born { heads } => format!(
+                "since the last count {} born; they were counted, not named",
+                were(heads, "child was", "children were")
+            ),
+            Self::Wed { couples } => format!(
+                "since the last count {} married; who they were is not recorded",
+                were(couples, "couple", "couples")
+            ),
+            Self::Died { heads } => format!(
+                "since the last count {} died of age or mishap",
+                people(heads.into())
+            ),
+            Self::Starved { heads } => {
+                format!("{} died of hunger within a month", people(heads.into()))
+            }
+            Self::Left { heads, reason } => {
+                let why = match reason {
+                    LeaveReason::Hunger => "out of hunger",
+                    LeaveReason::NoWork => "for want of work",
+                };
+                format!("{} left {why}", people(heads.into()))
+            }
+            Self::Came { heads, back: 0, .. } => format!("{} came to settle", people(heads.into())),
+            Self::Came { heads, .. } => format!("{} came home", people(heads.into())),
+            Self::TakenIn { heads } => format!(
+                "since the last count {} taken in by other households",
+                were(heads, "person was", "people were")
+            ),
+            Self::Custom { .. } => "a custom changed".into(),
+            Self::Idea { .. } => "somebody had an idea".into(),
+            Self::Begun { work, .. } => format!("the village began a {}", work.title()),
+            Self::Finished { work, .. } => format!("a {} was finished", work.title()),
+            Self::Worn { work, .. } => format!("a {} fell into disrepair", work.title()),
+            Self::Mended { work, .. } => format!("a {} was mended", work.title()),
+            Self::Ruined { work, .. } => format!("a {} fell to ruin", work.title()),
+            Self::HouseBurned => "a house burned down".into(),
+            Self::StoreBurned { .. } => "a little of the common store burned".into(),
+            Self::Lived { what } => match what {
+                Lived::Learnt(lesson) => format!("a year passed {}", lesson.lived()),
+                Lived::Drought => "the fields went dry".into(),
+                Lived::Cold => "it was colder than it should be".into(),
+                Lived::ChildDied => "a small child died, of something other than hunger".into(),
+                Lived::FeverKilled => "a fever killed".into(),
+                Lived::WentShort => "a household could not get enough to eat".into(),
+                Lived::AllSown => "every hectare was under the plough".into(),
+                Lived::TradersCame => "traders came to sell their grain".into(),
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn one_of_each() -> Vec<Self> {
+        let (work, nth, source) = (WorkKind::Mill, 0, FoodSource::Fish);
+        let (residents, homes, heads, kg) = (180, 1, 3, 1200);
+        let (reason, first) = (ArriveReason::Work, 0);
+        let mut all = vec![
+            Self::Land,
+            Self::TakenOver { residents, homes },
+            Self::Looked { residents, homes },
+            Self::Weather {
+                regime: Regime::Wet,
+            },
+            Self::Harvest {
+                kg,
+                lost_kg: 0,
+                permille: 500,
+            },
+            Self::Won {
+                source,
+                kg,
+                permille: 500,
+            },
+            Self::Scarce {
+                source,
+                permille: 100,
+            },
+            Self::Recovered {
+                source,
+                permille: 500,
+            },
+            Self::Traders { kg, pence: 250 },
+            Self::StoreLow { days: 20 },
+            Self::StoreEmpty,
+            Self::StoreFilled { days: 200 },
+            Self::PriceRose { from: 100, to: 120 },
+            Self::PriceFell { from: 100, to: 80 },
+            Self::Kept {
+                eaten: kg,
+                spoiled: 1,
+                sold: 0,
+            },
+            Self::Born { heads: 1 },
+            Self::Wed { couples: 2 },
+            Self::Died { heads },
+            Self::Starved { heads: 1 },
+            Self::Left {
+                heads,
+                reason: LeaveReason::Hunger,
+            },
+            Self::Came {
+                heads,
+                back: 0,
+                reason,
+                first,
+            },
+            Self::Came {
+                heads,
+                back: heads,
+                reason,
+                first,
+            },
+            Self::TakenIn { heads },
+            Self::Idea { work },
+            Self::Begun {
+                work,
+                nth,
+                pence: 5,
+            },
+            Self::Finished { work, nth },
+            Self::Worn { work, nth },
+            Self::Mended { work, nth },
+            Self::Ruined { work, nth },
+            Self::HouseBurned,
+            Self::StoreBurned { kg: 0 },
+        ];
+        let lived = [
+            Lived::Learnt(Lesson::Glut),
+            Lived::Drought,
+            Lived::Cold,
+            Lived::ChildDied,
+            Lived::FeverKilled,
+            Lived::WentShort,
+            Lived::AllSown,
+            Lived::TradersCame,
+        ];
+        all.extend(lived.map(|what| Self::Lived { what }));
+        all
+    }
+}
+
+fn were(n: u16, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+const MAX_CAUSES: usize = 3;
+const NONE: EventId = EventId(u32::MAX);
+/// Room is made for so many entries at a time, so that a thousand long histories
+/// do not hold twice what they need.
+const ROOM: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Days since the founding, at whose end it was told.
+    pub day: i32,
+    causes: [EventId; MAX_CAUSES],
+    pub told: Told,
+}
+
+impl Entry {
+    /// Most important first.
+    pub fn causes(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.causes.iter().copied().filter(|c| *c != NONE)
+    }
+}
+
+/// Entries are numbered in order, so a cause is always older than what it caused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Log(Vec<Entry>);
+
+impl Log {
+    pub fn entries(&self) -> &[Entry] {
+        &self.0
+    }
+
+    pub fn get(&self, id: EventId) -> Option<&Entry> {
+        self.0.get(id.index())
+    }
+
+    /// Only the first causes are kept; the same one counts once.
+    pub(super) fn push(&mut self, now: Tick, told: Told, because: &[EventId]) -> EventId {
+        let id = EventId(self.0.len() as u32);
+        let mut causes = [NONE; MAX_CAUSES];
+        let mut kept = 0;
+        for cause in because {
+            assert!(
+                *cause < id,
+                "{told:?} caused by {cause}, which has not happened"
+            );
+            if kept < MAX_CAUSES && !causes.contains(cause) {
+                causes[kept] = *cause;
+                kept += 1;
+            }
+        }
+        let root = matches!(told, Told::Land | Told::Weather { .. });
+        assert!(kept > 0 || root, "{told:?} has no cause");
+        if self.0.len() == self.0.capacity() {
+            self.0.reserve_exact(ROOM);
+        }
+        self.0.push(Entry {
+            day: (now / crate::clock::DAY) as i32,
+            causes,
+            told,
+        });
+        id
+    }
+}

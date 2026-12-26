@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
+use crate::coarse::log::Told;
 use crate::commands::{Command, Mark};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::gods::{Feeling, God, Verdict};
@@ -464,6 +465,10 @@ pub enum EventKind {
     GodForgotten {
         god: God,
     },
+
+    /// From the time in which the settlement was counted and nobody looked, see
+    /// [`crate::coarse`]: what only heads and sums are known of.
+    Counted(Told),
 }
 
 impl EventKind {
