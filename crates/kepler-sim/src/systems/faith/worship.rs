@@ -18,7 +18,7 @@ use crate::ledger::Food;
 use crate::people::{MAX, Place};
 use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
-use super::{USED_TO, moved_most, talkers};
+use super::{USED_TO, most_cited, talkers};
 
 /// How long from one common prayer to a god to the next.
 const PRAYERS_APART: Tick = 6 * MONTH;
@@ -153,10 +153,16 @@ fn pray(world: &mut World, god: God, season: bool) {
     if favour < LEAST {
         return;
     }
-    let mut causes = moved_most(world, god);
-    if let Some(about) = trouble.or_else(|| wish(world)) {
-        causes = vec![about];
-    }
+    let causes = match trouble.or_else(|| wish(world)) {
+        Some(about) => vec![about],
+        // Nothing is wrong: they pray because they trust it.
+        None => most_cited(world, faithful(world, god).map(|(_, f)| f.trust_why)),
+    };
+    let causes = if causes.is_empty() {
+        vec![world.gods.as_ref().map_or(EventId(0), |g| g.of(god).told.2)]
+    } else {
+        causes
+    };
     let kind = EventKind::Prayed { god, heads, favour };
     world.emit_favour(kind, &causes, &[], None);
 }

@@ -25,7 +25,7 @@ pub(super) use worship::goers;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Tick, YEAR, is_due};
-use crate::events::EventKind;
+use crate::events::{EventKind, Far};
 use crate::gods::{BELIEVES, Beliefs, Change, Feeling, God, Gods, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::MAX;
@@ -466,8 +466,9 @@ fn drift(world: &mut World) {
         for god in God::ALL {
             for (feeling, share) in FADES {
                 let has = held[god as usize].of(feeling);
+                let fades = -(has * share / MAX).max(1);
                 let (by, why) = if teachers.is_empty() {
-                    (-(has * share / MAX).max(1), None)
+                    (fades, None)
                 } else {
                     let theirs = teachers.iter().map(|(_, b)| b[god as usize].of(feeling));
                     let way = theirs.sum::<i32>() / teachers.len() as i32 - has;
@@ -475,8 +476,12 @@ fn drift(world: &mut World) {
                         0 => way.signum(),
                         by => by,
                     };
-                    let why = (by > 0).then(|| passed_on(world, &teachers, god, feeling));
-                    (by, why)
+                    match cost_them(world, &teachers, god, feeling) {
+                        _ if by > 0 => (by, Some(passed_on(world, &teachers, god, feeling))),
+                        // They hear why their parents hold less.
+                        Some(loss) => (by, Some(loss)),
+                        None => (by.max(fades), None),
+                    }
                 };
                 changes.push(Change {
                     person,
@@ -490,7 +495,7 @@ fn drift(world: &mut World) {
     }
     world.sway_all(&changes);
     for god in God::ALL {
-        let causes = moved_most(world, god);
+        let causes = turned_by(world, god);
         world.tell_of_faith(god, &causes);
     }
 }
@@ -507,6 +512,20 @@ fn teachers(world: &World, person: PersonId) -> Vec<(PersonId, &Beliefs)> {
         parents.filter_map(|p| Some((p, g.faith.get(&p)?)))
     });
     parents.collect()
+}
+
+/// What cost whoever of them holds least some of it, if anything here did.
+fn cost_them(
+    world: &World,
+    teachers: &[(PersonId, &Beliefs)],
+    god: God,
+    feeling: Feeling,
+) -> Option<EventId> {
+    let held = teachers.iter().map(|(_, b)| &b[god as usize]);
+    let lost = held.filter_map(|f| Some((f.of(feeling), f.lost(feeling)?)));
+    let here = lost.filter(|(_, why)| why.land == world.homeland);
+    let (_, why) = here.min_by_key(|(held, why)| (*held, why.event))?;
+    Some(why.event)
 }
 
 /// Why whoever of them holds most does so. If that was in another land, all there is
@@ -528,24 +547,44 @@ fn passed_on(
     }
 }
 
-/// What made most people hold what they hold most of this god, up to three events.
-fn moved_most(world: &World, god: God) -> Vec<EventId> {
+/// What turned the village most since it was last told how it holds with this god:
+/// what raised the feeling that rose, or lowered the one that fell. If that only
+/// faded, all there is to cite is how it stood.
+fn turned_by(world: &World, god: God) -> Vec<EventId> {
+    let Some(gods) = &world.gods else {
+        return Vec::new();
+    };
+    let (trust, fear) = gods.mean(god);
+    let (trusted, feared, mood) = gods.of(god).told;
+    let (trust, fear) = (trust - trusted, fear - feared);
+    let (feeling, by) = if fear.abs() > trust.abs() {
+        (Feeling::Fear, fear)
+    } else {
+        (Feeling::Trust, trust)
+    };
+    let held = gods.faith.values().map(|b| &b[god as usize]);
+    let whys = held.filter_map(|f| match by {
+        1.. => Some(f.why(feeling)),
+        _ => f.lost(feeling),
+    });
+    let causes = most_cited(world, whys);
+    if causes.is_empty() {
+        vec![mood]
+    } else {
+        causes
+    }
+}
+
+/// Up to three events that are the reason of most, of those in the log of this land.
+pub(super) fn most_cited(world: &World, whys: impl Iterator<Item = Far>) -> Vec<EventId> {
     let mut heads: BTreeMap<EventId, usize> = BTreeMap::new();
-    let faiths = world.gods.iter().flat_map(|g| g.faith.values());
-    for faith in faiths.map(|b| &b[god as usize]) {
-        let why = faith.why(faith.strongest());
-        if why.land == world.homeland {
-            *heads.entry(why.event).or_default() += 1;
-        }
+    for why in whys.filter(|w| w.land == world.homeland) {
+        *heads.entry(why.event).or_default() += 1;
     }
     let mut heads: Vec<(EventId, usize)> = heads.into_iter().collect();
     // Of two that moved as many, the later.
     heads.sort_by_key(|(e, n)| std::cmp::Reverse((*n, *e)));
-    let most: Vec<EventId> = heads.into_iter().take(3).map(|(e, _)| e).collect();
-    if most.is_empty() {
-        return vec![world.gods.as_ref().map_or(EventId(0), |g| g.of(god).told.2)];
-    }
-    most
+    heads.into_iter().take(3).map(|(e, _)| e).collect()
 }
 
 /// A god is forgotten when nobody has believed in it for a year. Where roads lead
@@ -825,7 +864,10 @@ mod tests {
         let gods = world.gods.as_ref().expect("gods");
         let (_, held) = talkers(&world).next().expect("somebody");
         assert!(held[0].trust < 600);
-        assert_eq!(held[0].trust_why.event, asked.id);
+        // It is why they trust it less, not why they trust it.
+        let lost = held[0].lost(Feeling::Trust);
+        assert_eq!(lost.map(|w| w.event), Some(asked.id));
+        assert_ne!(held[0].trust_why.event, asked.id);
         assert!(gods.of(God::You).held() > 0);
     }
 
