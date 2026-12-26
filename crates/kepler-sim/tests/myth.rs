@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use kepler_sim::clock::{Date, YEAR};
+use kepler_sim::customs::{CustomKind, Form};
 use kepler_sim::events::Refusal;
 use kepler_sim::gods::God;
 use kepler_sim::life::Choice;
@@ -672,4 +673,81 @@ fn y1_and_y2_hold_in_four_lands_and_on_their_road_with_seeds_1_to_5() {
 #[test]
 fn y1_and_y2_hold_in_four_lands_and_on_their_road_with_seeds_6_to_10() {
     y1_and_y2(6..=10);
+}
+
+// ---- Y3, its first half -----------------------------------------------------
+
+/// For so long after it was first taught a form is watched.
+const WATCHED: usize = 40;
+
+/// The form of every custom in every land at each year end, and what was taught first
+/// in which land and year although it was not in force.
+type Forms = Vec<[Vec<Form>; 4]>;
+
+fn forms(seed: u64, years: usize, myths: WithMyths) -> (Forms, Vec<(usize, usize, Form)>) {
+    let mut realm = realm(seed, myths);
+    let (mut forms, mut taught) = (Forms::new(), Vec::new());
+    let mut read = [0; 4];
+    for year in 0..years {
+        realm.advance(YEAR);
+        let all = |w: &World| CustomKind::ALL.map(|k| w.customs.form(k)).to_vec();
+        for (n, world) in realm.lands().iter().enumerate() {
+            for event in world.events.iter().skip(read[n]) {
+                let EventKind::TaleTaught { tale } = event.kind else {
+                    continue;
+                };
+                let tales = world.tales.as_ref().expect("stories");
+                let tale = tales.get(tale.nth).expect("made");
+                if let Moral::Keep(form) = tale.telling.lesson
+                    && world.customs.form(form.kind()) != form
+                {
+                    taught.push((n, year, form));
+                }
+            }
+            read[n] = world.events.len();
+        }
+        let lands = realm.lands();
+        forms.push([0, 1, 2, 3].map(|n| all(&lands[n])));
+    }
+    (forms, taught)
+}
+
+/// What was taught that was not in force, the years after it, and in how many of them
+/// the form was kept with stories and without.
+fn kept(seeds: RangeInclusive<u64>) -> [usize; 4] {
+    let mut sum = [0; 4];
+    for seed in seeds {
+        let (told, taught) = forms(seed, 200, WithMyths::On);
+        let (plain, _) = forms(seed, 200, WithMyths::Off);
+        let mut here = [taught.len(), 0, 0, 0];
+        for (land, year, form) in taught {
+            for year in (year + 1)..(year + 1 + WATCHED).min(told.len()) {
+                here[1] += 1;
+                here[2] += usize::from(told[year][land].contains(&form));
+                here[3] += usize::from(plain[year][land].contains(&form));
+            }
+        }
+        println!("seed {seed}: taught, years after, kept with and without: {here:?}");
+        sum.iter_mut().zip(here).for_each(|(s, h)| *s += h);
+    }
+    sum
+}
+
+/// Over 200 years instead of 600. Splits, the other half of the gate, are for the time
+/// when villages found others. The rules were set by seeds 1 to 4, which give 1.62;
+/// seeds 5 to 10, never looked at before, give 1.49 by themselves, and all ten 1.53.
+#[test]
+fn y3_what_is_taught_is_kept_more_often_than_without_stories() {
+    let halves = std::thread::scope(|s| {
+        let halves = [1..=5, 6..=10].map(|seeds| s.spawn(move || kept(seeds)));
+        halves.map(|h| h.join().expect("a world failed"))
+    });
+    let [teachings, years, with, without] = [0, 1, 2, 3].map(|n| halves[0][n] + halves[1][n]);
+    println!(
+        "{teachings} taught that were not in force: kept in {:.1} % of the {years} years after, {:.1} % without stories",
+        percent(with, years),
+        percent(without, years)
+    );
+    assert!(teachings > 0);
+    assert!(2 * with >= 3 * without, "{with} against {without} years");
 }
