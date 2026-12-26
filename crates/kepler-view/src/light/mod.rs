@@ -27,6 +27,7 @@ mod gather;
 pub mod grade;
 mod mirror;
 pub mod probes;
+pub mod shafts;
 pub mod stage;
 
 use std::sync::Arc;
@@ -220,6 +221,7 @@ struct Bounce {
     looked_s: f32,
     /// The day that the open ground and the mirrored sky show.
     shown: Option<Daylight>,
+    horizon: Horizon,
     voxels: [Handle<Image>; 3],
     mirror: Handle<Image>,
     /// Frames since everything had loaded.
@@ -517,7 +519,7 @@ fn relight(
     mut images: ResMut<Assets<Image>>,
     mut volumes: Volumes,
     mut bounce: ResMut<Bounce>,
-    mut sky: ResMut<mirror::Sky>,
+    (mut sky, mut horizon): (ResMut<mirror::Sky>, ResMut<Horizon>),
 ) {
     let bounce = &mut *bounce;
     let (eye, mirror) = camera.into_inner();
@@ -531,6 +533,11 @@ fn relight(
         mirror.intensity = since(shown);
         sky.strength = mirror.intensity;
     }
+    let share = bounce.shown.as_ref().map_or(1.0, since);
+    *horizon = Horizon {
+        towards: bounce.horizon.towards * share,
+        aside: bounce.horizon.aside * share,
+    };
     for (kind, mut volume, ..) in &mut volumes {
         let of = match kind {
             Volume::Open => bounce.shown.as_ref(),
@@ -700,6 +707,7 @@ fn show_open(bounce: &mut Bounce, daylight: &Daylight, ground: Vec3, images: &mu
         voxels(UVec3::ONE, probes::texels(&field)),
     );
     let _ = images.insert(&bounce.mirror, mirror_image(mirrored(&dome, beyond)));
+    bounce.horizon = Horizon::of(&dome, daylight);
     bounce.shown = Some(daylight.clone());
 }
 
@@ -712,6 +720,31 @@ fn leave(mut bounce: ResMut<Bounce>) {
     bounce.frames = 0;
 }
 
+/// The clear sky low over the land, cd/m2, which is the colour far air takes:
+/// towards the sun, and to its side.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Horizon {
+    pub towards: Vec3,
+    pub aside: Vec3,
+}
+
+impl Horizon {
+    /// How high above the horizon it is read, as the sine: at the very edge the
+    /// air is endless and brighter than any a valley holds.
+    const HIGH: f32 = 0.05;
+
+    fn of(dome: &Dome, daylight: &Daylight) -> Self {
+        let light = daylight.sun.or(daylight.moon);
+        let flat = light.map_or(Vec3::X, |s| s.towards.with_y(0.0).normalize_or(Vec3::X));
+        let low = |way: Vec3| dome.towards(way.with_y(Self::HIGH).normalize());
+        let side = flat.cross(Vec3::Y);
+        Self {
+            towards: low(flat),
+            aside: 0.5 * (low(side) + low(-side)),
+        }
+    }
+}
+
 /// After `sky` has set the sun.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Relight;
@@ -722,7 +755,12 @@ impl Plugin for LightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Daylight>()
             .init_resource::<Bounce>()
-            .add_plugins((grade::GradePlugin, mirror::MirrorPlugin))
+            .init_resource::<Horizon>()
+            .add_plugins((
+                grade::GradePlugin,
+                mirror::MirrorPlugin,
+                shafts::ShaftsPlugin,
+            ))
             .add_systems(PostStartup, spawn)
             .add_systems(Leave, leave)
             .add_systems(Update, relight.in_set(Relight).in_set(Phase::Show));
@@ -749,6 +787,27 @@ mod tests {
         }
         // The upper edge of a side is up.
         assert!(through(0, 0.5, 0.1).y > 0.5 && through(4, 0.5, 0.1).y > 0.5);
+    }
+
+    #[test]
+    fn far_air_is_blue_by_day_and_warm_towards_a_low_sun_only() {
+        let at = |deg: f32| {
+            let sun = Shine {
+                towards: dome::at_height(deg),
+                lux: Vec3::splat(1e5),
+            };
+            let day = Daylight {
+                sun: Some(sun),
+                ..default()
+            };
+            Horizon::of(&Dome::new(&day.bodies(), Vec3::ZERO), &day)
+        };
+        let warmth = |v: Vec3| v.x / v.z;
+        let (noon, eve) = (at(60.0), at(2.0));
+        assert!(noon.aside.z > noon.aside.x);
+        assert!(warmth(eve.towards) > 1.5 * warmth(eve.aside));
+        assert!(eve.towards.y > eve.aside.y);
+        assert!(noon.aside.y > 5.0 * eve.aside.y);
     }
 
     #[test]

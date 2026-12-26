@@ -51,6 +51,8 @@ pub struct Levers {
     pub adapts: bool,
     /// Steps of a ray that looks for what wet ground mirrors; 0 is sky only.
     pub mirror_steps: u32,
+    /// Steps through air that may hold sun shafts; 0 is none.
+    pub shaft_steps: u32,
     /// Share of the full reach of the grass tiers.
     pub grass_reach: f32,
 }
@@ -68,6 +70,7 @@ const TABLE: [Levers; 4] = [
         bounce: Reach { fine: 0, wide: 48 },
         adapts: false,
         mirror_steps: 0,
+        shaft_steps: 0,
         grass_reach: 0.7,
     },
     Levers {
@@ -80,6 +83,7 @@ const TABLE: [Levers; 4] = [
         bounce: Reach { fine: 48, wide: 48 },
         adapts: true,
         mirror_steps: 12,
+        shaft_steps: 0,
         grass_reach: 0.85,
     },
     Levers {
@@ -92,6 +96,7 @@ const TABLE: [Levers; 4] = [
         bounce: Reach { fine: 64, wide: 64 },
         adapts: true,
         mirror_steps: 16,
+        shaft_steps: 16,
         grass_reach: 1.0,
     },
     Levers {
@@ -104,6 +109,7 @@ const TABLE: [Levers; 4] = [
         bounce: Reach { fine: 96, wide: 64 },
         adapts: true,
         mirror_steps: 28,
+        shaft_steps: 40,
         grass_reach: 1.0,
     },
 ];
@@ -673,6 +679,7 @@ mod tests {
             assert!(low.bounce.wide <= high.bounce.wide);
             assert!(low.adapts <= high.adapts);
             assert!(low.mirror_steps <= high.mirror_steps);
+            assert!(low.shaft_steps <= high.shaft_steps);
             assert!(low.grass_reach <= high.grass_reach);
         }
     }

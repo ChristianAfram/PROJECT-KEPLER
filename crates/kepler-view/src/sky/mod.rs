@@ -10,6 +10,8 @@
 //!   how much of the sky the clouds take (their shapes are decoration);
 //!   `rain_um_h` above zero shows rain (snow when freezing) and thickens the
 //!   haze. Mist on cool mornings is decoration keyed to the sim's temperature.
+//! - Far air takes the colour of the sky low over the land, warmer towards a low
+//!   sun (`light::Horizon`). Lamps glow in rain and mist.
 //! - Weather changes ease over a second or two of real time; night is lifted as
 //!   the speed rises so that days do not strobe.
 //! - Behind the title, where nobody asks the hour, it is always the evening of
@@ -27,7 +29,7 @@ pub(crate) use air::air_pass;
 pub use rain::snowiness;
 pub use sun::sun_direction;
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use bevy::camera::Exposure;
 use bevy::diagnostic::FrameCount;
@@ -43,13 +45,14 @@ use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::light::dome::Shine;
 use crate::light::grade::{self, grade};
-use crate::light::{Daylight, Relight};
+use crate::light::shafts::{Stuff, shafts};
+use crate::light::{Daylight, Horizon, Relight};
 use crate::moving::{Leave, Visited, forget};
 use crate::quality::Setting;
 use crate::scans::biome::Biome;
 use crate::screen::Screen;
 use crate::space;
-use air::Air;
+use air::{Air, LAMPS};
 use lightning::Flash;
 use sun::{Look, elevation_deg, smooth};
 
@@ -78,6 +81,13 @@ const HAZE_MOST: f32 = 0.28;
 const MIST_OVER_M: f32 = 0.5;
 const MIST_DEPTH: f32 = 5.5;
 const MIST_MOST: f32 = 0.0055;
+/// Far air is never shown brighter than this; the sky about the sun is.
+const BRIGHTEST_AIR: f32 = 0.9;
+/// What wet air turns aside per metre near a lamp, in pouring rain and in thick
+/// mist, and from how far such a glow is drawn.
+const RAIN_TURNS: f32 = 0.010;
+const MIST_TURNS: f32 = 0.018;
+const HALOS_TO_M: f32 = 160.0;
 /// Exposure steps taken off in the dark between two shots of the title.
 const DARK_EV: f32 = 9.0;
 /// Metres the clouds travel per sim minute, east and south.
@@ -182,6 +192,7 @@ fn spawn_lights(mut commands: Commands, mut media: ResMut<Assets<ScatteringMediu
             ..default()
         },
         SunDisk::EARTH,
+        shafts(),
         Transform::default(),
     ));
     commands.spawn((
@@ -223,7 +234,46 @@ fn haze_density(cloud: f32, rain_um_h: f32) -> f32 {
     HAZE_CLEAR + HAZE_CLOUD * sun::overcast(cloud) + HAZE_RAIN * rain
 }
 
-/// The colour of the air near the horizon, as it should appear on screen.
+/// The part of the sky's light that far air shows: what the picture's own sky has
+/// there is thinned the same way by `air.wesl`.
+fn far_air(horizon: &Horizon, scale: f32) -> (Vec3, Vec3) {
+    let shown = |v: Vec3| (v * scale).min(Vec3::splat(BRIGHTEST_AIR));
+    let aside = shown(horizon.aside);
+    (aside, (shown(horizon.towards) - aside).max(Vec3::ZERO))
+}
+
+/// The nearest lamps that burn, and how strong they are as shown.
+fn burning(lamps: &Lamps, eye: Vec3, scale: f32) -> (usize, [Vec4; LAMPS], [Vec4; LAMPS]) {
+    let mut near: Vec<_> = lamps
+        .iter()
+        .filter(|(lamp, _, seen)| seen.get() && lamp.intensity > 0.0)
+        .map(|(lamp, at, _)| (at.translation().distance_squared(eye), lamp, at))
+        .filter(|(away, ..)| *away < HALOS_TO_M * HALOS_TO_M)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut places, mut lights) = ([Vec4::ZERO; LAMPS], [Vec4::ZERO; LAMPS]);
+    for ((_, lamp, at), i) in near.iter().zip(0..LAMPS) {
+        let hue = lamp.color.to_linear().to_vec3();
+        // Candela, and once more over the sphere into which the air turns it.
+        let strength = lamp.intensity / (4.0 * PI) / (4.0 * PI) * scale;
+        places[i] = at.translation().extend(lamp.range);
+        lights[i] = (hue * strength).extend(0.0);
+    }
+    (near.len().min(LAMPS), places, lights)
+}
+
+type Lamps<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static PointLight,
+        &'static GlobalTransform,
+        &'static InheritedVisibility,
+    ),
+>;
+
+/// The colour of the air near the horizon under cloud and by night, as it should
+/// appear on screen.
 fn horizon(look: &Look, cloud: f32) -> Vec3 {
     let clear =
         Vec3::new(0.40, 0.52, 0.68).lerp(Vec3::new(0.62, 0.45, 0.36), 0.7 * look.golden * look.day);
@@ -324,10 +374,11 @@ fn air(
     mood: Res<Mood>,
     flash: Res<Flash>,
     rig: Res<Rig>,
+    (low, lamps, mut stuff): (Res<Horizon>, Lamps, ResMut<Stuff>),
     mut river: Local<Visited<Option<f32>>>,
-    camera: Single<(&Camera, &Transform, &Projection, &mut Air), With<MainCamera>>,
+    camera: Single<(&Camera, &Transform, &Projection, &Exposure, &mut Air), With<MainCamera>>,
 ) {
-    let (camera, eye, projection, mut air) = camera.into_inner();
+    let (camera, eye, projection, exposure, mut air) = camera.into_inner();
     let Projection::Perspective(lens) = projection else {
         return;
     };
@@ -350,13 +401,28 @@ fn air(
     let haze = haze_density(mood.cloud, mood.rain_um_h) * (1.0 + 0.25 * look.golden * (1.0 - grey));
     let land = Biome::of(timeline.world().homeland).air;
     let haze = (haze * land.haze).min(HAZE_MOST * land.haze.max(1.0).sqrt() / rig.distance());
-    let glow = Vec3::new(0.22, 0.13, 0.05) * (look.golden + 0.15 * look.day) * (1.0 - grey);
     let hour = (now.rem_euclid(1_440.0) / 60.0) as f32;
     let temperature = timeline.world().weather.temperature_c as f32;
-    let mist = MIST_MOST * mistiness(hour, temperature, rain) * land.mist;
+    let misty = mistiness(hour, temperature, rain) * land.mist;
+    let mist = MIST_MOST * misty;
+    stuff.set_if_neq(Stuff {
+        mist: misty.min(1.0),
+        dust: land.haze,
+        wet: rain,
+    });
     let valley = timeline.valley();
     let river = *river.of(&timeline).get_or_insert_with(|| lowest(valley));
-    let horizon_colour = horizon(&look, mood.cloud) * Vec3::from(land.horizon);
+    let scale = exposure.exposure();
+    let (aside, towards) = far_air(&low, scale);
+    let clear = (1.0 - grey) * look.day;
+    let horizon_colour = horizon(&look, mood.cloud).lerp(aside, clear) * Vec3::from(land.horizon);
+    let glow = towards * clear;
+    let turned = RAIN_TURNS * rain * (1.0 - mood.snow) + MIST_TURNS * misty;
+    let (burn, places, lights) = if turned > 0.0 {
+        burning(&lamps, eye.translation, scale)
+    } else {
+        default()
+    };
     let wind = |speed: f32| (now * f64::from(speed)).rem_euclid(MAP_M) as f32;
     let tan_up = (lens.fov * 0.5).tan();
     let height = camera
@@ -388,8 +454,10 @@ fn air(
             lens.fov / height,
             land.veil * mood.daylight,
         ),
-        // Set by `air`, from the quality level.
-        march: air.march,
+        // The first two are set by `air`, from the quality level.
+        march: air.march.xy().extend(burn as f32).extend(turned),
+        lamps: places,
+        lamplight: lights,
     };
 }
 
@@ -447,7 +515,7 @@ impl Plugin for SkyPlugin {
                 Update,
                 (ease, light, shadows, air).chain().in_set(Phase::Show),
             )
-            .configure_sets(Update, Relight.after(light));
+            .configure_sets(Update, Relight.after(light).before(air));
     }
 }
 
