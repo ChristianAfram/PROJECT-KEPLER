@@ -166,16 +166,18 @@ fn full(land: Homeland, seed: u64, player: Player, years: i64) -> Life {
 fn coarse(land: Homeland, seed: u64, player: Player, years: i64) -> Life {
     let mut counts = Unwatched::founded_among(land, seed, WithGods::On).counts;
     let mut life = Life::default();
-    // Months since the last deed.
-    let mut idle = 1;
     for _ in 0..years {
         for _ in 0..12 {
-            counts.step();
-            idle += 1;
-            if let Some(command) = orders(player, &counts, idle)
-                && counts.act(God::You, command, &[])
-            {
-                idle = 0;
+            // Who answers waits for the prayer, and who strikes does not.
+            for first in [true, false] {
+                if first == (player == Player::Cruel)
+                    && let Some(command) = orders(player, &counts)
+                {
+                    counts.act(God::You, command, &[]);
+                }
+                if first {
+                    counts.step();
+                }
             }
         }
         let Some(belief) = counts.belief() else { break };
@@ -193,8 +195,8 @@ fn coarse(land: Homeland, seed: u64, player: Player, years: i64) -> Life {
     life
 }
 
-/// What the same player orders at the end of a month if the village is only counted.
-fn orders(player: Player, counts: &Counts, idle: i32) -> Option<Command> {
+/// What the same player orders between two months if the village is only counted.
+fn orders(player: Player, counts: &Counts) -> Option<Command> {
     let you = counts.belief()?.of(God::You);
     let held = i64::from(you.hand);
     let can = |c: &Command| held >= price(c);
@@ -218,8 +220,7 @@ fn orders(player: Player, counts: &Counts, idle: i32) -> Option<Command> {
             };
             [wanted, grain].into_iter().find(can)
         }
-        // Not twice within a month, which is seldom two months' ends in a row.
-        Player::Cruel if idle > 1 => {
+        Player::Cruel => {
             let fever = Command::Fever { severity: 1 };
             if held >= 3 * price(&fever) {
                 return Some(fever);

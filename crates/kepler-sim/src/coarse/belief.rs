@@ -64,6 +64,10 @@ const DAYS_TO_ANSWER: i32 = 6;
 const DAYS_TO_PLEASE: i32 = 16;
 /// Days from the prayer to the player to that to the rival.
 const DAYS_BETWEEN: i32 = 14;
+/// By how many spreads a house that a god strikes holds more with the other god than
+/// most do. The player picks the one that does so most, the rival any that does.
+/// Measured in the full world: 1.1 to 1.3, and 0.3 to 0.6.
+const PICKS: [f64; 2] = [1.2, 0.45];
 /// The same again is so much less likely.
 const AGAIN: u64 = 8;
 /// It has lost. Fewer are months in which nobody believed in it.
@@ -416,6 +420,8 @@ pub struct Belief {
     /// Months since the rival last sent grain, and since it last sent a hard year.
     relieved: u8,
     harsh: u8,
+    /// What the last prayer to it brought.
+    brought: u16,
     /// Which power it used last, by `rival::kind_of`. More than any if none.
     last: u8,
     /// Whether this is not the only village the gods know: then whoever counts them all
@@ -511,6 +517,7 @@ impl Belief {
             open_stores: 0,
             relieved: u8::MAX,
             harsh: u8::MAX,
+            brought: 0,
             last: u8::MAX,
             rain_mm: 0,
             one_of_many: gods.one_of_many,
@@ -670,8 +677,8 @@ impl Belief {
             let asks = self.of(asked).trust.mean().min(line) / line;
             let prayed = f64::from(prayed[asked as usize]) * asks;
             let ahead = trust - other.trust.mean();
-            // Who strikes a house picks one that holds with the other god.
             let apart = own.trust.spread().hypot(other.trust.spread());
+            let apart = apart * seen.deed_of.map_or(0.0, |by| PICKS[by as usize]);
             let aimed = match (seen.aimed, seen.good) {
                 (false, _) => 0.0,
                 (true, true) => ahead,
@@ -943,13 +950,16 @@ impl Counts {
         let god = &mut belief.gods[n];
         if !god.is_lost() {
             let season = (self.tick / MONTH) % PRAYERS_APART == 0;
-            self.pray(god, season);
+            let favour = self.pray(god, season);
+            if n == God::Rival as usize && favour > 0 {
+                belief.brought = favour;
+            }
         }
         self.belief = Some(belief);
     }
 
-    /// `worship::pray`.
-    fn pray(&self, god: &mut OfGod, season: bool) {
+    /// `worship::pray`. Returns what it brings the god.
+    fn pray(&self, god: &mut OfGod, season: bool) -> u16 {
         let trouble = self.trouble();
         if let Some(trouble) = trouble {
             let began = self.log.get(trouble).map_or(0, |e| e.tick());
@@ -959,7 +969,7 @@ impl Counts {
                 god.trust.fall(1.0, by, Some(trouble));
             }
         } else if !season {
-            return;
+            return 0;
         }
         let trust = self.talkers() * god.trust.mean();
         let mut favour = if season { worth(trust, w::PRAYER) } else { 0 };
@@ -967,11 +977,13 @@ impl Counts {
             favour += worth(trust, w::PLEA);
         }
         let favour = god.welcome(favour);
-        if favour >= w::LEAST {
-            god.hand += favour as i32;
-            god.gave.prayed += favour as u16;
-            (god.prayed, god.heard) = (0, false);
+        if favour < w::LEAST {
+            return 0;
         }
+        god.hand += favour as i32;
+        god.gave.prayed += favour as u16;
+        (god.prayed, god.heard) = (0, false);
+        favour as u16
     }
 
     /// What is wrong with the whole village now: `worship::trouble`.
@@ -1560,7 +1572,8 @@ impl Counts {
             reserve = reserve.max(r::FOR_A_PRAYER);
         }
         let taken = early || losing && saves;
-        let held = i64::from(own.hand);
+        let brought = if early { belief.brought } else { 0 };
+        let held = i64::from(own.hand) - i64::from(brought);
         let mut wants = self.look_round(belief, &character, asked, &mut dice);
         wants.retain(|want| {
             let urgent = want.score >= r::URGENT;
