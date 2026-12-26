@@ -427,6 +427,7 @@ mod tests {
             last_visit: 0,
             begun_by: EventId(0),
             event: EventId(0),
+            parted: None,
         });
         let page = shrine_page(&world, &read(&world), 0).expect("a page");
         assert_eq!(page.title, "Shrine of fear to the rival god");
@@ -444,18 +445,7 @@ mod tests {
             land: world.homeland,
             event: EventId(0),
         };
-        // One the sim drew, with the levels and reasons under test.
-        let drawn = *world
-            .gods
-            .as_ref()
-            .and_then(|g| g.faith(id, God::You))
-            .expect("drawn");
-        let of = |trust, fear| {
-            let mut faith = drawn;
-            (faith.trust, faith.fear) = (trust, fear);
-            (faith.trust_why, faith.fear_why) = (why, why);
-            faith
-        };
+        let of = |trust, fear| Faith::new(trust, fear, why);
         let believer = of(800, 150);
         let unmoved = of(0, 0);
         let gods = world.gods.as_mut().expect("gods");

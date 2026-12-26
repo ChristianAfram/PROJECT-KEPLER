@@ -553,6 +553,7 @@ mod tests {
             last_visit: 0,
             begun_by: EventId(0),
             event: EventId(0),
+            parted: None,
         }
     }
 

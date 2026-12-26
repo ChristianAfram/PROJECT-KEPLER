@@ -572,12 +572,12 @@ fn think(world: &mut World) {
         return;
     };
     let could = champions(world, kind, &causes);
-    let Some((person, tie)) = ties::spokesman(world, &could) else {
+    let Some((person, decided)) = ties::spokesman(world, &could) else {
         return;
     };
     let event = world.emit_person(EventKind::IdeaCame { work: kind }, &causes, person);
     if person != could[0] {
-        let causes: Vec<EventId> = [event].into_iter().chain(tie).collect();
+        let causes: Vec<EventId> = [event].into_iter().chain(decided).collect();
         let kind = EventKind::IdeaPassedOver { work: kind };
         let home = Some(world.person(could[0]).household);
         let people = [could[0], person];
