@@ -247,10 +247,14 @@ pub(super) mod customs {
             },
             CustomKind::Rest => Rule::Choice {
                 forms: &[
-                    (Form::WeeklyDay, &[(L::HungerKilled, 1), (L::StoreEmpty, 1)]),
+                    // Who dreads a god keeps its day, and who has much to thank for feasts.
+                    (
+                        Form::WeeklyDay,
+                        &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
+                    ),
                     (Form::MiddayRest, &[(L::Heat, 1)]),
                     (Form::Fireside, &[(L::Frost, 1)]),
-                    (Form::Feast, &[(L::Refilled, 1)]),
+                    (Form::Feast, &[(L::Refilled, 1), (L::Blessed, 2)]),
                 ],
                 needs: 4,
             },
