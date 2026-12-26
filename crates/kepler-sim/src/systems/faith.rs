@@ -164,22 +164,24 @@ fn judge(world: &mut World, happening: &Happening) {
     let camps = who_did_it(world, happening, &house);
     // What most say is what the village says.
     let first = usize::from(camps[1].len() > camps[0].len());
+    let heads = camps[0].len() + camps[1].len();
     for god in [God::ALL[first], God::ALL[1 - first]] {
         let camp = &camps[god as usize];
         if !camp.is_empty() {
             let for_all = everybody && god == God::ALL[first];
-            hold_to(world, happening, god, &house, camp, for_all);
+            hold_to(world, happening, god, &house, (camp, heads), for_all);
         }
     }
 }
 
-/// Those of `camp` hold it to this god. `for_all`: theirs is what the village says.
+/// Those of a camp, among so many who say something, hold it to this god. `for_all`:
+/// theirs is what the village says.
 fn hold_to(
     world: &mut World,
     happening: &Happening,
     god: God,
     house: &BTreeMap<PersonId, i32>,
-    camp: &[PersonId],
+    (camp, heads): (&[PersonId], usize),
     for_all: bool,
 ) {
     let verdict = if happening.good {
@@ -187,8 +189,9 @@ fn hold_to(
     } else {
         Verdict::Blame
     };
+    let before = kindnesses(world, god);
     let weight = if happening.good {
-        happening.hard * USED_TO / (USED_TO + kindnesses(world, god))
+        happening.hard * USED_TO / (USED_TO + before)
     } else {
         happening.hard
     };
@@ -221,7 +224,13 @@ fn hold_to(
     }
     world.sway_all(&changes);
     if happening.good && happening.reach != Reach::House {
-        worship::give_thanks(world, god, happening.hard, credited);
+        let deed = worship::Kindness {
+            hard: happening.hard,
+            price: happening.price,
+            before,
+            credited,
+        };
+        worship::give_thanks(world, god, &deed, camp, heads);
     }
 }
 
@@ -629,6 +638,81 @@ mod tests {
             judge(&mut world, &happening);
         }
         assert_eq!(credited(&world), []);
+    }
+
+    /// Everything `run` made people say and give since the event `from`.
+    fn thanked(world: &World, from: usize, god: God) -> (i64, i64) {
+        let new = world.events.iter().skip(from);
+        let (mut paid, mut got) = (0, 0);
+        for event in new {
+            match event.kind {
+                EventKind::PowerPaid { god: by, favour } if by == god => paid += favour,
+                EventKind::Thanked {
+                    god: to, favour, ..
+                } if to == god => got += favour,
+                _ => {}
+            }
+        }
+        (paid, got)
+    }
+
+    #[test]
+    fn no_series_of_deeds_lives_off_the_thanks_for_it() {
+        let mut any = 0;
+        for (heads, trust) in [(12, 1000), (40, 700), (200, 400), (200, 1000)] {
+            for god in God::ALL {
+                for heals in [true, false] {
+                    let mut world = world(Homeland::Woods, 3);
+                    world.residents.truncate(heads);
+                    let here = world.residents.clone();
+                    let gods = world.gods.as_mut().expect("gods");
+                    gods.faith.retain(|p, _| here.contains(p));
+                    gods.judged = world.events.len() as u32;
+                    let from = world.events.len();
+                    let trusted = |g| if g == god { (trust, 0) } else { (0, 0) };
+                    all_hold(&mut world, trusted(God::You), trusted(God::Rival));
+                    for person in here.iter().take(7).copied() {
+                        let deed = if heals {
+                            let weak = world.emit_person(EventKind::Weakened, &[FOUNDING], person);
+                            world.people[person.index()].weak = Some(weak);
+                            Command::Heal { person }
+                        } else {
+                            Command::GiftMoney {
+                                pounds: heads as u32 * 4,
+                            }
+                        };
+                        act(&mut world, god, deed, &[FOUNDING]);
+                    }
+                    Faith::run(&mut world);
+                    let (paid, got) = thanked(&world, from, god);
+                    assert!(got <= paid, "{got} for {paid}, {heads} heads, {god}");
+                    any += got;
+                }
+            }
+        }
+        assert!(any > 0, "nobody was thanked");
+    }
+
+    #[test]
+    fn a_divided_village_thanks_each_god_only_out_of_its_own_camp() {
+        let mut divided = 0;
+        for seed in 1..=20 {
+            let mut world = world(Homeland::Valley, seed);
+            all_hold(&mut world, (700, 0), (700, 0));
+            act(&mut world, God::You, Command::GiftGrain { tons: 36 }, &[]);
+            Faith::run(&mut world);
+            let thanks = world.events.iter().filter_map(|e| match e.kind {
+                EventKind::Thanked { heads, .. } => Some((heads, e.people.clone())),
+                _ => None,
+            });
+            let thanks: Vec<_> = thanks.collect();
+            if let [(a, one), (b, other)] = &thanks[..] {
+                divided += 1;
+                assert!(!one.is_empty() && one.iter().all(|p| !other.contains(p)));
+                assert!((a + b) as usize <= talkers(&world).count());
+            }
+        }
+        assert!(divided > 0, "never divided");
     }
 
     #[test]

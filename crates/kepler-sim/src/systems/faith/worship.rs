@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 
 use crate::clock::{DAY, MONTH, Tick, is_due};
 use crate::events::{Event, EventKind};
-use crate::gods::{BELIEVES, Change, Feeling, God, Verdict};
+use crate::gods::{BELIEVES, Change, Faith, Feeling, God, Verdict};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
 use crate::people::{MAX, Place};
 use crate::world::{FieldStage, SoilBand, StoreBand, World};
 
-use super::{moved_most, talkers};
+use super::{USED_TO, moved_most, talkers};
 
 /// How long from one common prayer to a god to the next.
 const PRAYERS_APART: Tick = 6 * MONTH;
@@ -84,11 +84,10 @@ pub(super) fn worship(world: &mut World) {
     }
 }
 
-/// Those who trust a god enough to turn to it, and all their trust.
-fn faithful(world: &World, god: God) -> (i32, i64) {
-    let trust = talkers(world).map(|(_, held)| held[god as usize].trust);
-    let trust = trust.filter(|t| *t >= HOPES);
-    trust.fold((0, 0), |(heads, sum), t| (heads + 1, sum + i64::from(t)))
+/// Those who trust a god enough to turn to it.
+fn faithful(world: &World, god: God) -> impl Iterator<Item = (PersonId, &Faith)> {
+    let all = talkers(world).map(move |(person, held)| (person, &held[god as usize]));
+    all.filter(|(_, faith)| faith.trust >= HOPES)
 }
 
 /// Favour from people who hold so much together.
@@ -121,9 +120,10 @@ pub(in crate::systems) fn goers(world: &World, today: Tick) -> BTreeMap<PersonId
         match event.kind {
             EventKind::Prayed { god, .. } | EventKind::Thanked { god, .. } => {
                 let there = place(god, Feeling::Trust);
-                let all = talkers(world);
-                let trusting = all.filter(|(_, held)| held[god as usize].trust >= HOPES);
-                goers.extend(trusting.map(|(person, _)| (person, there)));
+                // Where the village was divided, it says who gave thanks.
+                let went = |p: &PersonId| event.people.is_empty() || event.people.contains(p);
+                let trusting = faithful(world, god).map(|(person, _)| person).filter(went);
+                goers.extend(trusting.map(|person| (person, there)));
             }
             EventKind::OfferingMade { god, .. } => {
                 let there = place(god, Feeling::Fear);
@@ -143,7 +143,8 @@ fn pray(world: &mut World, god: God, season: bool) {
     if trouble.is_none() && !season {
         return;
     }
-    let (heads, trust) = faithful(world, god);
+    let heads = faithful(world, god).count() as i32;
+    let trust = faithful(world, god).map(|(_, f)| i64::from(f.trust)).sum();
     let mut favour = if season { worth(trust, PRAYER) } else { 0 };
     if trouble.is_some() {
         favour += worth(trust, PLEA);
@@ -228,18 +229,53 @@ fn despair(world: &mut World, god: God, trouble: EventId) {
     world.sway_all(&changes);
 }
 
-/// Those who trust a god thank it for something good that they hold to be its doing.
-pub(super) fn give_thanks(world: &mut World, god: God, hard: i32, credited: EventId) {
-    if hard < HELP {
+/// Something good that people hold to be the doing of a god.
+pub(super) struct Kindness {
+    /// How much it means to whom it hit, permille.
+    pub hard: i32,
+    /// What such a deed costs a god, whoever did this one.
+    pub price: i64,
+    /// How many the god was thanked for in the year before.
+    pub before: i32,
+    pub credited: EventId,
+}
+
+/// Those of `camp`, among `heads` who say whose doing it was, who trust a god thank it.
+pub(super) fn give_thanks(
+    world: &mut World,
+    god: God,
+    deed: &Kindness,
+    camp: &[PersonId],
+    heads: usize,
+) {
+    if deed.hard < HELP {
         return;
     }
-    let (heads, trust) = faithful(world, god);
-    let favour = worth(trust, THANKS) * i64::from(hard) / i64::from(MAX);
-    let favour = welcome(world, god, favour);
-    if favour >= LEAST {
-        let kind = EventKind::Thanked { god, heads, favour };
-        world.emit_favour(kind, &[credited], &[], None);
+    let thankful = faithful(world, god).filter(|(p, _)| camp.binary_search(p).is_ok());
+    let thankful: Vec<(PersonId, i64)> = thankful.map(|(p, f)| (p, i64::from(f.trust))).collect();
+    let trust = thankful.iter().map(|t| t.1).sum();
+    let favour = welcome(world, god, thanks(trust, deed, camp.len(), heads));
+    if favour < LEAST {
+        return;
     }
+    let people: Vec<PersonId> = thankful.iter().map(|t| t.0).collect();
+    let kind = EventKind::Thanked {
+        god,
+        heads: people.len() as i32,
+        favour,
+    };
+    let divided = camp.len() < heads;
+    let named: &[PersonId] = if divided { &people } else { &[] };
+    world.emit_favour(kind, &[deed.credited], named, None);
+}
+
+/// Favour from people who hold so much trust together, `camp` of `heads` who say
+/// something. Both camps together never give more than such a deed costs, so that
+/// nobody lives off thanks, and for the next one of a year they give less.
+fn thanks(trust: i64, deed: &Kindness, camp: usize, heads: usize) -> i64 {
+    let gives = worth(trust, THANKS) * i64::from(deed.hard) / i64::from(MAX);
+    let most = deed.price * camp as i64 / heads.max(1) as i64;
+    gives.min(most) * i64::from(USED_TO) / i64::from(USED_TO + deed.before)
 }
 
 /// `waited` for so long since the day of offerings came round.
@@ -299,4 +335,39 @@ fn most_afraid(world: &World, home: HouseholdId, god: God) -> Option<EventId> {
     } else {
         world.person(person).origin
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thanks_never_pay_for_a_deed_and_less_for_the_next() {
+        for price in [1, 3, 40, 96, 600] {
+            for heads in [1, 2, 9, 60, 200, 900_usize] {
+                for trust in [100, 300, 700, 1000] {
+                    let mut last = [i64::MAX; 2];
+                    for before in 0..40 {
+                        let credited = EventId(0);
+                        let deed = Kindness {
+                            hard: MAX,
+                            price,
+                            before,
+                            credited,
+                        };
+                        let mut both = 0;
+                        let camps = [heads - heads / 3, heads / 3];
+                        for (last, camp) in last.iter_mut().zip(camps) {
+                            let favour = thanks(camp as i64 * trust, &deed, camp, heads);
+                            assert!(favour <= *last);
+                            *last = favour;
+                            both += favour;
+                        }
+                        assert!(both <= price, "{both} for {price} from {heads}");
+                    }
+                    assert!(last[0] * 5 <= price, "still {} for {price}", last[0]);
+                }
+            }
+        }
+    }
 }
