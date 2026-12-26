@@ -27,6 +27,8 @@ pub enum Deed {
     Heal(PersonId),
     /// Opens the choice of what to whisper.
     Whisper(PersonId),
+    /// No power: living as this person.
+    Live(PersonId),
     /// Not a power: takes the camera to a work.
     Look(WorkKind, u32),
 }
@@ -38,6 +40,7 @@ impl Deed {
             Self::Heal(_) => "Heal",
             Self::Whisper(_) => "Whisper an idea",
             Self::Look(..) => "Look at it",
+            Self::Live(_) => "Live this life",
         }
     }
 
@@ -50,6 +53,7 @@ impl Deed {
             Self::Heal(_) => "Give them back their health",
             Self::Whisper(_) => "Put something to build into their head",
             Self::Look(..) => "Take the view there",
+            Self::Live(_) => "See the village as they do, until they die",
         }
     }
 
@@ -62,7 +66,7 @@ impl Deed {
                 person,
                 work: WorkKind::ALL[0],
             }),
-            Self::Look(..) => None,
+            Self::Look(..) | Self::Live(_) => None,
         }
     }
 
@@ -70,7 +74,7 @@ impl Deed {
     pub fn command(self) -> Option<Command> {
         match self {
             Self::Heal(person) => Some(Command::Heal { person }),
-            Self::Strike(_) | Self::Whisper(_) | Self::Look(..) => None,
+            Self::Strike(_) | Self::Whisper(_) | Self::Look(..) | Self::Live(_) => None,
         }
     }
 }
@@ -537,6 +541,14 @@ pub fn ask(page: &mut Page, world: &World, asked: Deed) {
                 title: capital(work.title().into()),
                 about: good_for(work),
             }));
+        }
+        Deed::Live(person) => {
+            let Some(known) = world.people.get(person.index()) else {
+                return;
+            };
+            let words = format!("Live as {} until they die?", known.given);
+            question.push(Block::Text(words, Tone::Ink));
+            question.push(Block::Begin(Command::Live { person }));
         }
         Deed::Heal(_) | Deed::Look(..) => return,
     }

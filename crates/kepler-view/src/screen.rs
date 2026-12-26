@@ -9,6 +9,7 @@ use crate::capture::Capture;
 use crate::keys::{Act, Acts};
 use crate::moving::{Moving, Visited};
 use crate::settings::Settings;
+use crate::ui::life::Life;
 use crate::ui::{Selection, SlotRoot};
 
 /// Without this resource, as in most tests, the world is being played.
@@ -68,10 +69,13 @@ fn show_panels(
     screen: Res<Screen>,
     bare: Res<Bare>,
     moving: Option<Res<Moving>>,
+    life: Option<Res<Life>>,
     mut roots: Query<&mut Node, With<SlotRoot>>,
 ) {
     let behind_title = *screen == Screen::Title || moving.is_some_and(|m| m.between_worlds());
-    let display = if behind_title || bare.0 {
+    // Whoever lives a life sees nothing of the god's.
+    let living = life.is_some_and(|l| l.on());
+    let display = if behind_title || bare.0 || living {
         Display::None
     } else {
         Display::Flex

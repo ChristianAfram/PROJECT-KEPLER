@@ -31,7 +31,9 @@ impl Plugin for RoadPlugin {
                 (
                     (
                         travellers::walk.run_if(resource_exists::<Figures>),
-                        travellers::click.run_if(playing),
+                        travellers::click
+                            .run_if(playing)
+                            .run_if(crate::ui::life::as_god),
                     )
                         .chain()
                         .in_set(Guests),

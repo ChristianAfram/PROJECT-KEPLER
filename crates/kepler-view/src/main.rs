@@ -7,15 +7,18 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
+use kepler_sim::PersonId;
+use kepler_sim::WithMyths;
 use kepler_sim::{Bonds, Homeland, WithGods};
 use kepler_view::bridge::worlds::install_file;
-use kepler_view::bridge::{Moment, install, install_realm, realm_bound, world_bound};
+use kepler_view::bridge::{Moment, install, install_realm, realm_storied, world_storied};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::screen::Screen;
 use kepler_view::settings;
 use kepler_view::ui::Selection;
+use kepler_view::ui::life::pose::{Wish, pose};
 
 /// Four lands that live without you. Without arguments the title comes up; with
 /// any, the world they describe is on screen at once and nobody keeps it.
@@ -43,6 +46,22 @@ struct Args {
     /// Whether people make friends, love and feud: on or off.
     #[arg(long, default_value = "on", conflicts_with = "world")]
     ties: Bonds,
+    /// Whether villages tell stories and lives can be lived: on or off.
+    #[arg(long, default_value = "on", conflicts_with = "world")]
+    myths: WithMyths,
+    /// Take up the life of a person, by number, or the first who may be with
+    /// auto, and go on to their next evening.
+    #[arg(long, conflicts_with_all = ["world", "title"], requires = "frames")]
+    live: Option<String>,
+    /// In that life, open what is open with whom: auto, self or a number.
+    #[arg(long, requires = "live")]
+    open: Option<String>,
+    /// And choose the first of those sentences.
+    #[arg(long, requires = "open")]
+    choose: bool,
+    /// Instead of an evening, live on until that person has died.
+    #[arg(long, requires = "live", conflicts_with = "open")]
+    to_death: bool,
     /// Visit these lands during the run, like desert,snow, and end in the last.
     #[arg(
         long,
@@ -80,7 +99,7 @@ struct Args {
     /// Speed multiplier: 0, 1, 5, 25 or 100.
     #[arg(long, default_value_t = 1)]
     speed: u32,
-    /// Open with an event inspected, for example e123, or with `village`.
+    /// Open with an event inspected, for example e123, or with `village`, or a person as p12.
     #[arg(long)]
     inspect: Option<String>,
     #[arg(long, default_value_t = 1600)]
@@ -167,7 +186,10 @@ fn main() -> AppExit {
     view.pitch = args.pitch.map_or(view.pitch, f32::to_radians);
     let selection = match args.inspect.as_deref() {
         None => Selection::None,
-        Some(id) => id.parse().map_or(Selection::Village, Selection::Event),
+        Some(id) => match id.strip_prefix('p').and_then(|n| n.parse().ok()) {
+            Some(person) => Selection::Person(PersonId(person)),
+            None => id.parse().map_or(Selection::Village, Selection::Event),
+        },
     };
 
     let quality = args
@@ -210,11 +232,27 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     } else if args.alone {
-        let sim = world_bound(args.land, args.seed, moment, args.gods, args.ties);
+        let sim = world_storied(
+            args.land, args.seed, moment, args.gods, args.ties, args.myths,
+        );
         install(&mut app, sim, args.speed);
     } else {
-        let realm = realm_bound(args.land, args.seed, moment, args.gods, args.ties);
+        let realm = realm_storied(
+            args.land, args.seed, moment, args.gods, args.ties, args.myths,
+        );
         install_realm(&mut app, realm, args.land, args.speed);
+    }
+    if let Some(live) = args.live {
+        let wish = Wish {
+            live,
+            open: args.open,
+            choose: args.choose,
+            to_death: args.to_death,
+        };
+        if let Err(why) = pose(&mut app, wish) {
+            eprintln!("{why}");
+            return AppExit::error();
+        }
     }
     settings::install(&mut app, unattended);
     if title {

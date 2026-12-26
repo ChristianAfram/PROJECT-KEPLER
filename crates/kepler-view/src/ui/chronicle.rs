@@ -21,6 +21,7 @@ use kepler_sim::clock::{DAY, Date, MONTH, Tick};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Event, EventId, EventKind, Homeland, World};
 
+use super::life::Life;
 use super::look::{Appear, Icon, Tip, capitals, icon_button, thread};
 use super::map::Map;
 use super::{Active, Afloat, PointerOnUi, Selection, button, date_text, label, theme};
@@ -399,9 +400,11 @@ fn act(
     mut travel: ResMut<Travel>,
     mut selection: ResMut<Selection>,
     pages: Query<Entity, With<Page>>,
+    life: Option<Res<Life>>,
 ) {
-    // The map was opened over the page: one gives way to the other.
-    if book.open && map.open {
+    // The map was opened over the page: one gives way to the other. And no page
+    // of the god's stays in a life.
+    if book.open && (map.open || life.is_some_and(|l| l.on())) {
         wanted.0.push(Want::Close);
     }
     for want in std::mem::take(&mut wanted.0) {

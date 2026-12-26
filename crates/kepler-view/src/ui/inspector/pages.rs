@@ -11,6 +11,7 @@ use kepler_sim::customs::CustomKind;
 use kepler_sim::events::EventLog;
 use kepler_sim::gods::{God, price};
 use kepler_sim::ledger::{Food, Money};
+use kepler_sim::life;
 use kepler_sim::narrate::grouped;
 use kepler_sim::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Status};
 use kepler_sim::realm::Found;
@@ -114,6 +115,8 @@ pub enum Block {
     FoldEnd,
     /// A row of buttons for what the page is of.
     Deeds(Vec<Deed>),
+    /// Take up a life, or not.
+    Begin(Command),
     /// The second press that a strike asks for, or not.
     Confirm(Command),
     /// One thing that can be whispered.
@@ -620,6 +623,7 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         }
     };
     let mut blocks = Vec::new();
+    live_as(world, person.id, &mut blocks);
     match person.status {
         Status::Resident => {
             // The sim records an hour once it is over.
@@ -688,6 +692,23 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         follow: person.is_resident(),
         blocks,
     }
+}
+
+/// The offer to live as this person, where the command would be obeyed, with
+/// what it costs.
+fn live_as(world: &World, id: PersonId, blocks: &mut Vec<Block>) {
+    if life::refusal_to_live(world, id).is_some() {
+        return;
+    }
+    blocks.push(Block::Deeds(vec![Deed::Live(id)]));
+    let cost = match world.gods {
+        Some(_) => {
+            "While you live it, prayers to you go unheard, the rival god goes on, and using \
+             a power ends the life for good."
+        }
+        None => "While you live it, you see only what they know.",
+    };
+    blocks.push(Block::Note(cost.into()));
 }
 
 /// Where somebody who moved away is now.

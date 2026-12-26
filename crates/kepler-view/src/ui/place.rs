@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use super::life::Life;
 use super::look::{Solid, Vanish, capitals, on_picture};
 use super::{label, theme};
 use crate::bridge::{Phase, Timeline};
@@ -35,10 +36,12 @@ fn spawn(
     timeline: Res<Timeline>,
     screen: Option<Res<Screen>>,
     capture: Option<Res<Capture>>,
+    life: Option<Res<Life>>,
 ) {
     // Pictures of an unattended run are of the world.
     let unattended = capture.is_none_or(|c| c.frames.is_some());
-    if unattended || screen.is_some_and(|s| *s == Screen::Title) {
+    let living = life.is_some_and(|l| l.on());
+    if unattended || living || screen.is_some_and(|s| *s == Screen::Title) {
         return;
     }
     let world = timeline.world();

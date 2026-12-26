@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kepler_sim::WithMyths;
 use kepler_sim::clock::{DAY, Date, HOUR, MONTH, Tick, YEAR};
 use kepler_sim::road::Identity;
 use kepler_sim::save::{self, Archives, Diff, TRUNK};
@@ -513,7 +514,20 @@ pub fn world_bound(
     gods: WithGods,
     ties: Bonds,
 ) -> Sim {
-    let mut sim = Sim::found_among(homeland, seed, Tradition::Living, gods).with_ties(ties);
+    world_storied(homeland, seed, moment, gods, ties, WithMyths::Off)
+}
+
+/// The same, with or without stories and lives.
+pub fn world_storied(
+    homeland: Homeland,
+    seed: u64,
+    moment: Moment,
+    gods: WithGods,
+    ties: Bonds,
+    myths: WithMyths,
+) -> Sim {
+    let sim = Sim::found_among(homeland, seed, Tradition::Living, gods).with_ties(ties);
+    let mut sim = sim.with_myths(myths);
     moment.reach(&mut sim, Sim::advance, |sim| is_dry(sim.world()));
     sim
 }
@@ -537,8 +551,20 @@ pub fn realm_bound(
     gods: WithGods,
     ties: Bonds,
 ) -> Realm {
+    realm_storied(homeland, seed, moment, gods, ties, WithMyths::Off)
+}
+
+/// The same, with or without stories and lives.
+pub fn realm_storied(
+    homeland: Homeland,
+    seed: u64,
+    moment: Moment,
+    gods: WithGods,
+    ties: Bonds,
+    myths: WithMyths,
+) -> Realm {
     let realm = Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
-    let mut realm = realm.with_ties(ties);
+    let mut realm = realm.with_ties(ties).with_myths(myths);
     let run = |realm: &mut Realm, ticks| realm.advance_on(THREADS, ticks);
     moment.reach(&mut realm, run, |realm| is_dry(realm.land(homeland)));
     realm

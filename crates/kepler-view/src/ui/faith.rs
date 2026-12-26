@@ -14,6 +14,7 @@ use kepler_sim::gods::{Feeling, God, Gods, Verdict, price};
 use kepler_sim::narrate::describe;
 use kepler_sim::{Command, Event, EventId, EventKind, World};
 
+use super::life::Life;
 use super::look::{Tip, capitals, shade, thread};
 use super::{Afloat, Slot, button, date_text, label, menu, theme};
 use crate::bridge::worlds::{Here, Worlds};
@@ -787,6 +788,7 @@ fn show_end(
     mut timeline: ResMut<Timeline>,
     mut closed: ResMut<Closed>,
     shown: Query<(Entity, &Screenful)>,
+    life: Option<Res<Life>>,
 ) {
     if closed.visit != timeline.visit() {
         *closed = Closed {
@@ -805,7 +807,7 @@ fn show_end(
         .is_some_and(|event| told(TOLD_WON, event.0.to_string()));
     let lost = ending.lost.as_ref();
     let told_lost = lost.is_some_and(|lost| told(TOLD_LOST, lost.tick.to_string()));
-    let due = if !playing {
+    let due = if !playing || life.is_some_and(|l| l.on()) {
         None
     } else if ending.lost.is_some() && !closed.lost && !told_lost {
         Some(Screenful::Lost)

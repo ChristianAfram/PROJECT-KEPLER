@@ -26,6 +26,7 @@ use kepler_sim::Homeland;
 use kepler_sim::clock::{HOUR, Tick};
 
 use super::faith::{self, Short};
+use super::life;
 use super::look::{Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, button, chart, label, panel, theme};
 use crate::bridge::{Phase, Timeline};
@@ -354,7 +355,7 @@ fn deed_icon(deed: Deed) -> Option<Icon> {
         Deed::Strike(_) => Some(Icon::Strike),
         Deed::Heal(_) => Some(Icon::Heal),
         Deed::Whisper(_) => Some(Icon::Idea),
-        Deed::Look(..) => None,
+        Deed::Look(..) | Deed::Live(_) => None,
     }
 }
 
@@ -574,6 +575,16 @@ fn spawn_block(commands: &mut Commands, list: Entity, block: &Block, images: &mu
             ));
             spawn_cancel(commands, line);
         }
+        Block::Begin(command) => {
+            let line = commands.spawn((row(), ChildOf(list))).id();
+            commands.spawn((
+                page_button(None, "Start"),
+                SendButton(*command),
+                observe(press_send),
+                ChildOf(line),
+            ));
+            spawn_cancel(commands, line);
+        }
         Block::Choice {
             command,
             title,
@@ -679,6 +690,18 @@ fn track(selection: Res<Selection>, mut history: ResMut<History>, mut shown: Res
     history.note(*selection);
     if selection.is_changed() {
         shown.limit = PAGE;
+        shown.asked = None;
+    }
+}
+
+/// Whoever lives a life follows nobody and has asked for nothing.
+fn leave_alone(
+    life: Option<Res<life::Life>>,
+    mut following: ResMut<Following>,
+    mut shown: ResMut<Shown>,
+) {
+    if life.is_some_and(|l| l.on()) && (following.person.is_some() || shown.asked.is_some()) {
+        *following = Following::default();
         shown.asked = None;
     }
 }
@@ -861,9 +884,13 @@ impl Plugin for InspectorPlugin {
         )
         .add_systems(
             Update,
-            (pick::click.run_if(resource_exists::<ButtonInput<MouseButton>>),).in_set(Phase::Input),
+            (pick::click
+                .run_if(resource_exists::<ButtonInput<MouseButton>>)
+                .run_if(life::as_god),)
+                .in_set(Phase::Input),
         )
         .add_systems(Update, take_back.in_set(Phase::Input).before(Leading))
+        .add_systems(Update, leave_alone.in_set(Phase::Show))
         .add_systems(
             Update,
             (

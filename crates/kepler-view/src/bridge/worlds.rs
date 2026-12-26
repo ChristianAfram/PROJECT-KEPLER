@@ -20,6 +20,7 @@ use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::WindowCloseRequested;
+use kepler_sim::WithMyths;
 use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
 use kepler_sim::{Bonds, Homeland, Realm, Roads, Tradition, WithGods};
@@ -129,6 +130,8 @@ pub struct Founding {
     pub past: i64,
     pub gods: WithGods,
     pub ties: Bonds,
+    /// Whether there are stories, and lives the player can live.
+    pub myths: WithMyths,
 }
 
 struct Opened {
@@ -282,7 +285,8 @@ impl Worlds {
         self.start(words, move |done| {
             let mut realm =
                 Realm::found_among(wish.seed, Tradition::Living, Roads::Open, wish.gods)
-                    .with_ties(wish.ties);
+                    .with_ties(wish.ties)
+                    .with_myths(wish.myths);
             for year in 0..wish.past {
                 realm.advance_on(THREADS, YEAR);
                 tell(done, year + 1, wish.past);
@@ -816,6 +820,7 @@ mod tests {
             past: 0,
             gods: WithGods::Off,
             ties: Bonds::Off,
+            myths: WithMyths::Off,
         });
         rest(&mut app);
         (app, Folder(folder))

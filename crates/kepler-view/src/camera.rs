@@ -234,6 +234,15 @@ impl Rig {
         self.soft = true;
     }
 
+    /// Stay with a point on the ground: look at it from no nearer and no farther
+    /// than this, and never from high up. Turning and zooming stay the player's.
+    pub(crate) fn hold(&mut self, focus: Vec3, distance: (f32, f32), pitch: (f32, f32)) {
+        self.goal.focus = focus;
+        self.goal.distance = self.goal.distance.clamp(distance.0, distance.1);
+        self.goal.pitch = self.goal.pitch.clamp(pitch.0, pitch.1);
+        (self.left_at, self.flight, self.soft) = (focus, None, true);
+    }
+
     /// Be at the starting outlook at once, or fly there for some seconds.
     fn arrive(&mut self, valley: &Valley, seconds: f32) {
         if self.finds_home {

@@ -14,6 +14,7 @@ use kepler_sim::clock::{Date, YEAR};
 use kepler_sim::stories::{Story, StoryKind, stories};
 use kepler_sim::{EventId, PersonId, World};
 
+use super::life::Life;
 use super::look::{Appear, Icon, Tip, capitals, icon_button};
 use super::{PointerOnUi, Selection, button, chronicle, faith, label, theme};
 use crate::bridge::{Phase, Timeline};
@@ -261,9 +262,11 @@ fn act(
     people: Query<(&PersonMark, &Transform)>,
     pages: Query<Entity, With<Page>>,
     mut visit: Local<u32>,
+    life: Option<Res<Life>>,
 ) {
     let elsewhere = std::mem::replace(&mut *visit, timeline.visit()) != timeline.visit();
-    if elsewhere && tales.open {
+    // Nor does the page stay in a life.
+    if (elsewhere || life.is_some_and(|l| l.on())) && tales.open {
         wanted.0.push(Want::Close);
     }
     for want in std::mem::take(&mut wanted.0) {
@@ -578,7 +581,9 @@ impl Plugin for StoriesPlugin {
                         .before(Phase::Input)
                         .run_if(playing),
                     act.in_set(Phase::Input),
-                    (herald, refresh).chain().in_set(Phase::Show),
+                    (herald.run_if(super::life::as_god), refresh)
+                        .chain()
+                        .in_set(Phase::Show),
                 )
                     .run_if(resource_exists::<Timeline>),
             );

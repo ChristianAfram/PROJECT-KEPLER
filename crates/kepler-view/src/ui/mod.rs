@@ -22,6 +22,7 @@ pub mod feed;
 pub mod hints;
 pub mod inspector;
 mod lands;
+pub mod life;
 pub mod look;
 pub mod map;
 pub mod menu;
@@ -304,6 +305,7 @@ impl Plugin for UiPlugin {
                 faith::FaithPlugin,
                 counsel::CounselPlugin,
                 stories::StoriesPlugin,
+                life::LifePlugin,
             ));
     }
 }

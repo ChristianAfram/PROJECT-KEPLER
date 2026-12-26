@@ -123,6 +123,40 @@ impl Needs {
     }
 }
 
+/// People a front end has gathered in one place, where they stand instead of
+/// where the hour would have them. Who stands where is up to who fills it.
+#[derive(Resource, Default)]
+pub(crate) struct Gathering(pub Option<Circle>);
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Circle {
+    pub middle: [f32; 2],
+    /// Where each stands and which way they face.
+    pub stands: BTreeMap<PersonId, ([f32; 2], [f32; 2])>,
+}
+
+/// Nobody who is not of the gathering is seen this near its middle, metres.
+const APART_FROM_THEM_M: f32 = 25.0;
+
+/// Put the gathered where they stand. Whether somebody was moved or put out of
+/// sight by it.
+fn gather(circle: &Circle, id: PersonId, goal: &mut Spot) -> bool {
+    if let Some(&(at, facing)) = circle.stands.get(&id) {
+        *goal = Spot {
+            at,
+            facing,
+            indoors: false,
+            work: None,
+        };
+        true
+    } else if distance(goal.at, circle.middle) < APART_FROM_THEM_M {
+        goal.indoors = true;
+        true
+    } else {
+        false
+    }
+}
+
 /// A walk in sim time, straight or over one point.
 #[derive(Clone, Copy, Debug)]
 struct Walk {
@@ -423,6 +457,8 @@ struct Figure {
     /// Width and height against the figure's own.
     size: Vec2,
     tool: Entity,
+    /// Stands in a gathering.
+    met: bool,
 }
 
 /// The motion on screen, which belongs to the picture and not to the sim.
@@ -722,6 +758,13 @@ fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
             (false, false) => Clip::Walk,
         };
     }
+    if figure.met {
+        return match (figure.weak, jitter(id.0, 0, 33) < 0.45) {
+            (true, _) => Clip::Sit,
+            (false, true) => Clip::Talk,
+            (false, false) => Clip::Stand,
+        };
+    }
     if let Some(work) = figure.goal.work
         && figure.activity == Activity::Working
         && !figure.weak
@@ -769,6 +812,7 @@ fn follow(
     river: Res<River>,
     village: Res<Village>,
     sanctuaries: Option<Res<Sanctuaries>>,
+    gathering: Option<Res<Gathering>>,
     mut shown: ResMut<Shown>,
     mut people: Query<&mut Figure>,
     leavers: Query<(Entity, &Leaving)>,
@@ -809,6 +853,15 @@ fn follow(
         goals.insert(id, goal);
     }
     company::keep(world, &free, &mut goals);
+    let circle = gathering.as_ref().and_then(|g| g.0.as_ref());
+    let mut placed = BTreeSet::new();
+    if let Some(circle) = circle {
+        for (id, goal) in &mut goals {
+            if gather(circle, *id, goal) {
+                placed.insert(*id);
+            }
+        }
+    }
 
     for &id in &world.residents {
         let person = world.person(id);
@@ -823,10 +876,14 @@ fn follow(
         let posture = postures.get(&id).copied().unwrap_or_default();
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
-            if goal.at != figure.goal.at {
+            if placed.contains(&id) {
+                // Time stands still: nobody could walk there.
+                figure.walk = Walk::still(goal.at);
+            } else if goal.at != figure.goal.at {
                 let (from, _) = figure.walk.at(start);
                 figure.walk = Walk::new(&river, from, goal.at, start);
             }
+            figure.met = circle.is_some_and(|c| c.stands.contains_key(&id));
             figure.goal = goal;
             figure.activity = activity;
             figure.posture = posture;
@@ -845,7 +902,9 @@ fn follow(
             .events
             .get(person.origin)
             .is_some_and(|e| matches!(e.kind, EventKind::Settled { .. }));
-        let walk = if *started && by_track {
+        let walk = if placed.contains(&id) {
+            Walk::still(goal.at)
+        } else if *started && by_track {
             // The road has brought them as far as the square.
             Walk::new(&river, valley.square, goal.at, start)
         } else if *started && person.age(tick) > 0 {
@@ -878,6 +937,7 @@ fn follow(
             dress,
             size,
             tool,
+            met: circle.is_some_and(|c| c.stands.contains_key(&id)),
         };
         let entity = commands
             .spawn((
@@ -1031,6 +1091,7 @@ fn animate(
     rig: Res<Rig>,
     time: Res<Time<Real>>,
     figures: Res<Figures>,
+    gathering: Option<Res<Gathering>>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
     mut people: Query<(&PersonMark, &Figure, Shape), Without<Tool>>,
     mut leavers: Query<(Entity, &Leaving, Shape), (Without<Figure>, Without<Tool>)>,
@@ -1038,8 +1099,10 @@ fn animate(
     mut rows: ResMut<Rows>,
 ) {
     let now = timeline.now();
-    // Gestures run in real time, and stop with the world.
-    let dt = if timeline.speed() > 0 {
+    // Gestures run in real time, and stop with the world, but for those who are
+    // gathered to be among.
+    let met = gathering.is_some_and(|g| g.0.is_some());
+    let dt = if timeline.speed() > 0 || met {
         time.delta_secs().min(0.1)
     } else {
         0.0
@@ -1124,6 +1187,7 @@ impl Plugin for CrowdPlugin {
         app.init_resource::<Shown>()
             .init_resource::<Rows>()
             .init_resource::<Village>()
+            .init_resource::<Gathering>()
             .add_systems(Leave, forget::<Shown>)
             .add_systems(
                 Update,
@@ -1131,7 +1195,8 @@ impl Plugin for CrowdPlugin {
                     follow.run_if(
                         resource_changed::<Village>
                             .or_else(resource_exists_and_changed::<Sanctuaries>)
-                            .or_else(hour_passed),
+                            .or_else(hour_passed)
+                            .or_else(resource_exists_and_changed::<Gathering>),
                     ),
                     animate,
                     show,

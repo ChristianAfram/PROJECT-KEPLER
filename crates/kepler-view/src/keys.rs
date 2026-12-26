@@ -56,6 +56,7 @@ acts! {
     Chronicle KeyC None, "Chronicle and aims";
     Stories KeyT None, "Stories of the people";
     Follow KeyG None, "Go along with who is selected";
+    LeaveLife KeyL None, "Leave the life you live";
     Bare KeyU None, "Hide or show the panels";
     Picture KeyP None, "Take a picture";
     Save F6 None, "Save the world";

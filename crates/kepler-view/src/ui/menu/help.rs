@@ -27,6 +27,10 @@ const MOUSE: [(&str, &str); 4] = [
     ("Middle drag", "move over the land"),
     ("Wheel", "come closer, go further away"),
 ];
+const LIFE: &str = "On the page of anybody of 14 or more you can live their life. You \
+    then know what they know and nothing else. Once a season time stops for an evening: turn \
+    to those beside you by clicking them or with the arrow keys and Enter, and choose with a \
+    click or a number. Prayers to you go unheard meanwhile.";
 const WHY: &str = "Click an event, in the list on the right or in what you have selected, \
     and its causes are shown one behind the other, back to where they began.";
 const POINTED: &str = "Some powers are pointed at one thing, by the buttons on its page. \
@@ -44,7 +48,7 @@ fn group_of(act: Act) -> usize {
         | Village | Wide | Follow => 0,
         Pause | Speed1 | Speed2 | Speed3 | Speed4 => 1,
         Land1 | Land2 | Land3 | Land4 | Map => 2,
-        Chronicle | Stories | Bare | Picture | Save | Quality | Help => 3,
+        Chronicle | Stories | Bare | Picture | Save | Quality | Help | LeaveLife => 3,
     }
 }
 
@@ -80,6 +84,8 @@ pub(super) fn page(world: &mut World) {
     text(world, body, ABOUT, theme::BODY, theme::INK);
     heading(world, body, "You and the rival god");
     text(world, body, GODS, theme::BODY, theme::INK);
+    heading(world, body, "Living one life");
+    text(world, body, LIFE, theme::BODY, theme::INK);
     heading(world, body, "Why did it happen?");
     text(world, body, WHY, theme::BODY, theme::INK);
     heading(world, body, "What they build");

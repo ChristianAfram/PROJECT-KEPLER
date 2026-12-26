@@ -17,6 +17,7 @@ use kepler_sim::road::{Journey, Load, way};
 use kepler_sim::world::Regime;
 use kepler_sim::{Homeland, World};
 
+use super::life::Life;
 use super::{PointerOnUi, date_text, label};
 use crate::bridge::{Phase, Timeline};
 use crate::keys::{Act, Acts, CAMERA};
@@ -786,7 +787,12 @@ fn keys(
     mut map: ResMut<Map>,
     mut travel: ResMut<Travel>,
     timeline: Res<Timeline>,
+    life: Option<Res<Life>>,
 ) {
+    // No page of the god's stays in a life.
+    if life.is_some_and(|l| l.on()) && map.open {
+        map.close();
+    }
     let acts = heard.p0();
     let (toggle, escape) = (acts.just(Act::Map), acts.escape());
     let moved = CAMERA.map(|act| acts.key(act));

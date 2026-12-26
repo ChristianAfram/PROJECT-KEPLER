@@ -80,6 +80,7 @@ fn found(app: &mut App, name: &str, past: i64) {
         first: Homeland::Snow,
         past,
         ties: kepler_sim::Bonds::On,
+        myths: kepler_sim::WithMyths::Off,
         gods: kepler_sim::WithGods::On,
     };
     app.world_mut().resource_mut::<Worlds>().found(wish);

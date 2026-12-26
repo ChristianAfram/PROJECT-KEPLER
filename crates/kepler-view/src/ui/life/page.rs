@@ -1,0 +1,240 @@
+//! What stands on screen in a life, as data. Everything here is made of what the
+//! person knows and of what stands open this evening.
+
+use kepler_sim::life::{self, Met, Standing};
+use kepler_sim::{PersonId, World};
+
+use super::words::{self, Names};
+use super::{AT_ONCE, Do, Life, Stage};
+
+/// The line across the top.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Strip {
+    pub name: String,
+    pub about: String,
+    pub when: String,
+    /// Hours left, and the larder.
+    pub tonight: Option<String>,
+    pub larder: Option<String>,
+    pub may_pass: bool,
+}
+
+/// A sentence to choose, with the time it takes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Row {
+    pub words: String,
+    pub time: String,
+    pub what: Do,
+}
+
+/// What is open with one who stands there.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Panel {
+    pub name: String,
+    pub about: String,
+    pub rows: Vec<Row>,
+    /// How many more there are behind these.
+    pub more: usize,
+    /// A sentence in place of the rows: an answer, or that there is nothing.
+    pub said: Option<String>,
+}
+
+/// A page in the middle of the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Sheet {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub buttons: Vec<(String, Do)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Page {
+    /// Time passes: the picture is covered, with these words.
+    pub veil: Option<String>,
+    pub strip: Option<Strip>,
+    /// Those one can turn to, oneself first, with what is written for them.
+    pub people: Vec<(PersonId, String)>,
+    pub panel: Option<Panel>,
+    pub sheet: Option<Sheet>,
+    /// Where the keys are.
+    pub cursor: usize,
+    pub row: usize,
+}
+
+/// What the keys can press.
+pub(super) struct Buttons {
+    pub people: Vec<PersonId>,
+    pub rows: Vec<Do>,
+}
+
+/// Oneself, then those beside, this evening. Empty outside one.
+pub(super) fn roster(world: &World, who: PersonId) -> Vec<PersonId> {
+    match life::evening(world) {
+        Some(evening) => [who]
+            .into_iter()
+            .chain(evening.beside.iter().map(|m| m.id))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+pub(super) fn buttons(life: &Life, world: &World) -> Buttons {
+    let page = page(life, world);
+    let mut rows: Vec<Do> = Vec::new();
+    if let Some(sheet) = &page.sheet {
+        rows.extend(sheet.buttons.iter().map(|b| b.1));
+    } else if let Some(panel) = &page.panel {
+        rows.extend(panel.rows.iter().map(|r| r.what));
+        if panel.more > 0 {
+            rows.push(Do::More);
+        }
+        if panel.said.is_some() {
+            rows.push(Do::Close);
+        }
+    }
+    Buttons {
+        people: page.people.iter().map(|p| p.0).collect(),
+        rows,
+    }
+}
+
+fn death(world: &World, dead: PersonId, waiting: bool) -> Sheet {
+    let mut lines = vec![words::death(world, dead), words::leaves(world, dead)];
+    let mut buttons = Vec::new();
+    match life::standing(world) {
+        Standing::Lives(heir) => {
+            buttons.push((words::go_on_as(world, dead, heir), Do::GoOn));
+        }
+        Standing::Waits { heir, .. } => {
+            lines.push(words::not_yet_grown(world, dead, heir));
+            if !waiting {
+                buttons.push(("Let the years pass".into(), Do::WaitYears));
+            }
+        }
+        Standing::God | Standing::Away(_) => {
+            lines.push("Nobody is left to go on. The line ends here.".into());
+        }
+    }
+    buttons.push(("Be a god again".into(), Do::Leave));
+    Sheet {
+        title: world.person(dead).name(),
+        lines,
+        buttons,
+    }
+}
+
+fn strip(world: &World, who: PersonId, may_pass: bool) -> Strip {
+    let mut strip = Strip {
+        name: world.person(who).name(),
+        when: words::when(world.tick),
+        may_pass,
+        ..Strip::default()
+    };
+    match life::known(world).filter(|k| k.who.id == who) {
+        Some(known) => {
+            strip.about = words::age_and_trade(known.who.age, known.who.trade);
+            strip.larder = Some(words::larder(known.larder).into());
+        }
+        None => strip.about = "far from the village".into(),
+    }
+    strip.tonight = life::evening(world).map(|e| words::hours_left(&e));
+    strip
+}
+
+fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
+    let open = life.open?;
+    let evening = life::evening(world)?;
+    let known = life::known(world)?;
+    let met: &Met = if open == who {
+        &known.who
+    } else {
+        evening.beside.iter().find(|m| m.id == open)?
+    };
+    let (name, about) = if open == who {
+        ("You".into(), "What concerns nobody here".into())
+    } else {
+        (met.name.clone(), words::about(met))
+    };
+    let mut panel = Panel {
+        name,
+        about,
+        rows: Vec::new(),
+        more: 0,
+        said: life.said.clone(),
+    };
+    if panel.said.is_some() {
+        return Some(panel);
+    }
+    let all = words::open_with(world, &evening, who, open);
+    if all.is_empty() {
+        panel.said = Some(if evening.free_at >= evening.until {
+            "The evening is over.".into()
+        } else {
+            "There is nothing to decide here tonight.".into()
+        });
+        return Some(panel);
+    }
+    let pages = all.len().div_ceil(AT_ONCE);
+    let from = (life.page % pages) * AT_ONCE;
+    let names = Names { world };
+    panel.rows = all
+        .iter()
+        .skip(from)
+        .take(AT_ONCE)
+        .map(|o| Row {
+            words: names.choice(o.choice, o.to),
+            time: words::minutes(o.minutes),
+            what: Do::Choose(o.choice, o.to),
+        })
+        .collect();
+    panel.more = all.len() - panel.rows.len();
+    Some(panel)
+}
+
+pub(super) fn page(life: &Life, world: &World) -> Page {
+    let Some(who) = life.who else {
+        return Page::default();
+    };
+    let mut page = Page {
+        cursor: life.cursor,
+        row: life.row,
+        ..Page::default()
+    };
+    if life.leaving {
+        page.sheet = Some(Sheet {
+            title: "Leave this life?".into(),
+            lines: vec!["They go on without you. You can take the life up again.".into()],
+            buttons: vec![("Leave".into(), Do::Leave), ("Stay".into(), Do::Stay)],
+        });
+        return page;
+    }
+    match life.stage {
+        Stage::Over => page.sheet = Some(death(world, who, false)),
+        Stage::Years => {
+            page.veil = Some(words::when(world.tick));
+            if matches!(life::standing(world), Standing::Waits { .. }) {
+                page.sheet = Some(death(world, who, true));
+            }
+        }
+        Stage::Passing(_) => {
+            page.veil = Some(words::when(world.tick));
+            page.strip = Some(strip(world, who, false));
+        }
+        Stage::Evening => {
+            page.strip = Some(strip(world, who, true));
+            page.people = roster(world, who)
+                .into_iter()
+                .map(|p| {
+                    let name = if p == who {
+                        "You".into()
+                    } else {
+                        world.person(p).given.clone()
+                    };
+                    (p, name)
+                })
+                .collect();
+            page.panel = panel(world, who, life);
+        }
+    }
+    page
+}

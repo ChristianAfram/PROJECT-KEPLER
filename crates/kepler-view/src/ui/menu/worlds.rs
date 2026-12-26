@@ -3,6 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+use kepler_sim::WithMyths;
 use kepler_sim::{Bonds, Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Here, PASTS};
@@ -113,6 +114,17 @@ pub(super) fn new_world(world: &mut World) {
              are stories to read."
         }
         Bonds::Off => "People are kin and neighbours, and nothing more to each other.",
+    };
+    text(world, body, about, theme::SMALL, theme::QUIET);
+
+    text(world, body, "Lives and legends", theme::SMALL, theme::QUIET);
+    let line = add(world, body, row(8.0));
+    for (words, myths) in [("Yes", WithMyths::On), ("No", WithMyths::Off)] {
+        choice(world, line, Do::Myths(myths), words, draft.myths == myths);
+    }
+    let about = match draft.myths {
+        WithMyths::On => "Villagers tell stories, and you can live the life of one of them.",
+        WithMyths::Off => "You only ever watch.",
     };
     text(world, body, about, theme::SMALL, theme::QUIET);
 }
