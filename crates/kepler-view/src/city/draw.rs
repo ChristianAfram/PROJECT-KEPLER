@@ -30,11 +30,42 @@ use super::woods;
 pub const TILE_M: f32 = 250.0;
 /// Side of the squares of surfaces, metres.
 const SHEET_M: f64 = 900.0;
+/// Side of the squares of paths, metres, and most points of a line that lie in one.
+const PATHS_M: f64 = 450.0;
+const PATH_POINTS: usize = 24;
 /// Side of the squares that say where something is built, metres.
 const CELL_M: f64 = 16.0;
-/// Rows of houses are drawn as one up to this length, metres, and this many.
-const MASS_M: f64 = 62.0;
-const MASS_HOUSES: usize = 9;
+/// How boldly houses of one street are drawn as one.
+struct Merging {
+    /// Most houses in one, and how far it may reach, metres.
+    houses: usize,
+    long: f64,
+    /// Widest gap that is closed, and how far one house may stand back, metres.
+    gap: f64,
+    aside: f64,
+    /// Bend of the street, radians, and floors between neighbours.
+    bend: f64,
+    floors: u32,
+}
+
+/// Rows where houses touch.
+const ROWS: Merging = Merging {
+    houses: 9,
+    long: 62.0,
+    gap: 2.2,
+    aside: 2.0,
+    bend: 0.12,
+    floors: 1,
+};
+/// Whole sides of a block, for eyes to which a house is a speck.
+const SIDES: Merging = Merging {
+    houses: 40,
+    long: 190.0,
+    gap: 40.0,
+    aside: 9.0,
+    bend: 0.35,
+    floors: 5,
+};
 /// Fields are drawn this far beyond the last houses, metres.
 const FARMLAND_M: f64 = 2_600.0;
 /// Years in which walls and roofs wear to their worst.
@@ -91,10 +122,13 @@ impl Cells {
 pub struct Drawn {
     /// One for each house that stands, and everything else that does.
     pub near: Vec<Piece>,
-    /// The same for whoever is far away.
+    /// The same for whoever is far away, and for whoever is farther still.
     pub far: Vec<Piece>,
+    pub wide: Vec<Piece>,
     pub trees: Vec<Piece>,
     pub sheets: BTreeMap<(i32, i32), Paving>,
+    /// Paths and trails, too narrow to be seen from afar.
+    pub paths: BTreeMap<(i32, i32), Paving>,
     pub cells: Cells,
     /// Tops of the chimneys of halls at work.
     pub smoke: Vec<Vec3>,
@@ -120,6 +154,19 @@ impl Drawn {
         self.streets.push((line.to_vec(), half));
     }
 
+    /// A way that is drawn only near by.
+    fn path(&mut self, site: &Site, line: &[P], half: f64, rank: u8, lay: &Lay) {
+        for part in 0..line.len().div_ceil(PATH_POINTS) {
+            // Each part begins where the last one ended.
+            let from = part * PATH_POINTS;
+            let to = (from + PATH_POINTS + 1).min(line.len());
+            let at = line[(from + to) / 2];
+            let key = [at.x, at.y].map(|v| (v / PATHS_M).floor() as i32);
+            let sheet = self.paths.entry((key[0], key[1])).or_default();
+            sheet.way(site, &line[from..to], half, rank, lay);
+        }
+    }
+
     fn ground(&mut self, site: &Site, face: &Face, up: f32, lay: &Lay) {
         let (along, _, _) = face.frame(None);
         self.sheet(face.middle())
@@ -129,6 +176,7 @@ impl Drawn {
     fn stand(&mut self, piece: Piece) {
         self.near.push(piece);
         self.far.push(piece);
+        self.wide.push(piece);
     }
 }
 
@@ -231,7 +279,7 @@ fn piece(city: &City, lot: &Lot, house: &House, state: State, name: u64, years: 
 }
 
 /// Rows of like houses as one piece each. Counts, fronts and heights are kept.
-fn masses(city: &City, quarter: usize, stands: &[(usize, Piece)]) -> Vec<Piece> {
+fn masses(city: &City, quarter: usize, stands: &[(usize, Piece)], merging: &Merging) -> Vec<Piece> {
     let lots = city.lots(quarter);
     let mut rows: BTreeMap<(u32, u32, bool), Vec<(f64, usize)>> = BTreeMap::new();
     for (i, (n, _)) in stands.iter().enumerate() {
@@ -260,13 +308,13 @@ fn masses(city: &City, quarter: usize, stands: &[(usize, Piece)]) -> Vec<Piece> 
                 let apart = lb.at - la.at;
                 let gap = apart.dot(la.along).abs() - la.half.x - lb.half.x;
                 let first = &lots[stands[open[0]].0].slab;
-                open.len() < MASS_HOUSES
-                    && gap < 2.2
-                    && apart.dot(la.along.left()).abs() < 2.0
-                    && turn(la.along.angle(), lb.along.angle()).abs() < 0.12
+                open.len() < merging.houses
+                    && gap < merging.gap
+                    && apart.dot(la.along.left()).abs() < merging.aside
+                    && turn(la.along.angle(), lb.along.angle()).abs() < merging.bend
                     && a.1.used == b.1.used
-                    && a.1.floors.abs_diff(b.1.floors) <= 1
-                    && first.at.to(lb.at) < MASS_M
+                    && a.1.floors.abs_diff(b.1.floors) <= merging.floors
+                    && first.at.to(lb.at) < merging.long
             });
             if !fits {
                 out.push(mass(lots, stands, &open));
@@ -367,7 +415,8 @@ pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
     for (n, piece) in &mut stands {
         piece.people = people[*n];
     }
-    out.far = masses(city, q, &stands);
+    out.far = masses(city, q, &stands, &ROWS);
+    out.wide = masses(city, q, &stands, &SIDES);
     out.near = stands.iter().map(|(_, piece)| *piece).collect();
     out.feet = stands
         .iter()
@@ -442,7 +491,7 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
         ..looks::street(land, Era::Wood)
     };
     for w in left.difference(&used).filter(|w| **w >= first_own) {
-        out.way(site, &city.way(q, *w).line, 1.1, 0, &trail);
+        out.path(site, &city.way(q, *w).line, 1.1, 0, &trail);
     }
 
     let mut houses = vec![[0u32; 2]; city.blocks(q).len()];
@@ -568,14 +617,14 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
             } else {
                 &flags
             };
-            out.sheet(door).way(site, &line, half, 0, lay);
+            out.path(site, &line, half, 0, lay);
         }
         if site.land == Homeland::Desert {
             continue;
         }
         let trees = match fabric {
             Some(Fabric::Villas) => 1.5,
-            Some(Fabric::Slabs) => 3.0,
+            Some(Fabric::Slabs) => 2.0,
             Some(Fabric::Old) => 0.45,
             None => 0.8,
             _ => 0.18,
@@ -750,8 +799,10 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
             if kind {
                 let wide = if main { 5.2 } else { 3.6 };
                 out.way(site, part, wide, rank, &street);
-            } else {
+            } else if half > 1.5 {
                 out.way(site, part, half, rank, outside);
+            } else {
+                out.path(site, part, half, rank, outside);
             }
             from = to;
         }

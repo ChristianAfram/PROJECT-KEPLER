@@ -238,7 +238,7 @@ fn corner(p: Piece, t: vec3<f32>, n: vec3<f32>, part: i32, more: f32) -> Corner 
             gone = is_flat;
         }
         case EAVE: {
-            let ridge = t.y == 2.0 || t.y == 4.0;
+            let ridge = abs(t.y - 2.0) < 0.5 || t.y > 3.5;
             let low = t.y > 2.5;
             at = vec3(t.x * (ha + over - select(0.0, hip, ridge)),
                       select(p.wall - drop, p.wall + p.rise, ridge) - select(0.0, 0.17, low),
@@ -289,7 +289,12 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let part = i32(v.uv.x + 0.5);
     let index = mesh_functions::get_tag(packed.instance_index) + u32(v.uv_b.x + 0.5);
     let p = piece(index);
-    let c = corner(p, v.position, v.normal, part, v.uv.y);
+    // Shadows are cast without normals, and need none.
+    var facing = vec3(0.0, 1.0, 0.0);
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+        facing = v.normal;
+    }
+    let c = corner(p, v.position, facing, part, v.uv.y);
     // x along the front, z out of it.
     let ahead = vec3(cos(p.facing), 0.0, -sin(p.facing));
     let along = vec3(ahead.z, 0.0, -ahead.x);
@@ -298,7 +303,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
 
     var out: VertexOutput;
     var shown = world;
-    @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS || MOTION_VECTOR_PREPASS) {
         shown = mix(world, view.world_position, PULL);
     }
     out.position = position_world_to_clip(shown);
@@ -407,13 +412,13 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     let cell = vec2(floor(uv.x / w), floor(uv.y / high));
     if uv.y < 0.0 || cell.y >= floors { return; }
     let at = vec2((fract(uv.x / w) - 0.5) * w, uv.y - cell.y * high);
-    let throw = hash(vec2(cell.x + 17.0 * cell.y + 0.5, p.seed + 31.0 * front));
+    let luck = hash(vec2(cell.x + 17.0 * cell.y + 0.5, p.seed + 31.0 * front));
     let is_street = front == 1.0;
     let is_side = front == 0.0;
     // Few look out sideways, where the next house may stand.
     var there = 1.0;
-    if is_side { there = select(step(throw, 0.45), 1.0, p.era == 4u); }
-    if is_mud { there = step(throw, select(0.35, 0.6, is_street)); }
+    if is_side { there = select(step(luck, 0.45), 1.0, p.era == 4u); }
+    if is_mud { there = step(luck, select(0.35, 0.6, is_street)); }
 
     let door_bay = floor(fract(p.seed * 0.618) * bays);
     let is_door = is_street && cell.y == 0.0 && cell.x == door_bay && p.houses < 1.5;
@@ -433,11 +438,11 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     var glass = vec3(0.028, 0.034, 0.040);
     // The reveal throws its shade on the top of the pane.
     glass *= 1.0 - 0.6 * smoothstep(half.y - 0.25, half.y, to.y);
-    let curtain = step(0.62, fract(throw * 7.3)) * step(abs(to.x), half.x) * step(0.35 * half.x, abs(to.x));
+    let curtain = step(0.62, fract(luck * 7.3)) * step(abs(to.x), half.x) * step(0.35 * half.x, abs(to.x));
     if p.used == HOME { glass = mix(glass, vec3(0.30, 0.28, 0.24), curtain * 0.5 * (1.0 - blur)); }
     if p.used == EMPTY {
         // Boarded up, or a black hole.
-        glass = mix(vec3(0.010), vec3(0.10, 0.075, 0.05) * (0.7 + 0.3 * sin(to.y * 20.0)), step(throw, 0.4));
+        glass = mix(vec3(0.010), vec3(0.10, 0.075, 0.05) * (0.7 + 0.3 * sin(to.y * 20.0)), step(luck, 0.4));
     }
     if p.used == RUIN { glass = vec3(0.012, 0.011, 0.010); }
     var bright = vec3(0.50, 0.48, 0.43);
@@ -473,10 +478,10 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     let windows = 2.0 * floors * (max(round(2.0 * p.half.x / bay), 1.0) + 0.45 * max(round(2.0 * p.half.y / bay), 1.0));
     let lit = min(0.5 * p.people * hour.awake / windows, 1.0) * hour.dark;
     if lit > 0.0 && p.used == HOME {
-        let burns = mix(step(fract(throw * 5.7 + p.seed * 0.13), lit), lit, blur);
-        let hue = mix(vec3(1.0), vec3(0.85, 1.05, 1.9), f32(p.era == 4u) * 0.7 * fract(throw * 3.1));
+        let burns = mix(step(fract(luck * 5.7 + p.seed * 0.13), lit), lit, blur);
+        let hue = mix(vec3(1.0), vec3(0.85, 1.05, 1.9), f32(p.era == 4u) * 0.7 * fract(luck * 3.1));
         let low = mix(1.0, 0.65 + 0.5 * smoothstep(half.y, -half.y, to.y), 1.0 - blur);
-        (*s).glow += WINDOW * hue * burns * pane * (0.35 + 0.5 * fract(throw * 11.0)) * low * (1.0 - 0.5 * bars);
+        (*s).glow += WINDOW * hue * burns * pane * (0.35 + 0.5 * fract(luck * 11.0)) * low * (1.0 - 0.5 * bars);
     }
 }
 

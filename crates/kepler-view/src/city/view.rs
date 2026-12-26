@@ -116,6 +116,8 @@ pub struct Paved {
     /// The homeland, and whether fields are worked with machines.
     #[uniform(106)]
     land: Vec4,
+    #[storage(107, read_only)]
+    looks: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for Paved {
@@ -258,6 +260,10 @@ fn setup(
             colour: scan("ground_colour"),
             normal: scan("ground_normal"),
             land: Vec4::new(land, 0.0, 0.0, 0.0),
+            looks: buffers.add(ShaderBuffer::new(
+                vec![[0.0f32; 4]],
+                RenderAssetUsages::RENDER_WORLD,
+            )),
         },
     });
     let glass = plain.add(StandardMaterial {
@@ -413,15 +419,22 @@ fn build(
             },
         ));
     }
-    for sheet in &picture.sheets {
+    for (sheet, until, first) in &picture.sheets {
+        let [low, high] = sheet.bounds();
         commands.spawn((
             Part,
             of,
             Mesh3d(meshes.add(sheet.mesh())),
             MeshMaterial3d(stock.streets.clone()),
-            sheet.bounds(),
+            MeshTag::new(*first),
+            Aabb::from_min_max(low, high),
             NoAutoAabb,
             NotShadowCaster,
+            VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: *until..*until,
+                use_aabb: true,
+            },
         ));
     }
     if let Some(mut material) = houses.get_mut(&stock.houses) {
@@ -454,6 +467,10 @@ fn build(
     works.machines = work.growth.quarters.iter().any(|q| q.era >= Era::Wires);
     if let Some(mut material) = streets.get_mut(&stock.streets) {
         material.extension.land.y = f32::from(u8::from(works.machines));
+        if !picture.looks.is_empty() {
+            let looks = ShaderBuffer::new(picture.looks, RenderAssetUsages::RENDER_WORLD);
+            material.extension.looks = buffers.add(looks);
+        }
     }
     if let Some(site) = work.settlement.site() {
         commands.insert_resource(Cleared {

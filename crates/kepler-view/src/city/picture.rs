@@ -20,6 +20,9 @@ use super::plan::{City, Site};
 pub const FINE_M: (f32, f32) = (400.0, 450.0);
 pub const TREES_M: (f32, f32) = (1_950.0, 2_250.0);
 pub const SINGLE_M: (f32, f32) = (2_000.0, 2_200.0);
+pub const ROWS_M: (f32, f32) = (4_600.0, 5_000.0);
+/// Paths are left out beyond this.
+pub const PATHS_M: f32 = 1_300.0;
 /// Seen from anywhere.
 pub const EVER: (f32, f32) = (1e6, 1e6);
 /// Years after which walls have weathered enough to be drawn anew.
@@ -46,7 +49,10 @@ pub struct Batch {
 pub struct Picture {
     pub rows: Vec<u32>,
     pub batches: Vec<Batch>,
-    pub sheets: Vec<Arc<Paving>>,
+    /// Surfaces, how far off they are still drawn, and the first of their looks.
+    pub sheets: Vec<(Arc<Paving>, f32, u32)>,
+    /// What the surfaces look like, four numbers each.
+    pub looks: Vec<[f32; 4]>,
     pub parts: Vec<Arc<Drawn>>,
 }
 
@@ -101,27 +107,31 @@ impl Settlement {
 
     pub fn picture(&self) -> Picture {
         let mut out = Picture::default();
-        let parts = self.quarters.iter().map(|(_, drawn)| drawn);
-        for drawn in parts.chain(&self.between) {
-            let near = (0.0, 0.0);
-            out.add(
-                &drawn.near,
-                &[
-                    (Detail::Fine, near, FINE_M),
-                    (Detail::Plain, FINE_M, SINGLE_M),
-                ],
-            );
-            out.add(&drawn.far, &[(Detail::Plain, SINGLE_M, EVER)]);
-            out.add(
-                &drawn.trees,
-                &[
-                    (Detail::Tree, near, FINE_M),
-                    (Detail::Bush, FINE_M, TREES_M),
-                ],
-            );
-            let sheets = drawn.sheets.values().filter(|sheet| !sheet.is_empty());
-            out.sheets.extend(sheets.cloned().map(Arc::new));
-            out.parts.push(drawn.clone());
+        let quarters = self.quarters.iter().map(|(_, drawn)| drawn);
+        out.parts = quarters.chain(&self.between).cloned().collect();
+        let near = (0.0, 0.0);
+        let single = [
+            (Detail::Fine, near, FINE_M),
+            (Detail::Plain, FINE_M, SINGLE_M),
+        ];
+        out.add(|part| &part.near, &single);
+        out.add(|part| &part.far, &[(Detail::Plain, SINGLE_M, ROWS_M)]);
+        out.add(|part| &part.wide, &[(Detail::Plain, ROWS_M, EVER)]);
+        let trees = [
+            (Detail::Tree, near, FINE_M),
+            (Detail::Bush, FINE_M, TREES_M),
+        ];
+        out.add(|part| &part.trees, &trees);
+        for part in &out.parts {
+            let sheets = part.sheets.values().map(|sheet| (sheet, EVER.0));
+            let paths = part.paths.values().map(|sheet| (sheet, PATHS_M));
+            for (sheet, until) in sheets.chain(paths) {
+                if !sheet.is_empty() {
+                    let first = out.looks.len() as u32;
+                    out.looks.extend(sheet.looks());
+                    out.sheets.push((Arc::new(sheet.clone()), until, first));
+                }
+            }
         }
         out
     }
@@ -134,9 +144,15 @@ pub fn tile(at: Vec3) -> (i32, i32) {
 }
 
 impl Picture {
-    fn add(&mut self, pieces: &[Piece], shows: &[(Detail, (f32, f32), (f32, f32))]) {
+    /// Whole tiles of one kind of pieces, whichever quarter they belong to.
+    fn add(
+        &mut self,
+        of: impl Fn(&Drawn) -> &Vec<Piece>,
+        shows: &[(Detail, (f32, f32), (f32, f32))],
+    ) {
+        let parts = self.parts.clone();
         let mut tiles: BTreeMap<(i32, i32), Vec<&Piece>> = BTreeMap::new();
-        for piece in pieces {
+        for piece in parts.iter().flat_map(|part| of(part)) {
             tiles.entry(tile(piece.at)).or_default().push(piece);
         }
         for ((x, z), of) in tiles {
@@ -144,9 +160,13 @@ impl Picture {
             let at = Vec3::new((x as f32 + 0.5) * TILE_M, ground, (z as f32 + 0.5) * TILE_M);
             let mut left = &of[..];
             while !left.is_empty() {
-                let smallest = SIZES[SIZES.len() - 1];
-                let size = SIZES.into_iter().find(|s| *s <= left.len());
-                let size = size.unwrap_or(smallest);
+                // Rather a few rows of nothing than one more thing to draw.
+                let enough = SIZES.into_iter().rfind(|s| *s >= left.len());
+                let size = enough.unwrap_or(SIZES[0]);
+                let size = match SIZES.into_iter().find(|s| *s <= left.len()) {
+                    Some(less) if 4 * left.len() < 3 * size => less,
+                    _ => size,
+                };
                 let (now, rest) = left.split_at(size.min(left.len()));
                 left = rest;
                 let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
@@ -180,12 +200,19 @@ impl Picture {
 
     /// Bytes it takes on the graphics card, without the scans it shares.
     pub fn bytes(&self) -> usize {
-        self.rows.len() * 4 + self.sheets.iter().map(|s| s.bytes()).sum::<usize>()
+        self.rows.len() * 4 + self.sheets.iter().map(|s| s.0.bytes()).sum::<usize>()
     }
 
-    /// Houses drawn singly and triangles of everything for an eye here, whichever
-    /// way it looks.
-    pub fn seen_from(&self, eye: Vec3) -> (usize, usize) {
+    /// Houses drawn singly and triangles of everything for an eye here that looks
+    /// this way, with the corners of its picture so many radians off the middle.
+    pub fn seen_from(&self, eye: Vec3, ahead: Vec3, corner: f32) -> (usize, usize) {
+        let sees = |low: Vec3, high: Vec3| {
+            let to = (low + high) * 0.5 - eye;
+            let away = to.length();
+            let reach = (high - low).length() * 0.5;
+            let wide = (reach / away.max(reach)).clamp(0.0, 1.0).asin();
+            to.angle_between(ahead) <= corner + wide
+        };
         let each: BTreeMap<u8, usize> = Detail::ALL
             .into_iter()
             .map(|d| (d as u8, d.triangles()))
@@ -193,17 +220,22 @@ impl Picture {
         let (mut singles, mut triangles) = (0, 0);
         for batch in &self.batches {
             let away = eye.distance(batch.at);
-            if away < batch.from.0 || away > batch.to.1 {
+            let is_shown = away >= batch.from.0 && away <= batch.to.1;
+            if !is_shown || !sees(batch.at + batch.low, batch.at + batch.high) {
                 continue;
             }
             triangles += batch.size * each[&(batch.detail as u8)];
-            let is_single =
-                batch.to != EVER && matches!(batch.detail, Detail::Fine | Detail::Plain);
-            if is_single {
+            let is_house = matches!(batch.detail, Detail::Fine | Detail::Plain);
+            if is_house && batch.to.0 <= SINGLE_M.0 {
                 singles += batch.size;
             }
         }
-        let flat: usize = self.sheets.iter().map(|s| s.triangles()).sum();
-        (singles, triangles + flat)
+        for (sheet, until, _) in &self.sheets {
+            let [low, high] = sheet.bounds();
+            if eye.distance((low + high) * 0.5) <= *until && sees(low, high) {
+                triangles += sheet.triangles();
+            }
+        }
+        (singles, triangles)
     }
 }

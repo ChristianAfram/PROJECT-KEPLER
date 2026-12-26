@@ -355,7 +355,7 @@ impl Template {
 }
 
 /// How many pieces one mesh can hold. Others are filled up with [`NOTHING`].
-pub const SIZES: [usize; 5] = [128, 64, 32, 16, 8];
+pub const SIZES: [usize; 5] = [256, 96, 48, 20, 8];
 
 /// The row of a piece that has no size.
 pub const NOTHING: [u32; ROW] = [0, 0, 0, 0, 0, 0, (Kind::Plain as u32) << 20, 0, 0];

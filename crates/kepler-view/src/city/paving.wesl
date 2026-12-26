@@ -9,7 +9,11 @@ import bevy_pbr::render::{
 };
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
-import bevy_pbr::render::{mesh_view_bindings::view, view_transformations::position_world_to_clip};
+import bevy_pbr::render::{
+    mesh_functions,
+    mesh_view_bindings::view,
+    view_transformations::position_world_to_clip,
+};
 @if(!PREPASS_PIPELINE)
 import kepler_view::scans::meadow::{
     hash, noise, detail, breadth, patches, turned, meadow, turf,
@@ -26,7 +30,11 @@ struct Hour { dark: f32, awake: f32, autumn: f32, bare: f32 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var normals: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var<uniform> land: vec4<f32>;
 
+// Colour, and kind, lamps and share in one, see paving.rs.
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var<storage, read> looks: array<vec4<f32>>;
+
 // As in paving.rs.
+const KIND_STEP: f32 = 200.0;
 const EARTH = 0;
 const COBBLES = 1;
 const TAR = 2;
@@ -49,6 +57,11 @@ const TREES_M = vec2<f32>(1950.0, 2250.0);
 const LAMPS_M: f32 = 26.0;
 const LAMPLIGHT: vec3<f32> = vec3(1.0, 0.56, 0.20);
 
+// The look of a corner or a point, by its second uv.
+fn look_of(instance: u32, which: f32) -> vec4<f32> {
+    return looks[mesh_functions::get_tag(instance) + u32(which + 0.5)];
+}
+
 @vertex
 fn vertex(packed: Vertex) -> VertexOutput {
     let v = decompress_vertex(packed, packed.instance_index);
@@ -56,17 +69,16 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let world = v.position;
     var shown = world;
     let is_way = v.uv_b.y > 0.0;
-    @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS || MOTION_VECTOR_PREPASS) {
         // Ways over yards, and fields under both.
-        let kind = v.uv_b.x;
-        let pull = PULL * select(select(1.0, 0.7, kind == 5.0), 1.15, is_way);
+        let kind = i32(look_of(packed.instance_index, v.uv_b.x).w / KIND_STEP);
+        let pull = PULL * select(select(1.0, 0.7, kind == FIELD), 1.15, is_way);
         shown = mix(world, view.world_position, pull);
     }
     out.position = position_world_to_clip(shown);
     out.world_position = vec4(world, 1.0);
     out.uv = v.uv;
     out.uv_b = v.uv_b;
-    out.color = v.color;
     @if(!PREPASS_PIPELINE) {
         out.world_normal = vec3(0.0, 1.0, 0.0);
     }
@@ -140,11 +152,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world = in.world_position.xyz;
     let at = world.xz;
     let f = min(length(dpdx(at)), length(dpdy(at))) * 1.5;
-    let kind = i32(in.uv_b.x + 0.5);
+    let look = look_of(in.instance_index, in.uv_b.x);
+    let kind = i32(look.w / KIND_STEP);
     let half = in.uv_b.y;
-    let share = fract(in.color.a);
-    let lamps = floor(in.color.a) / 100.0;
-    let tint = in.color.rgb;
+    let share = fract(look.w);
+    let lamps = floor(look.w - f32(kind) * KIND_STEP) / 100.0;
+    let tint = look.rgb;
     let px = fwidth(in.uv);
     let across = abs(in.uv.y);
     let is_way = half > 0.0;

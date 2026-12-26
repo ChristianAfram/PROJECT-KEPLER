@@ -3,8 +3,7 @@
 //! `paving.wesl` gives them the terrain's own scans and grass.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, MeshAttributeCompressionFlags, MeshCompressionArgs, PrimitiveTopology};
 use bevy::prelude::*;
 
 use super::geo::{Line, P};
@@ -37,12 +36,23 @@ pub struct Lay {
     pub lamps: f32,
 }
 
-/// Edges longer than this are halved, so that a surface follows the ground, metres.
-const EDGE_M: f64 = 70.0;
+/// Edges longer than this are halved, and those that the ground leaves by this
+/// much, metres.
+const EDGE_M: f64 = 260.0;
+const BUMP_M: f64 = 0.16;
 /// Surfaces lie so far above the ground, and each kind of way over the one
 /// before, metres.
 const LIFT_M: f32 = 0.14;
 const STEP_M: f32 = 0.035;
+/// Between the numbers of two kinds of surface, as in `paving.wesl`.
+const KIND_STEP: f32 = 200.0;
+/// Corners that a short index can count.
+const SMALL: usize = 65_536;
+
+/// Points of a line that lie so near to the straight between others are left out,
+/// metres aside and up.
+const ASIDE_M: f64 = 0.35;
+const UP_M: f64 = 0.16;
 
 /// Surfaces that share one mesh.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,10 +60,10 @@ pub struct Paving {
     at: Vec<[f32; 3]>,
     /// Metres along and across; across is 0 in the middle of a way.
     uv: Vec<[f32; 2]>,
-    /// The kind of surface, and half the width of a way.
-    kind: Vec<[f32; 2]>,
-    /// Colour, and share and lamps in one.
-    look: Vec<[f32; 4]>,
+    /// Which of the looks, and half the width of a way.
+    which: Vec<[f32; 2]>,
+    /// Colour, and kind of surface, lamps and share in one.
+    looks: Vec<[f32; 4]>,
     indices: Vec<u32>,
 }
 
@@ -67,16 +77,23 @@ impl Paving {
     fn point(&mut self, site: &Site, at: P, up: f32, uv: [f32; 2], half: f32, lay: &Lay) -> u32 {
         self.at.push(over(site, at, up).to_array());
         self.uv.push(uv);
-        self.kind.push([f32::from(lay.floor as u8), half]);
-        // Lamps in steps of a hundredth before the point, the share behind it.
-        let both = (lay.lamps.clamp(0.0, 1.0) * 100.0).round() + lay.share.clamp(0.0, 0.99);
-        self.look.push(lay.tint.extend(both).to_array());
+        // Lamps in steps of a hundredth, the kind before them, the share behind
+        // the point.
+        let lamps = (lay.lamps.clamp(0.0, 1.0) * 100.0).round();
+        let all = f32::from(lay.floor as u8) * KIND_STEP + lamps + lay.share.clamp(0.0, 0.99);
+        let look = lay.tint.extend(all).to_array();
+        let known = self.looks.iter().rposition(|l| *l == look);
+        let which = known.unwrap_or_else(|| {
+            self.looks.push(look);
+            self.looks.len() - 1
+        });
+        self.which.push([which as f32, half]);
         self.at.len() as u32 - 1
     }
 
     /// A way of this half width, `rank` steps above the yards.
     pub fn way(&mut self, site: &Site, line: &[P], half: f64, rank: u8, lay: &Lay) {
-        let line = Line::new(line.to_vec());
+        let line = Line::new(plain(site, line));
         if line.at.len() < 2 || line.len() < 0.5 {
             return;
         }
@@ -120,12 +137,36 @@ impl Paving {
             return;
         };
         let across = along.left();
+        let most = if lay.floor == Floor::Field {
+            2.0 * BUMP_M
+        } else {
+            BUMP_M
+        };
+        // From corner to corner, so that the first and the last point stay.
+        let far = (0..outline.len()).max_by(|a, b| {
+            let away = |i: usize| origin.to(outline[i]);
+            away(*a).total_cmp(&away(*b))
+        });
+        let (there, back) = outline.split_at(far.unwrap_or(0));
+        let there: Vec<P> = there.iter().chain(back.first()).copied().collect();
+        let back: Vec<P> = back.iter().copied().chain([origin]).collect();
+        let mut outline = plain(site, &there);
+        outline.pop();
+        outline.extend(plain(site, &back));
+        outline.pop();
         let mut corners: Vec<P> = Vec::new();
         let mut names: std::collections::BTreeMap<[i64; 2], u32> = Default::default();
-        let mut open: Vec<[P; 3]> = triangles(outline);
+        let mut open: Vec<[P; 3]> = triangles(&outline);
         while let Some([a, b, c]) = open.pop() {
             // Halves hang on the edge alone, so neighbours break it alike.
-            let long = |p: P, q: P| p.to(q) > EDGE_M;
+            let long = |p: P, q: P| {
+                let ends = [p, q].map(|at| site.height(at));
+                p.to(q) > EDGE_M
+                    || [0.25, 0.5, 0.75].into_iter().any(|t| {
+                        let bump = site.height(p.mix(q, t)) - ends[0] - (ends[1] - ends[0]) * t;
+                        p.to(q) > 12.0 && bump.abs() > most
+                    })
+            };
             let sides = [(a, b, c), (b, c, a), (c, a, b)];
             let longest = sides
                 .into_iter()
@@ -159,26 +200,71 @@ impl Paving {
 
     /// What its mesh takes on the graphics card.
     pub fn bytes(&self) -> usize {
-        self.at.len() * (12 + 12 + 8 + 8 + 16) + self.indices.len() * 4
+        let index = if self.at.len() < SMALL { 2 } else { 4 };
+        self.at.len() * (8 + 4 + 4) + self.indices.len() * index + self.looks.len() * 16
     }
 
-    pub fn bounds(&self) -> Aabb {
-        let at = self.at.iter().map(|at| Vec3::from_array(*at));
-        Aabb::enclosing(at).unwrap_or_default()
+    pub fn looks(&self) -> &[[f32; 4]] {
+        &self.looks
     }
 
+    pub fn bounds(&self) -> [Vec3; 2] {
+        let at = || self.at.iter().map(|at| Vec3::from_array(*at));
+        [
+            at().fold(Vec3::MAX, Vec3::min),
+            at().fold(Vec3::MIN, Vec3::max),
+        ]
+    }
+
+    /// Without normals, for all of it lies, and with short numbers.
     pub fn mesh(&self) -> Mesh {
-        Mesh::new(
+        let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.at.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; self.at.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.kind.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.look.clone())
-        .with_inserted_indices(Indices::U32(self.indices.clone()))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.which.clone())
+        .with_inserted_indices(Indices::U32(self.indices.clone()));
+        let short = mesh.compressed_mesh(&MeshCompressionArgs {
+            compress_indices: true,
+            compress_attributes: MeshAttributeCompressionFlags::COMPRESS_POSITION
+                | MeshAttributeCompressionFlags::COMPRESS_UV0
+                | MeshAttributeCompressionFlags::COMPRESS_UV1,
+            ..MeshCompressionArgs::none()
+        });
+        // What cannot be shortened is drawn as it is.
+        short.unwrap_or_else(|(mesh, _)| mesh)
     }
+}
+
+/// A line without the points that nobody would miss, on the ground as in the plan.
+fn plain(site: &Site, line: &[P]) -> Vec<P> {
+    let up: Vec<f64> = line.iter().map(|at| site.height(*at)).collect();
+    let mut stays = vec![false; line.len()];
+    let Some(last) = line.len().checked_sub(1) else {
+        return Vec::new();
+    };
+    (stays[0], stays[last]) = (true, true);
+    let mut open = vec![(0, last)];
+    while let Some((from, to)) = open.pop() {
+        let (a, b) = (line[from], line[to]);
+        let long = a.to(b).max(1e-6);
+        let off = |i: usize| {
+            let d = line[i] - a;
+            let along = (d.dot(b - a) / long / long).clamp(0.0, 1.0);
+            let aside = line[i].to(a.mix(b, along));
+            let above = up[i] - up[from] - (up[to] - up[from]) * along;
+            (aside / ASIDE_M).max(above.abs() / UP_M)
+        };
+        let worst = (from + 1..to).max_by(|i, j| off(*i).total_cmp(&off(*j)));
+        if let Some(i) = worst.filter(|i| off(*i) > 1.0) {
+            stays[i] = true;
+            open.extend([(from, i), (i, to)]);
+        }
+    }
+    let kept = line.iter().zip(stays).filter(|(_, stays)| *stays);
+    kept.map(|(at, _)| *at).collect()
 }
 
 /// An outline cut into triangles by its ears.
