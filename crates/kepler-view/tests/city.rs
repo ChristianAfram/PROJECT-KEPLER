@@ -76,10 +76,9 @@ fn city_c8_the_founders_village_is_the_one_of_today() {
         let growth = past.growth(past.heads[past.heads.len() - 1].0);
         let city = City::new(&site, &growth);
         for (n, home) in valley.homes.iter().enumerate() {
-            if let Some(h) = city.place(&growth, 0, n).filter(|_| n < 62) {
-                let at = [h.at[0] + valley.square[0], h.at[1] + valley.square[1]];
-                assert!((at[0] - home[0]).hypot(at[1] - home[1]) < 0.02);
-            }
+            let h = city.place(&growth, 0, n).expect("a founder's plot");
+            let at = [h.at[0] + valley.square[0], h.at[1] + valley.square[1]];
+            assert!((at[0] - home[0]).hypot(at[1] - home[1]) < 0.02);
         }
         // Those houses were strung along the lanes that the plan goes by.
         let lanes = |turned: f64| {
