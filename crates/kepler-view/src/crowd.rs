@@ -131,6 +131,8 @@ pub(crate) struct Gathering(pub Option<Circle>);
 #[derive(Clone, PartialEq)]
 pub(crate) struct Circle {
     pub middle: [f32; 2],
+    /// The way it is looked at, of unit length.
+    pub ahead: [f32; 2],
     /// Where each stands and which way they face.
     pub stands: BTreeMap<PersonId, ([f32; 2], [f32; 2])>,
 }

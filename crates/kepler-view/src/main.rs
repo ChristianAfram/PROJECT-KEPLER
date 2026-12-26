@@ -19,6 +19,7 @@ use kepler_view::screen::Screen;
 use kepler_view::settings;
 use kepler_view::ui::Selection;
 use kepler_view::ui::life::pose::{Wish, pose};
+use kepler_view::ui::life::words::Group;
 
 /// Four lands that live without you. Without arguments the title comes up; with
 /// any, the world they describe is on screen at once and nobody keeps it.
@@ -59,9 +60,9 @@ struct Args {
     /// And choose the first of those sentences.
     #[arg(long, requires = "open")]
     choose: bool,
-    /// Open the stories, to show or choose one.
-    #[arg(long, requires = "open")]
-    story: bool,
+    /// Open the short list of tales, works or customs, to show or choose one.
+    #[arg(long, requires = "open", value_parser = group)]
+    group: Option<Group>,
     /// Instead of an evening, live on until that person has died.
     #[arg(long, requires = "live", conflicts_with = "open")]
     to_death: bool,
@@ -147,6 +148,15 @@ impl Choice {
 enum Outlook {
     Village,
     Valley,
+}
+
+fn group(text: &str) -> Result<Group, String> {
+    match text {
+        "tales" => Ok(Group::Tales),
+        "works" => Ok(Group::Works),
+        "customs" => Ok(Group::Customs),
+        _ => Err("tales, works or customs".into()),
+    }
 }
 
 fn pair(text: &str) -> Result<[f32; 2], String> {
@@ -250,7 +260,7 @@ fn main() -> AppExit {
             live,
             open: args.open,
             choose: args.choose,
-            story: args.story,
+            group: args.group,
             to_death: args.to_death,
         };
         if let Err(why) = pose(&mut app, wish) {

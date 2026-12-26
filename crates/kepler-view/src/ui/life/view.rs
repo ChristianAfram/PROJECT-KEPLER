@@ -460,10 +460,7 @@ fn spawn_page(commands: &mut Commands, page: &Page, keys: Option<&Keys>) {
     if let Some(strip) = &page.strip {
         spawn_strip(commands, root, strip, keys);
     }
-    spawn_people(commands, root, page);
-    if let Some(panel) = &page.panel {
-        spawn_panel(commands, root, panel, page.row);
-    }
+    // The name over a head goes under the panel, not over it.
     if let Some((person, name)) = page.people.get(page.cursor) {
         commands.spawn((
             Tag(*person),
@@ -482,6 +479,10 @@ fn spawn_page(commands: &mut Commands, page: &Page, keys: Option<&Keys>) {
                 TextLayout::no_wrap()
             )],
         ));
+    }
+    spawn_people(commands, root, page);
+    if let Some(panel) = &page.panel {
+        spawn_panel(commands, root, panel, page.row);
     }
 }
 

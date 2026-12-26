@@ -315,9 +315,11 @@ fn circle_of(timeline: &Timeline, who: PersonId) -> Option<Circle> {
     let home = home.and_then(|p| valley.homes.get(p as usize));
     let middle = stage::open_ground(valley, home.copied().unwrap_or(valley.square));
     let others: Vec<PersonId> = evening.beside.iter().map(|m| m.id).collect();
+    let ahead = ahead(world, valley.square, middle);
     Some(Circle {
         middle,
-        stands: stage::arrange(middle, ahead(world, valley.square, middle), who, &others),
+        ahead,
+        stands: stage::arrange(middle, ahead, who, &others),
     })
 }
 
@@ -380,7 +382,7 @@ fn watch(
     let focus = space::ground(valley, circle.middle).with_y(0.0);
     if life.arrive {
         life.arrive = false;
-        let ahead = ahead(timeline.world(), valley.square, circle.middle);
+        let ahead = circle.ahead;
         let view = View {
             focus,
             distance: EYE_STARTS.0,

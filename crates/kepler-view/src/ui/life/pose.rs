@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use kepler_sim::clock::{DAY, HOUR, YEAR};
-use kepler_sim::life::{self, Choice, Open, Standing};
+use kepler_sim::life::{self, Open, Standing};
 use kepler_sim::{Command, PersonId, World};
 
 use super::words::Group;
@@ -19,8 +19,8 @@ pub struct Wish {
     pub open: Option<String>,
     /// Choose the first of them.
     pub choose: bool,
-    /// Open the stories first, and choose among those.
-    pub story: bool,
+    /// Open the short list of this group first, and choose among those.
+    pub group: Option<Group>,
     /// Go on until the person has died.
     pub to_death: bool,
 }
@@ -29,7 +29,7 @@ pub struct Wish {
 struct Posing {
     open: Option<String>,
     choose: bool,
-    story: bool,
+    group: Option<Group>,
 }
 
 /// Somebody who may be lived, young and not yet married if there is one.
@@ -85,18 +85,18 @@ pub fn pose(app: &mut App, wish: Wish) -> Result<(), String> {
     app.insert_resource(Posing {
         open: wish.open,
         choose: wish.choose,
-        story: wish.story,
+        group: wish.group,
     })
     .add_systems(Update, hand.in_set(Phase::Input));
     Ok(())
 }
 
 /// Whom `auto` opens: whoever has the most open with them.
-fn busiest(world: &World, me: PersonId, story: bool) -> Option<PersonId> {
+fn busiest(world: &World, me: PersonId, group: Option<Group>) -> Option<PersonId> {
     let evening = life::evening(world)?;
     let count = |p: &PersonId| {
         let open = super::words::open_with(world, &evening, me, *p);
-        let told = |o: &&&Open| !story || matches!(o.choice, Choice::Tell { .. });
+        let told = |o: &&&Open| group.is_none() || Group::of(o.choice) == group;
         open.iter().filter(told).count()
     };
     let others = evening.beside.iter().map(|m| m.id);
@@ -118,25 +118,23 @@ fn hand(
     if let Some(open) = posing.open.take() {
         let person = match open.as_str() {
             "self" => Some(me),
-            "auto" => busiest(timeline.world(), me, posing.story),
+            "auto" => busiest(timeline.world(), me, posing.group),
             number => number.parse().ok().map(PersonId),
         };
         life.wanted.extend(person.map(Do::Person));
     } else if life.open.is_some() {
         let rows = page::buttons(&life, timeline.world()).rows;
-        if posing.story && life.group.is_none() && rows.contains(&Do::Group(Group::Tales)) {
-            life.wanted.push(Do::Group(Group::Tales));
+        let wanted = posing.group;
+        let inside = life.group.is_some();
+        if let Some(group) = wanted.filter(|g| !inside && rows.contains(&Do::Group(*g))) {
+            life.wanted.push(Do::Group(group));
         } else if posing.choose {
             posing.choose = false;
-            let story = |d: &&Do| matches!(d, Do::Choose(Choice::Tell { .. }, _));
-            let row = if posing.story {
-                rows.iter().find(story)
-            } else {
-                rows.first()
+            let of_it = |d: &&Do| match d {
+                Do::Choose(choice, _) => wanted.is_none() || Group::of(*choice) == wanted,
+                _ => false,
             };
-            life.wanted.extend(row.copied());
-        } else if posing.story && life.group.is_none() {
-            life.wanted.push(Do::More);
+            life.wanted.extend(rows.iter().find(of_it).copied());
         }
     }
 }

@@ -11,10 +11,14 @@ use crate::space;
 /// Below this height of the sun, as the upward part of the way to it, it is lit.
 const DUSK: f32 = 0.16;
 const POST_M: f32 = 2.1;
-const LUMENS: f32 = 45_000.0;
+const LUMENS: f32 = 70_000.0;
+/// It stands off the open side of the half circle, where it is in front of nobody:
+/// so far to the eye's right of the middle, and so far nearer the eye.
+const ASIDE_M: f32 = 3.7;
+const NEARER_M: f32 = 0.7;
 const RANGE_M: f32 = 14.0;
 /// The light of the flame behind its panes.
-const FLAME: LinearRgba = LinearRgba::rgb(5.0, 2.4, 0.6);
+const FLAME: LinearRgba = LinearRgba::rgb(3.0, 1.35, 0.33);
 
 #[derive(Component)]
 pub(super) struct Lantern;
@@ -42,7 +46,10 @@ pub(super) fn light(
     if sun.y > DUSK {
         return;
     }
-    let foot = space::ground(timeline.valley(), circle.middle);
+    let ahead = Vec2::from(circle.ahead);
+    let right = Vec2::new(ahead.y, -ahead.x);
+    let at = Vec2::from(circle.middle) + right * ASIDE_M - ahead * NEARER_M;
+    let foot = space::ground(timeline.valley(), at.to_array());
     let wood = materials.add(StandardMaterial {
         base_color: Color::srgb(0.16, 0.11, 0.07),
         perceptual_roughness: 0.9,
