@@ -20,6 +20,7 @@ pub mod customs;
 pub mod dice;
 pub mod events;
 pub mod gods;
+pub mod growth;
 pub mod homeland;
 pub mod ids;
 pub mod ledger;
