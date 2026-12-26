@@ -9,8 +9,8 @@
 //!
 //! `approximate`: what one person holds has the shape of a bell over the village, and
 //! what they hold of one god says nothing of what they hold of the other. Children
-//! begin with some of what any two of the others hold. What only one house lived through moves the village a little
-//! and is not told. The rival does at most one deed a month, at its end, and so does
+//! begin with some of what any two of the others hold. What only one house lived
+//! through moves the village a little and is not told. The rival does at most one deed a month, at its end, and so does
 //! the player; if people prayed in that month it is an answer. Nobody holds feasts.
 //!
 //! Each village has some favour of each god at hand, see [`OfGod::hand`]. Who counts

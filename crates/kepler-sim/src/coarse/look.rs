@@ -10,7 +10,8 @@
 //! now, drawn by their number alone, and goes on with it. A parent who died before
 //! anybody saw them is on no record, and neither is when people married, moved or
 //! took up their trade: those fields stay empty, and the log says so. All that was
-//! counted is told `approximate`.
+//! counted is told `approximate`. What people believe is dealt out again so that as
+//! many believe as were counted.
 
 use std::collections::BTreeMap;
 
