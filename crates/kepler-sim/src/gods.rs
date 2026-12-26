@@ -750,7 +750,18 @@ impl World {
             };
             let faith = &mut held[change.god as usize];
             let was = *faith;
-            faith.change(change.feeling, change.by, why);
+            // What fades on the day of a loss does not outweigh that loss yet.
+            let today = |loss: &Far| {
+                let event = self.events.get(loss.event);
+                loss.land == homeland && event.is_some_and(|e| e.tick == self.tick)
+            };
+            let fresh = was.lost(change.feeling).filter(today);
+            if why.is_none() && change.by < 0 && fresh.is_some() {
+                faith.change(change.feeling, change.by, fresh);
+                faith.outweighs = was.outweighs;
+            } else {
+                faith.change(change.feeling, change.by, why);
+            }
             if *faith == was {
                 continue;
             }

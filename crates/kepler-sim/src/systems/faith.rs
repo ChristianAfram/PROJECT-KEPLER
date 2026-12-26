@@ -1051,4 +1051,28 @@ mod tests {
     fn gods_mean(world: &World) -> i32 {
         world.gods.as_ref().expect("gods").mean(God::You).0
     }
+
+    #[test]
+    fn what_a_day_took_is_cited_even_on_the_day_on_which_the_year_fades() {
+        let mut world = world(Homeland::Valley, 1);
+        world.tick = DRIFT;
+        all_hold(&mut world, (600, 0), (600, 0));
+        if let Some(gods) = &mut world.gods {
+            gods.judged = world.events.len() as u32;
+        }
+        let gift = Command::GiftGrain { tons: 5 };
+        act(&mut world, God::You, gift, &[]);
+        let first = world.events.len() as u32;
+        Faith::run(&mut world);
+        // Whoever thanked one god has less left for the other, and more than that faded.
+        let mut cited = 0;
+        for held in world.gods.as_ref().expect("gods").faith.values() {
+            for faith in held.iter().filter(|f| f.trust < 600 * 94 / 100) {
+                let lost = faith.lost(Feeling::Trust).expect("cited");
+                assert!(lost.event.0 >= first);
+                cited += 1;
+            }
+        }
+        assert!(cited > 0);
+    }
 }
