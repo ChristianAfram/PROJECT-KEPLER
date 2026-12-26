@@ -1013,10 +1013,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::customs::Tradition;
+    use crate::customs::{Custom, Form, Lesson, Memory, Tradition};
     use crate::gods::WithGods;
+    use crate::life::Choice;
     use crate::sim::Sim;
-    use crate::tales::WithMyths;
+    use crate::tales::{Named, WithMyths};
     use crate::ties::Bonds;
     use crate::works::{Idea, WHOLE, Work};
 
@@ -1065,6 +1066,95 @@ mod tests {
         );
         world.tales = Some(tales);
         world.tales.as_ref().unwrap().held.len() - 1
+    }
+
+    /// The village turns to a form because of these, of which that lesson counts most.
+    fn turn_to(world: &mut World, form: Form, lesson: Lesson, causes: &[EventId]) -> EventId {
+        let kind = form.kind();
+        let changed = EventKind::CustomChanged {
+            kind,
+            from: world.customs.form(kind),
+            to: form,
+            lesson,
+            years: 2,
+        };
+        let event = world.emit(changed, causes);
+        world.customs.held[kind as usize] = Custom {
+            form,
+            since: world.tick,
+            event,
+        };
+        event
+    }
+
+    #[test]
+    fn how_a_custom_came_about_is_told_if_it_was_somebodys_doing() {
+        let form = Form::PoorHelped;
+        let choice = Choice::SpeakForCustom(form);
+        let answered = EventKind::Answered { choice, yes: true };
+        let shown = EventKind::WayShown {
+            from: Homeland::Snow,
+            form,
+            kept: EventId(0),
+        };
+        let settled = EventKind::Settled {
+            from: Homeland::Snow,
+            set_out: EventId(0),
+        };
+        for (lesson, spoken) in [
+            (Lesson::Urged, true),
+            (Lesson::Shown, false),
+            (Lesson::LeftHungry, true),
+        ] {
+            let mut world = world(1);
+            let (asked, asker) = (world.residents[3], world.residents[5]);
+            let home = world.person(asker).household;
+            let heard = world.events.len();
+            let now = world.tick;
+            let deed = if spoken {
+                let who = [asked, asker];
+                let events = &mut world.events;
+                events.push(now, answered.clone(), &[EventId(0)], &who, None, false)
+            } else {
+                let (causes, home) = (&[EventId(0)], Some(home));
+                let came = world
+                    .events
+                    .push(now, settled.clone(), causes, &[], home, false);
+                world.emit(shown.clone(), &[came])
+            };
+            let changed = turn_to(&mut world, form, lesson, &[deed]);
+            let mut tales = world.tales.take().unwrap();
+            let news = news::since(&world, heard);
+            tell_of(&mut world, &mut tales, news);
+            let told = told_of(&tales, About::Way(form)).map(|(_, t)| *t);
+            if lesson == Lesson::LeftHungry {
+                assert_eq!(told, None, "the times did it");
+                continue;
+            }
+            let told = told.expect("told");
+            let who = if spoken {
+                Named::Person(asker)
+            } else {
+                Named::House(home)
+            };
+            assert_eq!(told.telling.hero.map(|h| h.who), Some(who));
+            assert_eq!(told.telling.lesson, Moral::Keep(form));
+            assert_eq!(world.events.get(told.event).unwrap().causes[0], changed);
+            // It says the same, whatever the years say, until they do otherwise.
+            for (n, lesson) in [Lesson::StoreEmpty; 6].into_iter().enumerate() {
+                world.customs.memories.push(Memory {
+                    lesson,
+                    tick: now - n as Tick * YEAR,
+                    event: deed,
+                    with: None,
+                });
+            }
+            let about = About::Way(form);
+            assert_eq!(lesson_here(&world, about, told.telling.lesson), None);
+            turn_to(&mut world, Form::ByPurse, Lesson::StoreEmpty, &[deed]);
+            let turned = lesson_here(&world, about, told.telling.lesson);
+            assert_eq!(turned.map(|l| l.0), Some(Moral::Keep(Form::HandsFirst)));
+        }
     }
 
     #[test]

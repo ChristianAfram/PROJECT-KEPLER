@@ -659,6 +659,9 @@ mod tests {
     use crate::ledger::Food;
     use crate::people::Activity;
     use crate::sim::Sim;
+    use crate::tales::{
+        About, Crowd, Facts, Root, Scene, Spot, Tale, TaleId, Telling, When, WithMyths,
+    };
 
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
     const YEARS_BEFORE: i64 = 10;
@@ -762,6 +765,90 @@ mod tests {
         let total = |n: usize| runs.iter().map(|r| r[n]).sum::<f64>();
         let change = |n: usize| ((total(n) / total(0) - 1.0) * 1000.0) as i64;
         (1..=forms.len()).map(change).collect()
+    }
+
+    /// Whether a people that was taught for so long why it feeds its poor stops doing so
+    /// after so many years in which the store ran bare and people left for want of work.
+    fn gives_in(told_for: Tick, times_taught: i64, bad_years: i64) -> bool {
+        let sim = Sim::found_with(Homeland::Valley, 1, Tradition::Living);
+        let mut world = sim.with_myths(WithMyths::On).into_world();
+        let form = Form::PoorHelped;
+        world.tick = 700 * YEAR;
+        let now = world.tick;
+        let id = TaleId {
+            home: Homeland::Valley,
+            nth: 0,
+        };
+        let telling = Telling {
+            doer: None,
+            hero: None,
+            number: Crowd::All,
+            when: When::LongAgo,
+            place: Scene {
+                land: Homeland::Valley,
+                spot: Spot::Village,
+            },
+            lesson: Moral::Keep(form),
+        };
+        let last_taught = now - YEAR;
+        let facts = Facts {
+            root: Root::Lived,
+            about: About::Way(form),
+            at: world.here(FOUNDING),
+            tick: last_taught - told_for,
+            truly: None,
+            first: telling,
+        };
+        let tales = world.tales.as_mut().expect("tales");
+        tales.facts.insert(id, facts);
+        tales.made.push(Tale {
+            event: FOUNDING,
+            from: [None, None],
+            first: id,
+            telling,
+        });
+        world.customs.held[CustomKind::Sharing as usize] = Custom {
+            form,
+            since: now - 30 * YEAR,
+            event: FOUNDING,
+        };
+        let mut lived = |lesson, tick, event| {
+            world.customs.memories.push(Memory {
+                lesson,
+                tick,
+                event,
+                with: None,
+            });
+        };
+        for n in (0..times_taught).rev() {
+            let tick = last_taught - n * YEAR;
+            let kind = EventKind::TeachingRenewed { tale: id };
+            let taught = world.events.push(tick, kind, &[FOUNDING], &[], None, false);
+            lived(Lesson::Taught, tick, taught);
+        }
+        for n in 0..bad_years {
+            // Any event that is not the founding.
+            lived(Lesson::StoreEmpty, now - n * YEAR, EventId(1));
+            lived(Lesson::LeftWorkless, now - n * YEAR, EventId(1));
+        }
+        drawn_to(&world, CustomKind::Sharing).is_some()
+    }
+
+    #[test]
+    fn a_story_of_how_it_came_about_holds_a_custom_until_the_fifth_bad_year() {
+        // How many bad years in the last twelve it takes.
+        let takes = |told_for, times| {
+            let mut years = 1..=12;
+            years.find(|bad| gives_in(told_for, times, *bad))
+        };
+        assert_eq!(takes(0, 0), Some(2));
+        assert_eq!(takes(0, 1), Some(3));
+        assert_eq!(takes(60 * YEAR, 1), Some(4));
+        // And no more, however old it is and however often it was renewed.
+        for age in [110, 200, 600] {
+            assert_eq!(takes(age * YEAR, 1), Some(5));
+            assert_eq!(takes(age * YEAR, 2), Some(5));
+        }
     }
 
     #[test]
