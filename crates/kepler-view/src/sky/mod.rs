@@ -582,18 +582,18 @@ mod tests {
         fn at(degrees: f32, cloud: f32) -> Self {
             let towards = crate::light::dome::at_height(degrees);
             let look = sun::look(towards, cloud, 0.0);
-            let body = if degrees > 0.0 {
+            // As in `light`: a sun that has set still lights the sky.
+            let bodies = [
                 Shine {
                     towards,
                     lux: look.sun_colour * look.sun_lux,
-                }
-            } else {
+                },
                 Shine {
                     towards: sun::moon_direction(0.0),
                     lux: MOON_COLOUR * look.moon_lux,
-                }
-            };
-            let dome = crate::light::dome::Dome::new(&[body], look.fill_colour * look.fill);
+                },
+            ];
+            let dome = crate::light::dome::Dome::new(&bodies, look.fill_colour * look.fill);
             let bright = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
             let grey = smooth(SHEET.0, SHEET.1, cloud);
             let (_, _, below) = cloud_light(towards, &look, grey, 0.0);
