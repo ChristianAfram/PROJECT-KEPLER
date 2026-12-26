@@ -3,32 +3,35 @@
 //! A home of weight w stands for w homes that fare like it. Nothing is averaged, so bad
 //! luck that stays with a home stays with it. What befalls only some of the w splits
 //! them off; when there are more homes than the settlement keeps, two like homes become
-//! one: which of the two is thrown by their weights, so that on average nothing changes,
+//! one: which of the two is drawn by their weights, so that on average nothing changes,
 //! and it takes the weight of the other.
 //!
 //! Heads are exact, because only homes with as many are joined; as many women, men,
 //! girls and boys, as long as such are left. What the other one owned more or less than
-//! the one that stays goes to the common store and the treasury, or comes from them as
-//! soon as they have it: until then it is owed in [`Owed`], which belongs to the books.
+//! the one that stays is handed on to all homes, to each by what it has, so that the poor
+//! stay poor and the rich rich. The few pennies and grams that cannot be divided go
+//! through the treasury and the store: see [`Owed`], which belongs to the books.
 //!
 //! `approximate`, and an experiment so far: only `kepler-cli bench` asks for it, and it
 //! knows neither gods nor anybody who was seen in full.
 
+use std::cmp::Reverse;
+
 use super::numbers::people as p;
-use super::{Counts, Gone, Home, NOBODY, UNSEEN};
+use super::{Counts, Gone, Home, NO_TRADE, NOBODY, Soul, UNSEEN, slot_of};
 use crate::clock::MONTH;
 use crate::dice::Dice;
-use crate::people::Sex;
+use crate::people::{Sex, daily_need};
 
 /// Into so many parts the homes behind one fall at most when only some of them are hit.
-const PARTS: i64 = 16;
+pub(super) const PARTS: i64 = 16;
 
 /// What joining homes left over, or took too much of: grams and pence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Owed {
     pub food: i64,
     pub money: i64,
-    /// All that ever passed, whichever way.
+    /// All that ever went through the store and the treasury, whichever way.
     pub moved: [i64; 2],
     /// Homes joined: that had only as many heads, also as many of each sex, and also of
     /// each sex as many children.
@@ -180,100 +183,180 @@ impl Counts {
         homes.len() - 1
     }
 
-    /// Join homes until there are no more than are kept.
+    /// Join homes until there are no more than are kept, and of those who moved away
+    /// half as many.
     pub(super) fn thin(&mut self, keep: usize) {
-        if self.homes.len() > keep {
-            let mut dice = Dice::new(self.luck, "homes that stand for others", self.tick);
-            // First only such as have the same people in them, by age and sex; then by
-            // sex; then as many.
-            for strict in (0..3).rev() {
-                while self.homes.len() > keep {
-                    let before = self.homes.len();
-                    self.join_like(before - keep, strict, &mut dice);
-                    if self.homes.len() == before {
-                        break;
-                    }
-                }
-            }
+        let mut dice = Dice::new(self.luck, "homes that stand for others", self.tick);
+        let (now, price) = ((self.tick / MONTH) as i32, self.market.price.max(1));
+        let held = [self.food_here(), self.money_here()];
+        for strict in (0..3).rev() {
+            let kind = |h: &Home| Kind::of_home(h, now, price, strict);
+            let joined = join(&mut self.homes, keep, kind, |h| &mut h.weight, &mut dice);
+            self.owed.joined[strict as usize] += joined;
+            let kind = |g: &Gone| Kind::of_gone(g, now, price, strict);
+            join(&mut self.away, keep / 2, kind, |g| &mut g.weight, &mut dice);
         }
-        // What is over is the village's, and what is owed comes from it.
-        for (owed, held) in [
-            (&mut self.owed.food, &mut self.market.store_g),
-            (&mut self.owed.money, &mut self.market.treasury),
-        ] {
-            let pays = (*owed).max(-*held);
-            *held += pays;
+        // What is over or missing goes to all of them or comes from all, to each by what
+        // they have, so that nobody changes places and who has nothing gets nothing.
+        self.owed.food += held[0] - self.food_here();
+        let pantries = self.homes.iter_mut().map(|h| (h.weight, &mut h.pantry));
+        hand_on(&mut self.owed.food, pantries.collect());
+        self.owed.money += held[1] - self.money_here();
+        let purses = self.homes.iter_mut().map(|h| (h.weight, &mut h.purse));
+        let beyond = self.away.iter_mut().map(|g| (g.weight, &mut g.purse));
+        hand_on(&mut self.owed.money, purses.chain(beyond).collect());
+        // The last pennies are the village's.
+        let stores = [&mut self.market.store_g, &mut self.market.treasury];
+        let owed = [&mut self.owed.food, &mut self.owed.money];
+        for ((owed, store), moved) in owed.into_iter().zip(stores).zip(&mut self.owed.moved) {
+            let pays = (*owed).max(-*store);
+            *store += pays;
             *owed -= pays;
+            *moved += pays.abs();
         }
-    }
-
-    fn join_like(&mut self, many: usize, strict: u32, dice: &mut Dice) {
-        let now = (self.tick / MONTH) as i32;
-        let price = self.market.price.max(1);
-        let mut order: Vec<(Kind, usize)> = Vec::with_capacity(self.homes.len());
-        order.extend(
-            self.homes
-                .iter()
-                .enumerate()
-                .map(|(n, home)| (Kind::of(home, now, price, strict), n)),
-        );
-        order.sort_unstable_by_key(|(kind, n)| (kind.heads, kind.fares, kind.oldest, *n));
-        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
-        for two in order.windows(2) {
-            let [(a, n), (b, m)] = two else { continue };
-            let (n, m) = (*n, *m);
-            if a.heads == b.heads {
-                let weights = self.homes[n].weight as f64 * self.homes[m].weight as f64;
-                pairs.push((weights * (1.0 + a.unlike(b)), n, m));
-            }
-        }
-        pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut gone = vec![false; self.homes.len()];
-        let mut taken = gone.clone();
-        let mut left = many;
-        for (_, a, b) in pairs {
-            if left == 0 {
-                break;
-            }
-            if taken[a] || taken[b] {
-                continue;
-            }
-            (taken[a], taken[b]) = (true, true);
-            left -= 1;
-            let both = self.homes[a].weight + self.homes[b].weight;
-            let a_stays = (dice.below(both as usize) as i64) < self.homes[a].weight;
-            let (stays, goes) = if a_stays { (a, b) } else { (b, a) };
-            let weight = self.homes[goes].weight;
-            let food = weight * (self.homes[goes].pantry - self.homes[stays].pantry);
-            let money = weight * (self.homes[goes].purse - self.homes[stays].purse);
-            self.owed.food += food;
-            self.owed.money += money;
-            self.owed.moved[0] += food.abs();
-            self.owed.moved[1] += money.abs();
-            self.owed.joined[strict as usize] += 1;
-            self.homes[stays].weight = both;
-            gone[goes] = true;
-        }
-        let mut gone = gone.into_iter();
-        self.homes.retain(|_| !gone.next().unwrap_or(false));
     }
 }
 
+/// Join what is of a kind until no more than `keep` are left or none are alike. Returns
+/// how many went.
+fn join<T>(
+    all: &mut Vec<T>,
+    keep: usize,
+    kind: impl Fn(&T) -> Kind,
+    weight: impl Fn(&mut T) -> &mut i64,
+    dice: &mut Dice,
+) -> i64 {
+    let before = all.len();
+    if before <= keep {
+        return 0;
+    }
+    let mut kinds: Vec<Kind> = all.iter().map(kind).collect();
+    while all.len() > keep {
+        let pairs = pair(&kinds, all.len() - keep, dice);
+        if pairs.is_empty() {
+            break;
+        }
+        for (stays, goes) in pairs {
+            let more = std::mem::take(&mut kinds[goes].weight);
+            kinds[stays].weight += more;
+            *weight(&mut all[stays]) += more;
+            *weight(&mut all[goes]) = 0;
+        }
+        all.retain_mut(|one| *weight(one) > 0);
+        kinds.retain(|kind| kind.weight > 0);
+    }
+    (before - all.len()) as i64
+}
+
+/// Hand `owed` on to those who hold such goods, in proportion, as far as whole numbers
+/// for each of the homes behind them go.
+fn hand_on(owed: &mut i64, mut holders: Vec<(i64, &mut i64)>) {
+    // The lightest come last, so that little is left.
+    holders.sort_by_key(|(weight, _)| Reverse(*weight));
+    let total: i128 = holders
+        .iter()
+        .map(|(weight, held)| i128::from(*weight) * i128::from(**held))
+        .sum();
+    let (all, mut so_far, mut given) = (i128::from(*owed), 0, 0);
+    for (weight, held) in holders {
+        if *held == 0 {
+            continue;
+        }
+        let weight = i128::from(weight);
+        so_far += weight * i128::from(*held);
+        let gets = (all * so_far / total - given) / weight;
+        let gets = gets.max(-i128::from(*held));
+        given += gets * weight;
+        *held += gets as i64;
+    }
+    *owed -= given as i64;
+}
+
+/// So many of the next in line each is held against.
+const NEXT: usize = 6;
+
+/// At most `many` pairs of homes to be joined: who stays and who goes. The light and
+/// the like are joined first; who stays is drawn by weight.
+fn pair(kinds: &[Kind], many: usize, dice: &mut Dice) -> Vec<(usize, usize)> {
+    let mut order: Vec<usize> = (0..kinds.len()).collect();
+    order.sort_unstable_by_key(|n| {
+        let kind = &kinds[*n];
+        (kind.heads, kind.fares, kind.trades, kind.oldest, *n)
+    });
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (at, a) in order.iter().enumerate() {
+        for b in order[at + 1..].iter().take(NEXT) {
+            let (one, other) = (&kinds[*a], &kinds[*b]);
+            if one.heads != other.heads {
+                break;
+            }
+            let apart = one.weight as f64 * other.weight as f64 * one.unlike(other);
+            pairs.push((apart, *a, *b));
+        }
+    }
+    let nearest = |a: &(f64, usize, usize), b: &(f64, usize, usize)| {
+        a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2)))
+    };
+    // Mostly the first few are enough, so the others are sorted only if not.
+    let front = pairs.len().min(4 * many);
+    if front < pairs.len() {
+        pairs.select_nth_unstable_by(front, nearest);
+    }
+    pairs[..front].sort_unstable_by(nearest);
+    let mut taken = vec![false; kinds.len()];
+    let mut joined = Vec::new();
+    for at in 0..pairs.len() {
+        if joined.len() == many {
+            break;
+        }
+        if at == front {
+            pairs[front..].sort_unstable_by(nearest);
+        }
+        let (_, a, b) = pairs[at];
+        if !taken[a] && !taken[b] {
+            (taken[a], taken[b]) = (true, true);
+            let a_older = (kinds[a].oldest, a) < (kinds[b].oldest, b);
+            joined.push(if a_older { (a, b) } else { (b, a) });
+        }
+    }
+    // Each stays with the chance of its weight, but all are drawn by one throw: where
+    // the older one has stayed, the younger one is the likelier in the next pair of
+    // that age. So no generation grows or shrinks by the lot.
+    joined.sort_unstable_by_key(|(older, _)| (kinds[*older].oldest, *older));
+    let mut lot = dice.unit();
+    for (stays, goes) in &mut joined {
+        let (older, younger) = (kinds[*stays].weight, kinds[*goes].weight);
+        lot += older as f64 / (older + younger) as f64;
+        if lot >= 1.0 {
+            lot -= 1.0;
+        } else {
+            std::mem::swap(stays, goes);
+        }
+    }
+    joined
+}
+
 /// What makes two homes alike.
+#[derive(Default)]
 struct Kind {
+    weight: i64,
     /// Women, men, girls and boys: what must be the same.
     heads: u32,
     /// Whether they lack food, work or strength.
     fares: u8,
+    /// How many of each trade, four bits each.
+    trades: u32,
     oldest: i32,
-    days: f64,
+    /// Days that their food and their silver last.
+    food: f64,
+    silver: f64,
     health: f64,
 }
 
 impl Kind {
-    fn of(home: &Home, now: i32, price: i64, strict: u32) -> Self {
-        let mut heads = 0;
-        for soul in &home.souls {
+    fn of(souls: &[Soul], now: i32, strict: u32) -> Self {
+        let (mut heads, mut trades) = (0, 0);
+        for soul in souls {
             let grown = soul.age(now) >= 14;
             let sex = u32::from(soul.sex == Sex::Male);
             let place = match strict {
@@ -282,24 +365,55 @@ impl Kind {
                 _ => 0,
             };
             heads += 1 << (8 * place);
+            let slot = slot_of(soul.trade);
+            if (trades >> (4 * slot)) & 15 < 15 {
+                trades += 1 << (4 * slot);
+            }
         }
-        let ails = home.souls.iter().any(|s| s.hungry || s.weak);
-        let owns = home.pantry + home.purse * 1000 / price;
-        let health: i64 = home.souls.iter().map(|s| i64::from(s.health)).sum();
+        let health: i64 = souls.iter().map(|s| i64::from(s.health)).sum();
         Self {
             heads,
-            fares: u8::from(home.short) + 2 * u8::from(ails) + 4 * u8::from(home.workless),
-            oldest: home.souls.iter().map(|s| s.born).min().unwrap_or(0),
-            days: owns as f64 / home.need.max(1) as f64,
-            health: health as f64 / home.souls.len().max(1) as f64,
+            trades,
+            oldest: souls.iter().map(|s| s.born).min().unwrap_or(0),
+            health: health as f64 / souls.len().max(1) as f64,
+            ..Self::default()
         }
     }
 
+    fn of_home(home: &Home, now: i32, price: i64, strict: u32) -> Self {
+        let ails = home.souls.iter().any(|s| s.hungry || s.weak);
+        let need = home.need.max(1);
+        Self {
+            weight: home.weight,
+            fares: u8::from(home.short) + 2 * u8::from(ails) + 4 * u8::from(home.workless),
+            food: home.pantry as f64 / need as f64,
+            silver: (home.purse * 1000 / price) as f64 / need as f64,
+            ..Self::of(&home.souls, now, strict)
+        }
+    }
+
+    fn of_gone(gone: &Gone, now: i32, price: i64, strict: u32) -> Self {
+        let need: i64 = gone.souls.iter().map(|s| daily_need(s.age(now))).sum();
+        Self {
+            weight: gone.weight,
+            silver: (gone.purse * 1000 / price) as f64 / need.max(1) as f64,
+            ..Self::of(&gone.souls, now, strict)
+        }
+    }
+
+    /// Never nothing, so that light ones go before heavy ones.
     fn unlike(&self, other: &Self) -> f64 {
         let years = f64::from((self.oldest - other.oldest).abs()) / 12.0;
-        f64::from(self.fares.abs_diff(other.fares).min(1)) * 4.0
+        let trades = (0..=NO_TRADE)
+            .map(|slot| [self.trades, other.trades].map(|t| (t >> (4 * slot)) & 15))
+            .map(|[a, b]| a.abs_diff(b))
+            .sum::<u32>();
+        let share = |a: f64, b: f64| (a - b).abs() / (a + b + 1.0);
+        0.2 + f64::from(self.fares.abs_diff(other.fares).min(1)) * 4.0
+            + f64::from(trades)
             + years / 10.0
-            + (self.days - other.days).abs() / 30.0
+            + share(self.food, other.food)
+            + 2.0 * share(self.silver, other.silver)
             + (self.health - other.health).abs() / f64::from(p::WEAK_AT)
     }
 }
@@ -308,6 +422,34 @@ impl Kind {
 mod tests {
     use super::*;
     use crate::{Homeland, Sim};
+
+    /// Else the light ones, or the old, would slowly win.
+    #[test]
+    fn who_stays_is_drawn_by_weight() {
+        let mut dice = Dice::new(1, "pairs", 0);
+        let kinds = |weights: [i64; 6]| {
+            let of = |(n, weight)| Kind {
+                weight,
+                oldest: n as i32 / 2 * 1_000 + n as i32,
+                heads: n as u32 / 2,
+                ..Kind::default()
+            };
+            weights.into_iter().enumerate().map(of).collect::<Vec<_>>()
+        };
+        let weights = [1, 9, 30, 10, 5, 5];
+        let (kinds, throws) = (kinds(weights), 40_000);
+        let mut stayed = [0; 6];
+        for _ in 0..throws {
+            for (stays, _) in pair(&kinds, 3, &mut dice) {
+                stayed[stays] += 1;
+            }
+        }
+        for (n, stayed) in stayed.into_iter().enumerate() {
+            let meant = weights[n] as f64 / (weights[n] + weights[n ^ 1]) as f64;
+            let share = f64::from(stayed) / f64::from(throws);
+            assert!((share - meant).abs() < 0.0125, "{n}: {share} for {meant}");
+        }
+    }
 
     fn town(land: Homeland, seed: u64, villages: i64) -> Counts {
         Counts::of(Sim::found(land, seed).world()).as_large_as(villages)

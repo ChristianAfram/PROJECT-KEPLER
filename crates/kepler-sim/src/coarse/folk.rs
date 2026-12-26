@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 
 use super::log::Told;
 use super::numbers::{demography as d, fever as v, migration as m, people as p};
-use super::weigh::how_many;
+use super::weigh::{PARTS, how_many};
 use super::{
     Counts, Death, Fates, Gone, Home, Lived, NO_TRADE, NOBODY, Soul, homes, next_number, slot_of,
     told, trade_slot,
@@ -376,8 +376,12 @@ impl Counts {
 
     fn births(&mut self, dice: &mut Dice, now: i32) {
         let mut born = 0;
-        for h in 0..self.homes.len() {
-            for n in 0..self.homes[h].souls.len() {
+        // Of those that parted from the others here: who is still to be asked.
+        let (first, mut parted) = (self.homes.len(), Vec::new());
+        let mut h = 0;
+        while h < self.homes.len() {
+            let from = h.checked_sub(first).map_or(0, |at| parted[at]);
+            for n in from..self.homes[h].souls.len() {
                 let mother = &self.homes[h].souls[n];
                 let may = (mother.sex == Sex::Female)
                     & mother.wed
@@ -395,22 +399,27 @@ impl Counts {
                 if many == 0 {
                     continue;
                 }
-                let of = Self::part(&mut self.homes, h, many);
-                let home = &mut self.homes[of];
-                home.souls[n].last_birth = now;
-                let sex = if dice.chance(0.5) {
-                    Sex::Female
-                } else {
-                    Sex::Male
-                };
-                let id = next_number(&mut self.numbered);
-                let mut child = Soul::new(id, now, sex, Occupation::Child, mother.family);
-                child.mother = mother.id;
-                child.father = home.husband(&mother).map_or(NOBODY, |f| f.id);
-                home.souls.push(child);
-                home.settled = false;
+                let girls = how_many(dice, many, 0.5);
+                for (sex, heads) in [(Sex::Female, girls), (Sex::Male, many - girls)] {
+                    if heads == 0 {
+                        continue;
+                    }
+                    let of = Self::part(&mut self.homes, h, heads);
+                    if of != h {
+                        parted.push(n + 1);
+                    }
+                    let home = &mut self.homes[of];
+                    home.souls[n].last_birth = now;
+                    let id = next_number(&mut self.numbered);
+                    let mut child = Soul::new(id, now, sex, Occupation::Child, mother.family);
+                    child.mother = mother.id;
+                    child.father = home.husband(&mother).map_or(NOBODY, |f| f.id);
+                    home.souls.push(child);
+                    home.settled = false;
+                }
                 born += many;
             }
+            h += 1;
         }
         self.census.born += born;
         self.year.born += born as u32;
@@ -457,66 +466,74 @@ impl Counts {
                 let suits = |(h, b): &(usize, i32)| {
                     *h != bride_home && ((now - b) / 12 - age).abs() <= d::MARRIAGE_AGE_GAP
                 };
-                let homes = &self.homes;
-                let suitors = men.iter().filter(|m| suits(m)).map(|m| homes[m.0].weight);
-                let suitors = suitors.sum::<i64>();
-                if suitors == 0 {
-                    continue;
+                // Each of the brides behind this one looks for herself, or as many as
+                // there are of him.
+                let mut left = self.homes[bride_home].weight;
+                let part = (left + PARTS - 1) / PARTS;
+                while left > 0 {
+                    let homes = &self.homes;
+                    let suitors = men.iter().filter(|m| suits(m)).map(|m| homes[m.0].weight);
+                    let suitors = suitors.sum::<i64>();
+                    if suitors == 0 {
+                        break;
+                    }
+                    let mut nth = dice.below(suitors as usize) as i64;
+                    let at = (0..men.len()).filter(|i| suits(&men[*i])).find(|i| {
+                        nth -= homes[men[*i].0].weight;
+                        nth < 0
+                    });
+                    let Some(at) = at else {
+                        break;
+                    };
+                    let (groom_home, groom_born) = men[at];
+                    let grooms = homes[groom_home].weight;
+                    let brides = left.min(grooms.max(part));
+                    left -= brides;
+                    let find = |home: &Home, sex: Sex, born: i32| {
+                        let mut souls = home.souls.iter();
+                        souls.position(|s| s.sex == sex && s.born == born && free(s))
+                    };
+                    let (Some(bride), Some(groom)) = (
+                        find(&homes[bride_home], Sex::Female, born),
+                        find(&homes[groom_home], Sex::Male, groom_born),
+                    ) else {
+                        break;
+                    };
+                    let mut chance = d::WEDDING_CHANCE;
+                    if !ample {
+                        chance *= d::SHORT_STORE_FACTOR;
+                    }
+                    if homes[bride_home].souls[bride].hungry
+                        || homes[groom_home].souls[groom].hungry
+                    {
+                        chance *= d::HUNGRY_FACTOR;
+                    }
+                    let couples = how_many(dice, brides, chance).min(grooms);
+                    if couples == 0 {
+                        continue;
+                    }
+                    let room = |host: usize, guest: usize, who: usize| {
+                        let mouths = homes[host].souls.len() + homes[guest].movers(who).len();
+                        (mouths <= roof).then_some(host)
+                    };
+                    let under = room(groom_home, bride_home, bride)
+                        .or_else(|| room(bride_home, groom_home, groom));
+                    if under.is_none() && plots <= 0 {
+                        continue;
+                    }
+                    if couples == grooms {
+                        men.swap_remove(at);
+                    }
+                    let his = Self::part(&mut self.homes, groom_home, couples);
+                    let hers = Self::part(&mut self.homes, bride_home, couples);
+                    let under = under.map(|host| if host == groom_home { his } else { hers });
+                    self.marry((his, groom), (hers, bride), under);
+                    plots -= couples * i64::from(under.is_none());
+                    for h in [his, hers] {
+                        plots += couples * i64::from(self.homes[h].souls.is_empty());
+                    }
+                    wed += couples;
                 }
-                let mut nth = dice.below(suitors as usize) as i64;
-                let at = (0..men.len()).filter(|i| suits(&men[*i])).find(|i| {
-                    nth -= homes[men[*i].0].weight;
-                    nth < 0
-                });
-                let Some(at) = at else {
-                    continue;
-                };
-                let (groom_home, groom_born) = men[at];
-                let find = |home: &Home, sex: Sex, born: i32| {
-                    let mut souls = home.souls.iter();
-                    souls.position(|s| s.sex == sex && s.born == born && free(s))
-                };
-                let (Some(bride), Some(groom)) = (
-                    find(&self.homes[bride_home], Sex::Female, born),
-                    find(&self.homes[groom_home], Sex::Male, groom_born),
-                ) else {
-                    continue;
-                };
-                let mut chance = d::WEDDING_CHANCE;
-                if !ample {
-                    chance *= d::SHORT_STORE_FACTOR;
-                }
-                if self.homes[bride_home].souls[bride].hungry
-                    || self.homes[groom_home].souls[groom].hungry
-                {
-                    chance *= d::HUNGRY_FACTOR;
-                }
-                let couples = how_many(dice, self.homes[bride_home].weight, chance);
-                let couples = couples.min(self.homes[groom_home].weight);
-                if couples == 0 {
-                    continue;
-                }
-                let room = |host: usize, guest: usize, who: usize| {
-                    let mouths = self.homes[host].souls.len() + self.homes[guest].movers(who).len();
-                    (mouths <= roof).then_some(host)
-                };
-                let under = room(groom_home, bride_home, bride)
-                    .or_else(|| room(bride_home, groom_home, groom));
-                if under.is_none() && plots <= 0 {
-                    continue;
-                }
-                if couples == self.homes[groom_home].weight {
-                    men.swap_remove(at);
-                }
-                let his = Self::part(&mut self.homes, groom_home, couples);
-                let hers = Self::part(&mut self.homes, bride_home, couples);
-                let under = under.map(|host| if host == groom_home { his } else { hers });
-                self.marry((his, groom), (hers, bride), under);
-                plots -= couples * i64::from(under.is_none());
-                for h in [his, hers] {
-                    plots += couples * i64::from(self.homes[h].souls.is_empty());
-                }
-                wed += couples;
             }
         }
         self.year.wed += wed as u32;
@@ -642,9 +659,11 @@ impl Counts {
             if home.short && home.short_days >= m::HUNGER_AFTER_DAYS && home.may_travel(&fit, now) {
                 let many = how_many(dice, home.weight, self.hunger_chance(home, mouths));
                 if many > 0 {
-                    let h = Self::part(&mut self.homes, h, many);
-                    hungry += self.depart(h, &fit, now);
-                    continue;
+                    let of = Self::part(&mut self.homes, h, many);
+                    hungry += self.depart(of, &fit, now);
+                    if of == h {
+                        continue;
+                    }
                 }
             }
             let home = &self.homes[h];
@@ -663,12 +682,14 @@ impl Counts {
             } else {
                 how_many(dice, weight, m::LONE_LEAVE)
             };
+            let travels = home.may_travel(&fit, now);
             if many > 0 {
                 let goer = *dice.pick(&lone);
-                let h = Self::part(&mut self.homes, h, many);
-                workless += self.depart(h, &[goer], now);
-            } else if home.may_travel(&fit, now) {
-                let many = how_many(dice, weight, m::IDLE_HOUSEHOLD_LEAVE);
+                let of = Self::part(&mut self.homes, h, many);
+                workless += self.depart(of, &[goer], now);
+            }
+            if many < weight && travels {
+                let many = how_many(dice, weight - many, m::IDLE_HOUSEHOLD_LEAVE);
                 if many > 0 {
                     let h = Self::part(&mut self.homes, h, many);
                     workless += self.depart(h, &fit, now);
@@ -747,10 +768,10 @@ impl Counts {
 
     // ---- arriving ----------------------------------------------------------
 
-    /// Returns whether anybody came.
+    /// So many households think of coming, all of one mind. Returns whether any came.
     fn arriving(&mut self, many: i64, dice: &mut Dice, now: i32) -> bool {
         if self.homes.is_empty() {
-            return self.resettle(dice, now);
+            return self.resettle(many, dice, now);
         }
         if self.market.band != StoreBand::Ample {
             return false;
@@ -784,7 +805,7 @@ impl Counts {
     }
 
     /// Nobody is left: whoever comes brings food until past the harvest, and seed.
-    fn resettle(&mut self, dice: &mut Dice, now: i32) -> bool {
+    fn resettle(&mut self, many: i64, dice: &mut Dice, now: i32) -> bool {
         let watered = match self.homeland.profile().crop.drinks {
             Drinks::Soil => self.waters.soil_band == SoilBand::Good,
             Drinks::River => self.waters.river_band != RiverBand::Low,
@@ -792,82 +813,96 @@ impl Counts {
         if self.fields.stage != FieldStage::Fallow
             || !watered
             || !dice.chance(m::ARRIVE_FOR_WORK)
-            || !self.welcome(ArriveReason::Work, 1, dice, now)
+            || !self.welcome(ArriveReason::Work, many, dice, now)
         {
             return false;
         }
         self.recount(false);
-        let food = (self.horizon_days() + m::PROVISIONS_SPARE_DAYS) * self.need;
-        if let Some(home) = self.homes.last_mut() {
-            home.pantry += food;
-            self.food.carried_in += food;
+        let days = self.horizon_days() + m::PROVISIONS_SPARE_DAYS;
+        for home in &mut self.homes {
+            home.pantry += days * home.need;
+            self.food.carried_in += home.weight * days * home.need;
         }
         true
     }
 
     fn welcome(&mut self, reason: ArriveReason, many: i64, dice: &mut Dice, now: i32) -> bool {
         let grown = |g: &Gone| g.souls.iter().any(|s| s.age(now) >= m::ADULT_AGE);
-        let mut known = (0..self.away.len())
-            .filter(|g| now - self.away[*g].since <= MAX_AWAY && grown(&self.away[*g]));
-        let room = self.houses() < i64::from(self.land.home_plots);
-        let (mut home, back) = match known.next().filter(|_| dice.chance(m::RETURN_SHARE)) {
-            Some(gone) if room => {
-                let gone = if self.away[gone].weight > many {
-                    self.away[gone].weight -= many;
-                    Gone {
-                        weight: many,
-                        ..self.away[gone].clone()
-                    }
-                } else {
-                    self.away.remove(gone)
-                };
-                let mut home = Home {
-                    weight: gone.weight,
-                    house: gone.house,
-                    souls: gone.souls,
-                    purse: gone.purse,
-                    ..Home::default()
-                };
-                for soul in &mut home.souls {
-                    soul.hunger = 0;
-                    soul.health = soul.health.max((MAX * 3 / 4) as i16);
-                }
-                self.census.returned += home.weight * home.souls.len() as i64;
-                (home, true)
-            }
-            Some(_) => return false,
-            None if !self.homes.is_empty() && !self.customs.takes_strangers() => return false,
-            None if room => {
-                let home = self.strangers(many, dice, now);
-                self.census.came += many * home.souls.len() as i64;
-                (home, false)
-            }
-            None => return false,
+        let known = |g: &Gone| now - g.since <= MAX_AWAY && grown(g);
+        let room = i64::from(self.land.home_plots) - self.houses();
+        let many = many.min(room.max(1));
+        let wanted = if self.away.iter().any(known) {
+            how_many(dice, many, m::RETURN_SHARE)
+        } else {
+            0
         };
-        home.recount(now);
-        home.pantry = PACK_DAYS * home.need;
-        self.food.carried_in += home.weight * home.pantry;
-        let (heads, all) = (
-            told(home.souls.len()),
-            home.weight * home.souls.len() as i64,
-        );
-        self.homes.push(home);
-        self.greet(all as usize);
+        if room <= 0 {
+            return false;
+        }
+        let mut came = Vec::new();
+        let (mut back, mut heads) = (0, 0);
+        while back < wanted {
+            let Some(at) = self.away.iter().position(known) else {
+                break;
+            };
+            let left = wanted - back;
+            let gone = if self.away[at].weight > left {
+                self.away[at].weight -= left;
+                Gone {
+                    weight: left,
+                    ..self.away[at].clone()
+                }
+            } else {
+                self.away.remove(at)
+            };
+            let mut home = Home {
+                weight: gone.weight,
+                house: gone.house,
+                souls: gone.souls,
+                purse: gone.purse,
+                ..Home::default()
+            };
+            for soul in &mut home.souls {
+                soul.hunger = 0;
+                soul.health = soul.health.max((MAX * 3 / 4) as i16);
+            }
+            back += home.weight;
+            heads += home.weight * home.souls.len() as i64;
+            came.push(home);
+        }
+        let returned = heads;
+        self.census.returned += returned;
+        let first = self.numbered;
+        if back < many && (self.homes.is_empty() || self.customs.takes_strangers()) {
+            let home = self.strangers(many - back, dice, now);
+            let all = home.weight * home.souls.len() as i64;
+            self.census.came += all;
+            heads += all;
+            came.push(home);
+        }
+        if came.is_empty() {
+            return false;
+        }
+        for mut home in came {
+            home.recount(now);
+            home.pantry = PACK_DAYS * home.need;
+            self.food.carried_in += home.weight * home.pantry;
+            self.homes.push(home);
+        }
+        self.greet(heads as usize);
         let mut because = vec![self.market.haul, self.market.band_event];
         because.sort_by_key(|c| Reverse(*c));
         because.extend(self.customs.departure(CustomKind::Newcomers));
-        let first = self.numbered - if back { 0 } else { u32::from(heads) };
-        let back = if back { told(all) } else { 0 };
         let event = self.tell(
             Told::Came {
-                heads: told(all),
-                back,
+                heads: told(heads),
+                back: told(returned),
                 reason,
                 first,
             },
             &because,
         );
-        self.moves.come(all, true);
+        self.moves.come(heads, true);
         self.moves.arrival = Some((event, self.tick));
         true
     }
