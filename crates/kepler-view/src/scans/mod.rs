@@ -101,6 +101,9 @@ pub struct LandScans {
     own_normal: Handle<Image>,
     #[texture(110, dimension = "2d_array")]
     own_arm: Handle<Image>,
+    /// What stands on the ground, see [`crate::settlement::contact`].
+    #[texture(111)]
+    contact: Handle<Image>,
 }
 
 impl MaterialExtension for LandScans {
@@ -226,6 +229,7 @@ fn load(
             own_colour,
             own_normal,
             own_arm,
+            contact: worn.contact.clone(),
         },
     });
     let built = builts.add(Built {

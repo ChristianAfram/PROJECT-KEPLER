@@ -16,7 +16,7 @@ import bevy_pbr::render::{
 
 import kepler_view::scans::meadow::{
     noise, lum, breadth, patches, turned, meadow, growth, turf,
-    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M,
+    AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M, standing, FOOT_SPAN_M,
 };
 
 struct Look {
@@ -38,6 +38,11 @@ struct Look {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var repeat: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var clamped: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var footings: texture_2d<f32>;
+
+// How short a meadow is grazed and how tall it is left, about its season's height.
+const GRAZED: f32 = 0.6;
+const RANK: f32 = 1.75;
 
 // Kinds, as in grass/patch.rs.
 const GRASS: i32 = 0;
@@ -115,7 +120,13 @@ fn pose(world: vec3<f32>, data: vec4<f32>, life: vec2<f32>, uv: vec2<f32>, time:
     if end > 150.0 && kind != REED {
         grow *= smoothstep(40.0, 75.0, away);
     }
-    let tall = stature(kind, tone) * grow;
+    var tall = stature(kind, tone) * grow;
+    if kind == GRASS || kind == STALK {
+        // Grazed short here and left rank there, as the ground is coloured, and
+        // in tussocks within that.
+        tall *= mix(GRAZED, RANK, smoothstep(0.36, 0.70, standing(root.xz)))
+            * mix(0.7, 1.35, smoothstep(0.3, 0.7, noise(root.xz / 2.7 + 5.0)));
+    }
     if tall < 0.04 {
         return Posed(root - vec3(0.0, 0.1, 0.0), root, share);
     }
@@ -160,7 +171,11 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let patchy = noise(now.root.xz / 4.3) * 0.6 + noise(now.root.xz / 1.6) * 0.4;
     let shade = mix(0.92, 1.08, fract(tone * 7.31)) * mix(0.9, 1.1, patchy);
     let warm = mix(vec3(0.95, 1.01, 1.03), vec3(1.04, 1.0, 0.93), fract(tone * 13.7));
-    out.color = vec4(ground_colour(now.root.xz) * shade * warm, 1.0);
+    // Out of the sky's sight at the foot of walls.
+    let foot = vec2(now.root.x, -now.root.z) / FOOT_SPAN_M + 0.5;
+    let shut = textureSampleLevel(footings, clamped, foot, 0.0).r
+        * f32(all(abs(foot - 0.5) < vec2(0.499)));
+    out.color = vec4(ground_colour(now.root.xz) * shade * warm * (1.0 - 0.3 * shut), 1.0);
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = index;

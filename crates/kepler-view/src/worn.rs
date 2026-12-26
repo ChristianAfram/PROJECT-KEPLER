@@ -13,6 +13,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::valley::Valley;
 
 use crate::road::track as road;
+use crate::settlement::contact;
 use crate::settlement::projects::{self, Marks};
 use crate::settlement::shrines::{self, Sanctuaries};
 use crate::settlement::{plan, ways};
@@ -32,6 +33,9 @@ pub const YARD: usize = 3;
 #[derive(Resource)]
 pub struct Worn {
     pub image: Handle<Image>,
+    /// What stands on the ground, see [`contact`].
+    pub contact: Handle<Image>,
+    stands: Vec<u8>,
     texels: Vec<[u8; 4]>,
     /// South-west corner, valley metres.
     corner: Vec2,
@@ -62,6 +66,8 @@ impl Worn {
     pub(crate) fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
         let mut worn = Self {
             image: Handle::default(),
+            contact: Handle::default(),
+            stands: Vec::new(),
             texels: Vec::new(),
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
@@ -70,6 +76,7 @@ impl Worn {
         };
         worn.draw(valley, 0);
         worn.image = images.add(worn.picture());
+        worn.contact = images.add(worn.footings());
         worn
     }
 
@@ -169,6 +176,22 @@ impl Worn {
             });
         }
         self.works = works;
+        self.stands = contact::draw(valley, built);
+    }
+
+    fn footings(&self) -> Image {
+        let side = contact::SIDE as u32;
+        Image::new(
+            Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.stands.clone(),
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
     }
 
     fn picture(&self) -> Image {
@@ -202,6 +225,7 @@ impl Worn {
             self.draw(valley, built);
             // Same handle, so every material keeps showing it.
             let _ = images.insert(&self.image, self.picture());
+            let _ = images.insert(&self.contact, self.footings());
         }
     }
 }
