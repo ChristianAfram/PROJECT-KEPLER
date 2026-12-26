@@ -22,6 +22,8 @@ const PAYLOAD_AT: usize = 8 + 4 + 32;
 
 static PLANET: LazyLock<Planet> = LazyLock::new(|| Planet::new(SEED));
 
+/// The one founding of these gates. Ties between people come in here, by the switch
+/// `KEPLER_TIES`, as soon as a world of many can be founded with them.
 fn begun(gods: WithGods) -> Continent {
     Continent::among(PLANET.clone(), gods).expect("room for four villages")
 }
@@ -46,6 +48,11 @@ fn same(a: &Continent, b: &Continent) {
     assert!(a.villages() == b.villages());
     assert_eq!(a.orders(), b.orders());
     assert_eq!(a.trade(), b.trade());
+    let names = |c: &Continent| {
+        let ids = c.villages().iter().map(|v| c.name(v.id).to_string());
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(names(a), names(b));
     assert_eq!(b.audit(), NOTHING);
 }
 
@@ -268,6 +275,14 @@ fn a_world_of_version_1_still_loads() {
     assert_eq!(now.audit(), NOTHING);
     assert_eq!(now.tick(), 12 * YEAR + 4 * MONTH);
     assert_eq!(now.orders().len(), 5);
+    // It is from before villages had names. They get them now, with the great events
+    // that their histories still tell of; heads are counted from now on.
+    for village in now.villages() {
+        let annals = village.annals();
+        assert!(!annals.name().is_empty());
+        assert_eq!(annals.names()[0].since, 0);
+        assert_eq!(annals.people().count(), 1);
+    }
     let Life::Full(sim) = &now.villages()[3].life else {
         panic!("nobody looks at it");
     };

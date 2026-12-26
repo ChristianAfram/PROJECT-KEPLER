@@ -28,7 +28,9 @@ use crate::settlements::{Settlement, Settlements};
 /// Goes up whenever a part is added or read in another way. Files of older versions go
 /// on being read. A full world inside is written as [`save::VERSION`] says, which the
 /// file has as well.
-pub const VERSION: u32 = 1;
+///
+/// 1: before villages had names and annals. They get them when it is read.
+pub const VERSION: u32 = 2;
 pub const MAGIC: [u8; 8] = *b"KEPLERPL";
 
 const CHECKSUM_AT: usize = MAGIC.len() + 4;
@@ -128,7 +130,7 @@ impl Continent {
         } = self;
         let written = on_threads(villages.all(), threads, |_, village| {
             let bytes = village.write();
-            let again = Settlement::read(village.id, &bytes, save::VERSION)?;
+            let again = Settlement::read(village.id, &bytes, VERSION, save::VERSION)?;
             let same = again == *village;
             same.then_some(bytes).ok_or(SaveError::Corrupt)
         });
@@ -158,7 +160,7 @@ impl Continent {
         threads: usize,
         planet: impl FnOnce(u64) -> Planet,
     ) -> Result<Self, SaveError> {
-        version_of(bytes)?;
+        let version = version_of(bytes)?;
         let checksum = bytes.get(CHECKSUM_AT..PAYLOAD_AT);
         let (checksum, payload) = checksum
             .zip(bytes.get(PAYLOAD_AT..))
@@ -171,7 +173,7 @@ impl Continent {
         card.can_be_opened()?;
         let villages = row(parts.bytes(VILLAGES).ok_or(SaveError::Corrupt)?)?;
         let villages = on_threads(&villages, threads, |n, bytes| {
-            Settlement::read(SettlementId(n as u32), bytes, card.worlds)
+            Settlement::read(SettlementId(n as u32), bytes, version, card.worlds)
         });
         let villages = villages.into_iter().collect::<Result<Vec<_>, _>>()?;
         let frame = parts.bytes(FRAME).ok_or(SaveError::Corrupt)?;
@@ -188,7 +190,7 @@ impl Continent {
         let ways = Ways::from_history(&planet, ways).map_err(|_| SaveError::Corrupt)?;
         let living = villages.all().iter().filter(|v| v.over.is_none());
         let at = living.map(|v| (v.site, v.id)).collect();
-        let continent = Self {
+        let mut continent = Self {
             planet,
             ways,
             villages,
@@ -196,7 +198,13 @@ impl Continent {
             trade,
         };
         let sound = continent.card() == card && continent.is_possible();
-        sound.then_some(continent).ok_or(SaveError::Corrupt)
+        if !sound {
+            return Err(SaveError::Corrupt);
+        }
+        if version == 1 {
+            continent.name_villages();
+        }
+        Ok(continent)
     }
 
     fn is_possible(&self) -> bool {

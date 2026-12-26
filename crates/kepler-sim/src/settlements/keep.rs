@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{Life, Place, Settlement, Settlements};
+use super::{Annals, Life, Place, Settlement, Settlements};
 use crate::clock::{MONTH, Tick};
 use crate::coarse::look::Unwatched;
 use crate::ids::{EventId, SettlementId};
@@ -20,6 +20,8 @@ const LOCALE: u8 = 4;
 /// Where somebody looks, or as it was left.
 const FULL: u8 = 5;
 const LEFT: u8 = 6;
+/// Since version 2.
+const ANNALS: u8 = 7;
 
 impl Settlement {
     pub(crate) fn write(&self) -> Vec<u8> {
@@ -36,6 +38,7 @@ impl Settlement {
             came,
             cited,
             numbers: _,
+            annals,
         } = self;
         let mut out = Vec::new();
         let how = (site, founding, mother, sent_by, over, numbered);
@@ -58,11 +61,18 @@ impl Settlement {
             }
         };
         put(&mut out, LOCALE, &locale);
+        put(&mut out, ANNALS, annals);
         out
     }
 
-    /// `worlds`: the version of [`save`] in which full worlds are written.
-    pub(crate) fn read(id: SettlementId, bytes: &[u8], worlds: u32) -> Result<Self, SaveError> {
+    /// `version`: that of the file, and `worlds` that of [`save`] in which full worlds
+    /// are written.
+    pub(crate) fn read(
+        id: SettlementId,
+        bytes: &[u8],
+        version: u32,
+        worlds: u32,
+    ) -> Result<Self, SaveError> {
         let mut parts = Parts::of(bytes)?;
         let (site, founding, mother, sent_by, over, numbered) = parts.take(WHERE)?;
         let founded = parts.find(FOUNDING)?.map(Arc::new);
@@ -88,6 +98,11 @@ impl Settlement {
                 Life::Coarse(Box::new(far))
             }
         };
+        let annals = match version {
+            // Whoever reads it begins them.
+            1 => Annals::default(),
+            _ => parts.take(ANNALS)?,
+        };
         parts.end()?;
         let numbers: BTreeMap<Place, u32> = cited.iter().copied().zip(0..).collect();
         let settlement = Self {
@@ -103,11 +118,13 @@ impl Settlement {
             came,
             cited,
             numbers,
+            annals,
         };
         let sound = settlement.founding == EventId(0)
             && settlement.founded.as_ref().map(|f| f.mother) == settlement.mother
             && settlement.mother.is_none_or(|m| m < id)
             && settlement.sent_by.map(|c| c.home) == settlement.mother
+            && (version == 1 || settlement.has_possible_annals())
             && settlement
                 .cited
                 .iter()
