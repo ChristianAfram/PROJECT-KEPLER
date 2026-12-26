@@ -3,9 +3,10 @@
 //! [`Act::Stories`] or its button opens them, the most remarkable first; a
 //! title opens one in full, with its events, its people and the way to them.
 //! Every word is `kepler_sim::stories`. That walks the whole log, so it is
-//! asked only when the page is opened and when a year ends, then of a copy and
-//! beside the frames. When that is done the news is told of at most [`A_YEAR`]
-//! stories that went on in that year.
+//! asked only when the page is opened and when a year ends, of a copy and
+//! beside the frames. Until the page has its answer it says that it looks. When
+//! a year has ended the news is told of at most [`A_YEAR`] stories that went on
+//! in it.
 
 use std::collections::BTreeSet;
 
@@ -54,8 +55,23 @@ struct Tales {
     open: bool,
     /// Asked of the log when the page was opened.
     stories: Vec<Story>,
+    /// The answer, while it is being looked for.
+    looking: Option<Task<Vec<Story>>>,
     reading: Option<EventId>,
     limit: usize,
+}
+
+impl Tales {
+    /// Open at the list, and ask for it.
+    fn ask(&mut self, world: &World) {
+        self.stories.clear();
+        self.reading = None;
+        self.limit = PAGE;
+        self.open = true;
+        let world = world.clone();
+        let look = async move { stories(&world) };
+        self.looking = Some(AsyncComputeTaskPool::get().spawn(look));
+    }
 }
 
 /// A story the news has yet to tell of.
@@ -112,6 +128,7 @@ fn undated(text: &str) -> Option<&str> {
         "And ",
         "That same day ",
         "Within the month ",
+        "Soon after ",
         "That winter ",
         "That spring ",
         "That summer ",
@@ -293,20 +310,16 @@ fn act(
         let mut close = false;
         match want {
             Want::Open => {
-                tales.stories = stories(timeline.world());
-                tales.reading = None;
-                tales.limit = PAGE;
-                if !std::mem::replace(&mut tales.open, true) {
+                if !tales.open {
                     spawn_page(&mut commands);
                 }
+                tales.ask(timeline.world());
             }
             Want::Close => close = true,
             Want::Read(key) => {
                 if !tales.open {
-                    tales.stories = stories(timeline.world());
-                    tales.limit = PAGE;
-                    tales.open = true;
                     spawn_page(&mut commands);
+                    tales.ask(timeline.world());
                 }
                 tales.reading = Some(key);
             }
@@ -329,11 +342,23 @@ fn act(
         if close && tales.open {
             tales.open = false;
             tales.stories.clear();
+            tales.looking = None;
             for page in &pages {
                 commands.entity(page).despawn();
             }
         }
     }
+}
+
+/// Take the stories as soon as they are found.
+fn found(mut tales: ResMut<Tales>) {
+    // To wait is no change that the page would have to show.
+    let waiting = &mut tales.bypass_change_detection().looking;
+    let Some(stories) = waiting.as_mut().and_then(|l| block_on(poll_once(l))) else {
+        return;
+    };
+    tales.looking = None;
+    tales.stories = stories;
 }
 
 /// Where somebody is to be seen: their figure, or else the home of their house.
@@ -498,7 +523,9 @@ fn refresh(
         return;
     }
     if tales.stories.is_empty() {
-        let none = if world.ties.is_some() {
+        let none = if tales.looking.is_some() {
+            "Looking through what happened here."
+        } else if world.ties.is_some() {
             "Nothing has grown into a story yet. It takes some years."
         } else {
             "This world was made without friendships and feuds, so it has no stories."
@@ -600,7 +627,7 @@ impl Plugin for StoriesPlugin {
                         .before(chronicle::Keyed)
                         .before(Phase::Input)
                         .run_if(playing),
-                    act.in_set(Phase::Input),
+                    (found, act).chain().in_set(Phase::Input),
                     (herald, refresh).chain().in_set(Phase::Show),
                 )
                     .run_if(resource_exists::<Timeline>),
@@ -635,7 +662,12 @@ mod tests {
 
     fn want(app: &mut App, want: Want) {
         app.world_mut().resource_mut::<Wanted>().0.push(want);
-        for _ in 0..3 {
+        app.update();
+        while app.world().resource::<Tales>().looking.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        for _ in 0..2 {
             app.update();
         }
     }
@@ -762,6 +794,37 @@ mod tests {
             }
         }
         assert!(news > 0, "silence");
+    }
+
+    /// The frame in which the page opens reads nothing either. It says that it looks,
+    /// and what it is asked for in the meantime is not forgotten.
+    #[test]
+    fn the_page_looks_for_its_stories_beside_the_frames() {
+        const LOOKS: &str = "Looking through what happened here.";
+        let mut app = app(1280, 720);
+        let first = stories(app.world().resource::<Timeline>().world()).remove(0);
+        let asked = Want::Read(first.events[0]);
+        app.world_mut().resource_mut::<Wanted>().0.push(asked);
+        app.update();
+        let tales = app.world().resource::<Tales>();
+        assert!(tales.open && tales.looking.is_some() && tales.stories.is_empty());
+        while app.world().resource::<Tales>().looking.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        app.update();
+        app.update();
+        let shown = texts(&mut app);
+        assert!(!shown.iter().any(|t| t == LOOKS), "{shown:?}");
+        assert!(shown.contains(&first.told[0].text), "{shown:?}");
+        // Closed before there is an answer, there is nobody to give it to.
+        app.world_mut().resource_mut::<Wanted>().0.push(Want::Close);
+        app.update();
+        let both = [Want::Open, Want::Close];
+        app.world_mut().resource_mut::<Wanted>().0.extend(both);
+        app.update();
+        let tales = app.world().resource::<Tales>();
+        assert!(!tales.open && tales.looking.is_none() && tales.stories.is_empty());
     }
 
     /// The frame in which a year ends reads nothing: it hands on a copy.
