@@ -1,0 +1,12 @@
+life_january --years 5 --month 12 --hour 10 --live auto --width 1600 --height 900 --quality high
+life_october --years 5 --month 9 --hour 10 --live auto --width 1600 --height 900 --quality high
+life_evening --years 5 --month 6 --hour 10 --live auto --width 1600 --height 900 --quality high
+life_choice --years 5 --month 6 --hour 10 --live auto --open auto --width 1600 --height 900 --quality high
+life_answer --years 5 --month 6 --hour 10 --live auto --open auto --group works --choose --width 1600 --height 900 --quality high
+life_answer_b --years 8 --month 6 --hour 10 --live auto --open auto --group works --choose --width 1600 --height 900 --quality high
+life_story --years 8 --month 6 --hour 10 --live auto --open auto --group tales --width 1600 --height 900 --quality high
+life_story_answer --years 8 --month 6 --hour 10 --live auto --open auto --group tales --choose --width 1600 --height 900 --quality high
+life_heir --seed 3 --years 5 --month 6 --hour 10 --live auto --to-death --width 1600 --height 900 --quality high
+life_heir_b --seed 11 --years 5 --month 6 --hour 10 --live auto --to-death --width 1600 --height 900 --quality high
+life_line_ends --years 5 --month 6 --hour 10 --live auto --to-death --width 1600 --height 900 --quality high
+life_begin --years 5 --month 6 --hour 10 --distance 45 --inspect p6 --width 1600 --height 900 --quality high
