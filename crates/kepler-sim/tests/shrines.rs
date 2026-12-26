@@ -14,14 +14,18 @@ fn every_shrine_and_feast_has_its_causes_and_no_god_is_feasted_twice_a_year() {
         sim.advance_years(15);
         let world = sim.world();
         let mut feasted = BTreeMap::new();
+        let mut finished = 0;
         for event in world.events.iter() {
             let god = match event.kind {
                 EventKind::FeastHeld { god, grams, .. } => {
                     assert!(grams > 0, "{land}");
                     Some(god)
                 }
+                EventKind::ShrineFinished { .. } => {
+                    finished += 1;
+                    None
+                }
                 EventKind::ShrineBegun { .. }
-                | EventKind::ShrineFinished { .. }
                 | EventKind::ShrineWorn { .. }
                 | EventKind::ShrineRuined { .. } => None,
                 _ => continue,
@@ -33,6 +37,8 @@ fn every_shrine_and_feast_has_its_causes_and_no_god_is_feasted_twice_a_year() {
                 assert!(last.is_none_or(|t| event.tick - t >= YEAR), "{land}");
             }
         }
+        assert!(finished > 0, "{land}: no shrine");
+        assert!(!feasted.is_empty(), "{land}: no feast");
         assert_eq!(world.audit(), Vec::<String>::new(), "{land}");
     };
     std::thread::scope(|s| {

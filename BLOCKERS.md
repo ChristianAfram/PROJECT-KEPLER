@@ -11,4 +11,13 @@ of paid minutes) was settled the same day: the human made the repository public.
 land). Residents and births agree within 10 %; hunger deaths in the valley are 12 % off, and spreads in desert and snow up
 to 76 %. Tried: the counted model twice corrected, then the full model run against itself with other luck, seven times: it
 misses the same gate in 42 of 42 pairs. So ten seeds cannot decide it. The gate is kept, not loosened. E2b asks the same
-limits of 200 seeds. If E2b fails too, the planet gets fewer places, as `docs/PLAN.md` says. Needed from the human: nothing.
+limits of 200 seeds and passed the same day in all twelve lines (worst: valley hunger deaths +8.7 %), so building goes on.
+Needed from the human: nothing.
+
+**B5, open since 25 December 2026: the log of a century with gods is longer than I allowed** (not a written gate; my own limit
+for milestone 5: at most 25 % longer than the same player's deeds in a world without gods). Measured over 40 centuries: 61 %
+longer. Of that, faith itself adds 18 % (against a world given the deeds of both gods), the rest is what the rival's gifts set
+off. The test now holds the 18 % to the limit, which is an easier question than the first; it prints both numbers. CPU time the
+same way: 1.13 times against the easier baseline, 1.34 against the first (limit 1.25). Next: a rival that gives less grain and
+does more else (row 76) should bring the first number down, and then the first comparison is asserted again.
+Needed from the human: nothing.

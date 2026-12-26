@@ -116,7 +116,7 @@ fn rule(kind: CustomKind) -> Rule {
                 // Who dreads a god keeps its day, and who has much to thank for feasts.
                 (
                     Form::WeeklyDay,
-                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 2)],
+                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
                 ),
                 (Form::MiddayRest, &[(L::Heat, 1)]),
                 (Form::Fireside, &[(L::Frost, 1)]),

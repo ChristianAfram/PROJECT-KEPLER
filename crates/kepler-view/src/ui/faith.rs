@@ -26,6 +26,8 @@ pub const RIVAL: Color = Color::srgb(0.66, 0.72, 0.98);
 pub const FAITH: Color = Color::srgb(0.96, 0.64, 0.80);
 /// The note of a kept world that its player has been told of the rival's end.
 const TOLD_WON: &str = "faith.won";
+/// The note of when the end of the player that they have seen came about.
+pub(crate) const TOLD_LOST: &str = "faith.lost";
 /// Above the panels, below the menus.
 const END_LAYER: i32 = 40;
 
@@ -203,16 +205,29 @@ pub fn held(world: &World) -> Option<i64> {
     world.gods.as_ref().map(|gods| gods.of(God::You).held())
 }
 
-/// Favour that is missing for a command; `None` if it can be had.
+/// Whether nobody believes in you any more, in any land: your powers are gone.
+pub fn gone(world: &World) -> bool {
+    let you = world.gods.as_ref().map(|gods| gods.of(God::You));
+    you.is_some_and(|you| you.lost.is_some())
+}
+
+/// What is said where the powers were.
+pub const GONE: &str = "Nobody believes in you any more: your powers are gone.";
+
+/// Favour that is missing for a command; `None` if it can be had. Nothing can
+/// be had by a god who is forgotten.
 pub fn short(world: &World, command: &Command) -> Option<i64> {
     let held = held(world)?;
     let price = price(command);
-    (price > held).then(|| price - held)
+    (gone(world) || price > held).then(|| (price - held).max(0))
 }
 
 /// What a power costs and whether that can be paid, and if so in which tone.
 pub fn cost_line(world: &World, command: &Command) -> Option<(String, bool)> {
     let held = held(world)?;
+    if gone(world) {
+        return Some((GONE.into(), true));
+    }
     let price = price(command);
     Some(match short(world, command) {
         None => (format!("Costs {price} favour. You have {held}."), false),
@@ -610,14 +625,20 @@ fn close(
         let Ok(up) = parents.get(at) else { return };
         at = up.parent();
     };
-    match which {
-        Screenful::Lost => closed.lost = true,
+    // Kept with the world, so that no change of land and no load brings it back.
+    let note = match which {
+        Screenful::Lost => {
+            closed.lost = true;
+            let lost = ending.lost.as_ref();
+            lost.map(|lost| (TOLD_LOST, lost.tick.to_string()))
+        }
         Screenful::Won => {
             closed.won = true;
-            if let (Some(mut here), Some(event)) = (here, ending.won) {
-                here.notes.insert(TOLD_WON.into(), event.0.to_string());
-            }
+            ending.won.map(|event| (TOLD_WON, event.0.to_string()))
         }
+    };
+    if let (Some(mut here), Some((key, value))) = (here, note) {
+        here.notes.insert(key.into(), value);
     }
     if let Some(speed) = closed.speed.take() {
         timeline.set_speed(speed);
@@ -754,13 +775,18 @@ fn show_end(
     }
     let playing = screen.is_none_or(|s| *s == Screen::Playing);
     let kept = here.as_ref().is_some_and(|h| h.is_kept());
-    let told_won = ending.won.is_some_and(|event| {
-        let note = here.as_ref().and_then(|h| h.notes.get(TOLD_WON));
-        note.is_some_and(|n| *n == event.0.to_string())
-    });
+    let told = |key: &str, value: String| {
+        let note = here.as_ref().and_then(|h| h.notes.get(key));
+        note.is_some_and(|n| *n == value)
+    };
+    let told_won = ending
+        .won
+        .is_some_and(|event| told(TOLD_WON, event.0.to_string()));
+    let lost = ending.lost.as_ref();
+    let told_lost = lost.is_some_and(|lost| told(TOLD_LOST, lost.tick.to_string()));
     let due = if !playing {
         None
-    } else if ending.lost.is_some() && !closed.lost {
+    } else if ending.lost.is_some() && !closed.lost && !told_lost {
         Some(Screenful::Lost)
     } else if ending.won.is_some() && !closed.won && !told_won {
         Some(Screenful::Won)
@@ -1016,6 +1042,53 @@ mod tests {
             }
             assert!(seen > 8, "{wide}: only {seen} words above");
         }
+    }
+
+    #[test]
+    fn your_own_end_is_shown_once_in_all_four_lands_and_after_a_load() {
+        use kepler_sim::{Realm, Roads};
+        // Lived through by the sim alone: in this world you are forgotten in
+        // year 21 if you never act.
+        let mut realm = Realm::found_among(5, Tradition::Living, Roads::Open, WithGods::On);
+        realm.advance_on(4, 22 * kepler_sim::clock::YEAR);
+        let lands = Homeland::ALL.map(|land| realm.land(land));
+        assert!(judge(&lands).lost.is_some(), "not forgotten");
+        let open = |here: Here| {
+            let mut app = App::new();
+            crate::bridge::install_realm(&mut app, realm.clone(), Homeland::Valley, 1);
+            app.add_plugins((MinimalPlugins, BridgePlugin, FaithPlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+                .insert_resource(here);
+            app.update();
+            app.update();
+            app
+        };
+        let screens = |app: &mut App| {
+            let world = app.world_mut();
+            world.query::<&Screenful>().iter(world).count()
+        };
+        let mut app = open(Here::default());
+        assert_eq!(screens(&mut app), 1);
+        assert_eq!(app.world().resource::<Timeline>().speed(), 0);
+        let world = app.world_mut();
+        let mut go_on = world.query_filtered::<Entity, With<GoOn>>();
+        let button = go_on.single(world).expect("go on watching");
+        world.trigger(Activate { entity: button });
+        app.update();
+        app.update();
+        for land in [Homeland::Desert, Homeland::Snow, Homeland::Valley] {
+            assert!(app.world_mut().resource_mut::<Timeline>().show(land));
+            app.update();
+            app.update();
+            assert_eq!(screens(&mut app), 0, "{land}");
+            assert_eq!(app.world().resource::<Timeline>().speed(), 1, "{land}");
+        }
+        // The notes are what is kept with a world and read with it again.
+        let here = app.world().resource::<Here>().clone();
+        assert!(here.notes.contains_key(TOLD_LOST));
+        let mut again = open(here);
+        assert_eq!(screens(&mut again), 0);
+        assert_eq!(screens(&mut open(Here::default())), 1);
     }
 
     /// A world in which the last who believed has died and you are forgotten.
