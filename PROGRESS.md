@@ -148,10 +148,17 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 73 | M5 viewer: polish, played with the real belief system (`m5/view2`) | sonnet | medium | done: 287 + 9 viewer tests; pictures of real play looked at and good; merges with `m5/faith`, which it contains |
 | 74 | M5 chronicle, second pass: one voice, fewer and better entries (`m5/chronicle`) | sonnet | medium | done: one voice, worst land 1.32 times the entries (limit 1.35); merges once `m5/faith` is green |
 | 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
-| 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones; a rival that does more than give grain; the first log comparison (B5 in `BLOCKERS.md`) | opus | high | after `m5/faith` is merged |
-| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass on lines and story previews running |
+| 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones; a rival that does more than give grain; the first log comparison (B5 in `BLOCKERS.md`) | opus | high | running (`m6/both`) |
+| 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass done (305 tests, agent's run), pictures looked at and good |
 | 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | running |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
 | 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | done: ways that grow by use and fade, boats, 8,590 to 12,816 places per planet, planet version 2; whole sim and CLI suite green in the agent's run |
 | 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | running |
 | 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | running |
+| 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | running |
+| 84 | Design of 2.1 Ages: brief and gates (`BRIEF_M8.md`) | opus | high | running |
+| 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`BRIEF_M9.md`) | opus | high | running |
+| 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
+
+On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
+machine does (4 cores): at most five that build and test, the rest read and design.
