@@ -9,8 +9,9 @@ use super::camera::Pose;
 use super::cube::{DEEPEST, Key, render};
 use super::patch::TEXELS;
 
-/// A square is split when one of its texels would cover more pixels than this.
-const TEXEL_PX: f64 = 2.0;
+/// A square is split when one of its texels would cover more pixels than this:
+/// from far off, and from near, where there are far more squares to make.
+const TEXEL_PX: [f64; 2] = [2.0, 2.4];
 /// No mountain stands higher, kilometres.
 const HIGHEST: f64 = 9.0;
 
@@ -76,7 +77,9 @@ impl Sight {
         // Ground seen at a slant is squeezed: it needs less.
         let slant = ((self.eye.length() - RADIUS_KM) / distance).clamp(0.08, 1.0);
         let texel = key.side_km() / (TEXELS - 1) as f64 * slant.sqrt();
-        key.level < DEEPEST && texel > TEXEL_PX * pixel
+        let high = self.eye.length() - RADIUS_KM;
+        let px = TEXEL_PX[usize::from(high < 500.0)];
+        key.level < DEEPEST && texel > px * pixel
     }
 }
 
@@ -117,7 +120,13 @@ pub fn choose(sight: &Sight, made: impl Fn(Key) -> bool) -> Choice {
                 continue;
             }
             for child in missing {
-                want.push((child.side_km() / sight.distance(child), child));
+                // The nearest first, and of those what is looked at.
+                let to = child.dir(0.5, 0.5) * RADIUS_KM - sight.eye;
+                let ahead = sight.forward.dot(to.normalize_or_zero()).max(0.0).powi(4);
+                want.push((
+                    child.side_km() / sight.distance(child) * (1.0 + 2.0 * ahead),
+                    child,
+                ));
             }
             // Those already made wait and must be kept.
             choice.used.extend(seen.into_iter().filter(|c| made(*c)));

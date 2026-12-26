@@ -13,12 +13,14 @@ use kepler_sim::planet::sphere::compass;
 
 use super::cube::sim;
 
-/// Height of the eye above the ground, kilometres: from about five kilometres
-/// to twice the planet's radius, so three radii from its middle.
-pub const NEAREST_KM: f64 = 5.0;
+/// Height of the eye above the ground, kilometres: from one kilometre to twice
+/// the planet's radius, so three radii from its middle.
+pub const NEAREST_KM: f64 = 1.0;
+/// From where a village is looked at on arriving.
+pub const ARRIVAL_KM: f64 = 5.0;
 pub const FARTHEST_KM: f64 = 2.0 * RADIUS_KM;
 /// The eye never comes closer than this to the ground under it.
-pub const CLEARANCE_KM: f64 = 3.0;
+pub const CLEARANCE_KM: f64 = 0.7;
 /// Vertical field of view, radians: the whole ball fits from farthest out.
 pub const LENS: f64 = 0.75;
 /// How firmly the view is drawn to its goal, 1/s.

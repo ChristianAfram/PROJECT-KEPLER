@@ -1,7 +1,10 @@
 //! The ground without a window: it has no gap, lies on the sim's surface and
 //! stands up to the poles and the date line; and the screen goes there and back.
 
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use bevy::math::DVec3;
 use kepler_sim::planet::sphere::from_lat_lon;
@@ -9,6 +12,7 @@ use kepler_sim::planet::{Planet, RADIUS_KM};
 
 use super::cube::{self, DEEPEST, Key, sim};
 use super::data::Terrain;
+use super::lod::{Sight, choose};
 use super::patch::{self, QUADS, VALLEYS_FROM, skirt_km};
 use super::*;
 
@@ -202,7 +206,7 @@ fn a_square_has_its_skirt_and_all_its_pictures() {
     assert_eq!(indices.len() / 3, 2 * QUADS * QUADS + 8 * QUADS);
     assert!(indices.iter().all(|i| (*i as usize) < made.positions.len()));
     assert_eq!(made.positions.len(), made.uvs.len());
-    let (all, levels) = patch::with_mips(made.albedo, true);
+    let (all, levels) = patch::with_mips(made.albedo, patch::TEXELS, true);
     assert_eq!(levels, 8);
     let texels: usize = (0..levels).map(|l| (patch::TEXELS >> l).pow(2)).sum();
     assert_eq!(all.len(), 4 * texels);
@@ -241,7 +245,69 @@ fn arriving_looks_five_kilometres_down_on_the_site_and_its_ground() {
     let terrain = terrain();
     let site = terrain.planet.first_sites().expect("four villages")[0];
     let (view, ground) = arrival(&terrain.planet, &site);
-    assert_eq!(view.height_km, camera::NEAREST_KM);
+    assert_eq!(view.height_km, 5.0);
     assert!(view.target.distance(DVec3::from(site.place)) < 1e-9);
     assert_eq!(ground.place, site.place);
+}
+
+/// Seconds this thread has been on a processor, where the system tells.
+fn busy_seconds() -> Option<f64> {
+    let told = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let nanoseconds: f64 = told.split_whitespace().next()?.parse().ok()?;
+    Some(nanoseconds / 1e9)
+}
+
+#[test]
+fn a_close_view_is_built_by_three_workers() {
+    let terrain = terrain();
+    let home = terrain.planet.first_sites().expect("sites")[0].place;
+    let view = GlobeView::over(DVec3::from(home), 30.0);
+    let pose = view.pose(|d| terrain.surface_km(d));
+    let sight = Sight::of(&pose, 1920.0, 1080.0, LENS);
+    // All that must be made, coarse to fine, as the game asks for it.
+    let mut made = BTreeSet::new();
+    let shown = loop {
+        let choice = choose(&sight, |k| made.contains(&k));
+        if choice.want.is_empty() {
+            break choice.show.len();
+        }
+        made.extend(choice.want);
+    };
+    let keys: Vec<Key> = made.into_iter().collect();
+    let next = AtomicUsize::new(0);
+    let start = Instant::now();
+    let busy: Vec<Option<f64>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    let before = busy_seconds();
+                    while let Some(key) = keys.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let patch = super::patch::build(&terrain, *key);
+                        assert_eq!(patch.key, *key);
+                        for (picture, srgb) in [
+                            (patch.albedo, true),
+                            (patch.normal, false),
+                            (patch.climate, false),
+                            (patch.fields, false),
+                            (patch.traits, false),
+                        ] {
+                            let side = (picture.len() / 4).isqrt();
+                            super::patch::with_mips(picture, side, srgb);
+                        }
+                    }
+                    Some(busy_seconds()? - before?)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("a worker"))
+            .collect()
+    });
+    println!(
+        "close view: {shown} squares shown, {} built in {:.1} s of 3 threads; {:?} s on a processor each",
+        keys.len(),
+        start.elapsed().as_secs_f64(),
+        busy
+    );
 }

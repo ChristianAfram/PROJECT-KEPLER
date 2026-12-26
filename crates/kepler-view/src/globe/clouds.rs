@@ -60,7 +60,9 @@ fn at(planet: &Planet, storms: &[Storm], season: usize, seed: u64, p: DVec3) -> 
             continue;
         }
         let near = 1.0 - away / storm.far;
-        let turn = storm.spin * 3.6 * near * near;
+        // No two wound alike, and none a clean spiral.
+        let uneven = 1.0 + 0.9 * rough(p * 5.0, 3, 76);
+        let turn = storm.spin * 2.8 * uneven * near * near;
         let middle = storm.middle;
         let (sin, cos) = turn.sin_cos();
         wound = wound * cos + middle.cross(wound) * sin + middle * middle.dot(wound) * (1.0 - cos);
@@ -68,7 +70,7 @@ fn at(planet: &Planet, storms: &[Storm], season: usize, seed: u64, p: DVec3) -> 
         let east = DVec3::Z.cross(middle).normalize_or(DVec3::X);
         let north = middle.cross(east);
         let bearing = (p - middle).dot(north).atan2((p - middle).dot(east));
-        let ragged = 2.2 * rough(p * 14.0, 4, 77);
+        let ragged = 4.5 * rough(p * 9.0, 5, 77);
         let arm = (2.0 * bearing - storm.spin * 6.0 * (away / storm.far) + ragged).cos();
         eye = eye.max(smooth(0.0, 0.8, near) * (0.65 + 0.35 * arm));
     }
@@ -90,7 +92,7 @@ fn at(planet: &Planet, storms: &[Storm], season: usize, seed: u64, p: DVec3) -> 
         + wisps * 0.4
         + (wet - 0.45) * 0.55
         + belts
-        + eye * (0.34 + 0.6 * body)
+        + eye * (0.22 + 0.65 * body)
         - 0.14;
     let cover = smooth(-0.04, 0.66, weight) * (0.80 + 0.6 * puffs + 0.5 * wisps).clamp(0.0, 1.0);
     let thick = smooth(0.2, 0.85, weight + 0.3 * puffs);

@@ -39,6 +39,7 @@ mod hud;
 pub mod lod;
 pub mod many;
 mod material;
+mod near;
 mod noise;
 pub mod patch;
 pub mod places;
@@ -50,7 +51,7 @@ mod tests;
 pub use camera::{GlobeView, Orbit};
 pub use places::{Place, Places};
 
-use camera::{LENS, NEAREST_KM};
+use camera::{ARRIVAL_KM, LENS};
 use cube::Key;
 use data::Terrain;
 use material::{Cloud, Ground, Sky};
@@ -67,7 +68,7 @@ const UPLOADS: usize = 6;
 /// The way from the planet to a village: the view five kilometres over a site,
 /// and the ground there. Joining it to the village's own picture comes later.
 pub fn arrival(planet: &Planet, site: &Site) -> (GlobeView, Land) {
-    let view = GlobeView::over(DVec3::from(site.place), NEAREST_KM);
+    let view = GlobeView::over(DVec3::from(site.place), ARRIVAL_KM);
     (view, planet.ground(site))
 }
 
@@ -108,6 +109,7 @@ struct Made {
     season: usize,
     terrain: Arc<Terrain>,
     clouds: Vec<u8>,
+    waves: Vec<u8>,
 }
 
 fn make(seed: u64, season: usize) -> Made {
@@ -118,6 +120,7 @@ fn make(seed: u64, season: usize) -> Made {
         season,
         terrain: Arc::new(Terrain::new(planet)),
         clouds,
+        waves: noise::volume(),
     }
 }
 
@@ -149,6 +152,9 @@ enum Square {
 #[derive(Resource)]
 struct Scene {
     clouds: Handle<Image>,
+    waves: Handle<Image>,
+    /// In place of the pictures that squares seen from afar have not.
+    blank: Handle<Image>,
     squares: BTreeMap<Key, Square>,
     shown: Vec<Key>,
     season: Vec4,
@@ -229,7 +235,7 @@ fn open_close(
             ..default()
         },
         Projection::Perspective(PerspectiveProjection {
-            near: 0.3,
+            near: 0.1,
             far: 100_000.0,
             fov: LENS as f32,
             ..default()
@@ -355,6 +361,8 @@ fn prepare(
     ));
     commands.insert_resource(Scene {
         clouds: clouds_image,
+        waves: images.add(material::waves(made.waves.clone())),
+        blank: images.add(material::picture(vec![0; 4], 1, 1, false)),
         squares: BTreeMap::new(),
         shown: Vec::new(),
         season: Vec4::from_array(shares),
@@ -479,12 +487,27 @@ fn stream(
     }
     for patch in ready {
         let (mesh, bounds) = mesh_of(&patch, patch::indices());
+        let near = patch.is_near();
         let mut add = |data: Vec<u8>, srgb: bool| {
-            let (data, levels) = patch::with_mips(data, srgb);
-            images.add(material::picture(data, levels, srgb))
+            let side = (data.len() / 4).isqrt();
+            let (data, levels) = patch::with_mips(data, side, srgb);
+            images.add(material::picture(data, side, levels, srgb))
         };
+        let (fields, traits) = if near {
+            (add(patch.fields, false), add(patch.traits, false))
+        } else {
+            (scene.blank.clone(), scene.blank.clone())
+        };
+        let told = material::told(patch.key);
         let material = materials.add(Ground {
             season: scene.season,
+            square: told.square,
+            reading: told.reading,
+            right: told.right,
+            above: told.above,
+            fields,
+            traits,
+            waves: scene.waves.clone(),
             albedo: add(patch.albedo, true),
             leans: add(patch.normal, false),
             climate: add(patch.climate, false),

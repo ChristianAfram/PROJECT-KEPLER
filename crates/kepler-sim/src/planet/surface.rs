@@ -14,6 +14,8 @@ use super::water::{Flow, Water, width_m};
 /// times they are halved (down to 200 m).
 const HILLS: f64 = 34.0;
 const HALVINGS: u32 = 8;
+/// How many of them are left in [`Planet::broad`].
+const BROAD: u32 = 4;
 /// How far a cell's height is heard. Less than the distance to a cell that is no
 /// neighbour of the nearest one, more than to the farthest point between cells.
 const HEARD_KM: f64 = 20.0;
@@ -118,7 +120,7 @@ impl Surface {
         for c in sphere.cells() {
             let i = c.index();
             let p = sphere.centre(c);
-            surface.base[i] = height[i] - surface.hill(p, surface.rough[i]);
+            surface.base[i] = height[i] - surface.hill(p, surface.rough[i], HALVINGS);
             let ring = sphere.neighbours(c);
             let sum = ring.iter().fold([0.0; 3], |s, m| {
                 let way = sub(sphere.centre(*m), p);
@@ -134,9 +136,9 @@ impl Surface {
         surface
     }
 
-    fn hill(&self, p: Dir, rough: f64) -> f64 {
-        let soft = self.hills.rough(p, HILLS, HALVINGS);
-        let sharp = 0.6 * self.hills.crests(p, HILLS * 0.7, HALVINGS);
+    fn hill(&self, p: Dir, rough: f64, halvings: u32) -> f64 {
+        let soft = self.hills.rough(p, HILLS, halvings);
+        let sharp = 0.6 * self.hills.crests(p, HILLS * 0.7, halvings);
         rough * (soft + (sharp - soft) * smooth(120.0, 420.0, rough))
     }
 
@@ -161,11 +163,11 @@ impl Surface {
         sum / weights
     }
 
-    fn hills_at(&self, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
+    fn hills_at(&self, p: Dir, around: &[(CellId, f64); 3], halvings: u32) -> f64 {
         let rough = around
             .iter()
             .map(|(c, share)| share * self.rough[c.index()]);
-        self.hill(p, rough.sum())
+        self.hill(p, rough.sum(), halvings)
     }
 }
 
@@ -200,8 +202,28 @@ impl Planet {
         self.wet(self.uncut(p, &around), &around)
     }
 
+    /// The ground of [`Planet::relief`] before any water is put on it, metres
+    /// above the sea, and the level to which a sea or lake reaching this far
+    /// covers it. It is wet where the first is below the second, and both run on
+    /// smoothly across the shore.
+    pub fn bare(&self, p: Dir) -> (f64, Option<f64>) {
+        let around = self.sphere.around(p);
+        let sea = around.iter().any(|a| self.sea[a.0.index()]);
+        let lakes = around.iter().filter_map(|a| self.lake[a.0.index()]);
+        let levels = lakes.map(|l| self.lakes[usize::from(l)].level);
+        let level = levels.chain(sea.then_some(0.0)).reduce(f64::max);
+        (self.uncut(p, &around), level)
+    }
+
+    /// The land without its hills of less than some three kilometres, metres
+    /// above the sea: which way it falls at large.
+    pub fn broad(&self, p: Dir) -> f64 {
+        let around = self.sphere.around(p);
+        self.surface.plain(&self.sphere, p, &around) + self.surface.hills_at(p, &around, BROAD)
+    }
+
     fn uncut(&self, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
-        self.surface.plain(&self.sphere, p, around) + self.surface.hills_at(p, around)
+        self.surface.plain(&self.sphere, p, around) + self.surface.hills_at(p, around, HALVINGS)
     }
 
     fn wet(&self, height: f64, around: &[(CellId, f64); 3]) -> Spot {
@@ -312,7 +334,7 @@ impl Planet {
     pub(super) fn spot_among(&self, p: Dir, reaches: &[&Reach]) -> Spot {
         let around = self.sphere.around(p);
         let plain = self.surface.plain(&self.sphere, p, &around);
-        let uncut = plain + self.surface.hills_at(p, &around);
+        let uncut = plain + self.surface.hills_at(p, &around, HALVINGS);
         let dry = self.wet(uncut, &around);
         let (mut weights, mut target, mut water, mut wide) = (0.0, 0.0, 0.0, 0.0);
         let mut nearest: Option<(f64, f64, f64)> = None;
@@ -379,6 +401,39 @@ pub(super) fn river_beside(p: Dir, reaches: &[&Reach], metres: f64) -> f64 {
     near.map(|r| r.m3_s).fold(0.0, f64::max)
 }
 
+/// `Planet::spot` for one who asks very often: every river's way and every
+/// cell's neighbouring rivers are worked out once and kept.
+pub struct Sampler {
+    /// By the cell the river leaves.
+    reaches: Vec<Option<Reach>>,
+    /// The cells whose rivers come near each cell.
+    near: Vec<Vec<CellId>>,
+}
+
+impl Sampler {
+    pub fn new(planet: &Planet) -> Self {
+        let cells = || planet.sphere.cells();
+        Self {
+            reaches: cells()
+                .map(|c| planet.has_water(c).then(|| planet.reach(c)).flatten())
+                .collect(),
+            near: cells().map(|c| planet.sources_near(c)).collect(),
+        }
+    }
+
+    /// The river's way out of a cell, where one runs that never dries.
+    pub fn reach(&self, from: CellId) -> Option<&Reach> {
+        self.reaches[from.index()].as_ref()
+    }
+
+    /// Exactly what `planet.spot(p)` says, of the planet this was made from.
+    pub fn spot(&self, planet: &Planet, p: Dir) -> Spot {
+        let near = &self.near[planet.sphere.cell_at(p).index()];
+        let reaches: Vec<&Reach> = near.iter().filter_map(|c| self.reach(*c)).collect();
+        planet.spot_among(p, &reaches)
+    }
+}
+
 /// Straight distance on the unit sphere.
 fn chord(a: Dir, b: Dir) -> f64 {
     let off = sub(a, b);
@@ -432,4 +487,56 @@ fn nearest_on(way: &[(Dir, f64)], p: Dir, most: f64) -> Option<(f64, f64)> {
         sum += weight * (high + falls * foot) + (first(to) - first(from)) * falls;
     }
     Some((best.sqrt(), sum / weights))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bare_ground_is_wet_where_the_relief_is() {
+        let planet = Planet::new(7);
+        let mut wet = 0;
+        for k in 0..20_000 {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 20_000.0;
+            let turn = 2.399_963 * f64::from(k);
+            let r = (1.0 - z * z).sqrt();
+            let p = [r * turn.cos(), r * turn.sin(), z];
+            let ((height, level), spot) = (planet.bare(p), planet.relief(p));
+            let under = level.is_some_and(|l| height < l);
+            assert_eq!(under, spot.wet != Wet::Dry, "at {p:?}");
+            assert!(spot.wet == Wet::Dry || spot.height == height);
+            wet += usize::from(under);
+        }
+        assert!((4_000..18_000).contains(&wet), "{wet}");
+    }
+
+    #[test]
+    fn the_sampler_says_what_spot_says() {
+        let planet = Planet::new(7);
+        let sampler = Sampler::new(&planet);
+        let (mut asked, mut rivers) = (0, 0);
+        let mut ask = |p: Dir| {
+            let (a, b) = (planet.spot(p), sampler.spot(&planet, p));
+            assert_eq!(a.wet, b.wet, "at {p:?}");
+            assert_eq!(a.height.to_bits(), b.height.to_bits(), "at {p:?}");
+            assert_eq!(a.surface.to_bits(), b.surface.to_bits(), "at {p:?}");
+            asked += 1;
+            rivers += usize::from(a.wet == Wet::River);
+        };
+        // All over the sphere, and on and beside the rivers.
+        for k in 0..3_000 {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 3_000.0;
+            let turn = 2.399_963 * f64::from(k);
+            let r = (1.0 - z * z).sqrt();
+            ask([r * turn.cos(), r * turn.sin(), z]);
+        }
+        let runs = planet.sphere.cells().filter_map(|c| sampler.reach(c));
+        for (k, reach) in runs.step_by(5).enumerate() {
+            let p = reach.way[k % reach.way.len()].0;
+            ask(p);
+            ask(unit(add(p, [0.000_4, -0.000_3, 0.000_2])));
+        }
+        assert!(asked > 4_000 && rivers > 200, "{asked} {rivers}");
+    }
 }
