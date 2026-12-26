@@ -17,7 +17,7 @@ const GODS: &str = "In a world with gods you have no body: you have favour, whic
     send what they ask for within days and they thank you. Favour that lies unused makes them give \
     less. The line under the gods' figures says what you can pay for now, and a pale button \
     costs more than you hold. A rival god courts the same people. Do nothing and they can forget \
-    you within ten years; a year with no believer in any land ends the game.";
+    you in about ten years; a year with no believer in any land ends the game.";
 const MOUSE: [(&str, &str); 4] = [
     (
         "Left click",
