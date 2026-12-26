@@ -12,6 +12,9 @@
 //! took up their trade: those fields stay empty, and the log says so. All that was
 //! counted is told `approximate`. What people believe is dealt out again so that as
 //! many believe as were counted.
+//!
+//! Ties and feuds rest in the world as it was left. When somebody looks they fade and
+//! grow by what is told of the years between: see `systems::ties::catch_up`.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,8 @@ use crate::ledger::{Favour, Food, Money, Water};
 use crate::names::Names;
 use crate::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status};
 use crate::sim::Sim;
+use crate::systems::ties;
+use crate::ties::Bonds;
 use crate::works::Idea;
 use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, World};
 
@@ -40,7 +45,10 @@ use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, 
 pub struct Unwatched {
     pub counts: Counts,
     /// As it was left. `None` if nobody ever looked: then the seed knows the founding.
+    /// Ties and feuds rest in it: counting neither needs nor changes them.
     left: Option<Box<World>>,
+    /// Whether its people have ties, if nobody ever looked.
+    bonds: Bonds,
 }
 
 impl Unwatched {
@@ -48,6 +56,7 @@ impl Unwatched {
         Self {
             counts: Counts::of(Sim::found(land, seed).world()),
             left: None,
+            bonds: Bonds::Off,
         }
     }
 
@@ -56,7 +65,18 @@ impl Unwatched {
         Self {
             counts: Counts::of(Sim::found_among(land, seed, Tradition::Living, gods).world()),
             left: None,
+            bonds: Bonds::Off,
         }
+    }
+
+    /// The same founding, with or without ties between people.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        assert!(
+            self.left.is_none() && self.counts.tick == 0,
+            "ties are chosen at the founding"
+        );
+        self.bonds = bonds;
+        self
     }
 
     /// Stop watching, at the end of a day. Not for a world with roads: who is on the
@@ -65,6 +85,7 @@ impl Unwatched {
         let world = sim.into_world();
         Self {
             counts: Counts::of(&world),
+            bonds: world.bonds(),
             left: Some(Box::new(world)),
         }
     }
@@ -75,6 +96,8 @@ impl Unwatched {
         both.update(&self.counts.hash().0);
         if let Some(world) = &self.left {
             both.update(&world.hash().0);
+        } else if self.bonds == Bonds::On {
+            both.update(b"ties");
         }
         StateHash(*both.finalize().as_bytes())
     }
@@ -86,7 +109,11 @@ impl Unwatched {
 
     /// Watch again. By entry of the counted history, the event that it is from now on.
     pub(crate) fn look_and_find(self) -> (Sim, Vec<EventId>) {
-        let Self { mut counts, left } = self;
+        let Self {
+            mut counts,
+            left,
+            bonds,
+        } = self;
         let mut world = left.map_or_else(
             || {
                 let gods = match counts.belief() {
@@ -94,7 +121,7 @@ impl Unwatched {
                     None => WithGods::Off,
                 };
                 let sim = Sim::found_among(counts.homeland, counts.seed, Tradition::Living, gods);
-                sim.into_world()
+                sim.with_ties(bonds).into_world()
             },
             |world| *world,
         );
@@ -267,6 +294,7 @@ impl<'a> Look<'a> {
         look.village(&homes);
         look.trouble();
         look.believe();
+        ties::catch_up(&mut look.world, counts.since, look.looked);
         look.world.customs.heard = look.world.events.len();
         look.world.begin_month();
         look

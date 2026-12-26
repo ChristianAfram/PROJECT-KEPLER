@@ -29,6 +29,7 @@ use crate::gods::{God, WithGods, price};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, SettlementId};
 use crate::sim::Sim;
+use crate::ties::Bonds;
 use crate::world::StateHash;
 
 /// A place on the land where a settlement can stand. Only the geography knows more.
@@ -359,6 +360,16 @@ impl Settlements {
             orders: Vec::new(),
             pot: (gods == WithGods::On).then_some([0; 2]),
         }
+    }
+
+    /// The same founding, with or without ties between people everywhere.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        for settlement in &mut self.all {
+            if let Life::Coarse(far) = &mut settlement.life {
+                **far = far.as_ref().clone().with_ties(bonds);
+            }
+        }
+        self
     }
 
     pub fn all(&self) -> &[Settlement] {

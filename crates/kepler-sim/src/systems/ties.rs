@@ -1,8 +1,8 @@
 //! Ties: how people come to mean something to each other, and to hate each other.
 //!
 //! Owns `world.ties`. Runs daily, last of all, and does nothing in a world founded
-//! without ties. No dice are thrown: every change has an event of this log for a
-//! cause, which both lived through.
+//! without ties. No dice are thrown, but for what happened while nobody looked: every
+//! change has an event of this log for a cause, which both lived through.
 //! - Greeting. Whoever is new gets a temperament from the seed and the parents, and
 //!   ties to parents, children, brothers and sisters in the house.
 //! - Hearing. Each new event of the log is looked at once:
@@ -40,6 +40,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::clock::{DAY, MONTH, Tick, YEAR, is_due};
+use crate::dice::Dice;
 use crate::events::{DeathReason, Event, EventKind, FeudEnd, FoodSource};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
@@ -108,6 +109,13 @@ const BLAMED_FOR: Tick = YEAR;
 const MOURNERS: usize = 2;
 const FULL_HOUSE: usize = 10;
 
+// What `catch_up` cannot know from what is told, as often as in villages that were
+// watched: 8 of them for 45 years, 1,905 weddings and 262 grudges.
+/// Share of the couples who loved each other before they married.
+const WED_FOR_LOVE: f64 = 0.12;
+/// Quarrels that somebody who is grown begins in a thousand years.
+const QUARRELS: i64 = 2;
+
 pub struct TiesSystem;
 
 impl World {
@@ -138,29 +146,194 @@ impl System for TiesSystem {
         let Some(ties) = world.ties.take() else {
             return;
         };
-        let mut village = Village { world, ties };
+        let mut village = Village {
+            world,
+            ties,
+            then: None,
+        };
         village.greet();
         while let Some(event) = village.next_event() {
             village.hear(&event);
         }
         if is_due(village.world.tick, MONTH) {
             village.share_hardship();
-            let world = &*village.world;
-            let at_home = |a: PersonId, b| world.person(a).household == world.person(b).household;
-            village.ties.fade(world.tick, at_home);
+            village.fade();
         }
-        let Village { world, ties } = village;
+        let Village { world, ties, .. } = village;
         world.ties = Some(ties);
     }
+}
+
+/// What people came to mean to each other since `left`, while the village was only
+/// counted: see [`crate::coarse`]. Whoever is new is greeted, and those who were here
+/// go through the years once more by what is told of them, so that friends share what
+/// both lived through and what nothing renewed has faded. The feuds there were are
+/// still carried, or end with their houses.
+///
+/// `approximate`: who fell out over what the village built or ate is drawn by lot, and
+/// so is which of the couples married for love.
+pub(crate) fn catch_up(world: &mut World, left: Tick, looked: EventId) {
+    let Some(ties) = world.ties.take() else {
+        return;
+    };
+    let mut village = Village {
+        world,
+        ties,
+        then: Some(left),
+    };
+    let couples = village.newly_wed();
+    village.greet();
+    for couple in couples {
+        village.wed_unseen(couple);
+    }
+    let mut month = left - left.rem_euclid(MONTH) + MONTH;
+    let told = village.world.events.len();
+    let (mut quiet_since, mut owed) = (left, 0);
+    while village.ties.heard < told
+        && let Some(event) = village.next_event()
+    {
+        while month <= event.tick {
+            village.fade();
+            month += MONTH;
+        }
+        village.then = Some(event.tick);
+        village.hear(&event);
+        if matches!(
+            event.kind,
+            EventKind::IdeaCame { .. } | EventKind::GranaryLow { .. } | EventKind::GranaryEmpty
+        ) {
+            let time = event.tick - std::mem::replace(&mut quiet_since, event.tick);
+            owed = village.quarrel(owed, time, event.id);
+        }
+    }
+    while month <= village.world.tick {
+        village.fade();
+        month += MONTH;
+    }
+    village.settle_feuds(looked);
+    village.meet_all();
+    village.ties.heard = village.world.events.len();
+    let Village { world, ties, .. } = village;
+    world.ties = Some(ties);
 }
 
 /// The world with its ties taken out, so that both can change.
 struct Village<'w> {
     world: &'w mut World,
     ties: Ties,
+    /// When what is heard now happened, if that was while nobody looked.
+    then: Option<Tick>,
 }
 
 impl Village<'_> {
+    fn fade(&mut self) {
+        let world = &*self.world;
+        let at_home = |a: PersonId, b| world.person(a).household == world.person(b).household;
+        self.ties.fade(world.tick, at_home);
+    }
+
+    /// Whether somebody was here, and grown, when it happened.
+    fn was_there(&self, id: PersonId) -> bool {
+        let Some(then) = self.then else {
+            return true;
+        };
+        let person = self.person(id);
+        let came = self.world.events.get(person.origin);
+        person.age(then) >= GROWN && came.is_none_or(|e| e.tick <= then)
+    }
+
+    /// Over something that divided the village some fall out, as many as in the time
+    /// since the last such thing. `owed` is what is left of one from then, and comes
+    /// back.
+    fn quarrel(&mut self, owed: i64, time: Tick, over: EventId) -> i64 {
+        const ONE: i64 = 1_000 * YEAR;
+        let grown = self.world.residents.iter().copied();
+        let grown: Vec<PersonId> = grown.filter(|p| self.was_there(*p)).collect();
+        let mut owed = owed + QUARRELS * time * grown.len() as i64;
+        let mut dice = Dice::new(self.world.seed, "quarrels", i64::from(over.0));
+        while owed >= ONE {
+            owed -= ONE;
+            if grown.is_empty() {
+                continue;
+            }
+            let from = *dice.pick(&grown);
+            let others = grown.iter().copied();
+            let others: Vec<PersonId> = others
+                .filter(|p| self.house(*p) != self.house(from))
+                .collect();
+            if !others.is_empty() {
+                self.slight(from, *dice.pick(&others), PASSED_OVER, &[over]);
+            }
+        }
+        owed
+    }
+
+    /// Couples who mean nothing to each other yet, as they married unseen.
+    fn newly_wed(&self) -> Vec<[PersonId; 2]> {
+        let couple = |a: &PersonId| Some([*a, self.person(*a).partner?]);
+        let couples = self.world.residents.iter().filter_map(couple);
+        let strangers = |[a, b]: &[PersonId; 2]| {
+            let tie = self.ties.get(*a, *b).map(|t| t.kind);
+            a < b && !matches!(tie, Some(TieKind::Kin | TieKind::Love))
+        };
+        couples.filter(strangers).collect()
+    }
+
+    fn wed_unseen(&mut self, [a, b]: [PersonId; 2]) {
+        let now = self.world.tick;
+        let why = self.person(a).origin.max(self.person(b).origin);
+        self.make_kin(a, b, CLOSEST, why);
+        let couple = i64::from(a.0);
+        let loved = Dice::new(self.world.seed, "wed for love", couple).chance(WED_FOR_LOVE);
+        let (kind, why) = if loved {
+            let kind = EventKind::FellInLove { returned: true };
+            (TieKind::Love, self.log(kind, &[why], [a, b]))
+        } else {
+            (TieKind::Kin, why)
+        };
+        for (from, to) in [(a, b), (b, a)] {
+            if self.ties.get(from, to).map(|t| t.kind) != Some(TieKind::Kin) {
+                self.ties.add(from, to, WEDDED, why, now);
+            }
+            self.ties.name(from, to, kind, why, now);
+        }
+    }
+
+    /// A feud whose carrier is gone passes on or ends, and nobody keeps one up
+    /// against their own roof.
+    fn settle_feuds(&mut self, looked: EventId) {
+        for n in 0..self.ties.feuds.len() {
+            for side in 0..2 {
+                let feud = self.ties.feuds[n];
+                let carries = self.person(feud.heads[side]).is_resident();
+                if feud.is_open() && !carries {
+                    self.pass_on(feud.heads[side], looked);
+                }
+            }
+            let feud = self.ties.feuds[n];
+            let [one, other] = feud.heads.map(|h| self.house(h));
+            if feud.is_open() && one == other {
+                self.make_peace(n, FeudEnd::Gift, &[looked]);
+            }
+        }
+    }
+
+    /// Those next door to each other know each other since both are here.
+    fn meet_all(&mut self) {
+        let homes = self.world.resident_households().map(|h| h.id);
+        for home in homes.collect::<Vec<_>>() {
+            for other in self.next_door(home) {
+                if let (Some(a), Some(b)) = (self.head(home), self.head(other))
+                    && a != b
+                    && self.ties.get(a, b).is_none()
+                {
+                    let why = self.joined(a).max(self.joined(b));
+                    self.warm(a, b, NEXT_DOOR, why);
+                }
+            }
+        }
+    }
+
     fn next_event(&mut self) -> Option<Event> {
         let event = self.world.events.get(EventId(self.ties.heard as u32))?;
         self.ties.heard += 1;
@@ -205,9 +378,10 @@ impl Village<'_> {
         home: Option<HouseholdId>,
     ) -> EventId {
         let tick = self.world.tick;
+        let approximate = self.then.is_some();
         self.world
             .events
-            .push(tick, kind, causes, &who, home, false)
+            .push(tick, kind, causes, &who, home, approximate)
     }
 
     // ---- greeting ----------------------------------------------------------
@@ -325,6 +499,8 @@ impl Village<'_> {
             if let (Some(a), Some(b)) = (self.head(home), self.head(other))
                 && a != b
                 && self.ties.get(a, b).is_none()
+                && self.was_there(a)
+                && self.was_there(b)
             {
                 self.warm(a, b, NEXT_DOOR, why);
             }
@@ -346,7 +522,7 @@ impl Village<'_> {
     fn worked(&mut self, trade: Occupation, why: Option<EventId>) {
         let of_trade = |p: &&PersonId| self.person(**p).occupation == trade;
         let hands = self.world.residents.iter().filter(of_trade).copied();
-        let hands: Vec<PersonId> = hands.collect();
+        let hands: Vec<PersonId> = hands.filter(|p| self.was_there(*p)).collect();
         self.side_by_side(&hands, A_YEAR_OF_WORK, why);
     }
 
@@ -360,7 +536,7 @@ impl Village<'_> {
                     && matches!(trade, Occupation::Crafter | Occupation::Woodcutter)
             };
             let hands = self.world.residents.iter().filter(on_site).copied();
-            let hands: Vec<PersonId> = hands.collect();
+            let hands: Vec<PersonId> = hands.filter(|p| self.was_there(*p)).collect();
             self.side_by_side(&hands, BUILT_TOGETHER, Some(why));
         }
     }
@@ -1031,9 +1207,13 @@ mod tests {
 
     fn with<T>(world: &mut World, act: impl FnOnce(&mut Village) -> T) -> T {
         let ties = world.ties.take().expect("bound");
-        let mut village = Village { world, ties };
+        let mut village = Village {
+            world,
+            ties,
+            then: None,
+        };
         let result = act(&mut village);
-        let Village { world, ties } = village;
+        let Village { world, ties, .. } = village;
         world.ties = Some(ties);
         result
     }
