@@ -20,6 +20,7 @@
 //! Somebody who was seen in full keeps their id here, and everybody else has a number
 //! by order of birth or arrival. [`look`] makes a full world of it all again.
 
+pub mod bands;
 pub mod belief;
 mod folk;
 pub mod food;
@@ -353,6 +354,9 @@ pub struct Counts {
     /// it is hashed apart.
     #[serde(skip)]
     belief: Option<Box<Belief>>,
+    /// Set for an experiment only.
+    #[serde(skip)]
+    bands: Option<(usize, bands::Shared)>,
 }
 
 impl Counts {
@@ -497,6 +501,7 @@ impl Counts {
             hands: [0; 6],
             of_trade: [0; 6],
             belief: None,
+            bands: None,
         };
         let gods = world.gods.as_ref();
         counts.belief = gods.map(|g| Box::new(Belief::counted(world, g, origin)));
@@ -674,6 +679,9 @@ impl Counts {
             self.close_year();
         }
         self.month_of_belief();
+        if let Some((bands, shared)) = self.bands {
+            self.even_out(bands, shared);
+        }
     }
 
     /// The number of the next one who is born or comes.
