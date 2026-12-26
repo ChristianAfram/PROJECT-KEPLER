@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
 use crate::dice::Dice;
+use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::{Household, MAX, Occupation};
 use crate::valley::Valley;
@@ -388,12 +389,12 @@ impl Ties {
         self.natures = natures;
     }
 
-    /// For loading: whether everybody and everything named exists.
+    /// For loading: whether these ties can have come about in this world.
     pub(crate) fn is_possible(&self, world: &World) -> bool {
         let person = |p: PersonId| p.index() < world.people.len();
-        let event = |e: EventId| e.index() < world.events.len();
         let past = |t: Tick| (0..=world.tick).contains(&t);
         let pairs = || self.list.iter().map(|t| (t.from, t.to));
+        let mut of_one = self.list.chunk_by(|a, b| a.from == b.from);
         self.greeted <= world.people.len()
             && self.natures.len() <= world.people.len()
             && self.heard <= world.events.len()
@@ -404,20 +405,64 @@ impl Ties {
                 .flatten()
                 .all(|p| *p < world.land.home_plots)
             && pairs().zip(pairs().skip(1)).all(|(a, b)| a < b)
+            && of_one.all(|ties| ties.len() <= MOST_TIES)
             && self.list.iter().all(|t| {
                 t.from != t.to
-                    && person(t.from)
-                    && person(t.to)
-                    && event(t.why)
-                    && event(t.met)
+                    && [t.from, t.to].into_iter().all(person)
+                    && ![t.from, t.to]
+                        .iter()
+                        .any(|p| self.heard_of_death(world, *p))
+                    && world.events.get(t.met).is_some()
+                    && self.names(world, t)
                     && past(t.since)
                     && (-MAX..=MAX).contains(&t.warmth)
             })
-            && self.feuds.iter().all(|f| {
-                f.heads.into_iter().chain(f.first).all(person)
-                    && [f.began, f.latest].into_iter().chain(f.ended).all(event)
-                    && past(f.since)
-            })
+            && self.feuds.iter().all(|f| self.can_be(world, f))
+    }
+
+    /// Whether what a tie is called has an event that says so of these two.
+    fn names(&self, world: &World, tie: &Tie) -> bool {
+        let Some(why) = world.events.get(tie.why) else {
+            return false;
+        };
+        let fits = match tie.kind {
+            TieKind::Kin | TieKind::Known => return true,
+            TieKind::Friend => why.kind == EventKind::Befriended,
+            TieKind::Love => matches!(why.kind, EventKind::FellInLove { .. }),
+            TieKind::Grudge => {
+                matches!(why.kind, EventKind::FellOut | EventKind::FeudTakenUp { .. })
+            }
+        };
+        fits && [tie.from, tie.to].iter().all(|p| why.people.contains(p))
+    }
+
+    fn can_be(&self, world: &World, feud: &Feud) -> bool {
+        let person = |p: PersonId| p.index() < world.people.len();
+        let kind = |e: EventId| world.events.get(e).map(|e| &e.kind);
+        let begun = |e| matches!(kind(e), Some(EventKind::FeudBegan { .. }));
+        let taken_up = |e| matches!(kind(e), Some(EventKind::FeudTakenUp { .. }));
+        let goes = |k: &EventKind| is_death(k) || matches!(k, EventKind::Left { .. });
+        // Whoever has left or died is still in it until the ties hear of that.
+        let here =
+            |p: PersonId| world.person(p).is_resident() || gone_since(world, p, self.heard, goes);
+        feud.heads.into_iter().chain(feud.first).all(person)
+            && feud.heads[0] != feud.heads[1]
+            && feud.first[0] != feud.first[1]
+            && (!feud.is_open() || feud.heads.into_iter().all(here))
+            && begun(feud.began)
+            && (begun(feud.latest) || taken_up(feud.latest))
+            && feud
+                .ended
+                .is_none_or(|e| matches!(kind(e), Some(EventKind::FeudEnded { .. })))
+            && (0..=world.tick).contains(&feud.since)
+    }
+
+    /// Whether the ties have heard that somebody died here, and so let go of them.
+    fn heard_of_death(&self, world: &World, p: PersonId) -> bool {
+        let log = world.events.history(p).iter().rev();
+        let log = log.filter(|e| e.index() < self.heard);
+        let mut log = log.filter_map(|e| world.events.get(*e));
+        log.any(|e| is_death(&e.kind))
     }
 
     /// The temperament of whoever was not known yet, from the seed and the parents.
@@ -440,6 +485,18 @@ impl Ties {
             *known = nature;
         }
     }
+}
+
+fn is_death(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Died { .. })
+}
+
+/// Whether an event that the ties have not `heard` yet took somebody from the village.
+fn gone_since(world: &World, p: PersonId, heard: usize, gone: impl Fn(&EventKind) -> bool) -> bool {
+    let log = world.events.history(p).iter().rev();
+    let log = log.take_while(|e| e.index() >= heard);
+    let mut log = log.filter_map(|e| world.events.get(*e));
+    log.any(|e| gone(&e.kind))
 }
 
 impl Tie {
@@ -598,7 +655,6 @@ pub(crate) fn calls_home(world: &World, home: &Household) -> Option<Tie> {
 /// Food that others gave this house in the last days, for the economy to name
 /// among what ended a shortage.
 pub(crate) fn given_lately(world: &World, home: HouseholdId, opened: EventId) -> Vec<EventId> {
-    use crate::events::EventKind;
     if world.ties.is_none() {
         return Vec::new();
     }
@@ -623,7 +679,6 @@ mod tests {
     use super::*;
     use crate::Homeland;
     use crate::customs::Tradition;
-    use crate::events::EventKind;
 
     /// A village on its first day, in which nobody feels anything yet, and four
     /// events for ties to cite.
@@ -701,5 +756,82 @@ mod tests {
         feel(&mut both, a, first, 350, cold);
         feel(&mut both, b, first, -400, worse);
         assert_eq!(follow(&both), (second, vec![warm, worse]));
+    }
+
+    /// What loads has to be able to come about.
+    #[test]
+    fn impossible_ties_do_not_load() {
+        let (mut world, _) = village();
+        let [a, b, c, dead] = four(&world);
+        let log = |world: &mut World, kind: EventKind, who: &[PersonId]| {
+            let home = Some(world.person(who[0]).household);
+            world.events.push(0, kind, &[EventId(0)], who, home, false)
+        };
+        let friends = log(&mut world, EventKind::Befriended, &[a, b]);
+        let with = world.person(b).household;
+        let began = log(&mut world, EventKind::FeudBegan { with }, &[a, b]);
+        let feud = Feud {
+            heads: [a, b],
+            first: [a, b],
+            since: 0,
+            began,
+            latest: began,
+            ended: None,
+        };
+        feel(&mut world, a, b, 600, friends);
+        let died = EventKind::Died {
+            reason: crate::events::DeathReason::Misfortune,
+            age: 40,
+        };
+        log(&mut world, died, &[dead]);
+        let heard = world.events.len();
+        let ties = world.ties.as_mut().expect("bound");
+        ties.name(a, b, TieKind::Friend, friends, 0);
+        ties.feuds.push(feud);
+        ties.heard = heard;
+
+        let possible = |change: &dyn Fn(&mut Ties)| {
+            let mut ties = world.ties.clone().expect("bound");
+            change(&mut ties);
+            ties.is_possible(&world)
+        };
+        assert!(possible(&|_| ()));
+        let changes: [(&str, &dyn Fn(&mut Ties)); 7] = [
+            ("a feud with oneself", &|t| t.feuds[0].heads = [a, a]),
+            ("a feud nobody began", &|t| t.feuds[0].began = friends),
+            ("an end that was none", &|t| t.feuds[0].ended = Some(began)),
+            ("a friendship of others", &|t| {
+                t.name(a, b, TieKind::Friend, EventId(0), 0);
+            }),
+            ("love by another name", &|t| {
+                t.name(a, b, TieKind::Love, friends, 0)
+            }),
+            ("a tie to the dead", &|t| t.add(a, dead, 100, friends, 0)),
+            ("more ties than one has", &|t| {
+                let others = (0..=MOST_TIES as u32).map(|n| PersonId(100 + n));
+                t.list = others
+                    .map(|to| Tie {
+                        from: c,
+                        to,
+                        ..t.list[0]
+                    })
+                    .collect();
+                for tie in &mut t.list {
+                    tie.kind = TieKind::Known;
+                }
+            }),
+        ];
+        for (what, change) in changes {
+            assert!(!possible(change), "{what}");
+        }
+        // Until they hear of a death they may still feel for the dead.
+        assert!(possible(&|t| {
+            t.heard -= 1;
+            t.add(a, dead, 100, friends, 0);
+        }));
+        let mut left = world.clone();
+        left.people[a.index()].status = crate::people::Status::Away { since: 0 };
+        let ties = left.ties.clone().expect("bound");
+        assert!(!ties.is_possible(&left), "a feud of somebody who has left");
     }
 }

@@ -605,6 +605,26 @@ fn ties_survive_saving_with_and_without_gods() {
     }
 }
 
+/// Also at an hour at which somebody has just died or left.
+#[test]
+fn every_world_that_was_lived_can_be_loaded() {
+    let run = |land: Homeland| {
+        let mut sim = Sim::found(land, 6).with_ties(Bonds::On);
+        for _ in 0..100 {
+            sim.advance(170 * DAY + 7 * DAY / 24);
+            let bytes = Archive::new(sim.clone()).to_bytes();
+            let loaded = Archive::from_bytes(&bytes).and_then(|a| a.sim(TRUNK));
+            let at = sim.world().tick;
+            assert!(loaded.is_ok_and(|l| l == sim), "{land} at {at}");
+        }
+    };
+    std::thread::scope(|s| {
+        for lands in Homeland::ALL.chunks(2) {
+            s.spawn(move || lands.iter().for_each(|l| run(*l)));
+        }
+    });
+}
+
 #[test]
 fn a_realm_with_ties_and_gods_is_the_same_on_threads_and_through_a_save() {
     let founded = Realm::found_among(5, Tradition::Living, Roads::Open, WithGods::On);
