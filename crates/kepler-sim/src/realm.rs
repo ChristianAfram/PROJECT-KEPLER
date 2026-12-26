@@ -664,8 +664,29 @@ impl Realm {
             if let Some(partner) = partner {
                 people[partner.index()].partner = Some(id);
             }
+            for parent in [t.mother, t.father].into_iter().flatten() {
+                self.enter_parents(to, parent, home);
+            }
         }
         (home, ids)
+    }
+
+    /// Where people have ties, close kin do not marry. So that cousins and uncles are
+    /// known as such however they came, the parents of a traveller's parents are
+    /// entered too, from the register of the land where the child was born.
+    fn enter_parents(&mut self, land: usize, of: Identity, home: HouseholdId) {
+        let Some(child) = self.number(land, of) else {
+            return;
+        };
+        if self.lands[land].ties.is_none() {
+            return;
+        }
+        let born = self.land(of.land).person(of.id);
+        let parents = [born.mother, born.father];
+        let parents = parents.map(|p| p.map(|p| self.identity(of.land, p)));
+        let [mother, father] = parents.map(|p| p.map(|p| self.kin(land, p, home)));
+        let child = &mut self.lands[land].people[child.index()];
+        (child.mother, child.father) = (mother, father);
     }
 
     fn enter(&mut self, land: usize, who: Identity, id: PersonId) {

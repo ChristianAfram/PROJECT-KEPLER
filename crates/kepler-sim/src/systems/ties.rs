@@ -390,7 +390,7 @@ impl Village<'_> {
             let a = free.remove(0);
             let world = &*self.world;
             let suits =
-                |b: &PersonId| demography::matches(world, world.person(a), world.person(*b));
+                |b: &PersonId| demography::may_love(world, world.person(a), world.person(*b));
             // Who has begun something goes on with it.
             let dearest = (0..free.len()).filter(|n| suits(&free[*n]));
             let dearest = dearest.max_by_key(|n| {
@@ -481,7 +481,7 @@ impl Village<'_> {
         let may_love = both >= LOVE_AT
             && demography::may_marry(world, one)
             && demography::may_marry(world, other)
-            && demography::matches(world, one, other);
+            && demography::may_love(world, one, other);
         let has = |p: PersonId, kind: TieKind| {
             let mut ties = self.ties.of(p).iter();
             ties.any(|t| t.kind == kind && world.person(t.to).is_resident())

@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use kepler_sim::clock::{MONTH, Tick, YEAR};
 use kepler_sim::customs::Tradition;
 use kepler_sim::events::FeudEnd;
+use kepler_sim::road::Identity;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, life_of, stories, ties_of};
 use kepler_sim::ties::{Tie, TieKind, Ties};
@@ -536,6 +537,66 @@ fn a_realm_with_ties_and_gods_is_the_same_on_threads_and_through_a_save() {
     two.advance_years(1);
     assert_eq!(one.hash(), two.hash());
     assert_eq!(one.audit(), Vec::<String>::new());
+}
+
+/// Somebody, their parents and their grandparents, whatever land each is from. Asked
+/// of the register of the land where each was born.
+fn forebears(realm: &Realm, who: Identity) -> Vec<Identity> {
+    let mut all = vec![who];
+    let mut last = vec![who];
+    for _ in 0..2 {
+        let parents = last.iter().flat_map(|p| {
+            let person = realm.land(p.land).person(p.id);
+            let parents = [person.mother, person.father].into_iter().flatten();
+            parents.map(|q| realm.identity(p.land, q))
+        });
+        last = parents.collect();
+        all.extend(&last);
+    }
+    all
+}
+
+/// Two centuries in four lands with roads between them.
+#[test]
+fn no_close_kin_ever_love_or_marry() {
+    let lived = |seed: u64| {
+        let realm = Realm::found(seed, Tradition::Living, Roads::Open);
+        let mut realm = realm.with_ties(Bonds::On);
+        realm.advance_years(200);
+        realm
+    };
+    let realms = std::thread::scope(|s| {
+        let realms = [1, 2].map(|seed| s.spawn(move || lived(seed)));
+        realms.map(|r| r.join().expect("lived"))
+    });
+    let (mut couples, mut travelled, mut wrong) = (0, 0, Vec::new());
+    for realm in &realms {
+        for world in realm.lands() {
+            let land = world.homeland;
+            for event in world.events.iter() {
+                if !matches!(
+                    event.kind,
+                    EventKind::Married | EventKind::FellInLove { .. }
+                ) {
+                    continue;
+                }
+                let [a, b] = event.people[..] else {
+                    panic!("{event:?}");
+                };
+                let [a, b] = [a, b].map(|p| realm.identity(land, p));
+                couples += 1;
+                travelled += usize::from(a.land != land || b.land != land);
+                let of_b = forebears(realm, b);
+                if forebears(realm, a).iter().any(|p| of_b.contains(p)) {
+                    wrong.push(format!("{land} {:?} of {a} and {b}", event.kind));
+                }
+            }
+        }
+    }
+    println!("{couples} couples, {travelled} with somebody from another land");
+    assert!(couples > 1000 && travelled > 20, "{couples}, {travelled}");
+    let some = &wrong[..wrong.len().min(5)];
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), some.join("\n"));
 }
 
 #[test]
