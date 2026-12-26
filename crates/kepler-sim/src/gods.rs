@@ -159,7 +159,7 @@ pub struct Faith {
 
 impl Faith {
     /// Somebody who begins with this.
-    fn new(trust: i32, fear: i32, why: Far) -> Self {
+    pub fn new(trust: i32, fear: i32, why: Far) -> Self {
         Self {
             trust,
             fear,
@@ -303,6 +303,8 @@ pub struct Shrine {
     pub begun_by: EventId,
     /// The latest event that changed its stage, or its being sound.
     pub event: EventId,
+    /// What last took somebody from here who came to it, since it was begun.
+    pub parted: Option<EventId>,
 }
 
 impl Shrine {
@@ -388,7 +390,7 @@ impl Gods {
         self.faith.keys().eq(&world.residents)
             && self.faith.values().flatten().all(|f| {
                 let here = |why: Far| why.land != world.homeland || event(why.event);
-                felt(f.trust) && felt(f.fear) && here(f.trust_why) && here(f.fear_why)
+                felt(f.trust) && felt(f.fear) && f.reasons().all(here)
             })
             && self.standing.iter().all(|s| {
                 s.favour.is_possible()
@@ -409,6 +411,7 @@ impl Gods {
                     && s.wanted >= 0
                     && event(s.begun_by)
                     && event(s.event)
+                    && s.parted.is_none_or(event)
             })
             && self.judged as usize <= world.events.len()
     }
@@ -594,6 +597,11 @@ impl World {
         for god in God::ALL {
             if held[god as usize].believes() {
                 gods.of_mut(god).last_loss = event;
+            }
+        }
+        for shrine in &mut gods.shrines {
+            if held[shrine.god as usize].of(shrine.built_of) >= BELIEVES {
+                shrine.parted = Some(event);
             }
         }
         Some(held)
@@ -1057,5 +1065,28 @@ mod tests {
         assert_eq!(gift(u32::MAX), gift(crate::commands::MAX_GIFT_TONS));
         let silver = |pounds| price(&Command::GiftMoney { pounds });
         assert_eq!((silver(1), silver(5), silver(6)), (1, 1, 2));
+    }
+
+    #[test]
+    fn a_belief_that_cites_what_never_happened_is_refused() {
+        let mut w = world();
+        assert!(gods(&w).is_possible(&w));
+        let never = Far {
+            land: w.homeland,
+            event: EventId(w.events.len() as u32),
+        };
+        let person = w.residents[0];
+        for forge in [
+            |f: &mut Faith, why| f.lost[0] = why,
+            |f: &mut Faith, why| f.ended[1] = why,
+        ] {
+            let held = &mut w.gods.as_mut().expect("gods").faith;
+            let faith = &mut held.get_mut(&person).expect("a resident")[0];
+            let before = *faith;
+            forge(faith, Some(never));
+            assert!(!gods(&w).is_possible(&w));
+            let held = &mut w.gods.as_mut().expect("gods").faith;
+            held.get_mut(&person).expect("a resident")[0] = before;
+        }
     }
 }
