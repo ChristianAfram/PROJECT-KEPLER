@@ -296,6 +296,7 @@ fn kind_of(about: About) -> &'static str {
         About::Lost(_) => "work lost",
         About::ShrineRaised(_) => "shrine raised",
         About::ShrineLost(_) => "shrine lost",
+        About::Way(_) => "way",
     }
 }
 
@@ -388,6 +389,9 @@ fn not_as_it_was(world: &World, facts: &Facts, causes: &[EventId]) -> Option<Str
         }
         About::ShrineLost(g) => {
             matches!(root.kind, EventKind::ShrineRuined { god, .. } if god == g)
+        }
+        About::Way(form) => {
+            matches!(root.kind, EventKind::CustomChanged { to, .. } if to == form)
         }
     };
     if !fits {

@@ -5,9 +5,11 @@ use std::collections::BTreeSet;
 use super::listeners;
 use crate::clock::Tick;
 use crate::commands::Command;
+use crate::customs::{Form, Lesson};
 use crate::events::{DeathReason, Event, EventKind};
 use crate::gods::{God, Verdict};
 use crate::ids::{EventId, PersonId};
+use crate::life::Choice;
 use crate::tales::{About, Crowd, Named, Spot};
 use crate::world::World;
 
@@ -94,6 +96,35 @@ impl Toll {
     }
 }
 
+/// Who brought this custom about, if what they did counted more than anything that
+/// people lived through: whoever first spoke for it and was listened to, or came from
+/// another land and kept to it. With the event of theirs that says so.
+fn brought_by(
+    world: &World,
+    changed: &Event,
+    to: Form,
+    lesson: Lesson,
+) -> Option<(Named, EventId)> {
+    if !matches!(lesson, Lesson::Urged | Lesson::Shown) {
+        return None;
+    }
+    let mut deeds: Vec<EventId> = changed.causes.clone();
+    deeds.sort_unstable();
+    deeds.into_iter().find_map(|deed| {
+        let deed = world.events.get(deed)?;
+        match deed.kind {
+            EventKind::Answered { choice, yes: true } if choice == Choice::SpeakForCustom(to) => {
+                Some((Named::Person(*deed.people.get(1)?), deed.id))
+            }
+            EventKind::WayShown { form, .. } if form == to => {
+                let settled = world.events.get(*deed.causes.first()?)?;
+                Some((Named::House(settled.household?), settled.id))
+            }
+            _ => None,
+        }
+    })
+}
+
 pub(super) fn since(world: &World, heard: usize) -> Vec<Happening> {
     let village = world.residents.len().max(1);
     let mut hunger = Toll::of(About::Hunger, Spot::Houses);
@@ -159,6 +190,11 @@ pub(super) fn since(world: &World, heard: usize) -> Vec<Happening> {
             EventKind::ShrineRuined { god, .. } => {
                 let about = About::ShrineLost(god);
                 found.push(day(event, about, Spot::Village, A_DAY, None));
+            }
+            EventKind::CustomChanged { to, lesson, .. } => {
+                if let Some(who) = brought_by(world, event, to, lesson) {
+                    found.push(day(event, About::Way(to), Spot::Village, 1000, Some(who)));
+                }
             }
             EventKind::Command(command) | EventKind::RivalDeed(command) => {
                 if matches!(

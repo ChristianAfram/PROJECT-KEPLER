@@ -15,6 +15,9 @@
 //!   lived through, unless it is told already. With [`MOST_HELD`] told, it is told
 //!   only if more people lived through it than know the least known, which is
 //!   forgotten for it.
+//!   How a custom came about is such a thing if it was somebody's doing more than that
+//!   of the times. That story stays fresh and says the same for as long as people keep
+//!   to the custom.
 //! - Old ruins, of which nobody knows the end, are read by the story that people know
 //!   best, or by what they remember. A custom so old that nobody saw it begin may be
 //!   given a story that never was.
@@ -410,7 +413,9 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
     for at in 0..tales.held.len() {
         let tale = tales.get(tales.held[at].tale);
         let about = tale.and_then(|t| Some(tales.facts(t)?.about));
-        if news.iter().any(|new| Some(new.about) == about) {
+        // Whoever does as they were shown is told why.
+        let kept = |a| matches!(a, About::Way(f) if world.customs.form(f.kind()) == f);
+        if about.is_some_and(kept) || news.iter().any(|new| Some(new.about) == about) {
             tales.held[at].fresh = now;
         }
     }
@@ -683,6 +688,25 @@ fn same_matter(lesson: Moral, tale: Tale) -> bool {
     }
 }
 
+/// How long a story that this teaching is about has been told, if it says how the
+/// custom came about that it speaks for.
+pub(super) fn told_for(world: &World, taught: EventId) -> Option<Tick> {
+    let taught = world.events.get(taught)?;
+    let (EventKind::TaleTaught { tale }
+    | EventKind::TeachingRenewed { tale }
+    | EventKind::TeachingSplit { tale, .. }) = taught.kind
+    else {
+        return None;
+    };
+    let tales = world.tales.as_ref()?;
+    let tale = tales.get(tale.nth)?;
+    let facts = tales.facts(tale)?;
+    match (facts.about, tale.telling.lesson) {
+        (About::Way(way), Moral::Keep(form)) if way == form => Some(taught.tick - facts.tick),
+        _ => None,
+    }
+}
+
 /// Whether children are brought up here on that this work brings no luck.
 pub fn shunned(world: &World, work: WorkKind) -> bool {
     let tales = world.tales.iter();
@@ -736,7 +760,8 @@ pub fn leaves(about: About) -> Feeling {
         | About::Gift
         | About::Newcomers
         | About::Raised(_)
-        | About::ShrineRaised(_) => Feeling::Trust,
+        | About::ShrineRaised(_)
+        | About::Way(_) => Feeling::Trust,
         About::Hunger
         | About::Fever
         | About::Fire

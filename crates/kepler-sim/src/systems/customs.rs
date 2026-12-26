@@ -25,7 +25,8 @@
 //!
 //! - Teachings. A story children are brought up on counts three for every step
 //!   towards the form it speaks for and against every step away from it, for as long
-//!   as it is renewed.
+//!   as it is renewed. If it is the story of how that very custom came about, it counts
+//!   more the older it is, up to a bound, and once however often it was renewed.
 //! - Listening. A word that somebody who is lived in spoke for a form, and that found
 //!   an ear, counts for the step towards it in the same way, but for more.
 //!
@@ -43,7 +44,7 @@ use crate::gods::Verdict;
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::life::Choice;
-use crate::systems::{System, weather};
+use crate::systems::{System, tales, weather};
 use crate::tales::Moral;
 use crate::world::{BASE_PRICE, World};
 
@@ -68,6 +69,10 @@ const FOUNDING: EventId = EventId(0);
 /// What newcomers who keep to a form count for it, and what a teaching does.
 const SHOWN_WEIGHS: i64 = 1;
 const TAUGHT_WEIGHS: i64 = 3;
+/// A story of how a custom came about counts one more for every generation it has been
+/// told, but no more than so much: what five bad years in twelve say is stronger.
+const A_GENERATION: Tick = 22 * YEAR;
+const MOST_TAUGHT_WEIGHS: i64 = 8;
 /// Most events named for what the last years speak for.
 const MOST_NAMED: usize = 3;
 
@@ -242,10 +247,13 @@ fn taught_form(world: &World, kind: &EventKind) -> Option<Form> {
 }
 
 /// What a form that was shown, urged or taught counts for a step towards it.
-fn example(lesson: Lesson) -> i64 {
-    match lesson {
+fn example(world: &World, memory: &Memory) -> i64 {
+    match memory.lesson {
         Lesson::Shown => SHOWN_WEIGHS,
-        Lesson::Taught => TAUGHT_WEIGHS,
+        Lesson::Taught => {
+            let told_for = tales::told_for(world, memory.event).unwrap_or(0);
+            (TAUGHT_WEIGHS + told_for / A_GENERATION).min(MOST_TAUGHT_WEIGHS)
+        }
         Lesson::Urged => A_WORD,
         _ => 0,
     }
@@ -402,6 +410,21 @@ pub(super) fn talked_of(world: &World) -> Vec<(Form, EventId)> {
     talked
 }
 
+/// Whether this is the story of how a custom came about, and it has been taught anew
+/// since.
+fn is_said_again(world: &World, memory: &Memory) -> bool {
+    if memory.lesson != Lesson::Taught || tales::told_for(world, memory.event).is_none() {
+        return false;
+    }
+    let form = shown(world, memory);
+    let mut later = world.customs.memories.iter().filter(|m| {
+        m.tick > memory.tick
+            && m.lesson == Lesson::Taught
+            && tales::told_for(world, m.event).is_some()
+    });
+    later.any(|m| shown(world, m) == form)
+}
+
 struct Turn {
     to: Form,
     /// What counted most, and in how many years.
@@ -417,19 +440,21 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .customs
         .memories
         .iter()
-        .filter(|m| m.tick > held.since)
+        .filter(|m| m.tick > held.since && !is_said_again(world, m))
         .collect();
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
         let leads_there = shown(world, m).is_some_and(|f| towards.contains(&f));
-        weight_of(m.lesson, because) + if leads_there { example(m.lesson) } else { 0 }
+        weight_of(m.lesson, because) + if leads_there { example(world, m) } else { 0 }
     };
     // A teaching holds people back from what leads away from it.
     let holds_back = |towards: &[Form]| {
         let taught = lived.iter().filter(|m| m.lesson == Lesson::Taught);
-        let forms = taught.filter_map(|m| shown(world, m));
-        let away = forms.filter(|f| f.kind() == kind && !towards.contains(f));
-        TAUGHT_WEIGHS * away.count() as i64
+        let away = taught.filter(|m| {
+            let form = shown(world, m);
+            form.is_some_and(|f| f.kind() == kind && !towards.contains(&f))
+        });
+        away.map(|m| example(world, m)).sum::<i64>()
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
@@ -538,7 +563,7 @@ fn weight_for(world: &World, memory: &Memory, form: Form) -> i64 {
         return 0;
     }
     let (because, against) = reasons(form, held);
-    let example = i64::from(shown(world, memory) == Some(form)) * example(memory.lesson);
+    let example = i64::from(shown(world, memory) == Some(form)) * example(world, memory);
     weight_of(memory.lesson, because) - weight_of(memory.lesson, against) + example
 }
 

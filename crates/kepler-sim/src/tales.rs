@@ -279,6 +279,9 @@ pub enum About {
     /// The first day of a shrine, and its last.
     ShrineRaised(God),
     ShrineLost(God),
+    /// How people came to do as they do, when it was somebody's doing more than that
+    /// of the times.
+    Way(Form),
 }
 
 /// What kind of thing a story goes back to.

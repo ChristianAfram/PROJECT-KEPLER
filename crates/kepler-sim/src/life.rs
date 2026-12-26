@@ -167,7 +167,7 @@ const TRADES: [Occupation; 6] = [
 ];
 
 /// One word for every form of a custom, as the command line takes it.
-const FORMS: [(Form, &str); 21] = [
+pub const FORMS: [(Form, &str); 21] = [
     (Form::HandsFirst, "hands-first"),
     (Form::ByPurse, "by-purse"),
     (Form::PoorHelped, "poor-helped"),

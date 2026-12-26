@@ -356,12 +356,24 @@ fn speaks_of(about: About) -> &'static [CustomKind] {
         About::Leaving => &[Hearth, Newcomers, Sharing],
         About::Raised(_) | About::Lost(_) => &[Stores, Hearth, Sparing, Rest],
         About::ShrineRaised(_) | About::ShrineLost(_) => &[Rest, Sharing],
+        About::Way(form) => match form.kind() {
+            Sharing => &[Sharing],
+            Stores => &[Stores],
+            Hearth => &[Hearth],
+            Newcomers => &[Newcomers],
+            Rest => &[Rest],
+            Sparing => &[Sparing],
+        },
     }
 }
 
 /// What the last 12 years here speak for more than for the lesson it has now, and the
-/// events that did most to say so.
+/// events that did most to say so. How a custom came about says only that it is good,
+/// whatever the years are like, as long as people keep to it.
 pub fn lesson_here(world: &World, about: About, now: Moral) -> Option<(Moral, Vec<EventId>)> {
+    if matches!(about, About::Way(form) if world.customs.form(form.kind()) == form) {
+        return None;
+    }
     let (form, weight, because) = leaning(world, speaks_of(about))?;
     let held = match now {
         Moral::Keep(form) => speaks_for(world, form),
@@ -375,6 +387,7 @@ pub fn lesson_here(world: &World, about: About, now: Moral) -> Option<(Moral, Ve
 pub(super) fn first_lesson(world: &World, about: About, at: EventId) -> (Moral, Vec<EventId>) {
     match about {
         About::Lost(work) => (Moral::Shun(work), vec![at]),
+        About::Way(form) => (Moral::Keep(form), vec![at]),
         _ => lesson_here(world, about, Moral::Nothing).unwrap_or((Moral::Nothing, Vec::new())),
     }
 }

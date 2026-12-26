@@ -4,25 +4,25 @@
 //! Told apart from the gates, because the village cannot do it yet:
 //! - The eighth choice, to lead founders out, is a departure together: nobody can found
 //!   a place of their own.
-//! - S2 cannot look for a place that was founded.
+//! - S2 looks for a custom only, not for a place that was founded.
 
 mod livers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use kepler_sim::clock::{DAY, HOUR, Tick, YEAR};
-use kepler_sim::customs::CustomKind;
+use kepler_sim::customs::Form;
 use kepler_sim::events::{LeaveReason, Refusal};
 use kepler_sim::gods::God;
-use kepler_sim::life::{self, Choice, LIVED_FROM, Standing};
+use kepler_sim::life::{self, Choice, Evening, Known, LIVED_FROM, Standing};
 use kepler_sim::save::{RealmArchive, TRUNK};
-use kepler_sim::tales::Named;
+use kepler_sim::tales::{About, Named, TaleId};
 use kepler_sim::ties::TieKind;
 use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Sim, World};
 use livers::{
-    Way, climber, evening_of, found, founder, goes_on, kind, live, live_and_look, next, nobody,
-    peacemaker, restless, somebody_young, wanderer,
+    Way, Wills, climber, devoted, evening_of, found, founder, goes_on, kind, live, live_and_look,
+    next, nobody, peacemaker, restless, somebody_young, wanderer,
 };
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
@@ -901,36 +901,13 @@ const S2_LONGEST_CHAIN: usize = 40;
 const S2_RERUNS: u64 = 10;
 const S2_WITH: usize = 7;
 const S2_WITHOUT: usize = 3;
-const S2_SEEDS: usize = 8;
-
-/// Something lasting, of what this version of the village can have.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Thing {
-    Kept(CustomKind, kepler_sim::customs::Form),
-    /// Most hold to this god.
-    HeldTo(God),
-}
-
-fn most_hold_to(world: &World) -> Option<God> {
-    let gods = world.gods.as_ref()?;
-    let [you, rival] = God::ALL.map(|god| gods.believers(god));
-    match you.cmp(&rival) {
-        std::cmp::Ordering::Greater => Some(God::You),
-        std::cmp::Ordering::Less => Some(God::Rival),
-        std::cmp::Ordering::Equal => None,
-    }
-}
-
-fn is_there(world: &World, thing: Thing) -> bool {
-    match thing {
-        Thing::Kept(kind, form) => world.customs.form(kind) == form,
-        Thing::HeldTo(god) => most_hold_to(world) == Some(god),
-    }
-}
+/// Worlds with yet other luck in which nobody is lived in. What none of them keeps to
+/// at the end is what circumstances do not favour there.
+const S2_WATCHED: std::ops::RangeInclusive<u64> = 101..=105;
 
 /// The nearest choice an event goes back to, and in how many steps.
 fn back_to_a_choice(world: &World, event: EventId) -> Option<(usize, EventId)> {
-    let mut seen = std::collections::BTreeSet::from([event]);
+    let mut seen = BTreeSet::from([event]);
     let mut ring = vec![event];
     for steps in 0..=S2_LONGEST_CHAIN {
         let chosen = |e: &&EventId| matches!(kind(world, **e), EventKind::Chosen { .. });
@@ -946,103 +923,163 @@ fn back_to_a_choice(world: &World, event: EventId) -> Option<(usize, EventId)> {
     None
 }
 
-/// The lasting thing with the shortest way back to a choice, named from this run
-/// alone. Of equals the first.
-fn name_it(world: &World) -> Option<(Thing, usize, EventId)> {
-    let customs = CustomKind::ALL.into_iter().filter_map(|kind| {
-        let held = world.customs.get(kind);
-        let (steps, choice) = back_to_a_choice(world, held.event)?;
-        Some((Thing::Kept(kind, held.form), steps, choice))
-    });
-    let held_to = most_hold_to(world).and_then(|god| {
-        let gods = world.gods.as_ref()?;
-        let whys = world.residents.iter().filter_map(|p| {
-            let faith = gods.faith(*p, god).filter(|f| f.believes())?;
-            back_to_a_choice(world, faith.trust_why.event)
-        });
-        let (steps, choice) = whys.min()?;
-        Some((Thing::HeldTo(god), steps, choice))
-    });
-    customs.chain(held_to).min_by_key(|(_, steps, _)| *steps)
-}
-
-/// One life, and then the god again. Up to the evening of a choice, if one is given.
-fn one_life(sim: &mut Sim, end: Tick, never: Option<Choice>) {
+/// One life, and then the god again.
+fn one_life(sim: &mut Sim, way: impl Wills, end: Tick, never: Option<Choice>) {
     let me = life::standing(sim.world());
     let on = |w: &World| me == life::standing(w);
-    live_and_look(sim, founder, end, never, on);
+    live_and_look(sim, way, end, never, on);
     if life::standing(sim.world()) != Standing::God {
         sim.apply(Command::LeaveLife);
     }
     sim.advance((end - sim.world().tick).max(0));
 }
 
-fn rerun(base: &Sim, chosen: (Tick, Choice), end: Tick, with: bool, luck: u64) -> Sim {
+/// The same world up to the evening of a choice, and other luck from the next day on.
+/// Without the choice it never comes to mind, on that evening or on any later.
+fn rerun(
+    base: &Sim,
+    way: impl Wills,
+    chosen: (Tick, Choice),
+    end: Tick,
+    with: bool,
+    luck: u64,
+) -> Sim {
     let (evening, choice) = chosen;
     let never = (!with).then_some(choice);
     let mut sim = base.clone();
-    live(&mut sim, founder, evening);
-    evening_of(&mut sim, founder, never);
+    live(&mut sim, way, evening);
+    evening_of(&mut sim, way, never);
     sim.advance(DAY - evening % DAY);
     let mut sim = sim.with_other_luck(luck);
-    one_life(&mut sim, end, never);
+    one_life(&mut sim, way, end, never);
     sim
 }
 
+/// When the village turned to a form and when it left it again, and why.
+fn story_of(world: &World, form: Form) -> String {
+    let turns = world.events.iter().filter_map(|e| match e.kind {
+        EventKind::CustomChanged {
+            from, to, lesson, ..
+        } if from == form || to == form => {
+            let sign = if to == form { '+' } else { '-' };
+            Some(format!("{sign}{} {lesson:?}", e.tick / YEAR + 1))
+        }
+        _ => None,
+    });
+    let turns: Vec<String> = turns.collect();
+    let tales = world.tales.as_ref().expect("tales");
+    let is_of = |tale: TaleId| {
+        let tale = tales.get(tale.nth).and_then(|t| tales.facts(t));
+        tale.is_some_and(|f| f.about == About::Way(form))
+    };
+    let years = |wanted: fn(&EventKind) -> Option<TaleId>| -> Vec<i64> {
+        let events = world.events.iter();
+        let events = events.filter(|e| wanted(&e.kind).is_some_and(is_of));
+        events.map(|e| e.tick / YEAR + 1).collect()
+    };
+    let born = years(|k| match k {
+        EventKind::TaleBorn { tale } => Some(*tale),
+        _ => None,
+    });
+    let taught = years(|k| match k {
+        EventKind::TaleTaught { tale } | EventKind::TeachingRenewed { tale } => Some(*tale),
+        _ => None,
+    });
+    let gone = years(|k| match k {
+        EventKind::TaleForgotten { tale } => Some(*tale),
+        _ => None,
+    });
+    let first_and_last = (taught.first(), taught.last());
+    let told = format!(
+        "born {born:?}, taught {} times {first_and_last:?}, forgotten {gone:?}",
+        taught.len()
+    );
+    format!("[{}] {told}", turns.join(", "))
+}
+
+/// The seeds looked at: all, or those in `S2_SEEDS`, `1,4`.
+fn s2_seeds() -> Vec<u64> {
+    let all = |_| SEEDS.collect();
+    let some = |s: String| s.split(',').map(|n| n.parse().expect("a seed")).collect();
+    std::env::var("S2_SEEDS").map_or_else(all, some)
+}
+
 #[test]
-#[ignore = "an experiment of hours: S2_YEARS=200 cargo test --test life s2 -- --ignored --nocapture"]
+#[ignore = "an experiment of hours: S2_SEEDS=1 S2_YEARS=200 cargo test --test life s2 -- --ignored --nocapture"]
 fn s2_a_choice_lasts() {
     let years = std::env::var("S2_YEARS").map_or(500, |y| y.parse().expect("years"));
-    let results = each(SEEDS.collect(), |seed| {
-        let started = std::time::Instant::now();
-        let mut base = found(land(seed), seed);
-        base.advance_years(S2_BEFORE);
-        let person = somebody_young(base.world(), 0);
-        take_up(&mut base, person);
-        let end = (S2_BEFORE + years) * YEAR;
-        let mut first = base.clone();
-        one_life(&mut first, end, None);
-        let at = format!("S2 {} seed {seed}", land(seed));
-        let choices = life::choices(first.world(), None).len();
-        println!("{at}: {choices} choices, first run {:?}", started.elapsed());
-        let Some((thing, steps, event)) = name_it(first.world()) else {
-            println!("{at}: nothing lasting goes back to a choice");
-            return false;
-        };
-        let chosen = first.world().events.get(event).expect("logged");
-        let EventKind::Chosen { choice } = chosen.kind else {
-            unreachable!("a choice");
-        };
-        let year = chosen.tick / YEAR + 1;
-        println!("{at}: {thing:?}, {steps} steps from `{choice}` in year {year}");
-        let (mut with, mut without, mut lost) = (0, 0, 0);
-        let mut runs = 0;
-        for luck in 1..=S2_RERUNS {
-            for arm in [true, false] {
-                let sim = rerun(&base, (chosen.tick, choice), end, arm, luck);
-                let there = is_there(sim.world(), thing);
-                match (arm, there) {
-                    (true, true) => with += 1,
-                    (true, false) => lost += 1,
-                    (false, true) => without += 1,
-                    _ => {}
-                }
-                runs = luck;
-            }
-            // Nothing that is still to come could make it pass.
-            if without > S2_WITHOUT || lost > S2_RERUNS as usize - S2_WITH {
-                break;
-            }
-        }
-        let passes = with >= S2_WITH && without <= S2_WITHOUT;
-        println!(
-            "{at}: there in {with} of {runs} with it and {without} of {runs} without: {}, {:?}",
-            if passes { "holds" } else { "fails" },
-            started.elapsed()
-        );
-        passes
+    let seeds = s2_seeds();
+    let held = seeds.iter().filter(|seed| s2_of(**seed, years)).count();
+    println!("S2 over {years} years: {held} of {} seeds", seeds.len());
+    assert!(held * 10 >= seeds.len() * 8, "{held} seeds");
+}
+
+fn s2_of(seed: u64, years: i64) -> bool {
+    let started = std::time::Instant::now();
+    let at = format!("S2 {} seed {seed}", land(seed));
+    let mut base = found(land(seed), seed);
+    base.advance_years(S2_BEFORE);
+    let end = (S2_BEFORE + years) * YEAR;
+    let watched = each(S2_WATCHED.collect(), |luck| {
+        let mut sim = base.with_other_luck(luck);
+        sim.advance(end - sim.world().tick);
+        sim.world().customs.forms()
     });
-    let held = results.iter().filter(|r| **r).count();
-    println!("S2 over {years} years: {held} of {} seeds", results.len());
-    assert!(held >= S2_SEEDS, "{held} seeds");
+    let kept: BTreeSet<Form> = watched.into_iter().flatten().collect();
+    println!("{at}: kept without anybody's word: {kept:?}");
+    let rare: Vec<Form> = life::FORMS.iter().map(|f| f.0).collect();
+    let rare: Vec<Form> = rare.into_iter().filter(|f| !kept.contains(f)).collect();
+    let way = |known: &Known, evening: &Evening| devoted(known, evening, &rare);
+
+    let person = somebody_young(base.world(), 0);
+    take_up(&mut base, person);
+    let mut first = base.clone();
+    one_life(&mut first, way, end, None);
+    let world = first.world();
+    let mut spoken: Vec<Form> = Vec::new();
+    for (_, _, choice) in life::choices(world, None) {
+        if let Choice::SpeakForCustom(form) = choice
+            && !spoken.contains(&form)
+        {
+            spoken.push(form);
+            println!("{at}: spoke for {form:?}, {}", story_of(world, form));
+        }
+    }
+    println!("{at}: first run {:?}", started.elapsed());
+    // What lasted is named from this run alone, by the shortest way back to a choice.
+    let lasting = spoken.iter().filter_map(|form| {
+        let custom = world.customs.get(form.kind());
+        let (steps, event) = back_to_a_choice(world, custom.event)?;
+        (custom.form == *form).then_some((steps, event, *form))
+    });
+    let Some((steps, event, form)) = lasting.min() else {
+        println!("{at}: nothing lasts that goes back to a choice in {S2_LONGEST_CHAIN} steps");
+        return false;
+    };
+    let chosen = world.events.get(event).expect("logged");
+    let EventKind::Chosen { choice } = chosen.kind else {
+        unreachable!("a choice");
+    };
+    let year = chosen.tick / YEAR + 1;
+    println!("{at}: {form:?}, {steps} steps from `{choice}` in year {year}");
+    let runs = (1..=S2_RERUNS).flat_map(|luck| [(true, luck), (false, luck)]);
+    let there = each(runs.collect(), |(with, luck)| {
+        let sim = rerun(&base, way, (chosen.tick, choice), end, with, luck);
+        let there = sim.world().customs.form(form.kind()) == form;
+        let arm = if with { "with" } else { "without" };
+        println!(
+            "{at}: {arm} {luck}: {there} {}",
+            story_of(sim.world(), form)
+        );
+        (with, there)
+    });
+    let count = |arm: bool| there.iter().filter(|r| **r == (arm, true)).count();
+    let (with, without) = (count(true), count(false));
+    let passes = with >= S2_WITH && without <= S2_WITHOUT;
+    println!(
+        "{at}: there in {with} of {S2_RERUNS} with it and {without} without: {}, {:?}",
+        if passes { "holds" } else { "fails" },
+        started.elapsed()
+    );
+    passes
 }

@@ -79,19 +79,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p kepler-sim --test life -- --nocapture
 
-  # An experiment, not a gate yet: red means that a choice does not last so long.
+  # Gate S2 over 500 years, a seed each. Red means that the choice did not last.
   life-lasts:
-    if: github.ref == 'refs/heads/m9/life'
+    if: github.ref == 'refs/heads/m9/one'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        # The short spans show whether the measure can see a choice at all.
-        years: [10, 25, 50, 100, 200, 500]
+        seed: [1, 2]
     env:
       LIFE_THREADS: 4
-      S2_YEARS: ${{ matrix.years }}
+      S2_SEEDS: ${{ matrix.seed }}
+      S2_YEARS: 500
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2

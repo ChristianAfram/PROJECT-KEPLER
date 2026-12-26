@@ -25,6 +25,10 @@ pub fn realm(seed: u64) -> Realm {
 /// What somebody would decide next this evening, if anything.
 pub type Way = fn(&Known, &Evening) -> Option<Choice>;
 
+/// The same of whoever has something in mind.
+pub trait Wills: Copy + Fn(&Known, &Evening) -> Option<Choice> {}
+impl<T: Copy + Fn(&Known, &Evening) -> Option<Choice>> Wills for T {}
+
 /// The first of what is open that `wanted` ranks highest above nothing.
 fn best(evening: &Evening, wanted: impl Fn(Choice) -> i32) -> Option<Choice> {
     let ranked = evening.open.iter().map(|o| (wanted(o.choice), o.choice));
@@ -115,6 +119,31 @@ pub fn founder(known: &Known, evening: &Evening) -> Option<Choice> {
     })
 }
 
+/// Speaks for these ways when they come up, one of a kind, every year until the village
+/// keeps to it. Lives as anybody does besides.
+pub fn devoted(known: &Known, evening: &Evening, to: &[Form]) -> Option<Choice> {
+    let spoken = || {
+        known.remembers.iter().filter_map(|m| match m.what {
+            Moment::Chose(Choice::SpeakForCustom(form)) => Some(form),
+            _ => None,
+        })
+    };
+    best(evening, |choice| match choice {
+        Choice::SpeakForCustom(form) if spoken().any(|f| f == form) => 90,
+        Choice::SpeakForCustom(form)
+            if to.contains(&form) && spoken().all(|f| f.kind() != form.kind()) =>
+        {
+            85
+        }
+        Choice::SpeakForCustom(_) => 0,
+        _ if before(known, choice) => 0,
+        Choice::Pray(_) => 80,
+        Choice::Court(_) => 60,
+        Choice::Give(_) | Choice::Forgive(_) => 50,
+        _ => 0,
+    })
+}
+
 /// Does whatever comes to mind, for as long as there is time.
 pub fn restless(known: &Known, evening: &Evening) -> Option<Choice> {
     let mind = known.remembers.len() + evening.beside.len();
@@ -153,7 +182,7 @@ pub fn goes_on(world: &World) -> bool {
 }
 
 /// Live until `end`, or until the line has ended. Everything chosen, in order.
-pub fn live(sim: &mut Sim, way: Way, end: Tick) -> Vec<EventId> {
+pub fn live(sim: &mut Sim, way: impl Wills, end: Tick) -> Vec<EventId> {
     live_and_look(sim, way, end, None, |_| true)
 }
 
@@ -161,7 +190,7 @@ pub fn live(sim: &mut Sim, way: Way, end: Tick) -> Vec<EventId> {
 /// evening and says whether to go on.
 pub fn live_and_look(
     sim: &mut Sim,
-    way: Way,
+    way: impl Wills,
     end: Tick,
     never: Option<Choice>,
     mut look: impl FnMut(&World) -> bool,
@@ -184,7 +213,7 @@ pub fn live_and_look(
 }
 
 /// Decide what there is time for. It is evening.
-pub fn evening_of(sim: &mut Sim, way: Way, never: Option<Choice>) -> Vec<EventId> {
+pub fn evening_of(sim: &mut Sim, way: impl Wills, never: Option<Choice>) -> Vec<EventId> {
     let mut chosen = Vec::new();
     while let Some(choice) = next(sim.world(), way, never) {
         let command = sim.apply(Command::Choose { choice });
@@ -195,7 +224,7 @@ pub fn evening_of(sim: &mut Sim, way: Way, never: Option<Choice>) -> Vec<EventId
     chosen
 }
 
-pub fn next(world: &World, way: Way, never: Option<Choice>) -> Option<Choice> {
+pub fn next(world: &World, way: impl Wills, never: Option<Choice>) -> Option<Choice> {
     let (known, mut evening) = (life::known(world)?, life::evening(world)?);
     evening.open.retain(|o| Some(o.choice) != never);
     way(&known, &evening)
