@@ -60,7 +60,7 @@ fn citing(w: &World, cause: EventId) -> impl Iterator<Item = &Event> {
 
 /// A drought of three years from year 5 on, whose hungry time is year 6.
 fn in_a_hungry_year(seed: u64) -> Sim {
-    let mut sim = Sim::new(seed).gated();
+    let mut sim = Sim::new(seed).ordered();
     sim.advance_years(4);
     sim.apply(Command::Drought { years: 3 });
     sim.advance_years(1);
@@ -128,7 +128,7 @@ fn what_open_stores_gave_away_is_named_when_it_is_missed() {
 
 #[test]
 fn silver_goes_to_every_household_alike() {
-    let mut sim = Sim::new(3).gated();
+    let mut sim = Sim::new(3).ordered();
     sim.advance_days(100);
     let before = sim.world().clone();
     let gift = sim.apply(Command::GiftMoney { pounds: 101 });
@@ -170,7 +170,7 @@ fn silver_feeds_the_poor_and_is_named_for_it() {
 #[test]
 fn as_many_settlers_come_as_find_a_house() {
     let runs = for_seeds(|seed| {
-        let mut sim = Sim::new(seed).gated();
+        let mut sim = Sim::new(seed).ordered();
         sim.advance_years(2);
         let mut full = 0;
         let mut came_before: Vec<PersonId> = Vec::new();
@@ -280,7 +280,7 @@ fn a_worse_fever_kills_more_and_owns_every_death() {
     for land in Homeland::ALL {
         let died = [1, 2, 3].map(|severity| {
             let runs = for_seeds(|seed| {
-                let mut sim = Sim::found(land, seed).gated();
+                let mut sim = Sim::found(land, seed).ordered();
                 sim.advance_years(3);
                 sim.advance_days(37 * seed as i64 % 360);
                 let lived = sim.world().residents.len();
@@ -341,7 +341,7 @@ fn the_old_the_small_and_the_hungry_die_first() {
 
 #[test]
 fn the_ill_stay_at_home_and_lose_health() {
-    let mut sim = Sim::new(2).gated();
+    let mut sim = Sim::new(2).ordered();
     sim.advance_years(1);
     sim.advance_days(150);
     let mut well = sim.clone();
@@ -390,7 +390,7 @@ fn grown(w: &World) -> i64 {
 fn fair_weather_fills_the_stores_of_every_land() {
     for land in Homeland::ALL {
         let runs = for_seeds(|seed| {
-            let mut alone = Sim::found(land, seed).gated();
+            let mut alone = Sim::found(land, seed).ordered();
             alone.advance_years(2);
             let mut fair = alone.clone();
             let command = fair.apply(Command::Fair { years: 6 });
@@ -420,7 +420,7 @@ fn no_regime_is_kinder_to_a_land_than_the_fair_one() {
     for land in Homeland::ALL {
         let food = |regime: Regime| -> i64 {
             let runs = for_seeds(|seed| {
-                let mut world = Sim::found(land, seed).gated().world().clone();
+                let mut world = Sim::found(land, seed).ordered().world().clone();
                 let until = 10 * YEAR;
                 world.weather.held_until = Some(until);
                 world.weather.held.push(HeldWeather {
@@ -428,7 +428,7 @@ fn no_regime_is_kinder_to_a_land_than_the_fair_one() {
                     until,
                     event: EventId(0),
                 });
-                let mut archive = Archive::new(Sim::found(land, seed).gated());
+                let mut archive = Archive::new(Sim::found(land, seed).ordered());
                 archive.branches.get_mut(TRUNK).unwrap().world = world;
                 let mut sim = archive.sim(TRUNK).unwrap();
                 sim.advance(until);
@@ -465,7 +465,7 @@ fn a_save_in_the_middle_of_every_power_changes_nothing() {
     for land in Homeland::ALL {
         for (command, middle) in MIDDLES {
             let run = |saved: bool| {
-                let mut sim = Sim::found(land, 7).gated();
+                let mut sim = Sim::found(land, 7).ordered();
                 sim.advance_days(1_500);
                 sim.apply(Command::Drought { years: 2 });
                 sim.advance_days(400);
@@ -489,7 +489,7 @@ fn a_save_in_the_middle_of_every_power_changes_nothing() {
 #[test]
 fn a_realm_with_every_power_is_the_same_through_a_save_and_a_branch() {
     let run = |saved: bool| {
-        let mut realm = Realm::found(2, Tradition::Living, Roads::Open).gated();
+        let mut realm = Realm::found(2, Tradition::Living, Roads::Open).ordered();
         realm.advance_days(500);
         for ((command, _), land) in MIDDLES.into_iter().zip(Homeland::ALL.into_iter().cycle()) {
             realm.apply(land, command);
@@ -590,7 +590,7 @@ fn healing_gives_one_person_all_their_health_and_closes_what_ailed_them() {
 
 #[test]
 fn an_idea_is_put_into_one_head_and_costs_nothing() {
-    let mut sim = Sim::new(1).gated();
+    let mut sim = Sim::new(1).ordered();
     sim.advance_days(40);
     let before = sim.world().clone();
     let person = somebody_grown(&before);
@@ -615,7 +615,7 @@ fn an_idea_is_put_into_one_head_and_costs_nothing() {
     sound(w);
 
     // Where the ways are fixed nobody builds, whatever is whispered.
-    let mut fixed = Sim::found_with(Homeland::Valley, 1, Tradition::Fixed).gated();
+    let mut fixed = Sim::found_with(Homeland::Valley, 1, Tradition::Fixed).ordered();
     let person = somebody_grown(fixed.world());
     fixed.apply(Command::Inspire {
         person,
@@ -639,7 +639,7 @@ fn next_begun(w: &World, since: EventId) -> Option<&Event> {
 #[test]
 fn a_whispered_idea_is_the_next_work_begun() {
     let followed = for_seeds(|seed| {
-        let mut sim = Sim::new(seed).gated();
+        let mut sim = Sim::new(seed).ordered();
         sim.advance_years(2);
         let person = somebody_grown(sim.world());
         let work = WorkKind::Hall;
@@ -662,7 +662,7 @@ fn a_whispered_idea_is_the_next_work_begun() {
 fn a_village_too_poor_for_a_whispered_idea_does_not_begin() {
     let poor = for_seeds(|seed| {
         // The founders' silver is spent there by now.
-        let mut sim = Sim::found(Homeland::Snow, seed).gated();
+        let mut sim = Sim::found(Homeland::Snow, seed).ordered();
         sim.advance_years(4);
         let person = somebody_grown(sim.world());
         let work = WorkKind::Hall;
@@ -692,7 +692,7 @@ fn a_village_too_poor_for_a_whispered_idea_does_not_begin() {
 
 #[test]
 fn aimed_at_nothing_a_power_is_logged_and_does_nothing() {
-    let mut sim = Sim::new(2).gated();
+    let mut sim = Sim::new(2).ordered();
     sim.advance_years(2);
     let w = sim.world();
     let dead = w.people.iter().find(|p| !p.is_alive()).expect("a death").id;
@@ -747,7 +747,7 @@ fn aimed_at_nothing_a_power_is_logged_and_does_nothing() {
 
 #[test]
 fn pointed_powers_are_the_same_again_from_a_save() {
-    let mut sim = Sim::new(4).gated();
+    let mut sim = Sim::new(4).ordered();
     sim.advance_days(400);
     let person = somebody_grown(sim.world());
     for command in [

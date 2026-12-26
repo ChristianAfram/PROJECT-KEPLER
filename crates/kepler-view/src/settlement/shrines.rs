@@ -116,14 +116,6 @@ impl Sanctuaries {
         all
     }
 
-    /// Whether the sim has somebody at prayer now.
-    fn prayer_placed(world: &World) -> bool {
-        world.residents.iter().any(|&id| {
-            let person = world.person(id);
-            person.activity == Activity::Praying || matches!(person.place, Place::Shrine(_))
-        })
-    }
-
     /// How many offerings lie at shrine `at`.
     pub fn offerings_at(&self, at: usize) -> usize {
         let Some(here) = self.shrines.get(at) else {
@@ -310,9 +302,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
 }
 
 fn read(timeline: Res<Timeline>, mut sanctuaries: ResMut<Sanctuaries>) {
-    let mut now = Sanctuaries::of(timeline.world());
-    now.sim_prays |= sanctuaries.sim_prays;
-    sanctuaries.set_if_neq(now);
+    sanctuaries.set_if_neq(Sanctuaries::of(timeline.world()));
 }
 
 /// A bowl of grain, a few loaves or a jar, as people leave them.

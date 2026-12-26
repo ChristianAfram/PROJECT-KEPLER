@@ -560,6 +560,22 @@ pub(crate) fn follows(world: &World, home: &Household, gone: &[PersonId]) -> Opt
         .copied()
 }
 
+/// Warmth from which somebody who went away wants to come home: what kin keep for
+/// each other however long they are apart.
+const CALLS_HOME: i32 = KIN_LEAST;
+
+/// The tie for which this household, which is away, would come home.
+pub(crate) fn calls_home(world: &World, home: &Household) -> Option<Tie> {
+    let ties = world.ties.as_ref()?;
+    let close = |t: &&Tie| {
+        let named = matches!(t.kind, TieKind::Kin | TieKind::Friend | TieKind::Love);
+        named && t.warmth >= CALLS_HOME && world.person(t.to).is_resident()
+    };
+    let ties = home.members.iter().flat_map(|p| ties.of(*p)).filter(close);
+    ties.max_by_key(|t| (t.warmth, std::cmp::Reverse((t.from, t.to))))
+        .copied()
+}
+
 /// Food that others gave this house in the last days, for the economy to name
 /// among what ended a shortage.
 pub(crate) fn given_lately(world: &World, home: HouseholdId, opened: EventId) -> Vec<EventId> {
