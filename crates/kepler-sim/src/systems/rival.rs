@@ -28,7 +28,7 @@ use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::{Command, Mark, act};
 use crate::dice::Dice;
 use crate::events::EventKind;
-use crate::gods::{BELIEVES, Beliefs, God, Gods, price};
+use crate::gods::{BELIEVES, Beliefs, God, Gods, Shrine, price};
 use crate::ids::{EventId, PersonId};
 use crate::people::Occupation;
 use crate::systems::System;
@@ -104,10 +104,13 @@ impl System for Rival {
         if standing.lost.is_some() || early || world.residents.is_empty() {
             return;
         }
-        // With hardly anybody left to win from the player, it rests on what it has.
+        // With hardly anybody left to win from the player, and a shrine of its own, it
+        // has all it wants and rests.
         let heads = world.residents.len();
         let unopposed = gods.believers(God::You) * OPPOSED < heads;
-        if unopposed && gods.believers(God::Rival) * 2 >= heads {
+        let honoured = |s: &Shrine| s.god == God::Rival && s.stage == Stage::Standing;
+        if unopposed && gods.believers(God::Rival) * 2 >= heads && gods.shrines.iter().any(honoured)
+        {
             return;
         }
         let character = Character::of(world.seed);
@@ -671,6 +674,7 @@ mod tests {
     use crate::ledger::Favour;
     use crate::people::MAX;
     use crate::sim::Sim;
+    use crate::works::WHOLE;
 
     fn world(seed: u64) -> World {
         let sim = Sim::found_among(Homeland::Valley, seed, Tradition::Living, WithGods::On);
@@ -709,8 +713,17 @@ mod tests {
             assert!(pair[1].0 - pair[0].0 >= BETWEEN_DEEDS);
         }
         let paid: i64 = deeds.iter().map(|d| price(&d.1)).sum();
-        let book = &w.gods.as_ref().expect("gods").of(God::Rival).favour;
-        let took = book.volume(Favour::Powers);
+        let took: i64 = w
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::PowerPaid {
+                    god: God::Rival,
+                    favour,
+                } => Some(favour),
+                _ => None,
+            })
+            .sum();
         assert_eq!(paid, took);
         let refused = |e: &&crate::events::Event| matches!(e.kind, EventKind::PowerRefused { .. });
         assert_eq!(w.events.iter().filter(refused).count(), 0);
@@ -886,8 +899,8 @@ mod tests {
     }
 
     #[test]
-    fn with_nobody_to_win_against_it_rests_while_the_village_is_its_own() {
-        let hold = |yours: i32, its: i32| {
+    fn with_nobody_to_win_against_and_a_shrine_it_rests_while_the_village_is_its_own() {
+        let hold = |yours: i32, its: i32, stage: Stage| {
             let mut w = world(1);
             give(&mut w, 1_000_000);
             for p in w.residents.clone() {
@@ -897,10 +910,27 @@ mod tests {
                     w.sway(p, god, Feeling::Trust, trust, EventId(0));
                 }
             }
+            w.gods.as_mut().expect("gods").shrines = vec![Shrine {
+                god: God::Rival,
+                built_of: Feeling::Trust,
+                stage,
+                begun: 0,
+                since: 0,
+                condition: WHOLE,
+                done: 1,
+                wanted: 1,
+                last_visit: 0,
+                begun_by: EventId(0),
+                event: EventId(0),
+                parted: None,
+            }];
             days(&mut w, 3 * 360).len()
         };
-        assert!(hold(MAX, MAX) > 0);
-        assert_eq!(hold(0, MAX), 0);
-        assert!(hold(0, BELIEVES - 1) > 0);
+        assert!(hold(MAX, MAX, Stage::Standing) > 0);
+        assert_eq!(hold(0, MAX, Stage::Standing), 0);
+        assert!(hold(0, BELIEVES - 1, Stage::Standing) > 0);
+        // It goes on until they build for it, and when that has fallen to ruin.
+        assert!(hold(0, MAX, Stage::Building) > 0);
+        assert!(hold(0, MAX, Stage::Ruined) > 0);
     }
 }

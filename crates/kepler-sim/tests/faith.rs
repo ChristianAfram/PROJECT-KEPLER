@@ -14,7 +14,7 @@ use kepler_sim::gods::{
     BELIEVES, Beliefs, Faith, Feeling, God, Gods, HAND_FELT, Verdict, did, price,
 };
 use kepler_sim::ids::{EventId, PersonId};
-use kepler_sim::ledger::{Favour, Food};
+use kepler_sim::ledger::Food;
 use kepler_sim::narrate::describe;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, WithGods, World};
@@ -32,14 +32,9 @@ fn held(world: &World, god: God) -> i64 {
     world.gods.as_ref().expect("gods").of(god).held()
 }
 
-/// What powers took from its account.
-fn spent(world: &World, god: God) -> i64 {
-    gods(world).of(god).favour.volume(Favour::Powers)
-}
-
 /// What the log says a god must have, and how much of it went out.
 fn logged(world: &World, god: God) -> (i64, i64) {
-    let moved = world.events.iter().filter_map(|e| world.events.favour(e));
+    let moved = world.events.iter().filter_map(|e| e.kind.favour());
     let moved = moved.filter(|(of, _)| *of == god).map(|(_, n)| n);
     let (into, out): (Vec<i64>, Vec<i64>) = moved.partition(|n| *n > 0);
     let (into, out) = (into.iter().sum::<i64>(), -out.iter().sum::<i64>());
@@ -152,9 +147,12 @@ fn b1_a_power_without_favour_is_refused_logged_and_does_nothing() {
     assert_eq!(held(w, God::You), yours - 40);
     assert_eq!(held(w, God::Rival), rivals);
     assert!(did(&w.events, event, God::You) && !did(&w.events, event, God::Rival));
-    let deed = w.events.get(event).expect("logged");
-    assert_eq!(w.events.favour(deed), Some((God::You, -40)));
-    assert_eq!(spent(w, God::You), 40);
+    let cost = w.events.iter().next_back().expect("an event");
+    let paid = EventKind::PowerPaid {
+        god: God::You,
+        favour: 40,
+    };
+    assert_eq!((&cost.kind, &cost.causes[..]), (&paid, &[event][..]));
 }
 
 /// Hashes after 20 years by the commit before there were gods, 2a9e1e3: the lands
@@ -607,7 +605,11 @@ fn deeds_paid(world: &World) -> Vec<(Tick, God, Command)> {
         .collect();
     for god in God::ALL {
         let cost = done.iter().filter(|d| d.1 == god).map(|d| price(&d.2));
-        assert_eq!(cost.sum::<i64>(), spent(world, god), "{god:?}");
+        let paid = world.events.iter().filter_map(|e| match e.kind {
+            EventKind::PowerPaid { god: by, favour } if by == god => Some(favour),
+            _ => None,
+        });
+        assert_eq!(cost.sum::<i64>(), paid.sum::<i64>(), "{god:?}");
     }
     done
 }

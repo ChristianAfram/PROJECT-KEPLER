@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Tick;
 use crate::commands::{Command, Mark};
 use crate::customs::{CustomKind, Form, Lesson};
-use crate::gods::{Feeling, God, Verdict, price};
+use crate::gods::{Feeling, God, Verdict};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
@@ -367,8 +367,7 @@ pub enum EventKind {
         god: God,
         favour: i64,
     },
-    /// Favour out: what a power cost, in logs of version 1.2. Now the `Command` or
-    /// `RivalDeed` stands for it, see [`EventLog::favour`], and nothing writes this.
+    /// Favour out: what a power cost. Its cause is the `Command` or `RivalDeed`.
     PowerPaid {
         god: God,
         favour: i64,
@@ -527,7 +526,7 @@ impl EventKind {
     }
 
     /// The favour this moved, and whose: more than nothing if the god got it, less if
-    /// it paid. What a deed cost its log knows: [`EventLog::favour`].
+    /// it paid.
     pub fn favour(&self) -> Option<(God, i64)> {
         match self {
             Self::GodCame { god, favour }
@@ -537,12 +536,6 @@ impl EventKind {
             Self::PowerPaid { god, favour } => Some((*god, -favour)),
             _ => None,
         }
-    }
-
-    /// What a deed cost the god who did it, as less than nothing.
-    pub(crate) fn cost(&self) -> Option<(God, i64)> {
-        let (god, command) = self.deed()?;
-        Some((god, -price(&command)))
     }
 
     /// The power that was used, and by which god. A refused one is no deed.
@@ -623,16 +616,6 @@ impl EventLog {
 
     pub fn get(&self, id: EventId) -> Option<&Event> {
         self.events.get(id.index())
-    }
-
-    /// The favour that an event of a world with gods moved, see [`EventKind::favour`]. A
-    /// deed cost what the one table of prices says, unless this log is of a version
-    /// that told of the price right after the deed.
-    pub fn favour(&self, event: &Event) -> Option<(God, i64)> {
-        let next = self.events.get(event.id.index() + 1);
-        let apart = next.is_some_and(|e| matches!(e.kind, EventKind::PowerPaid { .. }));
-        let cost = event.kind.cost().filter(|_| !apart);
-        cost.or(event.kind.favour())
     }
 
     pub fn chain(&self) -> [u8; 32] {

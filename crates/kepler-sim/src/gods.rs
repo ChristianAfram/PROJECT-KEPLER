@@ -729,7 +729,7 @@ impl World {
         household: Option<HouseholdId>,
     ) -> Option<EventId> {
         let gods = self.gods.as_mut()?;
-        let (god, amount) = kind.cost().or(kind.favour()).expect("an event of favour");
+        let (god, amount) = kind.favour().expect("an event of favour");
         let book = &mut gods.of_mut(god).favour;
         let account = match kind {
             EventKind::Prayed { .. } => Favour::Prayer,

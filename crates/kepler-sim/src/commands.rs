@@ -424,14 +424,13 @@ pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[Event
         God::You => EventKind::Command(command),
         God::Rival => EventKind::RivalDeed(command),
     };
-    let event = match world.emit_favour(kind.clone(), causes, &[], at) {
-        Some(paid) => paid,
-        None => world.events.push(tick, kind, causes, &[], at, false),
-    };
-    if price > 0
-        && let Some(gods) = &mut world.gods
-    {
-        gods.of_mut(god).last_deed = Some((tick, event));
+    let event = world.events.push(tick, kind, causes, &[], at, false);
+    if price > 0 {
+        let paid = EventKind::PowerPaid { god, favour: price };
+        world.emit_favour(paid, &[event], &[], None);
+        if let Some(gods) = &mut world.gods {
+            gods.of_mut(god).last_deed = Some((tick, event));
+        }
     }
     match command {
         _ if command.amount() == 0 => {}

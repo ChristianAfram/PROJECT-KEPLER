@@ -583,7 +583,7 @@ impl World {
                 "the faithful are not those who live here".into(),
             );
             for god in God::ALL {
-                let moved = self.events.iter().filter_map(|e| self.events.favour(e));
+                let moved = self.events.iter().filter_map(|e| e.kind.favour());
                 let logged: i64 = moved.filter(|(of, _)| *of == god).map(|(_, n)| n).sum();
                 let of_god = gods.of(god);
                 let (held, error) = (of_god.held(), of_god.favour.error());
