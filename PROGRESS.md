@@ -165,7 +165,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 90 | M9 stub for tales and lives, then R1 Tales: gates Y1 and Y2 in the four lands (`m9/tales`) | opus | high | running |
 | 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map`) | sonnet | medium | running |
 | 92 | M9 R3 One life: gates S1, S3, and S2 tried before any screen (`m9/life`, on the stub 8950e07) | opus | high | running |
-| 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look`) | sonnet | medium | running |
+| 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look` cdd15b4) | sonnet | medium | accepted by the orchestrator (night, rain and roofs good; trees and the valley from above are not), merged on `m6/fix` 7e6c277, CI running |
 | 94 | M6 independent review of ties, simulation and viewer (read only) | opus | medium | 19 findings, 7 before the merge: uncle and niece can marry, T2 credits temperament to ties, returned love told as unreturned, giving and dislike without cause, T5 not tested as written; sound in determinism, food, saves of 8, worlds without ties |
 | 95 | M6 the findings of row 94 (`m6/fix`, merged into `kepler/m6` e1a890b) | opus | high | all 18 were right and are mended: no love or wedding between close kin in 8,555 over 200 years and the roads (243 before); T1 to T5 hold (T2: 31, 98, 95 and 89 %); works W2 is green again; G4, W1 (desert 8, 822), L2, L3 still red with both on. Price: stories fell from about 120 to 18 a world |
 | 96 | M7 ground of the planet, second round (`m7/globe`) | sonnet | medium | done: mountains and snow accepted, 55 ms a square on a busy machine; the 5 km view is not (sand wedges with straight edges, no relief) |
@@ -181,6 +181,9 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 105 | M8b rules of growth with W5 (`m7/found`, package P3) | opus | high | climate and trade green on b347708 (W2: 9 of 10 and 8 of 10 unseen seeds; W6: 10.4 % against 12.5 % lost in hunger years, all 20 seeds the same way; 1.60 ms a settlement and year). **Rules 1 and 2 alone make no town**: largest 1.8 to 2.1 times the middle, because an outside buyer pays for craft everywhere alike. Next: craft paid by the fed, goods of three ranks that need 100, 2,000 and 20,000 customers |
 | 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | plans accepted by the orchestrator (20d4cc2: village to megacity, 339,289 houses in 2.1 s of processor time, from made-up histories); now woods, river, walls and centre, then the viewer |
 | 108 | M7 from orbit down into a village and back without a loading screen (`m7/down`, W7) | opus | high | running |
+| 109 | Realism, bar GTA 6 (`docs/briefs/BRIEF_REAL2.md`): trees, autumn meadow, lanes (`m7/trees`) | sonnet | medium | running |
+| 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | running |
+| 111 | Realism, same bar: people up close (`m7/people`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
