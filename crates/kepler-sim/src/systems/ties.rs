@@ -4,7 +4,8 @@
 //! without ties. No dice are thrown: every change has an event of this log for a
 //! cause, which both lived through.
 //! - Greeting. Whoever is new gets a temperament from the seed and the parents, and
-//!   ties to parents, children, brothers and sisters in the house.
+//!   ties to parents, children, brothers and sisters in the house. Who comes over a
+//!   road also has them to kin in other houses.
 //! - Hearing. Each new event of the log is looked at once:
 //!   - A household that moves in gets to know those next door.
 //!   - The harvest, a season of hunting, fishing or herding and a finished work bring
@@ -216,27 +217,31 @@ impl Village<'_> {
         self.ties.draw_natures(self.world);
         for n in self.ties.greeted..self.world.people.len() {
             let id = PersonId(n as u32);
-            if !self.person(id).is_resident() {
-                continue;
-            }
-            for other in self.world.household(self.house(id)).members.clone() {
-                let (a, b) = (self.person(id), self.person(other));
-                let close = demography::is_parent(a, b)
-                    || demography::is_parent(b, a)
-                    || a.partner == Some(other);
-                let warmth = if close {
-                    CLOSEST
-                } else if demography::are_siblings(a, b) {
-                    SIBLING
-                } else {
-                    continue;
-                };
-                // The later of their beginnings here is the first they both saw.
-                let why = a.origin.max(b.origin);
-                self.make_kin(id, other, warmth, why);
+            if self.person(id).is_resident() {
+                self.greet_kin(id, &self.world.household(self.house(id)).members.clone());
             }
         }
         self.ties.greeted = self.world.people.len();
+    }
+
+    /// Kin among `others` who have no ties yet.
+    fn greet_kin(&mut self, id: PersonId, others: &[PersonId]) {
+        for other in others.iter().copied() {
+            let (a, b) = (self.person(id), self.person(other));
+            let close = demography::is_parent(a, b)
+                || demography::is_parent(b, a)
+                || a.partner == Some(other);
+            let warmth = if close {
+                CLOSEST
+            } else if demography::are_siblings(a, b) {
+                SIBLING
+            } else {
+                continue;
+            };
+            // The later of their beginnings here is the first they both saw.
+            let why = a.origin.max(b.origin);
+            self.make_kin(id, other, warmth, why);
+        }
     }
 
     fn make_kin(&mut self, a: PersonId, b: PersonId, warmth: i32, why: EventId) {
@@ -265,10 +270,19 @@ impl Village<'_> {
                     self.meet_neighbours(home, event.id);
                 }
             }
-            (
-                EventKind::Arrived { .. } | EventKind::Returned { .. } | EventKind::Settled { .. },
-                Some(home),
-            ) => self.meet_neighbours(home, event.id),
+            (EventKind::Arrived { .. } | EventKind::Returned { .. }, Some(home)) => {
+                self.meet_neighbours(home, event.id);
+            }
+            (EventKind::Settled { .. }, Some(home)) => {
+                // Some were known here before they came, as kin of those they follow.
+                let village = self.world.residents.clone();
+                for id in &event.people {
+                    if self.person(*id).is_resident() {
+                        self.greet_kin(*id, &village);
+                    }
+                }
+                self.meet_neighbours(home, event.id);
+            }
             (EventKind::HarvestDone { .. }, _) => {
                 self.worked(Occupation::Farmer, Some(event.id));
                 self.worked(Occupation::Crafter, None);

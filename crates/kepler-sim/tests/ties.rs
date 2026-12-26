@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
-use kepler_sim::clock::{MONTH, Tick, YEAR};
+use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::customs::Tradition;
 use kepler_sim::events::FeudEnd;
 use kepler_sim::road::Identity;
@@ -665,6 +665,40 @@ fn people_bring_their_nature_over_the_roads() {
             assert!(ties(land).nature(person.id).traits().count() <= 4);
         }
     }
+}
+
+/// Whoever follows kin over a road is known to be theirs.
+#[test]
+fn kin_who_come_later_find_each_other() {
+    let mut realm = Realm::found(2, Tradition::Living, Roads::Open).with_ties(Bonds::On);
+    let mut heard = [0; 4];
+    let mut met = 0;
+    for _ in 0..30 * 12 {
+        realm.advance(MONTH);
+        for (world, heard) in realm.lands().iter().zip(&mut heard) {
+            let settled = |e: &&Event| matches!(e.kind, EventKind::Settled { .. });
+            // Who came today is heard of tomorrow.
+            let events = world.events.iter().skip(*heard);
+            let events = events.take_while(|e| e.tick + DAY <= world.tick);
+            let until = *heard + events.clone().count();
+            for event in events.filter(settled) {
+                for one in &event.people {
+                    let here = world.residents.iter().filter(|r| !event.people.contains(r));
+                    let of = |p: PersonId| [world.person(p).mother, world.person(p).father];
+                    let kin = here
+                        .filter(|r| of(**r).contains(&Some(*one)) || of(*one).contains(&Some(**r)));
+                    for other in kin.filter(|_| world.person(*one).is_resident()) {
+                        met += 1;
+                        let tie = ties(world).get(*one, *other).map(|t| t.kind);
+                        assert_eq!(tie, Some(TieKind::Kin), "{one} {other}: {event:?}");
+                    }
+                }
+            }
+            *heard = until;
+        }
+    }
+    println!("{met} parents and children met again");
+    assert!(met > 0);
 }
 
 /// `new --seed 3 --land woods`, `run --days 40`, `do gift-grain 5`, `run --days 25`

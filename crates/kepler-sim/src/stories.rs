@@ -1320,7 +1320,10 @@ mod tests {
         let child = world.people.iter().find(|p| p.mother.is_some());
         let child = child.expect("a child").id;
         let parent = world.person(child).mother.expect("found by her");
-        let other = world.people.iter().find(|p| p.mother.is_none() && p.id != parent);
+        let other = world
+            .people
+            .iter()
+            .find(|p| p.mother.is_none() && p.id != parent);
         let other = other.expect("somebody else").id;
         let married = [child, other];
         for (cause, people, cast_out) in [
@@ -1328,7 +1331,13 @@ mod tests {
             (EventKind::FoodRefused, [child, parent], false),
         ] {
             let cause = log(&mut world, 0, cause, &[EventId(0)], &people);
-            let event = log(&mut world, 0, EventKind::FellOut, &[cause], &[parent, child]);
+            let event = log(
+                &mut world,
+                0,
+                EventKind::FellOut,
+                &[cause],
+                &[parent, child],
+            );
             let told = told(&world, &[parent, child], &[event]);
             assert_eq!(told.contains("cast out"), cast_out, "{told}");
         }
