@@ -27,6 +27,8 @@
 //!   towards the form it speaks for and against every step away from it, for as long
 //!   as it is renewed. If it is the story of how that very custom came about, it counts
 //!   more the older it is, up to a bound, and once however often it was renewed.
+//!   Where people would have turned to something else but for a teaching, `CustomKept`
+//!   says so and cites it.
 //! - Listening. A word that somebody who is lived in spoke for a form, and that found
 //!   an ear, counts for the step towards it in the same way, but for more.
 //!
@@ -170,10 +172,13 @@ impl System for Customs {
         hear(world);
         feel_the_season(world);
         for kind in CustomKind::ALL {
-            if now - world.customs.get(kind).since >= LEAST_HOLD
-                && let Some(turn) = drawn_to(world, kind)
-            {
+            if now - world.customs.get(kind).since < LEAST_HOLD {
+                continue;
+            }
+            if let Some(turn) = drawn_to(world, kind, true) {
                 change(world, kind, &turn);
+            } else if let Some(turn) = drawn_to(world, kind, false) {
+                keep(world, kind, &turn);
             }
         }
     }
@@ -433,8 +438,8 @@ struct Turn {
     causes: Vec<EventId>,
 }
 
-/// What people turn to, if anything.
-fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
+/// What people turn to, if anything, with or without what teachings hold them to.
+fn drawn_to(world: &World, kind: CustomKind, taught: bool) -> Option<Turn> {
     let held = world.customs.get(kind);
     let lived: Vec<&Memory> = world
         .customs
@@ -449,8 +454,10 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
     };
     // A teaching holds people back from what leads away from it.
     let holds_back = |towards: &[Form]| {
-        let taught = lived.iter().filter(|m| m.lesson == Lesson::Taught);
-        let away = taught.filter(|m| {
+        let teachings = lived
+            .iter()
+            .filter(|m| m.lesson == Lesson::Taught && taught);
+        let away = teachings.filter(|m| {
             let form = shown(world, m);
             form.is_some_and(|f| f.kind() == kind && !towards.contains(&f))
         });
@@ -651,6 +658,43 @@ fn change(world: &mut World, kind: CustomKind, turn: &Turn) {
     };
 }
 
+/// The times would have had people do otherwise, and what their children are taught kept
+/// them to it. Logged with every teaching that does so for the first time.
+fn keep(world: &mut World, kind: CustomKind, turn: &Turn) {
+    let custom = *world.customs.get(kind);
+    let teaches = |m: &&Memory| {
+        m.tick > custom.since && m.lesson == Lesson::Taught && shown(world, m) == Some(custom.form)
+    };
+    let latest = world.customs.memories.iter().rev().find(teaches);
+    let Some(taught) = latest.map(|m| m.event) else {
+        return;
+    };
+    let mut since = world.events.iter().rev();
+    let mut since = since.by_ref().take_while(|e| e.id > taught);
+    let is_kept =
+        |e: &Event| matches!(e.kind, EventKind::CustomKept { form, .. } if form == custom.form);
+    if since.any(is_kept) {
+        return;
+    }
+    let kept = EventKind::CustomKept {
+        form: custom.form,
+        lesson: turn.lesson,
+        years: turn.years,
+    };
+    world.emit(kept, &[taught]);
+}
+
+/// Why a custom is kept: the last time a teaching held people to it against the times,
+/// or else what set it.
+pub fn kept_for(world: &World, kind: CustomKind) -> EventId {
+    let custom = world.customs.get(kind);
+    let since = world.events.iter().rev();
+    let mut since = since.take_while(|e| e.id > custom.event);
+    let kept =
+        since.find(|e| matches!(e.kind, EventKind::CustomKept { form, .. } if form == custom.form));
+    kept.map_or(custom.event, |e| e.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,7 +875,28 @@ mod tests {
             lived(Lesson::StoreEmpty, now - n * YEAR, EventId(1));
             lived(Lesson::LeftWorkless, now - n * YEAR, EventId(1));
         }
-        drawn_to(&world, CustomKind::Sharing).is_some()
+        let gives_in = drawn_to(&world, CustomKind::Sharing, true).is_some();
+        let from = world.events.len();
+        Customs::run(&mut world);
+        let kept = world.events.iter().skip(from).find(
+            |e| matches!(e.kind, EventKind::CustomKept { form, .. } if form == Form::PoorHelped),
+        );
+        // It is said when it is the teaching that does it, and why.
+        let tempted = 3 * bad_years >= 5;
+        assert_eq!(
+            kept.is_some(),
+            tempted && !gives_in,
+            "{bad_years} bad years"
+        );
+        if let Some(kept) = kept {
+            let why = world.events.get(kept.causes[0]).expect("logged");
+            assert!(matches!(why.kind, EventKind::TeachingRenewed { .. }));
+            assert_eq!(kept_for(&world, CustomKind::Sharing), kept.id);
+            let events = world.events.len();
+            Customs::run(&mut world);
+            assert_eq!(world.events.len(), events, "said once");
+        }
+        gives_in
     }
 
     #[test]

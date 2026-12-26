@@ -17,6 +17,7 @@ use kepler_sim::events::{LeaveReason, Refusal};
 use kepler_sim::gods::God;
 use kepler_sim::life::{self, Choice, Evening, Known, LIVED_FROM, Standing};
 use kepler_sim::save::{RealmArchive, TRUNK};
+use kepler_sim::systems::customs::kept_for;
 use kepler_sim::tales::{About, Named, TaleId};
 use kepler_sim::ties::TieKind;
 use kepler_sim::{Command, Event, EventId, EventKind, Homeland, PersonId, Realm, Sim, World};
@@ -1049,7 +1050,7 @@ fn s2_of(seed: u64, years: i64) -> bool {
     // What lasted is named from this run alone, by the shortest way back to a choice.
     let lasting = spoken.iter().filter_map(|form| {
         let custom = world.customs.get(form.kind());
-        let (steps, event) = back_to_a_choice(world, custom.event)?;
+        let (steps, event) = back_to_a_choice(world, kept_for(world, form.kind()))?;
         (custom.form == *form).then_some((steps, event, *form))
     });
     let Some((steps, event, form)) = lasting.min() else {

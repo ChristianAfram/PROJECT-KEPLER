@@ -24,7 +24,9 @@
 //! - Teaching. What most know, and what is told at a standing shrine, children are
 //!   brought up on, first of all that of which the like happened last:
 //!   `systems::customs` counts it and `systems::works` begins nothing that is
-//!   shunned. It has to be renewed within 12 years or it lapses, which is not logged.
+//!   shunned. How a custom that is kept came about is taught at home, by doing so,
+//!   and needs no shrine. A teaching has to be renewed within 12 years or it lapses,
+//!   which is not logged.
 //! - Told by one person, when the player who lives their life decides so ([`tell`]).
 //!   Those they stand beside know the story from then on, and it is fresh again. They
 //!   can have it another way, out of what they know themselves (`change::by_one`), and
@@ -371,13 +373,21 @@ fn run_together(world: &mut World, tales: &mut Tales) {
 
 // ---- new ones --------------------------------------------------------------
 
+/// Whether people live today as this story says they came to.
+fn is_lived_by(world: &World, tales: &Tales, held: &Held) -> bool {
+    let facts = tales.get(held.tale).and_then(|t| tales.facts(t));
+    let about = facts.map(|f| f.about);
+    matches!(about, Some(About::Way(form)) if world.customs.form(form.kind()) == form)
+}
+
 /// A free seat for a story that so many know, if need be that of the least known,
-/// which is still held then.
-fn seat_for(tales: &Tales, heads: usize) -> Option<u8> {
+/// which is still held then. Why they live as they do people do not forget for news.
+fn seat_for(world: &World, tales: &Tales, heads: usize) -> Option<u8> {
     let taken = |seat: &u8| tales.held.iter().any(|h| h.seat == *seat);
     let free = (0..MOST_HELD as u8).find(|s| !taken(s));
     free.or_else(|| {
-        let known = tales.held.iter().map(|h| (tales.knowing(h.seat), h.seat));
+        let others = tales.held.iter().filter(|h| !is_lived_by(world, tales, h));
+        let known = others.map(|h| (tales.knowing(h.seat), h.seat));
         let (least, seat) = known.min()?;
         (least < heads).then_some(seat)
     })
@@ -414,8 +424,8 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
         let tale = tales.get(tales.held[at].tale);
         let about = tale.and_then(|t| Some(tales.facts(t)?.about));
         // Whoever does as they were shown is told why.
-        let kept = |a| matches!(a, About::Way(f) if world.customs.form(f.kind()) == f);
-        if about.is_some_and(kept) || news.iter().any(|new| Some(new.about) == about) {
+        let lived_by = is_lived_by(world, tales, &tales.held[at]);
+        if lived_by || news.iter().any(|new| Some(new.about) == about) {
             tales.held[at].fresh = now;
         }
     }
@@ -429,7 +439,7 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
     let greatest = news.into_iter().rev().max_by_key(|n| n.share);
     let Some(new) = greatest else { return };
     let knowing = new.witnesses(world);
-    let Some(seat) = seat_for(tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
         return;
     };
     let land = world.homeland;
@@ -533,7 +543,7 @@ fn find(world: &mut World, tales: &mut Tales) {
         return;
     };
     let knowing = grown(world, ELDER);
-    let Some(seat) = seat_for(tales, knowing.len()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()) else {
         return;
     };
     let find = Find::Work(index as u32);
@@ -597,7 +607,7 @@ fn explain(world: &mut World, tales: &mut Tales) {
         return;
     }
     let knowing = grown(world, ELDER);
-    let Some(seat) = seat_for(tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
         return;
     };
     let power = change::power_here(world);
@@ -641,15 +651,18 @@ fn teach(world: &mut World, tales: &mut Tales) {
         last.is_some_and(|e| world.tick - e.tick < RENEWED)
     };
     let lesson = |held: &Held| Some(tales.get(held.tale)?.telling.lesson);
-    let going_on = tales.held.iter().filter(|h| still(h));
-    let mut taught: Vec<Moral> = going_on.filter_map(lesson).collect();
+    let going_on = || tales.held.iter().filter(|h| still(h));
+    let mut taught: Vec<Moral> = going_on().filter_map(lesson).collect();
+    let at_shrines = going_on().filter(|h| !is_lived_by(world, tales, h));
+    let mut at_shrines = at_shrines.count();
     let mut due: Vec<usize> = (0..tales.held.len())
         .filter(|at| !still(&tales.held[*at]))
         .collect();
     // Of equals one that is taught already.
     due.sort_by_key(|at| {
         let held = &tales.held[*at];
-        (Reverse(held.fresh), held.taught.is_none())
+        let lived_by = is_lived_by(world, tales, held);
+        (!lived_by, Reverse(held.fresh), held.taught.is_none())
     });
     for at in due {
         let held = tales.held[at];
@@ -659,16 +672,25 @@ fn teach(world: &mut World, tales: &mut Tales) {
         // At the shrine of the god in it, if that one stands.
         let of_doer = shrines.iter().find(|s| Some(s.0) == tale.telling.doer);
         let shrine = of_doer.or(shrines.first()).map(|s| s.1);
+        // Why people live as they do is taught by living so.
+        let lived_by = is_lived_by(world, tales, &held);
+        let place = if lived_by {
+            Some(None)
+        } else {
+            shrine.filter(|_| at_shrines < MOST_TAUGHT).map(Some)
+        };
         let most = tales.knowing(held.seat) * 100 >= all * TAUGHT_AT;
-        let room = taught.len() < MOST_TAUGHT && !taught.iter().any(|t| same_matter(*t, tale));
+        let room = !taught.iter().any(|t| same_matter(*t, tale));
         let teachable = most && room && tale.telling.lesson != Moral::Nothing;
-        let Some(shrine) = shrine.filter(|_| teachable) else {
+        let Some(shrine) = place.filter(|_| teachable) else {
             tales.held[at].taught = None;
             continue;
         };
         taught.push(tale.telling.lesson);
-        let causes: Vec<EventId> = [tale.event, shrine]
+        at_shrines += usize::from(!lived_by);
+        let causes: Vec<EventId> = [tale.event]
             .into_iter()
+            .chain(shrine)
             .chain(held.taught)
             .collect();
         let tale = id(world, held.tale);
@@ -834,7 +856,9 @@ impl World {
             let mut dice = self.dice(&format!("told by e{}", came.0));
             let mut knowing: Vec<PersonId> = listeners(self).collect();
             knowing.retain(|p| dice.chance(LISTENS) || tellers.contains(p));
-            if let Some(seat) = seat_for(&tales, knowing.len()).filter(|_| !knowing.is_empty()) {
+            if let Some(seat) =
+                seat_for(self, &tales, knowing.len()).filter(|_| !knowing.is_empty())
+            {
                 let tale = next_id(self, &tales);
                 let heard = EventKind::TaleHeard {
                     tale,
@@ -1056,7 +1080,7 @@ mod tests {
         let event = world.emit(EventKind::TaleBorn { tale }, &[root]);
         tales.facts.insert(tale, facts);
         let knowing: Vec<PersonId> = listeners(world).collect();
-        let seat = seat_for(&tales, knowing.len()).unwrap();
+        let seat = seat_for(world, &tales, knowing.len()).unwrap();
         begin(
             world,
             &mut tales,

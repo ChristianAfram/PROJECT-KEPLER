@@ -276,6 +276,16 @@ fn sentence(world: &World, event: &Event) -> String {
             to, lesson, years, ..
         } => custom_changed(*to, *lesson, *years),
 
+        EventKind::CustomKept {
+            form,
+            lesson,
+            years,
+        } => format!(
+            "even after {}, the village {}, as its children had been taught",
+            lived(*lesson, *years),
+            form.practice()
+        ),
+
         EventKind::CaravanSent { to, grams, .. } => format!(
             "a caravan set out for {} with {} of grain",
             to.profile().place,
@@ -788,17 +798,22 @@ fn stock_turned(source: FoodSource, band: StockBand, permille: i32) -> String {
 
 /// "After two years in which hunger killed, the village shares its store by head".
 fn custom_changed(to: Form, lesson: Lesson, years: i32) -> String {
+    format!(
+        "after {}, the village {}",
+        lived(lesson, years),
+        to.practice()
+    )
+}
+
+/// "two years in which hunger killed".
+fn lived(lesson: Lesson, years: i32) -> String {
     const WORDS: [&str; 7] = ["two", "three", "four", "five", "six", "seven", "eight"];
     let years = match usize::try_from(years - 2).ok().and_then(|n| WORDS.get(n)) {
         Some(word) => format!("{word} years"),
         None if years < 2 => "a year".to_string(),
         None => format!("{years} years"),
     };
-    format!(
-        "after {years} {}, the village {}",
-        lesson.lived(),
-        to.practice()
-    )
+    format!("{years} {}", lesson.lived())
 }
 
 /// How far from its usual day a season turned, if at all.
@@ -1129,6 +1144,11 @@ pub(crate) mod tests {
                 to: Form::PoorHelped,
                 lesson: Lesson::HungerKilled,
                 years: 2,
+            },
+            EventKind::CustomKept {
+                form: Form::PoorHelped,
+                lesson: Lesson::StoreEmpty,
+                years: 3,
             },
             EventKind::CaravanSent {
                 to: Homeland::Woods,
