@@ -70,7 +70,49 @@ pub(super) fn how_many(dice: &mut Dice, weight: i64, chance: f64) -> i64 {
     hit * (weight / parts) + more
 }
 
+/// The homes behind one were not born in the same month. Where that was looked at, the
+/// eldest of two that were joined were 31 to 49 months apart, so they pass an age evenly
+/// over so many months before and after the one that is kept.
+const BORN_APART: i32 = 48;
+
+/// Of so many homes, how many pass an age this month that the one which stands for them
+/// passed so many months ago. One alone does so on the day.
+pub(super) fn how_many_pass(dice: &mut Dice, weight: i64, ago: i32) -> i64 {
+    if weight == 1 || ago >= BORN_APART {
+        return if ago >= 0 { weight } else { 0 };
+    }
+    if ago < -BORN_APART {
+        return 0;
+    }
+    how_many(dice, weight, 1.0 / f64::from(BORN_APART - ago))
+}
+
+/// `many` out of `of`, brought to a whole number of pieces by lot, so that the mean stays:
+/// what parts from a lump is no smaller than a piece, or is all of it.
+pub(super) fn in_pieces(dice: &mut Dice, many: i64, of: i64, piece: i64) -> i64 {
+    let less = many - many % piece;
+    if many == less || many == of {
+        return many;
+    }
+    let more = (less + piece).min(of);
+    if dice.chance((many - less) as f64 / (more - less) as f64) {
+        more
+    } else {
+        less
+    }
+}
+
+/// So many pieces a home of middling weight is made of.
+const PIECES: i64 = 8;
+
 impl Counts {
+    /// Homes that part from others do so in pieces of so many: one, up to thousands of
+    /// homes for each that is kept. So no more fall apart in a town of millions.
+    pub(super) fn piece(&self) -> i64 {
+        let kept = self.keep.map_or(i64::MAX, |keep| PIECES * keep as i64);
+        (self.houses() / kept).max(1)
+    }
+
     /// So many such settlements in one: land, plots, store and people as much each.
     pub fn as_large_as(mut self, scale: i64) -> Self {
         assert!(self.belief.is_none(), "gods weigh nobody yet");
@@ -423,6 +465,53 @@ mod tests {
     use super::*;
     use crate::{Homeland, Sim};
 
+    #[test]
+    fn those_behind_a_home_grow_old_one_after_the_other() {
+        let mut dice = Dice::new(5, "ages", 0);
+        let (mut months, mut passed) = (0, 0);
+        for _ in 0..2_000 {
+            let mut left = 40;
+            for ago in -60..60 {
+                let now = how_many_pass(&mut dice, left, ago);
+                months += now * i64::from(ago);
+                passed += now;
+                left -= now;
+                if left == 0 {
+                    break;
+                }
+            }
+            assert_eq!(left, 0);
+        }
+        assert_eq!(passed, 80_000);
+        // On the average on the day.
+        let mean = months as f64 / passed as f64;
+        assert!(mean.abs() < 1.0, "{mean}");
+        for (ago, passes) in [(-1, 0), (0, 1), (500, 1)] {
+            assert_eq!(how_many_pass(&mut dice, 1, ago), passes);
+        }
+    }
+
+    /// Rare things still happen, as often as they should, and never to a crumb.
+    #[test]
+    fn pieces_keep_the_mean() {
+        let mut dice = Dice::new(3, "pieces", 0);
+        for (weight, piece, chance) in [(600, 75, 0.001), (1_000, 75, 0.03), (40, 75, 0.01)] {
+            let throws = 400_000;
+            let (mut sum, mut hits) = (0, 0);
+            for _ in 0..throws {
+                let many = how_many(&mut dice, weight, chance);
+                let many = in_pieces(&mut dice, many, weight, piece);
+                assert!(many % piece == 0 || many == weight, "{many} of {weight}");
+                sum += many;
+                hits += i64::from(many > 0);
+            }
+            let (mean, meant) = (sum as f64 / throws as f64, weight as f64 * chance);
+            // Five times what luck explains.
+            let luck = 5.0 * mean * 1.5 / (hits as f64).sqrt();
+            assert!((mean - meant).abs() < luck, "{weight} x {chance}: {mean}");
+        }
+    }
+
     /// Else the light ones, or the old, would slowly win.
     #[test]
     fn who_stays_is_drawn_by_weight() {
@@ -491,6 +580,7 @@ mod tests {
                 town.step();
                 assert_eq!(town.audit(), Vec::<String>::new(), "{land} x {villages}");
                 assert!(town.homes.len() <= keep);
+                assert!(town.houses() <= i64::from(town.land.home_plots));
             }
             assert!(town.owed.joined[2] > 0);
         }
