@@ -33,6 +33,7 @@ use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
 use crate::coarse::goods::FAIR_DAYS;
 use crate::gods::WithGods;
+use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
@@ -203,7 +204,8 @@ impl Continent {
             let Some(wish) = counts.who_would_go() else {
                 continue;
             };
-            let Some(place) = self.place_for(site, &counts, &wish).copied() else {
+            let place = place_for(&mut self.ways, &self.planet, site, &counts, &wish);
+            let Some(place) = place.copied() else {
                 continue;
             };
             drop(counts);
@@ -271,31 +273,6 @@ impl Continent {
                 village.tell_weddings(went, came);
             }
         }
-    }
-
-    /// The best place they know of and can live to see the first harvest in. Poor
-    /// ones only when no good one is free, and only for those who must go.
-    fn place_for(&self, home: SiteId, counts: &Counts, wish: &Wish) -> Option<&Site> {
-        let own = self.planet.site(home)?;
-        let worth = |site: &Site, days: f64| {
-            let kind = f64::from(u8::from(site.homeland == own.homeland));
-            f64::from(site.score()) + kind * OWN_KIND - days * DAY_COSTS
-        };
-        let least = if wish.why == Why::BetterPlace {
-            f64::from(own.score()) + OWN_KIND + BETTER_BY
-        } else {
-            f64::NEG_INFINITY
-        };
-        let free = self.ways.free_sites(&self.planet, home, KNOWN_DAYS);
-        let fit = free.iter().filter(|f| {
-            worth(f.site, f.days) >= least && counts.can_provide(wish, f.site.homeland)
-        });
-        fit.max_by(|a, b| {
-            let good = b.site.is_poor().cmp(&a.site.is_poor());
-            let (x, y) = (worth(a.site, a.days), worth(b.site, b.days));
-            good.then(x.total_cmp(&y)).then(b.site.id.cmp(&a.site.id))
-        })
-        .map(|f| f.site)
     }
 
     /// A place keeps its hills and its river, whoever settles there and when.
@@ -404,4 +381,36 @@ impl Continent {
         }
         wrong
     }
+}
+
+/// The best place that those at `home` know of and can live to see the first harvest
+/// in. Poor ones only when no good one is free, and only for those who must go.
+fn place_for<'p>(
+    ways: &mut Ways,
+    planet: &'p Planet,
+    home: SiteId,
+    counts: &Counts,
+    wish: &Wish,
+) -> Option<&'p Site> {
+    let own = planet.site(home)?;
+    let worth = |site: &Site, days: f64| {
+        let kind = f64::from(u8::from(site.homeland == own.homeland));
+        f64::from(site.score()) + kind * OWN_KIND - days * DAY_COSTS
+    };
+    let least = if wish.why == Why::BetterPlace {
+        f64::from(own.score()) + OWN_KIND + BETTER_BY
+    } else {
+        f64::NEG_INFINITY
+    };
+    let provided = Homeland::ALL.map(|land| counts.can_provide(wish, land));
+    let free = ways.free_sites(planet, home, KNOWN_DAYS);
+    let fit = free
+        .iter()
+        .filter(|f| worth(f.site, f.days) >= least && provided[f.site.homeland as usize]);
+    fit.max_by(|a, b| {
+        let good = b.site.is_poor().cmp(&a.site.is_poor());
+        let (x, y) = (worth(a.site, a.days), worth(b.site, b.days));
+        good.then(x.total_cmp(&y)).then(b.site.id.cmp(&a.site.id))
+    })
+    .map(|f| f.site)
 }
