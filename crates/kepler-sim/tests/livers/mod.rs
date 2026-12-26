@@ -120,7 +120,7 @@ pub fn founder(known: &Known, evening: &Evening) -> Option<Choice> {
 }
 
 /// Speaks for these ways when they come up, one of a kind, every year until the village
-/// keeps to it. Lives as anybody does besides.
+/// keeps to it, and again when it might give it up. Lives as anybody does besides.
 pub fn devoted(known: &Known, evening: &Evening, to: &[Form]) -> Option<Choice> {
     let spoken = || {
         known.remembers.iter().filter_map(|m| match m.what {

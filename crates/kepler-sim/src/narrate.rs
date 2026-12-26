@@ -280,11 +280,20 @@ fn sentence(world: &World, event: &Event) -> String {
             form,
             lesson,
             years,
-        } => format!(
-            "even after {}, the village {}, as its children had been taught",
-            lived(*lesson, *years),
-            form.practice()
-        ),
+        } => {
+            let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+            let mut words = causes.filter(|e| matches!(e.kind, EventKind::Answered { .. }));
+            let asker = words.next().and_then(|e| e.people.get(1));
+            let told = match asker {
+                Some(asker) => format!("{} had asked it to", named(world, *asker)),
+                None => "its children had been taught".into(),
+            };
+            format!(
+                "even after {}, the village {}, as {told}",
+                lived(*lesson, *years),
+                form.practice()
+            )
+        }
 
         EventKind::CaravanSent { to, grams, .. } => format!(
             "a caravan set out for {} with {} of grain",

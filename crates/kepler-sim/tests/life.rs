@@ -788,7 +788,9 @@ fn tellers(world: &World, of: PersonId) -> usize {
         let hero = tales.get(h.tale).and_then(|t| t.telling.hero);
         hero.is_some_and(|h| h.land == world.homeland && h.who == Named::Person(of))
     });
-    named.map(|h| tales.known_to(world, h.seat)).sum()
+    let seats: Vec<u8> = named.map(|h| h.seat).collect();
+    let knows = |p: &&PersonId| seats.iter().any(|seat| tales.knows(**p, *seat));
+    world.residents.iter().filter(knows).count()
 }
 
 /// Deaths of who was lived in that neither went to a living heir nor ended the line.
@@ -1047,13 +1049,19 @@ fn s2_of(seed: u64, years: i64) -> bool {
         }
     }
     println!("{at}: first run {:?}", started.elapsed());
-    // What lasted is named from this run alone, by the shortest way back to a choice.
+    // What lasted longest is named from this run alone. The way back is the shortest one.
     let lasting = spoken.iter().filter_map(|form| {
         let custom = world.customs.get(form.kind());
         let (steps, event) = back_to_a_choice(world, kept_for(world, form.kind()))?;
-        (custom.form == *form).then_some((steps, event, *form))
+        (custom.form == *form).then_some((custom.since, steps, event, *form))
     });
-    let Some((steps, event, form)) = lasting.min() else {
+    let lasting: Vec<_> = lasting.collect();
+    let nearest = lasting.iter().min_by_key(|l| (l.1, l.2));
+    println!(
+        "{at}: the shortest way back is that of {:?}",
+        nearest.map(|l| l.3)
+    );
+    let Some((_, steps, event, form)) = lasting.into_iter().min() else {
         println!("{at}: nothing lasts that goes back to a choice in {S2_LONGEST_CHAIN} steps");
         return false;
     };
