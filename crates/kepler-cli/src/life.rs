@@ -82,7 +82,7 @@ pub fn evening(world: &World) -> String {
         me.trade.name()
     );
     let larder = match known.larder {
-        Larder::Bare => "there is nothing left to eat",
+        Larder::Bare => "there is not enough for tomorrow",
         Larder::Days => "there is food for a few days",
         Larder::Full => "there is enough to eat",
     };

@@ -359,7 +359,10 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
             ask(Choice::Refuse(p), Some(p), met);
         }
         if let Some(short) = house(p).short {
-            ask(Choice::Give(other.household), Some(p), Some(short));
+            // Who has nothing has nothing to give.
+            if house(me).short.is_none() {
+                ask(Choice::Give(other.household), Some(p), Some(short));
+            }
             ask(Choice::Deny(other.household), Some(p), Some(short));
         }
         ask(Choice::Quarrel(p), Some(p), met);

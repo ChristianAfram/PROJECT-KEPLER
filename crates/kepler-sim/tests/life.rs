@@ -578,6 +578,47 @@ fn a_realm_knows_one_life_and_a_power_anywhere_ends_it() {
     assert_eq!(life::standing(again.land(here)), Standing::God);
 }
 
+/// Whoever goes over the road is lived in where they settle.
+#[test]
+fn a_life_follows_who_lives_it_over_the_road() {
+    let mut followed = 0;
+    for seed in SEEDS {
+        let mut realm = livers::realm(seed);
+        realm.advance_years(2);
+        let from = land(seed);
+        let person = somebody_young(realm.land(from), 0);
+        realm.apply(from, Command::Live { person });
+        realm.advance(life::next_evening(realm.tick()) - realm.tick());
+        let choice = Choice::Go;
+        let event = realm.apply(from, Command::Choose { choice });
+        let refused = EventKind::CommandRefused {
+            command: Command::Choose { choice },
+            why: Refusal::NotNow,
+        };
+        if *kind(realm.land(from), event) == refused {
+            continue;
+        }
+        let lived = |w: &World| matches!(life::standing(w), Standing::Lives(_));
+        assert!(lived(realm.land(from)));
+        realm.advance_years(1);
+        assert_eq!(realm.audit(), Vec::<String>::new());
+        let Some(to) = realm
+            .lands()
+            .iter()
+            .find(|w| w.homeland != from && lived(w))
+        else {
+            continue;
+        };
+        followed += 1;
+        assert_eq!(life::standing(realm.land(from)), Standing::God);
+        let taken = to.events.iter().find(|e| e.kind == EventKind::LifeTaken);
+        let settled = taken.expect("taken up").causes[0];
+        assert!(matches!(kind(to, settled), EventKind::Settled { .. }));
+    }
+    println!("{followed} lives went on in another land");
+    assert!(followed > 0);
+}
+
 #[test]
 fn a_life_can_be_lived_otherwise_from_the_day_of_a_choice() {
     let mut sim = found(Homeland::Woods, 4);
