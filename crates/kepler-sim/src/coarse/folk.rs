@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 
 use super::log::Told;
-use super::numbers::{demography as d, migration as m, people as p};
+use super::numbers::{demography as d, fever as v, migration as m, people as p};
 use super::{
     Counts, Death, Fates, Gone, Home, Lived, NOBODY, Soul, homes, next_number, trade_slot,
 };
@@ -17,6 +17,7 @@ use crate::customs::{CustomKind, Lesson};
 use crate::dice::Dice;
 use crate::events::{ArriveReason, DeathReason, LeaveReason};
 use crate::homeland::Drinks;
+use crate::ids::EventId;
 use crate::people::{MAX, Occupation, Sex, daily_need};
 use crate::world::{BASE_PRICE, FieldStage, RiverBand, SoilBand, StoreBand};
 
@@ -114,6 +115,7 @@ impl Counts {
     fn deaths(&mut self, dice: &mut Dice, now: i32) {
         let nursing = self.works.gains().risk as f64 / 1000.0;
         let (mut starved, mut other, mut child) = (0u16, 0u16, false);
+        let mut early = 0;
         let (fates, tick) = (&mut self.fates, self.tick);
         let told_before = fates.deaths.len();
         for home in &mut self.homes {
@@ -147,6 +149,7 @@ impl Counts {
                 if matches!(reason, DeathReason::Starvation | DeathReason::Weakness) {
                     starved += 1;
                 } else {
+                    early += u16::from(reason == DeathReason::Misfortune);
                     other += 1;
                     child |= age < super::numbers::works::CHILD_UNDER_AGE;
                 }
@@ -162,6 +165,8 @@ impl Counts {
         self.census.starved += i64::from(starved);
         self.year.died += other;
         self.moves.gone(i64::from(starved + other));
+        self.mourn(early, 700, 200);
+        self.mourn(starved, 800, 250);
         if child {
             self.live_through(Lived::ChildDied, self.origin);
         }
@@ -348,6 +353,7 @@ impl Counts {
         }
         self.census.born += i64::from(born);
         self.year.born += born;
+        self.bring_up(born);
         self.moves.come(i64::from(born), false);
     }
 
@@ -734,6 +740,7 @@ impl Counts {
         self.food.carried_in += home.pantry;
         let heads = home.souls.len() as u16;
         self.homes.push(home);
+        self.greet(usize::from(heads));
         let mut because = vec![self.market.haul, self.market.band_event];
         because.sort_by_key(|c| Reverse(*c));
         because.extend(self.customs.departure(CustomKind::Newcomers));
@@ -751,6 +758,111 @@ impl Counts {
         self.moves.come(i64::from(heads), true);
         self.moves.arrival = Some((event, self.tick));
         true
+    }
+
+    /// Households that a god sends, as many as find a plot. Returns how many came.
+    pub(super) fn send_settlers(&mut self, wanted: u32, deed: EventId, dice: &mut Dice) -> i64 {
+        let now = self.months();
+        let first = self.numbered;
+        let (mut came, mut heads) = (0, 0);
+        for _ in 0..wanted {
+            if self.homes.len() >= self.land.home_plots as usize {
+                break;
+            }
+            let deserted = self.homes.is_empty();
+            let mut home = self.strangers(dice, now);
+            home.recount(now);
+            home.pantry = PACK_DAYS * home.need;
+            if deserted {
+                home.pantry += (self.horizon_days() + m::PROVISIONS_SPARE_DAYS) * home.need;
+            }
+            self.food.carried_in += home.pantry;
+            heads += home.souls.len();
+            came += 1;
+            self.homes.push(home);
+            self.recount(false);
+        }
+        if came > 0 {
+            self.greet(heads);
+            self.census.came += heads as i64;
+            let told = Told::Came {
+                heads: heads as u16,
+                back: 0,
+                reason: ArriveReason::Sent,
+                first,
+            };
+            let event = self.tell(told, &[deed]);
+            self.moves.come(heads as i64, true);
+            self.moves.arrival = Some((event, self.tick));
+        }
+        came
+    }
+
+    /// A fever goes through the village. `approximate`: all of it at once. Returns how
+    /// many fell ill.
+    pub(super) fn fever(&mut self, severity: u32, deed: EventId, dice: &mut Dice) -> u16 {
+        let now = self.months();
+        let of = severity.clamp(1, 3) as usize - 1;
+        let nursed = self.works.gains().risk as f64 / 1000.0;
+        let (mut ill, mut lost) = (0, Vec::new());
+        for home in &mut self.homes {
+            let mut n = 0;
+            while n < home.souls.len() {
+                let soul = &mut home.souls[n];
+                n += 1;
+                if !dice.chance(v::SHARE[of]) {
+                    continue;
+                }
+                ill += 1;
+                let days = (v::COURSE_DAYS.0 + dice.below(v::COURSE_DAYS.1)) as i32;
+                let age = (now - soul.born).div_euclid(12);
+                let by_age = v::RISK_BY_AGE.iter().find(|(below, _)| age < *below);
+                let by_age = by_age.map_or(v::RISK_OF_THE_OLD, |(_, factor)| *factor);
+                let starved = if soul.hungry || soul.weak {
+                    v::RISK_OF_THE_STARVED
+                } else {
+                    1.0
+                };
+                let risk = (v::RISK[of] * by_age * nursed * starved).min(1.0);
+                if dice.chance(1.0 - (1.0 - risk).powi(days)) {
+                    n -= 1;
+                    lost.push(*soul);
+                    home.lose(n);
+                    home.moved = true;
+                    continue;
+                }
+                let toll = v::TOLL[of] * days;
+                soul.health = soul
+                    .health
+                    .min((i32::from(soul.health) - toll).max(1) as i16);
+                (home.settled, home.moved) = (false, true);
+            }
+            if home.souls.is_empty() {
+                self.market.store_g += std::mem::take(&mut home.pantry);
+                self.market.treasury += std::mem::take(&mut home.purse);
+            }
+        }
+        if ill == 0 {
+            return 0;
+        }
+        let died = lost.len() as u16;
+        let event = self.tell(Told::Fever { ill, died }, &[deed]);
+        let before = self.fates.deaths.len();
+        for soul in &lost {
+            self.fates.death(soul, self.tick, DeathReason::Fever, false);
+        }
+        for death in &mut self.fates.deaths[before..] {
+            death.event = Some(event);
+        }
+        self.census.died += i64::from(died);
+        self.moves.gone(i64::from(died));
+        if died > 0 {
+            self.live_through(Lived::FeverKilled, event);
+            self.mourn(died, 800, 500);
+        }
+        self.forget_empty_homes();
+        self.recount(false);
+        ill
     }
 
     /// `World::newcomers`: a couple with children, or one adult.

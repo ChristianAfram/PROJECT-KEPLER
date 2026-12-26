@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::belief::Creed;
 use super::log::{MAX_CAUSES, Told};
 use super::look::{Unwatched, given_name, surname_drawn};
 use super::numbers::{demography as d, migration as m};
@@ -156,6 +157,8 @@ pub struct Founding {
     pub paid: i64,
     /// In the order of `CustomKind::ALL`.
     pub customs: [Form; 6],
+    /// Where there are gods: what they hold of them.
+    pub creed: Option<Creed>,
 }
 
 impl Founding {
@@ -233,6 +236,9 @@ impl Founding {
             }
         }
         world.census.founders = world.people.len() as i64;
+        if let Some(creed) = &self.creed {
+            world.gods_follow(creed);
+        }
         world
     }
 }
@@ -241,7 +247,7 @@ impl Founding {
 
 impl Counts {
     /// At the turn of the year: who would go, and why. `None` while all have a place.
-    pub fn wish(&self) -> Option<Wish> {
+    pub fn who_would_go(&self) -> Option<Wish> {
         let heads = self.heads() as usize;
         let most = (heads / ONE_IN).min(heads.saturating_sub(LEAST_LEFT));
         let grown = |g: &&usize| {
@@ -350,7 +356,7 @@ impl Counts {
                     && home.souls.iter().all(|s| !s.weak)
                     && home.works()
                     && home.may_travel(&all, now)
-                    && self.is_pressed(home, wish.why)
+                    && self.is_driven(home, wish.why)
             })
             .collect();
         // The poorest have least to lose.
@@ -369,7 +375,7 @@ impl Counts {
     }
 
     /// Whether what is behind the wish touches this home.
-    fn is_pressed(&self, home: &Home, why: Why) -> bool {
+    fn is_driven(&self, home: &Home, why: Why) -> bool {
         let days = |grams: i64| grams / home.need.max(1);
         let month = 30 * home.need * self.market.price / 1000;
         match why {
@@ -680,6 +686,7 @@ impl Unwatched {
             beasts_bought,
             paid,
             customs: counts.customs.forms(),
+            creed: counts.creed(),
         };
         counts.food.founders += founding.food();
         counts.money.founders += founding.money();

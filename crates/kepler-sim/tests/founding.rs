@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use kepler_sim::clock::{MONTH, YEAR};
 use kepler_sim::coarse::found::{Founding, Why};
+use kepler_sim::commands::Command;
 use kepler_sim::continent::Continent;
+use kepler_sim::gods::{God, WithGods};
 use kepler_sim::ids::SettlementId;
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
@@ -192,6 +194,40 @@ fn how_time_is_cut_up_and_on_how_many_threads_never_matters() {
     }
     assert!(whole.villages().len() > 4);
     assert_eq!(whole.hash(), pieces.hash());
+}
+
+/// Founders take along what they hold of the gods, who get nothing for a new village.
+#[test]
+fn a_village_with_gods_founds_villages_that_believe() {
+    let land = Continent::among(Planet::new(1), WithGods::On);
+    let mut now = land.expect("room for four villages");
+    let mut before = now.clone();
+    while now.villages().len() < 6 {
+        before.clone_from(&now);
+        now.advance_months(12, 4);
+        assert!(now.tick() < 300 * YEAR, "none founded in 300 years");
+    }
+    assert_eq!(now.audit(), NOTHING);
+    let belief = |v: &Settlement| match &v.life {
+        Life::Coarse(far) => far.counts.belief().expect("gods").clone(),
+        Life::Full(_) => panic!("nobody looks"),
+    };
+    for daughter in &now.villages()[4..] {
+        let mother = daughter.mother.expect("a mother");
+        let (theirs, own) = (belief(&before.villages()[mother.index()]), belief(daughter));
+        for god in God::ALL {
+            let (was, is) = (theirs.of(god).trust.mean(), own.of(god).trust.mean());
+            assert!((was - is).abs() < 120.0, "{god}: {was} and {is}");
+        }
+    }
+    let id = now.villages()[4].id;
+    assert!(now.apply(Order::Look(id)));
+    assert_eq!(now.audit(), NOTHING);
+    assert!(now.apply(Order::Give(id, Command::Rain { mm: 10 })));
+    now.advance_months(14, 4);
+    assert!(now.apply(Order::LookAway(id)));
+    now.advance_years(20, 4);
+    assert_eq!(now.audit(), NOTHING);
 }
 
 /// Whoever marries into another village stays who they are, there and in both logs.

@@ -750,7 +750,7 @@ impl Realm {
         let travellers = travellers.into_iter().filter(|_| self.has_gods());
         every.all(|f| {
             let there = |why| self.event(why).is_some();
-            there(f.trust_why) && there(f.fear_why)
+            f.reasons().all(there)
         }) && self.beliefs.keys().copied().eq(travellers)
     }
 

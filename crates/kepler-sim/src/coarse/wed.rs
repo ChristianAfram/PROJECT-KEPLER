@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::belief::Creed;
 use super::found::{Founder, Party};
 use super::log::Told;
 use super::look::Unwatched;
@@ -111,7 +112,7 @@ impl Counts {
     }
 
     /// Somebody from another village marries `number` and lives here from now on.
-    pub(crate) fn wed_here(&mut self, party: Party, number: u32) {
+    pub(crate) fn wed_here(&mut self, party: Party, creed: Option<&Creed>, number: u32) {
         let Some(at) = self.find(number) else {
             return;
         };
@@ -142,11 +143,15 @@ impl Counts {
                 },
             );
         }
+        let heads = guest.souls.len();
         let roof = self.homes[at.0].souls.len() < self.customs.roof() || self.free_plots() == 0;
         self.homes.push(guest);
         let other = (self.homes.len() - 1, 0);
         self.marry(at, other, roof.then_some(at.0));
         self.year.wed += 1;
+        if let Some(creed) = creed {
+            self.listen_to(creed, heads);
+        }
     }
 }
 
@@ -157,7 +162,7 @@ impl Unwatched {
         number: u32,
         land: Homeland,
         who: &dyn Fn(u32) -> Who,
-    ) -> Option<Party> {
+    ) -> Option<(Party, Option<Creed>)> {
         let (h, n) = self.counts.find(number)?;
         let names = self.names_of(&[&self.counts.homes[h].souls[n]]);
         let counts = &mut self.counts;
@@ -174,10 +179,11 @@ impl Unwatched {
         counts.moves.gone(people.len() as i64);
         counts.food.sent += gone.pantry;
         counts.money.sent += gone.purse;
-        Some(Party {
+        let party = Party {
             people,
             food: gone.pantry,
             money: gone.purse,
-        })
+        };
+        Some((party, counts.creed()))
     }
 }

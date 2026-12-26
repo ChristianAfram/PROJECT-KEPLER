@@ -13,18 +13,22 @@
 //! `approximate`: whoever leaves a village alone or in need is gone beyond what is
 //! simulated, though the next village may have room; strangers who come are of those
 //! who once left. What a place looks like when somebody looks, its hills and its river,
-//! belongs to its number and not to the globe ([`Locale`] is of the globe). No gods.
+//! belongs to its number and not to the globe ([`Locale`] is of the globe). What
+//! founders and those who marry hold of the gods is as much, and as unlike, as in the
+//! village they leave.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
+use crate::gods::WithGods;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
-use crate::settlements::{Order, Past, Settlement, Settlements};
+use crate::settlements::{Cited, Order, Place, Settlement, Settlements, Settling};
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -43,7 +47,7 @@ const COURTING_DAYS: f64 = 2.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Far {
     pub village: SettlementId,
-    pub past: Past,
+    pub past: Place,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +62,11 @@ pub struct Continent {
 impl Continent {
     /// The first four villages. `None` if no continent has room for them.
     pub fn new(planet: Planet) -> Option<Self> {
+        Self::among(planet, WithGods::Off)
+    }
+
+    /// The same, with or without gods who live on what people believe.
+    pub fn among(planet: Planet, gods: WithGods) -> Option<Self> {
         let first = planet.first_sites()?;
         let mut ways = Ways::new(&planet);
         for site in &first {
@@ -65,7 +74,7 @@ impl Continent {
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
         Some(Self {
-            villages: Settlements::first(planet.seed, &sites),
+            villages: Settlements::first(planet.seed, &sites, gods),
             at: first
                 .iter()
                 .map(|s| s.id)
@@ -143,9 +152,7 @@ impl Continent {
                 continue;
             }
             let (id, site) = (village.id, village.site);
-            let Some(counts) = village.counts() else {
-                continue;
-            };
+            let counts = village.counts();
             if counts.is_failing() {
                 drop(counts);
                 self.villages.end(id);
@@ -155,7 +162,7 @@ impl Continent {
                 }
                 continue;
             }
-            let Some(wish) = counts.wish() else {
+            let Some(wish) = counts.who_would_go() else {
                 continue;
             };
             let Some(place) = self.place_for(site, &counts, &wish).copied() else {
@@ -164,13 +171,18 @@ impl Continent {
             drop(counts);
             let next = SettlementId((known + new.len()) as u32);
             let founding = self.villages.send(id, wish, next, place.homeland);
-            if let Some(founding) = founding
+            if let Some((founding, sent_by)) = founding
                 && self.ways.settle(&self.planet, place.id, now)
             {
-                let seed = self.seed_of(place.id);
                 self.at.insert(place.id, next);
-                let locale = Locale::of(&place, self.planet.seed);
-                new.push((place.id, place.homeland, seed, locale, founding));
+                new.push(Settling {
+                    site: place.id,
+                    land: place.homeland,
+                    seed: self.seed_of(place.id),
+                    locale: Locale::of(&place, self.planet.seed),
+                    founding: Arc::new(founding),
+                    sent_by,
+                });
             }
         }
         self.villages.settle(new, threads);
@@ -209,8 +221,8 @@ impl Continent {
                     .villages
                     .get_mut(id(from))
                     .and_then(|v| v.wed_away(goes, land));
-                if let (Some(party), Some(to)) = (party, self.villages.get_mut(id(to))) {
-                    to.wed_here(party, stays);
+                if let (Some((party, creed)), Some(to)) = (party, self.villages.get_mut(id(to))) {
+                    to.wed_here(party, creed.as_ref(), stays);
                     moved[from].0 += 1;
                     moved[to.id.index()].1 += 1;
                 }
@@ -261,29 +273,26 @@ impl Continent {
 
     // ---- why ---------------------------------------------------------------
 
-    /// The direct causes, over to the mother village too, most important first.
+    /// The direct causes, that in another village first, else most important first.
     pub fn causes(&self, of: Far) -> Vec<Far> {
         let Some(village) = self.villages.get(of.village) else {
             return Vec::new();
         };
-        let mother = village.mother.filter(|_| of.past == village.beginning());
-        if let Some(mother) = mother {
-            let sent = self
-                .villages
-                .get(mother)
-                .and_then(|m| m.sending(of.village));
-            let far = |past| Far {
-                village: mother,
-                past,
-            };
-            return sent.map(far).into_iter().collect();
-        }
-        let causes = village.causes(of.past).into_iter();
-        let near = |past| Far {
+        let far = village.elsewhere(of.past).and_then(|c| self.find(c));
+        let near = village.causes(of.past).into_iter().map(|past| Far {
             village: of.village,
             past,
-        };
-        causes.map(near).collect()
+        });
+        far.into_iter().chain(near).collect()
+    }
+
+    /// Where the event that was cited is told now.
+    pub fn find(&self, cited: Cited) -> Option<Far> {
+        let past = self.villages.get(cited.home)?.place(cited.nth)?;
+        Some(Far {
+            village: cited.home,
+            past,
+        })
     }
 
     /// How a village came to be, first the founding, then its causes back to where no
@@ -314,11 +323,7 @@ impl Continent {
 
     /// Violations of law 3 and of the register of places. Empty when healthy.
     pub fn audit(&self) -> Vec<String> {
-        let mut wrong = Vec::new();
-        for village in self.villages() {
-            let own = village.life.audit().into_iter();
-            wrong.extend(own.map(|w| format!("{}: {w}", village.id)));
-        }
+        let mut wrong = self.villages.audit();
         // Every founder, and all they took, is on the books of both villages; so is
         // whoever married into another.
         let mut founded = [0; 3];

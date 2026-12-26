@@ -158,6 +158,7 @@ mod tests {
     use crate::clock::MONTH;
     use crate::coarse::log::Told;
     use crate::coarse::look::Unwatched;
+    use crate::gods::WithGods;
     use crate::planet::Planet;
 
     /// Nothing that differs.
@@ -176,7 +177,7 @@ mod tests {
     /// What a hectare bears in the mean of 60 years, permille of what a perfect one
     /// of the homeland does.
     fn crop(homeland: Homeland, locale: Locale) -> f64 {
-        let mut counts = Unwatched::first(homeland, 3, locale).counts;
+        let mut counts = Unwatched::first(homeland, 3, locale, WithGods::Off).counts;
         counts.step_months(12 * 60, &mut Default::default());
         let of = |told: &Told| match told {
             Told::Harvest { permille, .. } => Some(f64::from(*permille)),
@@ -263,7 +264,7 @@ mod tests {
     fn whoever_looks_finds_the_same_weather_as_who_counts() {
         let planet = Planet::new(2);
         for site in planet.first_sites().expect("room for four") {
-            let far = Unwatched::first(site.homeland, 2, Locale::of(&site, 2));
+            let far = Unwatched::first(site.homeland, 2, Locale::of(&site, 2), WithGods::Off);
             let (mut sim, mut counts) = (far.clone().look(), far.counts);
             for _ in 0..24 {
                 sim.advance(MONTH);

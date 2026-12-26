@@ -387,6 +387,16 @@ fn sentence(world: &World, event: &Event) -> String {
             command,
             price,
             held,
+        } if held >= price => format!(
+            "{} was forgotten, and nothing came of {}",
+            god.title(),
+            power(world, event, *command)
+        ),
+        EventKind::PowerRefused {
+            god,
+            command,
+            price,
+            held,
         } => format!(
             "{} had only {held} of the {price} favour that it takes for {}",
             god.title(),
@@ -416,13 +426,16 @@ fn sentence(world: &World, event: &Event) -> String {
         } => credited(world, event, *what, *god, *verdict, *right),
         EventKind::CameToBelieve { god, feeling } => format!(
             "{} came to believe in {} out of {}",
-            who(world, event),
+            who_all(world, event),
             god.title(),
             feeling.name()
         ),
-        EventKind::LostFaith { god } => {
-            format!("{} turned away from {}", who(world, event), god.title())
-        }
+        EventKind::LostFaith { god } => format!(
+            "{} turned away from {}{}",
+            who_all(world, event),
+            god.title(),
+            unseen(world, event, *god)
+        ),
         EventKind::VillageFaithTurned {
             god,
             trust,
@@ -469,6 +482,26 @@ fn sentence(world: &World, event: &Event) -> String {
     }
 }
 
+/// Why faith went that nothing took: since when there was no sign of the god, or that
+/// it did not hear them. Nothing if something of that day cost it.
+fn unseen(world: &World, event: &Event, god: God) -> String {
+    let causes = event.causes.iter().filter_map(|c| world.events.get(*c));
+    let Some(last) = causes.max_by_key(|e| e.tick) else {
+        return String::new();
+    };
+    match last.kind {
+        EventKind::Prayed { god: to, .. } if to == god => ", who had not heard them".into(),
+        EventKind::Credited { god: of, .. } if of == god && last.tick < event.tick => {
+            let since = crate::clock::Date::at(last.tick).year;
+            format!(", of whom they had seen nothing since year {since}")
+        }
+        EventKind::Founding | EventKind::GodCame { .. } => {
+            ", of whom they had never seen anything".into()
+        }
+        _ => String::new(),
+    }
+}
+
 fn people(heads: i32) -> String {
     plural(i64::from(heads), "person", "people")
 }
@@ -486,13 +519,15 @@ fn credited(
     verdict: Verdict,
     right: bool,
 ) -> String {
+    // Whoever does not agree says so next, by name.
+    let mut later = world.events.iter().skip(event.id.index() + 1);
+    let mut today = later.by_ref().take_while(|e| e.tick == event.tick);
+    let divided =
+        today.any(|e| matches!(e.kind, EventKind::Credited { what: other, .. } if other == what));
     let by = match event.people.len() {
+        0 if divided => "most of the village".to_string(),
         0 => "the village".to_string(),
-        1 => who(world, event),
-        n => {
-            let others = plural(n as i64 - 1, "other", "others");
-            format!("{} and {others}", who(world, event))
-        }
+        _ => who_all(world, event),
     };
     let rightly = if right { "rightly" } else { "wrongly" };
     let did = match verdict {
@@ -729,6 +764,17 @@ fn who(world: &World, event: &Event) -> String {
     match event.people.first() {
         Some(id) => format!("{},", aged(world, *id, event.tick)),
         None => household_name(world, event.household).unwrap_or_else(|| "someone".to_string()),
+    }
+}
+
+/// The first of them, and how many more.
+fn who_all(world: &World, event: &Event) -> String {
+    match event.people.len() {
+        0 | 1 => who(world, event),
+        n => {
+            let others = plural(n as i64 - 1, "other", "others");
+            format!("{} and {others}", who(world, event))
+        }
     }
 }
 

@@ -23,6 +23,8 @@
 //!   cites their arrival. So it takes many families, or lessons that point there
 //!   already.
 //!
+//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
+//!
 //! No rule asks for the homeland. Peoples differ because different things happen
 //! to them, and no dice are thrown.
 
@@ -31,6 +33,7 @@ use std::cmp::Reverse;
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::events::{DeathReason, Event, EventKind, LeaveReason, StockBand};
+use crate::gods::Verdict;
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::systems::{System, weather};
@@ -110,10 +113,14 @@ fn rule(kind: CustomKind) -> Rule {
         },
         CustomKind::Rest => Rule::Choice {
             forms: &[
-                (Form::WeeklyDay, &[(L::HungerKilled, 1), (L::StoreEmpty, 1)]),
+                // Who dreads a god keeps its day, and who has much to thank for feasts.
+                (
+                    Form::WeeklyDay,
+                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
+                ),
                 (Form::MiddayRest, &[(L::Heat, 1)]),
                 (Form::Fireside, &[(L::Frost, 1)]),
-                (Form::Feast, &[(L::Refilled, 1)]),
+                (Form::Feast, &[(L::Refilled, 1), (L::Blessed, 2)]),
             ],
             needs: 4,
         },
@@ -228,6 +235,14 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
             ..
         } => learn(Lesson::StockScarce, None),
         EventKind::WayShown { .. } => learn(Lesson::Shown, event.causes.first().copied()),
+        // What one house alone holds a god to is no lesson for the others.
+        EventKind::Credited { verdict, .. } if event.people.is_empty() => learn(
+            match verdict {
+                Verdict::Thanks => Lesson::Blessed,
+                Verdict::Blame => Lesson::Dreaded,
+            },
+            None,
+        ),
         _ => {}
     }
 }

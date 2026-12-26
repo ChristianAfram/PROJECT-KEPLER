@@ -4,26 +4,34 @@
 //! Looking changes what will happen: the luck of people simulated one by one is not
 //! that of people who are counted. So it is a command like any other, given at the end
 //! of a month, logged, and the same seed and commands give the same settlements. They
-//! do not touch each other, so it does not matter which thread lives which.
+//! do not touch each other within a month, so it does not matter which thread lives
+//! which.
+//!
+//! The gods, if there are any, know all of them. What people give to a god anywhere it
+//! can spend anywhere: at the end of every month all its favour is put together and
+//! shared out evenly over the villages where anybody lives. The player can spend all of
+//! it in one. A god is forgotten when nobody anywhere has believed in it for a year.
 //!
 //! How they found each other is up to [`crate::continent`].
 //!
-//! `approximate`: no trade, no roads and no gods between or over them yet.
+//! `approximate`: no trade and no roads between them yet.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, MONTH, Tick};
+use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
-use crate::coarse::log::Told;
-use crate::coarse::look::Unwatched;
+use crate::coarse::log::{Entry, Told};
+use crate::coarse::look::{Unwatched, told_favour};
 use crate::coarse::wed::Seeker;
 use crate::coarse::{Counts, Hearths};
 use crate::commands::Command;
-use crate::events::EventKind;
+use crate::events::{Event, EventKind};
+use crate::gods::{God, WithGods, price};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, SettlementId, Who};
 use crate::ledger::{Food, Money};
@@ -37,7 +45,7 @@ use crate::world::{StateHash, World};
 pub enum Order {
     Look(SettlementId),
     LookAway(SettlementId),
-    /// A power, where somebody looks.
+    /// A power. Without gods it takes somebody who looks.
     Give(SettlementId, Command),
 }
 
@@ -45,6 +53,92 @@ pub enum Order {
 pub struct LoggedOrder {
     pub tick: Tick,
     pub order: Order,
+}
+
+/// Something that happened in a settlement, to be cited from anywhere for good. An
+/// [`EventId`] will not do: that of a counted event changes when somebody looks. So
+/// the settlement gives out a number, see [`Settlement::cite`], and finds the event
+/// again wherever it is told by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Cited {
+    pub home: SettlementId,
+    pub nth: u32,
+}
+
+impl std::fmt::Display for Cited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#{}", self.home, self.nth)
+    }
+}
+
+impl std::str::FromStr for Cited {
+    type Err = String;
+
+    /// As `Display` prints it, `v3#17`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let wrong = || "expected settlement#number".to_string();
+        let (home, nth) = s.split_once('#').ok_or_else(wrong)?;
+        Ok(Self {
+            home: home.parse().map_err(|_| wrong())?,
+            nth: nth.parse().map_err(|_| wrong())?,
+        })
+    }
+}
+
+/// Where an event of a settlement is told now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Place {
+    /// In the log of the full world, where it stays.
+    World(EventId),
+    /// In that of the counts, until somebody looks.
+    Counts(EventId),
+}
+
+/// An event, however closely it was seen.
+#[derive(Clone, Copy, Debug)]
+pub enum Tale<'a> {
+    Full(&'a Event),
+    /// `approximate`: by household and month.
+    Coarse(&'a Entry),
+}
+
+impl Tale<'_> {
+    pub fn tick(&self) -> Tick {
+        match self {
+            Self::Full(event) => event.tick,
+            Self::Coarse(entry) => Tick::from(entry.day) * DAY,
+        }
+    }
+
+    /// Those of the same settlement, most important first.
+    fn causes(&self) -> Vec<Place> {
+        match self {
+            Self::Full(event) => event.causes.iter().copied().map(Place::World).collect(),
+            Self::Coarse(entry) => entry.causes().map(Place::Counts).collect(),
+        }
+    }
+
+    /// The one from another settlement, if any.
+    pub fn elsewhere(&self) -> Option<Cited> {
+        match self {
+            Self::Full(event) => match event.kind {
+                EventKind::Counted(told) => told.elsewhere(),
+                _ => None,
+            },
+            Self::Coarse(entry) => entry.told.elsewhere(),
+        }
+    }
+}
+
+/// One line of [`Settlements::why`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub home: SettlementId,
+    pub place: Place,
+    /// Distance from the event asked about.
+    pub depth: usize,
+    /// Already told earlier, its causes are not repeated.
+    pub repeated: bool,
 }
 
 /// How closely a settlement is simulated.
@@ -96,6 +190,8 @@ pub struct Settlement {
     pub mother: Option<SettlementId>,
     /// Who and what came from there.
     pub founded: Option<Arc<Founding>>,
+    /// What its history says of their going.
+    pub sent_by: Option<Cited>,
     pub life: Life,
     /// When the last ones left. Only the history goes on being there.
     pub over: Option<Tick>,
@@ -105,6 +201,9 @@ pub struct Settlement {
     /// Who came from other settlements while nobody looked, by the id they got when
     /// somebody did.
     came: BTreeMap<u32, Who>,
+    /// Of its events that are cited from elsewhere: where each is told now, by the
+    /// number it was given.
+    cited: Vec<Place>,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -115,38 +214,28 @@ pub struct Sent {
     pub money: i64,
 }
 
-/// Something in the history of a settlement: of the time when somebody looked, or
-/// from the counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Past {
-    Seen(EventId),
-    Counted(EventId),
-}
-
 impl Settlement {
-    fn new(id: SettlementId, site: SiteId, far: Unwatched, by: Option<Arc<Founding>>) -> Self {
+    fn new(id: SettlementId, site: SiteId, far: Unwatched) -> Self {
         Self {
             id,
             site,
             founding: EventId(0),
-            mother: by.as_ref().map(|f| f.mother),
-            founded: by,
+            mother: None,
+            founded: None,
+            sent_by: None,
             life: Life::Coarse(Box::new(far)),
             over: None,
             numbered: 0,
             came: BTreeMap::new(),
+            cited: Vec::new(),
         }
     }
 
-    /// Of how many people or how old they are nothing is asked here: see [`Counts`].
-    /// `None` where gods are, for what people believe is not counted.
-    pub(crate) fn counts(&self) -> Option<Cow<'_, Counts>> {
+    /// As it would be counted if nobody looked.
+    pub(crate) fn counts(&self) -> Cow<'_, Counts> {
         match &self.life {
-            Life::Coarse(far) => Some(Cow::Borrowed(&far.counts)),
-            Life::Full(sim) if sim.world().gods.is_none() => {
-                Some(Cow::Owned(Counts::of(sim.world())))
-            }
-            Life::Full(_) => None,
+            Life::Coarse(far) => Cow::Borrowed(&far.counts),
+            Life::Full(sim) => Cow::Owned(Counts::of(sim.world())),
         }
     }
 
@@ -168,16 +257,22 @@ impl Settlement {
         numbers.map(|n| (n, self.who(n))).collect()
     }
 
+    /// Somebody looks: what was counted is now told by the log of the world.
     fn look(&mut self) -> bool {
         let Life::Coarse(far) = &self.life else {
             return false;
         };
         self.numbered = far.counts.numbers_given();
-        let (sim, ids) = far.as_ref().clone().look_and_tell();
+        let found = far.as_ref().clone().look_and_find();
         let came = far.counts.incomers();
-        let came = came.filter_map(|(n, who)| Some((ids.get(&n)?.0, who)));
+        let came = came.filter_map(|(n, who)| Some((found.people.get(&n)?.0, who)));
         self.came.extend(came);
-        self.life = Life::Full(Box::new(sim));
+        for place in &mut self.cited {
+            if let Place::Counts(entry) = *place {
+                *place = Place::World(found.events[entry.index()]);
+            }
+        }
+        self.life = Life::Full(Box::new(found.sim));
         true
     }
 
@@ -193,7 +288,13 @@ impl Settlement {
 
     /// They go to found `village` in such a land. Where somebody looks, the settlement
     /// is counted for the moment in which they go.
-    fn send(&mut self, mut wish: Wish, village: SettlementId, land: Homeland) -> Option<Founding> {
+    /// Also returns what tells of it here.
+    fn send(
+        &mut self,
+        mut wish: Wish,
+        village: SettlementId,
+        land: Homeland,
+    ) -> Option<(Founding, Cited)> {
         if let Life::Full(sim) = &mut self.life {
             sim.tell(|world| wish.tell_in(world, village));
         }
@@ -207,7 +308,16 @@ impl Settlement {
         if watched {
             self.look();
         }
-        Some(founding)
+        let is = |told: &Told| matches!(told, Told::Founders { village: v, .. } if *v == village);
+        let told = match &self.life {
+            Life::Coarse(far) => far.counts.latest(is),
+            Life::Full(sim) => {
+                let mut events = sim.world().events.iter().rev();
+                let sent = events.find(|e| matches!(&e.kind, EventKind::Counted(t) if is(t)));
+                sent.map(|e| e.id)
+            }
+        };
+        Some((founding, self.cite(told?)?))
     }
 
     /// All who live here, in the order in which they are counted.
@@ -229,7 +339,11 @@ impl Settlement {
         }
     }
 
-    pub(crate) fn wed_away(&mut self, number: u32, land: Homeland) -> Option<Party> {
+    pub(crate) fn wed_away(
+        &mut self,
+        number: u32,
+        land: Homeland,
+    ) -> Option<(Party, Option<Creed>)> {
         let register = self.register();
         let who = |number: u32| register[&number];
         match &mut self.life {
@@ -238,9 +352,9 @@ impl Settlement {
         }
     }
 
-    pub(crate) fn wed_here(&mut self, party: Party, number: u32) {
+    pub(crate) fn wed_here(&mut self, party: Party, creed: Option<&Creed>, number: u32) {
         if let Life::Coarse(far) = &mut self.life {
-            far.counts.wed_here(party, number);
+            far.counts.wed_here(party, creed, number);
         }
     }
 
@@ -267,69 +381,43 @@ impl Settlement {
         }
     }
 
-    pub fn beginning(&self) -> Past {
+    pub fn beginning(&self) -> Place {
         match self.seen() {
-            Some(_) => Past::Seen(self.founding),
-            None => Past::Counted(self.founding),
+            Some(_) => Place::World(self.founding),
+            None => Place::Counts(self.founding),
         }
     }
 
-    /// When people went from here to found that village.
-    pub fn sending(&self, village: SettlementId) -> Option<Past> {
-        let is = |told: &Told| matches!(told, Told::Founders { village: v, .. } if *v == village);
-        let counted = self.counted().and_then(|c| c.latest(is));
-        counted.map(Past::Counted).or_else(|| {
-            let mut events = self.seen()?.events.iter().rev();
-            let sent = events.find(|e| matches!(&e.kind, EventKind::Counted(told) if is(told)));
-            sent.map(|e| Past::Seen(e.id))
-        })
+    /// The one cause from another settlement, if any.
+    pub fn elsewhere(&self, place: Place) -> Option<Cited> {
+        let sent = self.sent_by.filter(|_| place == self.beginning());
+        sent.or_else(|| self.tale(place)?.elsewhere())
     }
 
     /// When the last ones left.
-    pub fn end(&self) -> Option<Past> {
+    pub fn end(&self) -> Option<Place> {
         let end = |told: &Told| matches!(told, Told::Over { .. });
         let told = self.counted().and_then(|c| c.latest(end));
-        told.map(Past::Counted)
+        told.map(Place::Counts)
     }
 
     /// Of something in its history, most important first.
-    pub fn causes(&self, of: Past) -> Vec<Past> {
-        match of {
-            Past::Seen(event) => {
-                let event = self.seen().and_then(|w| w.events.get(event));
-                let causes = event.into_iter().flat_map(|e| &e.causes);
-                causes.map(|c| Past::Seen(*c)).collect()
-            }
-            Past::Counted(entry) => {
-                let entry = self.counted().and_then(|c| c.log.get(entry));
-                let causes = entry.into_iter().flat_map(|e| e.causes());
-                let first = |c: EventId| c == self.founding;
-                causes
-                    .map(|c| {
-                        if first(c) {
-                            self.beginning()
-                        } else {
-                            Past::Counted(c)
-                        }
-                    })
-                    .collect()
-            }
-        }
+    pub fn causes(&self, of: Place) -> Vec<Place> {
+        let causes = self.tale(of).map_or(Vec::new(), |tale| tale.causes());
+        // The counts say no more of the founding than that it was.
+        let first = |c| c == Place::Counts(self.founding);
+        let known = |c| if first(c) { self.beginning() } else { c };
+        causes.into_iter().map(known).collect()
     }
 
     /// When it was told, and what. `None` if there is no such thing.
-    pub fn tell(&self, past: Past) -> Option<(Tick, String)> {
-        match past {
-            Past::Seen(event) => {
-                let world = self.seen()?;
-                let event = world.events.get(event)?;
-                Some((event.tick, narrate::describe(world, event)))
-            }
-            Past::Counted(entry) => {
-                let entry = self.counted()?.log.get(entry)?;
-                Some((Tick::from(entry.day) * DAY, entry.told.sentence()))
-            }
-        }
+    pub fn tell(&self, place: Place) -> Option<(Tick, String)> {
+        let tale = self.tale(place)?;
+        let words = match tale {
+            Tale::Full(event) => narrate::describe(self.seen()?, event),
+            Tale::Coarse(entry) => entry.told.sentence(),
+        };
+        Some((tale.tick(), words))
     }
 
     /// Heads, grams and pence that founders took along, by its own books. `None` if
@@ -357,17 +445,118 @@ impl Settlement {
         sent
     }
 
+    // ---- its gods ----------------------------------------------------------
+
+    /// What a god can spend here. `None` without gods, or if it has lost.
+    pub fn hand(&self, god: God) -> Option<i64> {
+        match &self.life {
+            Life::Full(sim) => {
+                let standing = sim.world().gods.as_ref()?.of(god);
+                standing.lost.is_none().then(|| standing.held())
+            }
+            Life::Coarse(far) => {
+                let own = far.counts.belief()?.of(god);
+                (!own.is_lost()).then(|| own.hand.into())
+            }
+        }
+    }
+
+    fn set_hand(&mut self, god: God, favour: i64) {
+        match &mut self.life {
+            Life::Full(sim) => {
+                if let Some(gods) = &mut sim.world_mut().gods {
+                    gods.of_mut(god).hand(favour);
+                }
+            }
+            Life::Coarse(far) => {
+                if let Some(belief) = far.counts.belief_mut() {
+                    belief.hand(god, favour);
+                }
+            }
+        }
+    }
+
+    /// Whether nobody here has believed in this god for a year.
+    fn is_empty_of(&self, god: God) -> bool {
+        match &self.life {
+            Life::Full(sim) => {
+                let world = sim.world();
+                let gods = world.gods.as_ref();
+                gods.is_none_or(|g| {
+                    let standing = g.of(god);
+                    standing.lost.is_some()
+                        || standing.is_forgotten(world.tick) && g.believers(god) == 0
+                })
+            }
+            Life::Coarse(far) => far.counts.is_empty_of(god),
+        }
+    }
+
+    fn forget(&mut self, god: God) {
+        match &mut self.life {
+            Life::Full(sim) => {
+                let world = sim.world_mut();
+                let gods = world.gods.as_ref();
+                if gods.is_some_and(|g| g.of(god).lost.is_none()) {
+                    world.forget_god(god);
+                }
+            }
+            Life::Coarse(far) => far.counts.forget(god),
+        }
+    }
+
+    /// Give an event a number under which it can be cited for good. `event` is its
+    /// number today, in the log of the counts if the settlement is counted and else
+    /// in that of the world. The same event keeps the number it has. `None` if there
+    /// is no such event, or if it says no more than that the counting began.
+    pub fn cite(&mut self, event: EventId) -> Option<Cited> {
+        let place = match &self.life {
+            Life::Full(_) => Place::World(event),
+            Life::Coarse(_) => Place::Counts(event),
+        };
+        if let Tale::Coarse(entry) = self.tale(place)?
+            && matches!(entry.told, Told::TakenOver { .. })
+        {
+            return None;
+        }
+        let known = self.cited.iter().rposition(|p| *p == place);
+        let nth = known.unwrap_or_else(|| {
+            self.cited.push(place);
+            self.cited.len() - 1
+        });
+        let (home, nth) = (self.id, nth as u32);
+        Some(Cited { home, nth })
+    }
+
+    /// Where the event with this number is told now.
+    pub fn place(&self, nth: u32) -> Option<Place> {
+        self.cited.get(nth as usize).copied()
+    }
+
+    pub fn tale(&self, place: Place) -> Option<Tale<'_>> {
+        match (&self.life, place) {
+            (Life::Full(sim), Place::World(e)) => sim.world().events.get(e).map(Tale::Full),
+            (Life::Coarse(far), Place::World(e)) => far.known(e).map(Tale::Full),
+            (Life::Coarse(far), Place::Counts(e)) => far.counts.log.get(e).map(Tale::Coarse),
+            (Life::Full(_), Place::Counts(_)) => None,
+        }
+    }
+
     /// Of itself and how it came to be where it is.
     pub fn hash(&self) -> StateHash {
         let who = (self.id, self.site, self.founding, self.mother);
         let since = (
             self.founded.as_deref(),
+            self.sent_by,
             self.over,
             self.numbered,
             &self.came,
         );
         let mut all = blake3::Hasher::new();
         all.update(&postcard::to_stdvec(&(who, since)).expect("state serialises"));
+        if !self.cited.is_empty() {
+            all.update(&postcard::to_stdvec(&self.cited).expect("state serialises"));
+        }
         all.update(&self.life.hash().0);
         StateHash(*all.finalize().as_bytes())
     }
@@ -378,40 +567,62 @@ fn next_of<I: Iterator>(waiting: &Mutex<I>) -> Option<I::Item> {
     waiting.next()
 }
 
+/// People on the way to a place where nobody lives.
+pub(crate) struct Settling {
+    pub site: SiteId,
+    pub land: Homeland,
+    pub seed: u64,
+    pub locale: Locale,
+    pub founding: Arc<Founding>,
+    pub sent_by: Cited,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settlements {
     tick: Tick,
     /// By id.
     all: Vec<Settlement>,
     orders: Vec<LoggedOrder>,
+    /// By god: favour that is left over when it is shared out. `None` without gods.
+    pot: Option<[i64; 2]>,
 }
 
 impl Settlements {
     /// The first ones, on these sites. Nobody looks at any of them yet. Those in the
     /// same kind of land have different luck.
     pub fn found(seed: u64, sites: &[(SiteId, Homeland)]) -> Self {
+        Self::found_among(seed, sites, WithGods::Off)
+    }
+
+    /// The same, with or without gods who live on what people believe.
+    pub fn found_among(seed: u64, sites: &[(SiteId, Homeland)], gods: WithGods) -> Self {
         let first = |(n, (site, land)): (usize, &(SiteId, Homeland))| {
             let alike = sites[..n].iter().filter(|(_, other)| other == land);
-            let far = Unwatched::founded(*land, seed + alike.count() as u64);
-            Settlement::new(SettlementId(n as u32), *site, far, None)
+            let mut far = Unwatched::founded_among(*land, seed + alike.count() as u64, gods);
+            if let Some(belief) = far.counts.belief_mut() {
+                belief.one_of_many = sites.len() > 1;
+            }
+            Settlement::new(SettlementId(n as u32), *site, far)
         };
         Self {
             tick: 0,
             all: sites.iter().enumerate().map(first).collect(),
             orders: Vec::new(),
+            pot: (gods == WithGods::On).then_some([0; 2]),
         }
     }
 
     /// The first villages of a land where nobody else lives.
-    pub(crate) fn first(seed: u64, sites: &[(SiteId, Homeland, Locale)]) -> Self {
+    pub(crate) fn first(seed: u64, sites: &[(SiteId, Homeland, Locale)], gods: WithGods) -> Self {
         let first = sites.iter().zip(0..).map(|((site, land, locale), n)| {
-            let far = Unwatched::first(*land, seed, *locale);
-            Settlement::new(SettlementId(n), *site, far, None)
+            let far = Unwatched::first(*land, seed, *locale, gods);
+            Settlement::new(SettlementId(n), *site, far)
         });
         Self {
             tick: 0,
             all: first.collect(),
             orders: Vec::new(),
+            pot: (gods == WithGods::On).then_some([0; 2]),
         }
     }
 
@@ -422,37 +633,36 @@ impl Settlements {
         wish: Wish,
         village: SettlementId,
         land: Homeland,
-    ) -> Option<Founding> {
+    ) -> Option<(Founding, Cited)> {
         self.all.get_mut(mother.index())?.send(wish, village, land)
     }
 
-    /// Those who were sent settle down, each village on the site and in the land and
-    /// under the seed of its place.
-    pub(crate) fn settle(
-        &mut self,
-        new: Vec<(SiteId, Homeland, u64, Locale, Founding)>,
-        threads: usize,
-    ) {
-        let mut done: Vec<(usize, Unwatched, SiteId, Arc<Founding>)> = Vec::new();
+    /// Those who were sent settle down, in the order in which they are given.
+    pub(crate) fn settle(&mut self, new: Vec<Settling>, threads: usize) {
+        let mut done: Vec<(usize, Unwatched, Settling)> = Vec::new();
         let waiting = Mutex::new(new.into_iter().enumerate());
         let ready = Mutex::new(&mut done);
         std::thread::scope(|scope| {
             for _ in 0..threads.max(1) {
                 scope.spawn(|| {
-                    while let Some((n, (site, land, seed, locale, founding))) = next_of(&waiting) {
-                        let founding = Arc::new(founding);
-                        let far = Unwatched::founded_by(land, seed, locale, Arc::clone(&founding));
+                    while let Some((n, new)) = next_of(&waiting) {
+                        let by = Arc::clone(&new.founding);
+                        let far = Unwatched::founded_by(new.land, new.seed, new.locale, by);
                         let mut ready = ready.lock().unwrap_or_else(PoisonError::into_inner);
-                        ready.push((n, far, site, founding));
+                        ready.push((n, far, new));
                     }
                 });
             }
         });
         done.sort_by_key(|(n, ..)| *n);
-        for (_, far, site, founding) in done {
+        for (_, far, new) in done {
             let id = SettlementId(self.all.len() as u32);
-            self.all
-                .push(Settlement::new(id, site, far, Some(founding)));
+            self.all.push(Settlement {
+                mother: Some(new.founding.mother),
+                founded: Some(new.founding),
+                sent_by: Some(new.sent_by),
+                ..Settlement::new(id, new.site, far)
+            });
         }
     }
 
@@ -487,9 +697,13 @@ impl Settlements {
     }
 
     /// `false`, and nothing is logged, for an order that has no effect: to look where
-    /// somebody looks already or nobody lives, or to use a power where nobody looks.
+    /// somebody looks already or nobody lives, or to use a power that a counted village
+    /// does not feel or that costs more than there is.
     pub fn apply(&mut self, order: Order) -> bool {
         let (Order::Look(id) | Order::LookAway(id) | Order::Give(id, _)) = order;
+        if let Order::Give(id, command) = order {
+            self.lend(God::You, id, price(&command.bounded()));
+        }
         let Some(settlement) = self.all.get_mut(id.index()) else {
             return false;
         };
@@ -500,7 +714,9 @@ impl Settlements {
                 sim.apply(command);
                 true
             }
-            (Order::Give(..), Life::Coarse(_)) => false,
+            (Order::Give(_, command), Life::Coarse(far)) => {
+                settlement.over.is_none() && far.counts.act(God::You, command, &[])
+            }
         };
         if !done {
             return false;
@@ -510,21 +726,149 @@ impl Settlements {
         true
     }
 
+    // ---- the gods ----------------------------------------------------------
+
+    /// All that a god can spend, wherever people gave it.
+    pub fn favour(&self, god: God) -> i64 {
+        let hands = self.all.iter().filter_map(|s| s.hand(god));
+        self.pot.map_or(0, |p| p[god as usize]) + hands.sum::<i64>()
+    }
+
+    /// The other villages lend a god what it lacks in this one, if they can.
+    fn lend(&mut self, god: God, id: SettlementId, price: i64) {
+        let Some(own) = self.get(id).and_then(|s| s.hand(god)) else {
+            return;
+        };
+        if own < price && price <= self.favour(god) {
+            self.share_out(god, Some((id, price)));
+        }
+    }
+
+    /// Everywhere it gets as much, but for one village that gets this much first.
+    fn share_out(&mut self, god: God, first: Option<(SettlementId, i64)>) {
+        let all = self.favour(god);
+        let Some(pot) = &mut self.pot else { return };
+        let left = all - first.map_or(0, |f| f.1);
+        let is_first = |s: &Settlement| first.is_some_and(|f| f.0 == s.id);
+        let lived_in = |s: &Settlement| s.hand(god).is_some() && s.life.residents() > 0;
+        let shares = |s: &&Settlement| lived_in(s) && !is_first(s);
+        let many = self.all.iter().filter(shares).count() as i64;
+        let each = left.checked_div(many).unwrap_or(0);
+        pot[god as usize] = left - each * many;
+        for settlement in self.all.iter_mut().filter(|s| s.hand(god).is_some()) {
+            let hand = match first {
+                Some((id, much)) if id == settlement.id => much,
+                _ if settlement.life.residents() > 0 => each,
+                _ => 0,
+            };
+            settlement.set_hand(god, hand);
+        }
+    }
+
+    /// At the end of every month.
+    fn gods_look_round(&mut self) {
+        for god in God::ALL {
+            let lived_in = |s: &&Settlement| s.over.is_none();
+            if self.all.iter().filter(lived_in).all(|s| s.is_empty_of(god)) {
+                let living = self.all.iter_mut().filter(|s| s.over.is_none());
+                living.for_each(|s| s.forget(god));
+            }
+            self.share_out(god, None);
+        }
+    }
+
+    /// What is wrong with the books, in every settlement and between them.
+    pub fn audit(&self) -> Vec<String> {
+        let of = |s: &Settlement| {
+            let wrong = s.life.audit().into_iter();
+            wrong.map(|w| format!("{}: {w}", s.id)).collect::<Vec<_>>()
+        };
+        let mut wrong: Vec<String> = self.all.iter().flat_map(of).collect();
+        let Some(pot) = self.pot else { return wrong };
+        for god in God::ALL {
+            let held = |s: &Settlement| match &s.life {
+                Life::Full(sim) => sim.world().gods.as_ref().map_or(0, |g| g.of(god).held()),
+                Life::Coarse(far) => far.counts.belief().map_or(0, |b| b.of(god).hand.into()),
+            };
+            let told = |s: &Settlement| match &s.life {
+                Life::Full(sim) => told_favour(sim.world(), god),
+                Life::Coarse(far) => far.told_favour(god),
+            };
+            let held = pot[god as usize] + self.all.iter().map(held).sum::<i64>();
+            let told: i64 = self.all.iter().map(told).sum();
+            if held != told {
+                wrong.push(format!("{god} holds {held} favour, the logs say {told}"));
+            }
+        }
+        wrong
+    }
+
+    /// See [`Settlement::cite`].
+    pub fn cite(&mut self, home: SettlementId, event: EventId) -> Option<Cited> {
+        self.all.get_mut(home.index())?.cite(event)
+    }
+
+    /// The event that was cited.
+    pub fn told(&self, cited: Cited) -> Option<Tale<'_>> {
+        let home = self.get(cited.home)?;
+        home.tale(home.place(cited.nth)?)
+    }
+
+    /// Why did this happen? The full cause graph through all settlements, depth
+    /// first, effect first. Every event is expanded once. What lay in another
+    /// settlement comes before what lay here.
+    pub fn why(&self, cited: Cited) -> Vec<Step> {
+        let find = |cited: Cited| Some((cited.home, self.get(cited.home)?.place(cited.nth)?));
+        let mut steps = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<_> = find(cited).into_iter().map(|at| (at, 0)).collect();
+        while let Some(((home, place), depth)) = stack.pop() {
+            let Some(village) = self.get(home).filter(|s| s.tale(place).is_some()) else {
+                continue;
+            };
+            let repeated = !seen.insert((home, place));
+            steps.push(Step {
+                home,
+                place,
+                depth,
+                repeated,
+            });
+            if !repeated {
+                let here = village.causes(place).into_iter().rev().map(|c| (home, c));
+                let far = village.elsewhere(place).and_then(find);
+                stack.extend(here.chain(far).map(|c| (c, depth + 1)));
+            }
+        }
+        steps
+    }
+
     /// Let so many months pass, on so many threads. Each takes the next settlement
     /// that nobody has lived yet, and has its own room to work in.
     pub fn advance_months(&mut self, months: u32, threads: usize) {
+        let mut rooms = Vec::new();
+        rooms.resize_with(threads.max(1), Hearths::default);
+        if self.pot.is_none() {
+            self.pass(months, &mut rooms);
+        } else {
+            for _ in 0..months {
+                self.pass(1, &mut rooms);
+                self.gods_look_round();
+            }
+        }
+        self.tick += Tick::from(months) * MONTH;
+    }
+
+    fn pass(&mut self, months: u32, rooms: &mut [Hearths]) {
         let waiting = Mutex::new(self.all.iter_mut().filter(|s| s.over.is_none()));
         std::thread::scope(|scope| {
-            for _ in 0..threads.max(1) {
+            for room in rooms {
                 scope.spawn(|| {
-                    let mut room = Hearths::default();
                     while let Some(settlement) = next_of(&waiting) {
-                        settlement.life.pass(months, &mut room);
+                        settlement.life.pass(months, room);
                     }
                 });
             }
         });
-        self.tick += Tick::from(months) * MONTH;
     }
 
     /// What these orders made of settlements just founded, at the end of the month of
@@ -551,6 +895,9 @@ impl Settlements {
         let bytes = postcard::to_stdvec(&head).expect("state serialises");
         let mut all = blake3::Hasher::new();
         all.update(&bytes);
+        if let Some(pot) = &self.pot {
+            all.update(&postcard::to_stdvec(pot).expect("state serialises"));
+        }
         for settlement in &self.all {
             all.update(&settlement.hash().0);
         }

@@ -28,10 +28,14 @@ pub struct Sky {
     /// When it last came or went, how many days late, and under which regime.
     pub(super) turned: Option<(Tick, i32, EventId)>,
     /// Commands that hold the weather, as in `WeatherState::held`. Their events, and
-    /// the one that made this regime, are in the log of the full world.
+    /// the one that made this regime, are in the log of the full world, or if marked
+    /// [`HERE`] in that of the counts.
     pub(super) held: Vec<HeldWeather>,
     pub(super) forced_by: Option<EventId>,
 }
+
+/// Marks the event of a held weather that is told in the log of the counts.
+pub(super) const HERE: u32 = 1 << 31;
 
 /// Micrometres of depth over the catchment, as in `ledger::Water`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

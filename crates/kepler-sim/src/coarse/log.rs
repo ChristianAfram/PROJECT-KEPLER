@@ -9,10 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use super::Lived;
 use super::found::Why;
-use crate::clock::Tick;
+use crate::clock::{DAY, Tick};
+use crate::commands::Command;
 use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
+use crate::gods::{Feeling, God, Verdict, price};
 use crate::ids::{EventId, SettlementId};
+use crate::settlements::Cited;
 use crate::works::WorkKind;
 use crate::world::Regime;
 
@@ -172,9 +175,90 @@ pub enum Told {
         residents: u32,
         homes: u32,
     },
+    // Only where there are gods:
+    /// A god used a power, and paid its price. A root if it was the player.
+    Deed {
+        god: God,
+        command: Command,
+    },
+    /// So much of the village holds this god to its first cause. `right`: as it is,
+    /// which nobody there knows.
+    Credited {
+        god: God,
+        verdict: Verdict,
+        right: bool,
+        percent: u8,
+    },
+    /// Favour for a year of prayers, thanks and offerings, and food offered.
+    Gave {
+        god: God,
+        prayed: u16,
+        thanked: u16,
+        offered: u16,
+        kg: u16,
+    },
+    /// Of a fever that a god sent.
+    Fever {
+        ill: u16,
+        died: u16,
+    },
+    /// `nth` is the index in the list of shrines.
+    ShrineBegun {
+        nth: u8,
+        god: God,
+        built_of: Feeling,
+    },
+    ShrineFinished {
+        nth: u8,
+        god: God,
+        built_of: Feeling,
+    },
+    ShrineWorn {
+        nth: u8,
+        god: God,
+        built_of: Feeling,
+    },
+    ShrineRuined {
+        nth: u8,
+        god: God,
+        built_of: Feeling,
+    },
+    Forgotten {
+        god: God,
+    },
 }
 
 impl Told {
+    /// What led to it in another settlement, most important of all its causes.
+    pub(crate) fn elsewhere(&self) -> Option<Cited> {
+        None
+    }
+
+    /// The favour this moved, and whose, as `EventKind::favour`.
+    pub fn favour(&self) -> Option<(God, i64)> {
+        match *self {
+            Self::Deed { god, command } => Some((god, -price(&command))),
+            Self::Gave {
+                god,
+                prayed,
+                thanked,
+                offered,
+                ..
+            } => {
+                let all = [prayed, thanked, offered].map(i64::from);
+                Some((god, all.iter().sum()))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_root(&self) -> bool {
+        matches!(
+            self,
+            Self::Land | Self::Weather { .. } | Self::Deed { god: God::You, .. }
+        )
+    }
+
     /// For what a full world tells in no other way. No full stop at the end.
     pub(crate) fn sentence(&self) -> String {
         let of = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
@@ -296,11 +380,62 @@ impl Told {
                 Lived::AllSown => "every hectare was under the plough".into(),
                 Lived::TradersCame => "traders came to sell their grain".into(),
             },
+            Self::Deed { god, command } => {
+                format!("{} used a power: {}", god.title(), of_power(command))
+            }
+            Self::Credited {
+                god,
+                verdict,
+                percent,
+                ..
+            } => {
+                let how = match verdict {
+                    Verdict::Thanks => "thanked",
+                    Verdict::Blame => "blamed",
+                };
+                format!(
+                    "{percent} in a hundred villagers {how} {} for it",
+                    god.title()
+                )
+            }
+            Self::Gave {
+                god,
+                prayed,
+                thanked,
+                offered,
+                kg,
+            } => {
+                let food = if kg > 0 {
+                    format!(" and {kg} kg of food")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "since the last count people gave {} {} favour{food}",
+                    god.title(),
+                    u32::from(prayed) + u32::from(thanked) + u32::from(offered)
+                )
+            }
+            Self::Fever { ill, died } => format!(
+                "a fever went round; {} fell ill and {} died",
+                people(ill.into()),
+                people(died.into())
+            ),
+            Self::ShrineBegun { god, .. } => {
+                format!("the village began a shrine to {}", god.title())
+            }
+            Self::ShrineFinished { god, .. } => format!("a shrine to {} was finished", god.title()),
+            Self::ShrineWorn { god, .. } => {
+                format!("the shrine to {} fell into disrepair", god.title())
+            }
+            Self::ShrineRuined { god, .. } => format!("the shrine to {} fell to ruin", god.title()),
+            Self::Forgotten { god } => format!("nobody believed in {} any more", god.title()),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn one_of_each() -> Vec<Self> {
+        use crate::commands::Mark;
         let (work, nth, source) = (WorkKind::Mill, 0, FoodSource::Fish);
         let (residents, homes, heads, kg) = (180, 1, 3, 1200);
         let (reason, first) = (ArriveReason::Work, 0);
@@ -383,7 +518,43 @@ impl Told {
             Self::WedHere { heads: 1, first },
             Self::Over { heads: 0 },
             Self::Over { heads },
+            Self::Fever { ill: 9, died: 1 },
         ];
+        let person = crate::ids::PersonId(1);
+        let powers = [
+            Command::Heal { person },
+            Command::Strike { at: Mark::Home(1) },
+            Command::Inspire { person, work },
+            Command::GiftGrain { tons: 2 },
+        ];
+        let (built_of, percent, right) = (Feeling::Fear, 40, false);
+        for god in God::ALL {
+            all.extend(powers.map(|command| Self::Deed { god, command }));
+            for verdict in [Verdict::Thanks, Verdict::Blame] {
+                all.push(Self::Credited {
+                    god,
+                    verdict,
+                    right,
+                    percent,
+                });
+            }
+            for kg in [0, 7] {
+                all.push(Self::Gave {
+                    god,
+                    prayed: 9,
+                    thanked: 0,
+                    offered: 3,
+                    kg,
+                });
+            }
+            all.extend([
+                Self::ShrineBegun { nth, god, built_of },
+                Self::ShrineFinished { nth, god, built_of },
+                Self::ShrineWorn { nth, god, built_of },
+                Self::ShrineRuined { nth, god, built_of },
+                Self::Forgotten { god },
+            ]);
+        }
         let lived = [
             Lived::Learnt(Lesson::Glut),
             Lived::Drought,
@@ -396,6 +567,16 @@ impl Told {
         ];
         all.extend(lived.map(|what| Self::Lived { what }));
         all
+    }
+}
+
+/// Of whom and of which house is not recorded.
+fn of_power(command: Command) -> String {
+    match command {
+        Command::Heal { .. } => "somebody was healed".into(),
+        Command::Strike { .. } => "lightning out of a clear sky".into(),
+        Command::Inspire { work, .. } => format!("somebody dreamt of a {}", work.title()),
+        other => other.to_string(),
     }
 }
 
@@ -421,6 +602,10 @@ impl Entry {
     /// Most important first.
     pub fn causes(&self) -> impl Iterator<Item = EventId> + '_ {
         self.causes.iter().copied().filter(|c| *c != NONE)
+    }
+
+    pub fn tick(&self) -> Tick {
+        Tick::from(self.day) * DAY
     }
 }
 
@@ -452,13 +637,12 @@ impl Log {
                 kept += 1;
             }
         }
-        let root = matches!(told, Told::Land | Told::Weather { .. });
-        assert!(kept > 0 || root, "{told:?} has no cause");
+        assert!(kept > 0 || told.is_root(), "{told:?} has no cause");
         if self.0.len() == self.0.capacity() {
             self.0.reserve_exact(ROOM);
         }
         self.0.push(Entry {
-            day: (now / crate::clock::DAY) as i32,
+            day: (now / DAY) as i32,
             causes,
             told,
         });
