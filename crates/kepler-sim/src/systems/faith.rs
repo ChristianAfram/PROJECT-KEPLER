@@ -25,7 +25,7 @@ pub(super) use worship::goers;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Tick, YEAR, is_due};
-use crate::events::EventKind;
+use crate::events::{Event, EventKind, Far};
 use crate::gods::{BELIEVES, Beliefs, Change, Feeling, God, Gods, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::MAX;
@@ -56,6 +56,9 @@ const FORSAKEN: i32 = 350;
 const CALMED: i32 = 200;
 /// Share of the trust in the other god that such a kindness wins over.
 const WON_OVER: i32 = 60;
+/// So many have to name the same god for the village to have said it, percent. Else
+/// both camps are named.
+const CLEAR: usize = 67;
 /// Fewest of the village that hold out against what all others say, percent.
 const HOLD_OUT: usize = 20;
 /// People get used to being given to, never to being struck: after so many kindnesses
@@ -164,22 +167,24 @@ fn judge(world: &mut World, happening: &Happening) {
     let camps = who_did_it(world, happening, &house);
     // What most say is what the village says.
     let first = usize::from(camps[1].len() > camps[0].len());
+    let heads = camps[0].len() + camps[1].len();
     for god in [God::ALL[first], God::ALL[1 - first]] {
         let camp = &camps[god as usize];
         if !camp.is_empty() {
-            let for_all = everybody && god == God::ALL[first];
-            hold_to(world, happening, god, &house, camp, for_all);
+            let for_all = everybody && camp.len() * 100 >= heads * CLEAR;
+            hold_to(world, happening, god, &house, (camp, heads), for_all);
         }
     }
 }
 
-/// Those of `camp` hold it to this god. `for_all`: theirs is what the village says.
+/// Those of a camp, among so many who say something, hold it to this god. `for_all`:
+/// theirs is what the village says.
 fn hold_to(
     world: &mut World,
     happening: &Happening,
     god: God,
     house: &BTreeMap<PersonId, i32>,
-    camp: &[PersonId],
+    (camp, heads): (&[PersonId], usize),
     for_all: bool,
 ) {
     let verdict = if happening.good {
@@ -187,8 +192,9 @@ fn hold_to(
     } else {
         Verdict::Blame
     };
+    let before = kindnesses(world, god);
     let weight = if happening.good {
-        happening.hard * USED_TO / (USED_TO + kindnesses(world, god))
+        happening.hard * USED_TO / (USED_TO + before)
     } else {
         happening.hard
     };
@@ -221,17 +227,28 @@ fn hold_to(
     }
     world.sway_all(&changes);
     if happening.good && happening.reach != Reach::House {
-        worship::give_thanks(world, god, happening.hard, credited);
+        let deed = worship::Kindness {
+            hard: happening.hard,
+            price: happening.price,
+            before,
+            credited,
+        };
+        worship::give_thanks(world, god, &deed, camp, heads);
     }
+}
+
+/// Whether the village holds a god to something, or a good part of it.
+fn by_many(world: &World, credited: &Event) -> bool {
+    let few = world.residents.len() * HOLD_OUT / 100;
+    credited.people.is_empty() || credited.people.len() >= few
 }
 
 /// How often many thanked this god for something within a year.
 fn kindnesses(world: &World, god: God) -> i32 {
     let lately = world.events.iter().rev();
     let lately = lately.take_while(|e| world.tick - e.tick < YEAR);
-    let few = world.residents.len() * HOLD_OUT / 100;
     let thanks = lately.filter(|e| {
-        (e.people.is_empty() || e.people.len() >= few)
+        by_many(world, e)
             && matches!(e.kind, EventKind::Credited { god: by, verdict: Verdict::Thanks, .. } if by == god)
     });
     thanks.count() as i32
@@ -457,8 +474,9 @@ fn drift(world: &mut World) {
         for god in God::ALL {
             for (feeling, share) in FADES {
                 let has = held[god as usize].of(feeling);
+                let fades = -(has * share / MAX).max(1);
                 let (by, why) = if teachers.is_empty() {
-                    (-(has * share / MAX).max(1), None)
+                    (fades, None)
                 } else {
                     let theirs = teachers.iter().map(|(_, b)| b[god as usize].of(feeling));
                     let way = theirs.sum::<i32>() / teachers.len() as i32 - has;
@@ -466,8 +484,12 @@ fn drift(world: &mut World) {
                         0 => way.signum(),
                         by => by,
                     };
-                    let why = (by > 0).then(|| passed_on(world, &teachers, god, feeling));
-                    (by, why)
+                    match cost_them(world, &teachers, god, feeling) {
+                        _ if by > 0 => (by, Some(passed_on(world, &teachers, god, feeling))),
+                        // They hear why their parents hold less.
+                        Some(loss) => (by, Some(loss)),
+                        None => (by.max(fades), None),
+                    }
                 };
                 changes.push(Change {
                     person,
@@ -481,7 +503,7 @@ fn drift(world: &mut World) {
     }
     world.sway_all(&changes);
     for god in God::ALL {
-        let causes = moved_most(world, god);
+        let causes = turned_by(world, god);
         world.tell_of_faith(god, &causes);
     }
 }
@@ -498,6 +520,20 @@ fn teachers(world: &World, person: PersonId) -> Vec<(PersonId, &Beliefs)> {
         parents.filter_map(|p| Some((p, g.faith.get(&p)?)))
     });
     parents.collect()
+}
+
+/// What cost whoever of them holds least some of it, if anything here did.
+fn cost_them(
+    world: &World,
+    teachers: &[(PersonId, &Beliefs)],
+    god: God,
+    feeling: Feeling,
+) -> Option<EventId> {
+    let held = teachers.iter().map(|(_, b)| &b[god as usize]);
+    let lost = held.filter_map(|f| Some((f.of(feeling), f.lost(feeling)?)));
+    let here = lost.filter(|(_, why)| why.land == world.homeland);
+    let (_, why) = here.min_by_key(|(held, why)| (*held, why.event))?;
+    Some(why.event)
 }
 
 /// Why whoever of them holds most does so. If that was in another land, all there is
@@ -519,24 +555,44 @@ fn passed_on(
     }
 }
 
-/// What made most people hold what they hold most of this god, up to three events.
-fn moved_most(world: &World, god: God) -> Vec<EventId> {
+/// What turned the village most since it was last told how it holds with this god:
+/// what raised the feeling that rose, or lowered the one that fell. If that only
+/// faded, all there is to cite is how it stood.
+fn turned_by(world: &World, god: God) -> Vec<EventId> {
+    let Some(gods) = &world.gods else {
+        return Vec::new();
+    };
+    let (trust, fear) = gods.mean(god);
+    let (trusted, feared, mood) = gods.of(god).told;
+    let (trust, fear) = (trust - trusted, fear - feared);
+    let (feeling, by) = if fear.abs() > trust.abs() {
+        (Feeling::Fear, fear)
+    } else {
+        (Feeling::Trust, trust)
+    };
+    let held = gods.faith.values().map(|b| &b[god as usize]);
+    let whys = held.filter_map(|f| match by {
+        1.. => Some(f.why(feeling)),
+        _ => f.lost(feeling),
+    });
+    let causes = most_cited(world, whys);
+    if causes.is_empty() {
+        vec![mood]
+    } else {
+        causes
+    }
+}
+
+/// Up to three events that are the reason of most, of those in the log of this land.
+pub(super) fn most_cited(world: &World, whys: impl Iterator<Item = Far>) -> Vec<EventId> {
     let mut heads: BTreeMap<EventId, usize> = BTreeMap::new();
-    let faiths = world.gods.iter().flat_map(|g| g.faith.values());
-    for faith in faiths.map(|b| &b[god as usize]) {
-        let why = faith.why(faith.strongest());
-        if why.land == world.homeland {
-            *heads.entry(why.event).or_default() += 1;
-        }
+    for why in whys.filter(|w| w.land == world.homeland) {
+        *heads.entry(why.event).or_default() += 1;
     }
     let mut heads: Vec<(EventId, usize)> = heads.into_iter().collect();
     // Of two that moved as many, the later.
     heads.sort_by_key(|(e, n)| std::cmp::Reverse((*n, *e)));
-    let most: Vec<EventId> = heads.into_iter().take(3).map(|(e, _)| e).collect();
-    if most.is_empty() {
-        return vec![world.gods.as_ref().map_or(EventId(0), |g| g.of(god).told.2)];
-    }
-    most
+    heads.into_iter().take(3).map(|(e, _)| e).collect()
 }
 
 /// A god is forgotten when nobody has believed in it for a year. Where roads lead
@@ -629,6 +685,81 @@ mod tests {
             judge(&mut world, &happening);
         }
         assert_eq!(credited(&world), []);
+    }
+
+    /// Everything `run` made people say and give since the event `from`.
+    fn thanked(world: &World, from: usize, god: God) -> (i64, i64) {
+        let new = world.events.iter().skip(from);
+        let (mut paid, mut got) = (0, 0);
+        for event in new {
+            match event.kind {
+                EventKind::PowerPaid { god: by, favour } if by == god => paid += favour,
+                EventKind::Thanked {
+                    god: to, favour, ..
+                } if to == god => got += favour,
+                _ => {}
+            }
+        }
+        (paid, got)
+    }
+
+    #[test]
+    fn no_series_of_deeds_lives_off_the_thanks_for_it() {
+        let mut any = 0;
+        for (heads, trust) in [(12, 1000), (40, 700), (200, 400), (200, 1000)] {
+            for god in God::ALL {
+                for heals in [true, false] {
+                    let mut world = world(Homeland::Woods, 3);
+                    world.residents.truncate(heads);
+                    let here = world.residents.clone();
+                    let gods = world.gods.as_mut().expect("gods");
+                    gods.faith.retain(|p, _| here.contains(p));
+                    gods.judged = world.events.len() as u32;
+                    let from = world.events.len();
+                    let trusted = |g| if g == god { (trust, 0) } else { (0, 0) };
+                    all_hold(&mut world, trusted(God::You), trusted(God::Rival));
+                    for person in here.iter().take(7).copied() {
+                        let deed = if heals {
+                            let weak = world.emit_person(EventKind::Weakened, &[FOUNDING], person);
+                            world.people[person.index()].weak = Some(weak);
+                            Command::Heal { person }
+                        } else {
+                            Command::GiftMoney {
+                                pounds: heads as u32 * 4,
+                            }
+                        };
+                        act(&mut world, god, deed, &[FOUNDING]);
+                    }
+                    Faith::run(&mut world);
+                    let (paid, got) = thanked(&world, from, god);
+                    assert!(got <= paid, "{got} for {paid}, {heads} heads, {god}");
+                    any += got;
+                }
+            }
+        }
+        assert!(any > 0, "nobody was thanked");
+    }
+
+    #[test]
+    fn a_divided_village_thanks_each_god_only_out_of_its_own_camp() {
+        let mut divided = 0;
+        for seed in 1..=20 {
+            let mut world = world(Homeland::Valley, seed);
+            all_hold(&mut world, (700, 0), (700, 0));
+            act(&mut world, God::You, Command::GiftGrain { tons: 36 }, &[]);
+            Faith::run(&mut world);
+            let thanks = world.events.iter().filter_map(|e| match e.kind {
+                EventKind::Thanked { heads, .. } => Some((heads, e.people.clone())),
+                _ => None,
+            });
+            let thanks: Vec<_> = thanks.collect();
+            if let [(a, one), (b, other)] = &thanks[..] {
+                divided += 1;
+                assert!(!one.is_empty() && one.iter().all(|p| !other.contains(p)));
+                assert!((a + b) as usize <= talkers(&world).count());
+            }
+        }
+        assert!(divided > 0, "never divided");
     }
 
     #[test]
@@ -741,7 +872,10 @@ mod tests {
         let gods = world.gods.as_ref().expect("gods");
         let (_, held) = talkers(&world).next().expect("somebody");
         assert!(held[0].trust < 600);
-        assert_eq!(held[0].trust_why.event, asked.id);
+        // It is why they trust it less, not why they trust it.
+        let lost = held[0].lost(Feeling::Trust);
+        assert_eq!(lost.map(|w| w.event), Some(asked.id));
+        assert_ne!(held[0].trust_why.event, asked.id);
         assert!(gods.of(God::You).held() > 0);
     }
 
