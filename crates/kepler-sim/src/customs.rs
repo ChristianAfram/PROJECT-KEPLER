@@ -234,7 +234,7 @@ pub enum Lesson {
     StockScarce,
     /// Newcomers from another land kept to a way of their own.
     Shown,
-    /// All the village thanked a god for something, or blamed one.
+    /// Two in three or more thanked a god for something, or blamed one.
     Blessed,
     Dreaded,
 }
@@ -259,8 +259,8 @@ impl Lesson {
             Self::Frost => "of hard frost",
             Self::StockScarce => "in which the animals grew scarce",
             Self::Shown => "in which newcomers showed another way",
-            Self::Blessed => "in which everybody thanked a god",
-            Self::Dreaded => "in which everybody blamed a god",
+            Self::Blessed => "in which most thanked a god",
+            Self::Dreaded => "in which most blamed a god",
         }
     }
 }

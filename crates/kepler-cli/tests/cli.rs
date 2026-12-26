@@ -506,7 +506,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     ok(&dir, "run --years 1");
 
     let told = ok(&dir, "do strike store");
-    assert!(told.contains("The player struck the store"), "{told}");
+    assert!(told.contains("You struck the store"), "{told}");
     assert!(told.contains("of the common store burned"), "{told}");
     let told = ok(&dir, "do strike home:0");
     assert!(told.contains("Lightning struck the house"), "{told}");
@@ -514,7 +514,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     assert_eq!(ok(&dir, "do strike work:99").lines().count(), 1);
     assert_eq!(ok(&dir, "do heal p99999").lines().count(), 1);
     let told = ok(&dir, "do heal p0");
-    assert!(told.contains("The player healed"), "{told}");
+    assert!(told.contains("You healed"), "{told}");
     let told = ok(&dir, "do inspire p0 mill");
     assert!(told.contains("the idea of a mill"), "{told}");
     assert!(told.contains("wants the village to have a mill"), "{told}");
@@ -586,7 +586,7 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
         "{status}"
     );
     assert!(status.contains("believers:      you "), "{status}");
-    assert!(ok(&dir, "do heal p3").contains("The player healed "));
+    assert!(ok(&dir, "do heal p3").contains("You healed "));
     assert!(ok(&dir, "status").contains("you 260, rival 300"));
     let refused = ok(&dir, "do gift-grain 60");
     assert!(
