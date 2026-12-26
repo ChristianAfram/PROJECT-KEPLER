@@ -206,12 +206,13 @@ impl Ties {
         }
     }
 
-    /// The same village, had everybody just met and nobody a temper.
+    /// The same village, had everybody just met. They keep the temper they were born
+    /// with, which is theirs whoever they know.
     pub(crate) fn of_strangers(&self) -> Self {
         Self {
             list: Vec::new(),
             feuds: Vec::new(),
-            natures: vec![Nature::default(); self.natures.len()],
+            natures: self.natures.clone(),
             greeted: self.greeted,
             heard: self.heard,
             next_door: self.next_door.clone(),

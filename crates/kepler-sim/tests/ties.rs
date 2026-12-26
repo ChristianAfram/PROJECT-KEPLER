@@ -230,7 +230,8 @@ struct Moved {
     differ: usize,
     /// Of those that differ: strangers would have done nothing of the kind.
     not_at_all: usize,
-    /// Of those that differ: the tie points the way the decision went.
+    /// Of those that differ: the tie points the way the decision went, and for a
+    /// wedding the log says that a tie decided it.
     as_felt: usize,
 }
 
@@ -274,7 +275,11 @@ fn compared(land: Homeland, seed: u64) -> [Moved; 4] {
                         e.kind == EventKind::Married && e.people.iter().any(|p| [a, b].contains(p))
                     });
                     let other = theirs.map_or(0, |e| both(e.people[0], e.people[1]));
-                    weddings.count(theirs, event, both(a, b) > other);
+                    // Chance falls differently too once anything else does. What a
+                    // wedding cites beyond how the two came to be here is a tie.
+                    let origins = [a, b].map(|p| sim.world().person(p).origin);
+                    let decided = event.causes.iter().any(|c| !origins.contains(c));
+                    weddings.count(theirs, event, decided && both(a, b) > other);
                 }
                 EventKind::FoodShared { .. } => {
                     let [giver, asker] = event.people[..] else {
@@ -345,6 +350,17 @@ fn t2_they_matter() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn strangers_keep_the_temper_they_were_born_with() {
+    let mut sim = Sim::found(Homeland::Valley, 1).with_ties(Bonds::On);
+    sim.advance_years(3);
+    let strangers = sim.as_strangers();
+    let (known, met) = (ties(sim.world()), ties(strangers.world()));
+    assert!(!known.all().is_empty() && met.all().is_empty());
+    let mut people = sim.world().people.iter();
+    assert!(people.all(|p| known.nature(p.id) == met.nature(p.id)));
 }
 
 #[test]
