@@ -695,20 +695,83 @@ fn forebears(realm: &Realm, who: Identity) -> Vec<Identity> {
 }
 
 /// Two centuries in four lands with roads between them.
+struct Far {
+    realm: Realm,
+    /// Of those who came over a road, how many had kin here, and who of them had no tie.
+    met: usize,
+    unknown: Vec<String>,
+}
+
+fn far() -> &'static [Far] {
+    static RUNS: OnceLock<Vec<Far>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        std::thread::scope(|s| {
+            let runs = [1, 2].map(|seed| s.spawn(move || travel(seed)));
+            runs.map(|r| r.join().expect("lived")).into()
+        })
+    })
+}
+
+fn travel(seed: u64) -> Far {
+    let realm = Realm::found(seed, Tradition::Living, Roads::Open);
+    let mut realm = realm.with_ties(Bonds::On);
+    let mut heard = [0; 4];
+    let (mut met, mut unknown) = (0, Vec::new());
+    for _ in 0..200 * 12 {
+        realm.advance(MONTH);
+        for (world, heard) in realm.lands().iter().zip(&mut heard) {
+            // Who came today is heard of tomorrow.
+            let events = world.events.iter().skip(*heard);
+            let events = events.take_while(|e| e.tick + DAY <= world.tick);
+            *heard += events.clone().count();
+            let settled = events.filter(|e| matches!(e.kind, EventKind::Settled { .. }));
+            for one in settled.flat_map(|e| &e.people) {
+                let is_here = world.person(*one).is_resident();
+                for other in world.residents.iter().filter(|r| *r != one && is_here) {
+                    if are_kin(world, *one, *other) {
+                        met += 1;
+                        if ties(world).get(*one, *other).is_none() {
+                            let at = (world.homeland, world.tick);
+                            unknown.push(format!("{one} and {other} at {at:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Far {
+        realm,
+        met,
+        unknown,
+    }
+}
+
+/// Parent and child, brothers and sisters, or a couple.
+fn are_kin(world: &World, a: PersonId, b: PersonId) -> bool {
+    let of = |p: PersonId| [world.person(p).mother, world.person(p).father];
+    let shared = |n: usize| of(a)[n].is_some() && of(a)[n] == of(b)[n];
+    of(a).contains(&Some(b))
+        || of(b).contains(&Some(a))
+        || shared(0)
+        || shared(1)
+        || world.person(a).partner == Some(b)
+}
+
+/// Whoever follows kin over a road is known to be theirs.
+#[test]
+fn kin_who_come_later_find_each_other() {
+    for run in far() {
+        println!("{} who came and had kin here", run.met);
+        assert!(run.met > 100, "{}", run.met);
+        let some = &run.unknown[..run.unknown.len().min(5)];
+        assert!(some.is_empty(), "{}: {some:?}", run.unknown.len());
+    }
+}
+
 #[test]
 fn no_close_kin_ever_love_or_marry() {
-    let lived = |seed: u64| {
-        let realm = Realm::found(seed, Tradition::Living, Roads::Open);
-        let mut realm = realm.with_ties(Bonds::On);
-        realm.advance_years(200);
-        realm
-    };
-    let realms = std::thread::scope(|s| {
-        let realms = [1, 2].map(|seed| s.spawn(move || lived(seed)));
-        realms.map(|r| r.join().expect("lived"))
-    });
     let (mut couples, mut travelled, mut wrong) = (0, 0, Vec::new());
-    for realm in &realms {
+    for Far { realm, .. } in far() {
         for world in realm.lands() {
             let land = world.homeland;
             for event in world.events.iter() {
@@ -747,40 +810,6 @@ fn people_bring_their_nature_over_the_roads() {
             assert!(ties(land).nature(person.id).traits().count() <= 4);
         }
     }
-}
-
-/// Whoever follows kin over a road is known to be theirs.
-#[test]
-fn kin_who_come_later_find_each_other() {
-    let mut realm = Realm::found(2, Tradition::Living, Roads::Open).with_ties(Bonds::On);
-    let mut heard = [0; 4];
-    let mut met = 0;
-    for _ in 0..30 * 12 {
-        realm.advance(MONTH);
-        for (world, heard) in realm.lands().iter().zip(&mut heard) {
-            let settled = |e: &&Event| matches!(e.kind, EventKind::Settled { .. });
-            // Who came today is heard of tomorrow.
-            let events = world.events.iter().skip(*heard);
-            let events = events.take_while(|e| e.tick + DAY <= world.tick);
-            let until = *heard + events.clone().count();
-            for event in events.filter(settled) {
-                for one in &event.people {
-                    let here = world.residents.iter().filter(|r| !event.people.contains(r));
-                    let of = |p: PersonId| [world.person(p).mother, world.person(p).father];
-                    let kin = here
-                        .filter(|r| of(**r).contains(&Some(*one)) || of(*one).contains(&Some(**r)));
-                    for other in kin.filter(|_| world.person(*one).is_resident()) {
-                        met += 1;
-                        let tie = ties(world).get(*one, *other).map(|t| t.kind);
-                        assert_eq!(tie, Some(TieKind::Kin), "{one} {other}: {event:?}");
-                    }
-                }
-            }
-            *heard = until;
-        }
-    }
-    println!("{met} parents and children met again");
-    assert!(met > 0);
 }
 
 /// `new --seed 3 --land woods`, `run --days 40`, `do gift-grain 5`, `run --days 25`
