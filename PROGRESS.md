@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 5 are done and on `main` (1.2 Faith merged on 26 December 2026, PR #10, dacc460, every CI job green on that commit). Under way at the same time: 6 Blood (`kepler/m6`, draft PR #11, fed by `m6/both` and `m6/look`), 7 World (`m7/found`, `m7/belief`, `m7/globe`, `m7/map`), 9 Myth and lives (`m9/tales`, `m9/life`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
-**Next action:** collect the balance (row 76) and the realism round (row 93) into `kepler/m6`, independent review, T1 to T5, merge. Then `kepler/m7` from the four `m7/*` branches. Long test runs go to GitHub (`docs/briefs/CI_FOR_TESTS.md`): 26 minutes there, hours here. No release in between: everything is published at once at the end (the human, 25 December 2026).
+**Next action:** nine agents were cut off by a usage limit at 12:30 UTC on 26 December and resumed at 14:45 with their work intact (rows 76, 81 to 106). Collect the balance (`m6/both`), stories (`m6/fix`) and realism (`m6/look`) into `kepler/m6`, run T1 to T5 and the old gates both ways, merge PR #11. Then `kepler/m7`. New and binding: ADR 0007, villages grow to megacities (`docs/briefs/BRIEF_CITIES.md`, gates C1 to C9). Long test runs go to GitHub (`docs/briefs/CI_FOR_TESTS.md`). No release in between: everything is published at once at the end.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
