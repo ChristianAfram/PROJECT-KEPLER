@@ -182,7 +182,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | plans accepted by the orchestrator (20d4cc2: village to megacity, 339,289 houses in 2.1 s of processor time, from made-up histories); now woods, river, walls and centre, then the viewer |
 | 108 | M7 from orbit down into a village and back without a loading screen (`m7/down`, W7) | opus | high | running |
 | 109 | Realism, bar GTA 6 (`docs/briefs/BRIEF_REAL2.md`): trees, autumn meadow, lanes (`m7/trees`) | sonnet | medium | running |
-| 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | running |
+| 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | step 1 accepted (probe grids traced beside the frame, 3 MB, no extra pass; `High` is the governor's top now); sunset looked at: very good; night and noon at 25 m sent back (flat, grey); steps 2 to 5 written, being judged |
 | 111 | Realism, same bar: people up close (`m7/people`) | opus | high | running |
 | 112 | M9 tales and lives joined, the founder's tale, S2 again (`m9/one`) | opus | high | joined (21e569e, CI running); courting now asks the marriage rule (18 to 45, unmarried, no close kin; read by the orchestrator); the founder's tale running |
 | 113 | M7 saving a world of many, names and a kept history in the simulation (`m7/keep`) | opus | high | saving stands (9799d06, all seven CI jobs green): same hash after loading at nine stops, on 1 and 4 threads; names and history running |
