@@ -401,52 +401,50 @@ fn changed(chosen: &Sim, mut without: Sim, choice: Choice, wanted: &Kind) -> boo
     }
 }
 
-/// To stay is seen only in somebody who would have gone.
+/// To stay is seen only in somebody who would have gone. Few leave some villages, so
+/// it is asked in several.
 #[test]
 fn s1_who_decides_to_stay_does_not_go() {
-    let mut base = found(Homeland::Snow, 1);
-    base.advance_years(3);
-    let mut watched = base.clone();
-    let from = watched.world().events.len();
-    watched.advance_years(30);
-    let world = watched.world();
-    let leaves = |e: &&Event| matches!(e.kind, EventKind::Left { .. });
-    let mut stayed = 0;
-    for left in after(world, from).filter(leaves).take(12) {
-        let grown = |p: &&PersonId| world.person(**p).age(left.tick) > LIVED_FROM;
-        let Some(who) = left.people.iter().find(grown).copied() else {
-            continue;
-        };
-        let mut evening = life::next_evening(left.tick);
-        while evening >= left.tick {
-            evening = life::next_evening(evening - 95 * DAY);
+    let stayed = each(SEEDS.collect(), |seed| {
+        let mut base = found(Homeland::Snow, seed);
+        base.advance_years(3);
+        let mut watched = base.clone();
+        let from = watched.world().events.len();
+        watched.advance_years(30);
+        let world = watched.world();
+        let leaves = |e: &&Event| matches!(e.kind, EventKind::Left { .. });
+        let mut stayed = 0;
+        for left in after(world, from).filter(leaves).take(12) {
+            let grown = |p: &&PersonId| world.person(**p).age(left.tick) > LIVED_FROM;
+            let Some(who) = left.people.iter().find(grown).copied() else {
+                continue;
+            };
+            let mut evening = life::next_evening(left.tick);
+            while evening >= left.tick {
+                evening = life::next_evening(evening - 95 * DAY);
+            }
+            let mut sim = base.clone();
+            let wait = evening - sim.world().tick;
+            if wait < 0 {
+                continue;
+            }
+            sim.advance(wait);
+            take_up(&mut sim, who);
+            let choice = Choice::Stay;
+            assert_eq!(why(&mut sim, Command::Choose { choice }), None);
+            sim.advance(left.tick + DAY - sim.world().tick);
+            assert!(
+                sim.world().person(who).is_resident(),
+                "seed {seed}: {who} went at {}",
+                left.tick
+            );
+            stayed += 1;
         }
-        let mut sim = base.clone();
-        let wait = evening - sim.world().tick;
-        if wait < 0 {
-            continue;
-        }
-        sim.advance(wait);
-        take_up(&mut sim, who);
-        assert_eq!(
-            why(
-                &mut sim,
-                Command::Choose {
-                    choice: Choice::Stay
-                }
-            ),
-            None
-        );
-        sim.advance(left.tick + DAY - sim.world().tick);
-        assert!(
-            sim.world().person(who).is_resident(),
-            "{who} went at {}",
-            left.tick
-        );
-        stayed += 1;
-    }
-    println!("S1 stay: {stayed} who would have gone");
-    assert!(stayed >= 3);
+        let all = after(world, from).filter(leaves).count();
+        println!("S1 stay: seed {seed}, {stayed} of {all} who left would have stayed");
+        stayed
+    });
+    assert!(stayed.iter().sum::<i32>() >= 10, "{stayed:?}");
 }
 
 // ---- the rules of a life ---------------------------------------------------
