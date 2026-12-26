@@ -11,7 +11,7 @@ use kepler_sim::ledger::Food;
 use kepler_sim::road::Load;
 use kepler_sim::save::{RealmArchive, SaveError};
 use kepler_sim::{
-    Command, EventId, EventKind, Far, Homeland, Realm, Roads, WithGods, World, narrate,
+    Bonds, Command, EventId, EventKind, Far, Homeland, Realm, Roads, WithGods, World, narrate,
 };
 
 use crate::{
@@ -41,8 +41,9 @@ pub fn found(
     customs: Tradition,
     roads: Roads,
     gods: WithGods,
+    ties: Bonds,
 ) -> Result<String, String> {
-    let realm = Realm::found_among(seed, customs, roads, gods);
+    let realm = Realm::found_among(seed, customs, roads, gods).with_ties(ties);
     let mut out = format!(
         "founded {} with seed {seed}, {customs} customs and roads {roads}\n",
         file.display()
@@ -280,6 +281,20 @@ pub fn works(realm: &Realm) -> String {
     let lands = realm.lands().iter();
     lands
         .map(|w| format!("homeland: {}\n{}", w.homeland, crate::works(w)))
+        .collect()
+}
+
+/// The stories of every land, each under its name.
+pub fn stories(realm: &Realm, first: usize) -> String {
+    let lands = realm.lands().iter();
+    lands
+        .map(|w| {
+            format!(
+                "homeland: {}\n{}",
+                w.homeland,
+                crate::told_stories(w, first)
+            )
+        })
         .collect()
 }
 

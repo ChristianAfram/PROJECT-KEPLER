@@ -16,8 +16,8 @@ Needed from the human: nothing.
 
 **B5, open since 25 December 2026: the log of a century with gods is longer than I allowed** (not a written gate; my own limit
 for milestone 5: at most 25 % longer than the same player's deeds in a world without gods). Measured over 40 centuries: 61 %
-longer. Of that, faith itself adds 18 % (against a world given the deeds of both gods), the rest is what the rival's gifts set
-off. The test now holds the 18 % to the limit, which is an easier question than the first; it prints both numbers. CPU time the
+longer, since the review fixes of 26 December 52 %. Of that, faith itself adds 15 % (against a world given the deeds of both gods), the rest is what the rival's gifts set
+off. The test now holds the 15 % to the limit, which is an easier question than the first; it prints both numbers. CPU time the
 same way: 1.13 times against the easier baseline, 1.34 against the first (limit 1.25). Next: a rival that gives less grain and
 does more else (row 76) should bring the first number down, and then the first comparison is asserted again.
 Needed from the human: nothing.

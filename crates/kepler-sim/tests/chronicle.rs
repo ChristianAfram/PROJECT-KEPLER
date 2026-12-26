@@ -1,11 +1,13 @@
 //! Gate P6: the chronicle is true, and aims are measured from the state alone.
 
+mod common;
 mod players;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use common::Gated;
 use kepler_sim::chronicle::{Aim, Chronicler, Entry, EntryKind, of_realm, of_world};
 use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::{DeathReason, LeaveReason};
@@ -29,7 +31,7 @@ struct Run {
 
 /// Seed 11 and 12 are worlds in which the player meddles.
 fn run(seed: u64) -> Run {
-    let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+    let mut realm = Realm::found(seed, Tradition::Living, Roads::Open).ordered();
     let mut chronicler = Chronicler::default();
     let mut halfway = Vec::new();
     for month in 0..YEARS * 12 {
@@ -329,7 +331,7 @@ fn a_hunger_ends_with_what_ended_it_or_says_nothing_of_it() {
 
 /// Stories of hunger over by the end, `after` ticks into a drought of three years.
 fn relieved(land: Homeland, seed: u64, after: Tick, command: Command) -> (Sim, Vec<Entry>) {
-    let mut sim = Sim::found(land, seed);
+    let mut sim = Sim::found(land, seed).ordered();
     sim.advance(4 * YEAR);
     sim.apply(Command::Drought { years: 3 });
     sim.advance(after);
@@ -581,7 +583,7 @@ fn a_dying_land_is_told_truly_too() {
         (Homeland::Snow, 3),
         (Homeland::Woods, 4),
     ] {
-        let mut sim = Sim::found(land, seed);
+        let mut sim = Sim::found(land, seed).ordered();
         for half_year in 0..120 {
             if half_year < 80 {
                 sim.apply(Command::Fever { severity: 3 });
@@ -653,7 +655,7 @@ fn the_same_world_gives_the_same_chronicle_and_the_past_stays_told() {
 fn an_order_given_as_a_month_ends_is_read_alike_bit_by_bit_and_at_once() {
     let read_on =
         |seed: u64, months: usize, order: &dyn Fn(usize) -> Option<(Homeland, Command)>| {
-            let mut realm = Realm::found(seed, Tradition::Living, Roads::Open);
+            let mut realm = Realm::found(seed, Tradition::Living, Roads::Open).ordered();
             let mut chronicler = Chronicler::default();
             for month in 1..=months {
                 realm.advance(MONTH);
@@ -686,7 +688,7 @@ fn an_order_given_as_a_month_ends_is_read_alike_bit_by_bit_and_at_once() {
 fn a_reader_that_goes_back_forgets_the_future() {
     let slice = std::slice::from_ref::<World>;
     for land in Homeland::ALL {
-        let mut sim = Sim::found(land, 1);
+        let mut sim = Sim::found(land, 1).ordered();
         sim.advance(20 * DAY);
         sim.apply(Command::Rain { mm: 5 });
         for day in 21..1130 {
@@ -740,7 +742,7 @@ fn a_reader_that_goes_back_forgets_the_future() {
 /// Read again at every step, as the viewer does, it costs next to nothing.
 #[test]
 fn reading_on_is_cheap() {
-    let mut realm = Realm::found(7, Tradition::Living, Roads::Open);
+    let mut realm = Realm::found(7, Tradition::Living, Roads::Open).ordered();
     realm.advance_on(4, 50 * YEAR);
     let mut chronicler = Chronicler::default();
     chronicler.read(realm.lands());
@@ -796,7 +798,7 @@ fn an_order_is_told_with_what_came_of_it() {
 
 #[test]
 fn a_century_of_four_lands_is_read_quickly() {
-    let mut realm = Realm::found(7, Tradition::Living, Roads::Open);
+    let mut realm = Realm::found(7, Tradition::Living, Roads::Open).ordered();
     realm.advance_on(4, 100 * YEAR);
     let start = Instant::now();
     let entries = of_realm(&realm);
@@ -821,7 +823,7 @@ fn a_sample_of_the_prose() {
 
 #[test]
 fn a_land_by_itself_has_a_chronicle_too() {
-    let mut sim = Sim::found(Homeland::Desert, 3);
+    let mut sim = Sim::found(Homeland::Desert, 3).ordered();
     sim.advance(20 * YEAR);
     let entries = of_world(sim.world());
     assert!(entries.len() > 10);
@@ -832,7 +834,7 @@ fn a_land_by_itself_has_a_chronicle_too() {
 
 #[test]
 fn hunger_and_commands_break_the_quiet_aims() {
-    let mut realm = Realm::found(4, Tradition::Living, Roads::Open);
+    let mut realm = Realm::found(4, Tradition::Living, Roads::Open).ordered();
     realm.advance_on(4, YEAR);
     let at = realm.tick();
     realm.apply(Homeland::Valley, Command::GiftGrain { tons: 1 });
@@ -897,7 +899,7 @@ fn every_aim_is_reached_in_some_world_and_not_at_once() {
     }
     println!("reached in 50 years: {reached:?}");
     // The village of a hundred years needs a longer run.
-    let mut old = Realm::found(2, Tradition::Living, Roads::Open);
+    let mut old = Realm::found(2, Tradition::Living, Roads::Open).ordered();
     old.advance_on(4, 99 * YEAR);
     assert_eq!(Aim::OldVillage.progress(&old, 0).reached, None);
     old.advance_on(4, YEAR);
@@ -931,7 +933,7 @@ fn a_crowd_is_counted_where_it_is() {
         .map(|m| m.tick)
         .min();
     assert_eq!(crowded.reached, first);
-    let roads_closed = Realm::found(1, Tradition::Living, Roads::Closed);
+    let roads_closed = Realm::found(1, Tradition::Living, Roads::Closed).ordered();
     assert_eq!(Aim::Wanderers.progress(&roads_closed, 0).reached, None);
     assert_eq!(Aim::NewWays.progress(&roads_closed, 0).part, 0.0);
     assert_eq!(Aim::Crowded.progress(&roads_closed, 0).reached, None);
@@ -1005,7 +1007,7 @@ fn faithful() -> &'static [Faithful] {
 }
 
 fn century(seed: u64, player: Player) -> Faithful {
-    let found = |gods| Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
+    let found = |gods| Realm::found_among(seed, Tradition::Living, Roads::Open, gods).ordered();
     let mut realm = found(WithGods::On);
     let mut chronicler = Chronicler::default();
     for day in 0..100 * 360 {

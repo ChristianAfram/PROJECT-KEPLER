@@ -79,6 +79,7 @@ fn found(app: &mut App, name: &str, past: i64) {
         seed: 7,
         first: Homeland::Snow,
         past,
+        ties: kepler_sim::Bonds::On,
         gods: kepler_sim::WithGods::On,
     };
     app.world_mut().resource_mut::<Worlds>().found(wish);

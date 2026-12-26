@@ -7,6 +7,7 @@ use crate::customs::Tradition;
 use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::EventId;
+use crate::ties::{Bonds, Ties};
 use crate::valley::Valley;
 use crate::world::{StateHash, World};
 
@@ -38,10 +39,34 @@ impl Sim {
         gods: WithGods,
     ) -> Self {
         let valley = Valley::generate_in(homeland, seed);
-        let mut world = World::found(seed, &valley, tradition);
+        let world = World::found(seed, &valley, tradition);
+        Self { world }.with_gods(gods)
+    }
+
+    /// The same founding, with gods if they are asked for. Only for a world in which
+    /// no time has passed and that has none.
+    pub fn with_gods(mut self, gods: WithGods) -> Self {
+        assert_eq!(self.world.tick, 0, "gods come at the founding");
+        assert!(self.world.gods.is_none(), "gods come once");
         if gods == WithGods::On {
-            world.gods_come();
+            self.world.gods_come();
         }
+        self
+    }
+
+    /// The same founding, with or without ties between people. Only for a world in
+    /// which no time has passed.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        assert_eq!(self.world.tick, 0, "ties are chosen at the founding");
+        self.world.bind(bonds);
+        self
+    }
+
+    /// This world from here on, had everybody just met: no ties and no feuds. For
+    /// telling what they change.
+    pub fn as_strangers(&self) -> Self {
+        let mut world = self.world.clone();
+        world.ties = world.ties.as_ref().map(Ties::of_strangers);
         Self { world }
     }
 

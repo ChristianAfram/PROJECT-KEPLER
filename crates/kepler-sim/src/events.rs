@@ -464,6 +464,52 @@ pub enum EventKind {
     GodForgotten {
         god: God,
     },
+
+    // Between people. The first in `people` is who acts or feels, the second who it
+    // is about. Food is asked for and given on behalf of whole households: the event
+    // is about the one in need.
+    /// A house shared what is in its pantry with one that could not get enough.
+    FoodShared {
+        grams: i64,
+    },
+    FoodRefused,
+    /// Who lost their house in a fire sleeps under another roof.
+    Sheltered,
+    Befriended,
+    /// `returned` if both did.
+    FellInLove {
+        returned: bool,
+    },
+    /// The first will not forgive the second.
+    FellOut,
+    /// The house of the first will have nothing to do with that of the second.
+    FeudBegan {
+        with: HouseholdId,
+    },
+    /// The first carries on what the one before them left.
+    FeudTakenUp {
+        with: HouseholdId,
+    },
+    FeudEnded {
+        with: HouseholdId,
+        by: FeudEnd,
+    },
+    /// The first would have spoken for it, but the village listened to the second.
+    IdeaPassedOver {
+        work: WorkKind,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeudEnd {
+    /// Two of these houses married.
+    Marriage,
+    /// Both went hungry, or lost their homes, at the same time.
+    Hardship,
+    /// One helped the other in need.
+    Gift,
+    /// Nobody of one of the houses is left in the village.
+    HouseEnded,
 }
 
 impl EventKind {
