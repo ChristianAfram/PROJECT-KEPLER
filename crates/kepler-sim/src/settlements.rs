@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{DAY, MONTH, Tick};
 use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
+use crate::coarse::goods::Stall;
 use crate::coarse::log::{Entry, Told};
 use crate::coarse::look::{Unwatched, told_favour};
 use crate::coarse::moves::{Draw, Prospect, Reason};
@@ -540,11 +541,25 @@ impl Settlement {
         }
     }
 
-    fn counted(&self) -> Option<&Counts> {
+    pub(crate) fn counted(&self) -> Option<&Counts> {
         match &self.life {
             Life::Full(_) => None,
             Life::Coarse(far) => Some(&far.counts),
         }
+    }
+
+    /// `None` while somebody looks.
+    pub(crate) fn counted_mut(&mut self) -> Option<&mut Counts> {
+        match &mut self.life {
+            Life::Full(_) => None,
+            Life::Coarse(far) => Some(&mut far.counts),
+        }
+    }
+
+    /// What it brings to a fair. `None` if nobody comes from there.
+    pub(crate) fn stall(&self) -> Option<Stall> {
+        let counts = self.counted().filter(|_| self.over.is_none())?;
+        Some(counts.stall())
     }
 
     pub fn beginning(&self) -> Place {

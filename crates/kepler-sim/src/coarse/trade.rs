@@ -95,7 +95,7 @@ impl Counts {
     /// elsewhere.
     pub(crate) fn pay_bridge(&mut self, pence: i64) -> EventId {
         self.market.treasury -= pence;
-        self.money.spent += pence;
+        self.pay_out(pence);
         let last = self.latest(|t| matches!(t, Told::LoadsSent { .. } | Told::LoadsCame { .. }));
         let told = Told::Bridge {
             pence: pence as u32,

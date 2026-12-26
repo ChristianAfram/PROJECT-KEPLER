@@ -15,7 +15,10 @@ use kepler_sim::settlements::{Life, Order, Place};
 const NOTHING: Vec<String> = Vec::new();
 
 fn begin() -> Continent {
-    let rules = Rules { moves: true };
+    let rules = Rules {
+        moves: true,
+        goods: false,
+    };
     Continent::by(Planet::new(1), WithGods::Off, rules).expect("room for four villages")
 }
 

@@ -18,17 +18,20 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod goods;
 pub mod moves;
 pub mod trade;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use self::goods::Goods;
 use self::moves::Moves;
 use self::trade::Trade;
-use crate::clock::{Tick, YEAR};
+use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
+use crate::coarse::goods::FAIR_DAYS;
 use crate::gods::WithGods;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
@@ -66,6 +69,7 @@ pub struct Continent {
     at: BTreeMap<SiteId, SettlementId>,
     trade: Trade,
     moves: Moves,
+    goods: Goods,
 }
 
 impl Continent {
@@ -99,6 +103,7 @@ impl Continent {
             ways,
             trade: Trade::default(),
             moves: Moves::default(),
+            goods: Goods::default(),
             planet,
         })
     }
@@ -138,7 +143,7 @@ impl Continent {
         all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
         let rules = self.villages.rules;
         if rules != Rules::default() {
-            let more = postcard::to_stdvec(&(rules, &self.moves));
+            let more = postcard::to_stdvec(&(rules, &self.moves, &self.goods));
             all.update(&more.expect("moves serialise"));
         }
         StateHash(*all.finalize().as_bytes())
@@ -156,6 +161,12 @@ impl Continent {
             self.send_loads();
             if self.villages.rules.moves {
                 self.find_places();
+            }
+            if self.villages.rules.goods && self.tick() % (FAIR_DAYS * DAY) == 0 {
+                self.hold_fair();
+                if self.tick() % YEAR == 0 {
+                    self.turn_shops();
+                }
             }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();

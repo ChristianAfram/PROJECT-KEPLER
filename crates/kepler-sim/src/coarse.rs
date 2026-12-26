@@ -24,6 +24,7 @@ pub mod belief;
 mod folk;
 pub mod food;
 pub mod found;
+pub mod goods;
 mod homes;
 pub mod log;
 pub mod look;
@@ -38,6 +39,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use self::goods::Wares;
 use self::trade::Loads;
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
@@ -362,6 +364,8 @@ pub struct Counts {
 
     #[serde(skip)]
     pub(crate) loads: Loads,
+    #[serde(skip)]
+    pub(crate) wares: Wares,
     /// Those of the whole planet, which hashes them.
     #[serde(skip)]
     pub(crate) rules: Rules,
@@ -519,6 +523,7 @@ impl Counts {
             hands: [0; 6],
             of_trade: [0; 6],
             loads: Loads::default(),
+            wares: Wares::default(),
             rules: Rules::default(),
             locale: world.locale,
             belief: None,
@@ -610,7 +615,8 @@ impl Counts {
     fn money_here(&self) -> i64 {
         let purses = self.homes.iter().map(|h| h.purse);
         let away = self.away.iter().map(|g| g.purse);
-        self.market.treasury + purses.chain(away).sum::<i64>()
+        let wares = self.wares.orders + self.wares.till;
+        self.market.treasury + wares + purses.chain(away).sum::<i64>()
     }
 
     /// Violations of law 3. Empty when healthy.
@@ -667,6 +673,9 @@ impl Counts {
         }
         if self.loads != Loads::default() {
             bytes = postcard::to_extend(&self.loads, bytes).expect("state serialises");
+        }
+        if self.wares != Wares::default() {
+            bytes = postcard::to_extend(&self.wares, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }

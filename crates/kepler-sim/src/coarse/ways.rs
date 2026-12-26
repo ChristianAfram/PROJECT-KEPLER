@@ -308,7 +308,7 @@ impl Counts {
                     .min(self.market.treasury / w::MEND_PENCE)
                     .max(0);
                 self.market.treasury -= done * w::MEND_PENCE;
-                self.money.spent += done * w::MEND_PENCE;
+                self.pay_out(done * w::MEND_PENCE);
                 condition += done as i32;
                 *labour -= done * w::MEND_MINUTES;
             }
@@ -438,7 +438,7 @@ impl Counts {
             return;
         }
         self.market.treasury -= pence;
-        self.money.spent += pence;
+        self.pay_out(pence);
         let told = Told::Begun {
             work: idea.kind,
             nth: nth as u8,

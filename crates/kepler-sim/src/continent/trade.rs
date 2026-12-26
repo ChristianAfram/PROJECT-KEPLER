@@ -115,7 +115,7 @@ pub struct Trade {
     pub bridges: Vec<Bridge>,
 }
 
-fn load_day(by_cart: bool) -> f64 {
+pub(super) fn load_day(by_cart: bool) -> f64 {
     if by_cart {
         PENCE_BY_CART
     } else {

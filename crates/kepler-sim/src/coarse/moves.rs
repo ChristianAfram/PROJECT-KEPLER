@@ -157,7 +157,7 @@ impl Counts {
     pub(crate) fn why_come(&self, draw: Draw) -> Option<EventId> {
         let full = self.market.band == StoreBand::Ample;
         match draw {
-            Draw::Work => Some(self.market.haul),
+            Draw::Work => Some(self.shop_opened().unwrap_or(self.market.haul)),
             Draw::Food | Draw::Safety => full.then_some(self.market.band_event),
             Draw::Kin => None,
         }

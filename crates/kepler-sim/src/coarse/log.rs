@@ -12,6 +12,7 @@ use super::found::Why;
 use super::moves::Draw;
 use crate::clock::{DAY, Tick};
 use crate::commands::Command;
+use crate::continent::goods::Good;
 use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
 use crate::gods::{Feeling, God, Verdict, price};
@@ -162,28 +163,6 @@ pub enum Told {
         heads: u16,
         first: u32,
     },
-    /// Who had left went to live in another village.
-    WentTo {
-        village: SettlementId,
-        /// What there spoke for it, if one thing did.
-        called_by: Option<Cited>,
-        heads: u32,
-        draw: Draw,
-        /// What decided it, at home and there, see [`Draw::told`].
-        here: u32,
-        there: u32,
-    },
-    /// Came from another village to live here, numbered from `first` on.
-    CameFrom {
-        sent: Cited,
-        heads: u32,
-        first: u32,
-        draw: Draw,
-    },
-    /// Had left, found no better place and came home.
-    CameBack {
-        heads: u32,
-    },
     /// Sold to another village at so many pence a kilogram, the way included.
     LoadsSent {
         called_by: Cited,
@@ -264,6 +243,54 @@ pub enum Told {
     Forgotten {
         god: God,
     },
+    // Whatever is added stands last: the number of a kind goes into the hash of every
+    // village, by any rule.
+    /// Who had left went to live in another village.
+    WentTo {
+        village: SettlementId,
+        /// What there spoke for it, if one thing did.
+        called_by: Option<Cited>,
+        heads: u32,
+        draw: Draw,
+        /// What decided it, at home and there, see [`Draw::told`].
+        here: u32,
+        there: u32,
+    },
+    /// Came from another village to live here, numbered from `first` on.
+    CameFrom {
+        sent: Cited,
+        heads: u32,
+        first: u32,
+        draw: Draw,
+    },
+    /// Had left, found no better place and came home.
+    CameBack {
+        heads: u32,
+    },
+    /// For so many villages, and what those live by who were to buy most.
+    ShopOpened {
+        good: Good,
+        buyers: u32,
+        called_by: Option<Cited>,
+    },
+    /// Three years long it did not feed those who worked there.
+    ShopClosed {
+        good: Good,
+        /// The workshop where those buy now who bought most.
+        lost: Option<Cited>,
+    },
+    /// In a year, for goods made here.
+    GoodsSold {
+        pence: u32,
+        /// What those live by who bought most.
+        called_by: Cited,
+    },
+    /// In a year, for goods made elsewhere.
+    GoodsBought {
+        pence: u32,
+        /// The opening of the workshop that sold most.
+        made_by: Cited,
+    },
 }
 
 impl Told {
@@ -271,6 +298,10 @@ impl Told {
     pub(crate) fn elsewhere(&self) -> Option<Cited> {
         match *self {
             Self::LoadsSent { called_by, .. } => Some(called_by),
+            Self::GoodsSold { called_by, .. } => Some(called_by),
+            Self::GoodsBought { made_by, .. } => Some(made_by),
+            Self::ShopClosed { lost, .. } => lost,
+            Self::ShopOpened { called_by, .. } => called_by,
             Self::WentTo { called_by, .. } => called_by,
             Self::LoadsCame { sent, .. } | Self::CameFrom { sent, .. } => Some(sent),
             _ => None,
@@ -432,6 +463,26 @@ impl Told {
             Self::CameBack { heads } => format!(
                 "{} who had left found no better place and came home",
                 people(heads)
+            ),
+            Self::ShopOpened { good, buyers, .. } => {
+                let buyers = of(buyers, "village", "villages");
+                format!("a {} opened to sell to {buyers}", good.maker())
+            }
+            Self::ShopClosed { good, lost } => {
+                let lost = lost.map_or(String::new(), |l| {
+                    format!(", since its buyers went to {}", l.home)
+                });
+                format!("the {} closed for want of custom{lost}", good.maker())
+            }
+            Self::GoodsSold { pence, called_by } => format!(
+                "goods for {} were sold to other villages within a year, most to {}",
+                pounds(pence),
+                called_by.home
+            ),
+            Self::GoodsBought { pence, made_by } => format!(
+                "goods for {} were bought from other villages within a year, most from {}",
+                pounds(pence),
+                made_by.home
             ),
             Self::LoadsSent { called_by, kg, ask } => format!(
                 "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
@@ -617,6 +668,23 @@ impl Told {
                 draw: Draw::Kin,
             },
             Self::CameBack { heads: 3 },
+            Self::ShopOpened {
+                good: Good::Glass,
+                buyers: 12,
+                called_by: Some(far),
+            },
+            Self::ShopClosed {
+                good: Good::Pots,
+                lost: Some(far),
+            },
+            Self::GoodsSold {
+                pence: 12_300,
+                called_by: far,
+            },
+            Self::GoodsBought {
+                pence: 12_300,
+                made_by: far,
+            },
             Self::LoadsSent {
                 called_by: far,
                 kg,
@@ -762,5 +830,19 @@ impl Log {
             told,
         });
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The last kind there was before the villages of a planet moved and dealt in goods.
+    /// If its number changes, so does the hash of every village that is counted.
+    #[test]
+    fn a_new_kind_of_entry_changes_no_older_one() {
+        let last = Told::Forgotten { god: God::You };
+        let bytes = postcard::to_stdvec(&last).expect("an entry serialises");
+        assert_eq!(bytes[0], 48);
     }
 }

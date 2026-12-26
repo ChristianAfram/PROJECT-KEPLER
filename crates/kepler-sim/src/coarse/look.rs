@@ -733,6 +733,10 @@ impl<'a> Look<'a> {
             | Told::WentTo { .. }
             | Told::CameFrom { .. }
             | Told::CameBack { .. }
+            | Told::ShopOpened { .. }
+            | Told::ShopClosed { .. }
+            | Told::GoodsSold { .. }
+            | Told::GoodsBought { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }
