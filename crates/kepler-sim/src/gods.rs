@@ -142,17 +142,34 @@ pub enum Verdict {
 }
 
 /// What one person holds of one god, both 0..=1000. `why` is the event that last
-/// changed it, or the one with which this life or this stay began. It lies in the
-/// log of another land if they brought it with them.
+/// raised it, or the one with which this life or this stay began: the reason they
+/// hold it. Any event may lie in the log of another land if they brought it with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Faith {
     pub trust: i32,
     pub fear: i32,
     pub trust_why: Far,
     pub fear_why: Far,
+    /// By `Feeling as usize`: what last lowered it since, if anything did.
+    lost: [Option<Far>; 2],
+    /// What they no longer believe out of it for, if they once did and something
+    /// took it from them. What only fades leaves nothing here.
+    ended: [Option<Far>; 2],
 }
 
 impl Faith {
+    /// Somebody who begins with this.
+    fn new(trust: i32, fear: i32, why: Far) -> Self {
+        Self {
+            trust,
+            fear,
+            trust_why: why,
+            fear_why: why,
+            lost: [None; 2],
+            ended: [None; 2],
+        }
+    }
+
     pub fn of(&self, feeling: Feeling) -> i32 {
         match feeling {
             Feeling::Trust => self.trust,
@@ -164,6 +181,48 @@ impl Faith {
         match feeling {
             Feeling::Trust => self.trust_why,
             Feeling::Fear => self.fear_why,
+        }
+    }
+
+    /// The event that last lowered it since it last rose. `None` if it rose since, or
+    /// has only faded.
+    pub fn lost(&self, feeling: Feeling) -> Option<Far> {
+        self.lost[feeling as usize]
+    }
+
+    /// What took from them the belief they once had out of this feeling.
+    pub fn ended(&self, feeling: Feeling) -> Option<Far> {
+        self.ended[feeling as usize]
+    }
+
+    /// Every event it refers to.
+    pub fn reasons(&self) -> impl Iterator<Item = Far> {
+        let since = self.lost.into_iter().chain(self.ended).flatten();
+        [self.trust_why, self.fear_why].into_iter().chain(since)
+    }
+
+    fn change(&mut self, feeling: Feeling, by: i32, why: Option<Far>) {
+        let (held, cited) = match feeling {
+            Feeling::Trust => (&mut self.trust, &mut self.trust_why),
+            Feeling::Fear => (&mut self.fear, &mut self.fear_why),
+        };
+        let was = *held;
+        *held = was.saturating_add(by).clamp(0, MAX);
+        let (lost, ended) = (
+            &mut self.lost[feeling as usize],
+            &mut self.ended[feeling as usize],
+        );
+        if *held > was {
+            *cited = why.unwrap_or(*cited);
+            *lost = None;
+            if *held >= BELIEVES {
+                *ended = None;
+            }
+        } else if *held < was {
+            *lost = why.or(*lost);
+            if was >= BELIEVES && *held < BELIEVES {
+                *ended = *lost;
+            }
         }
     }
 
@@ -188,8 +247,7 @@ pub(crate) struct Change {
     pub god: God,
     pub feeling: Feeling,
     pub by: i32,
-    /// The event that did it. `None` for what only fades: that is still held, as far
-    /// as it is, because of what last renewed it.
+    /// The event that did it. `None` for what only fades.
     pub why: Option<EventId>,
 }
 
@@ -203,7 +261,8 @@ pub struct Standing {
     pub favour: Book<Favour>,
     /// The last midnight at which somebody here believed in it.
     pub last_believed: Tick,
-    /// The latest event that cost it a believer, or its coming.
+    /// The latest event told of that cost it believers, or its coming. That which
+    /// cost it the last one is always told.
     pub last_loss: EventId,
     /// Its latest deed: when, and the `Command` or `RivalDeed`.
     pub last_deed: Option<(Tick, EventId)>,
@@ -436,11 +495,9 @@ fn lasts(command: &Command) -> Tick {
 /// Beliefs drawn for somebody who holds nothing yet, with the same luck for both
 /// gods. `most` is what they can hold of trust and of fear.
 fn drawn(most: (f64, f64), why: Far, dice: &mut Dice) -> Beliefs {
-    God::ALL.map(|_| Faith {
-        trust: dice.range(0.0, most.0) as i32,
-        fear: dice.range(0.0, most.1) as i32,
-        trust_why: why,
-        fear_why: why,
+    God::ALL.map(|_| {
+        let trust = dice.range(0.0, most.0) as i32;
+        Faith::new(trust, dice.range(0.0, most.1) as i32, why)
     })
 }
 
@@ -502,11 +559,9 @@ impl World {
             let held = parents.iter().map(|b| b[god as usize].of(feeling));
             held.sum::<i32>() / (parents.len().max(1) as i32) * HANDED_DOWN / 1000
         };
-        let faith = God::ALL.map(|god| Faith {
-            trust: share(god, Feeling::Trust),
-            fear: share(god, Feeling::Fear),
-            trust_why: why,
-            fear_why: why,
+        let faith = God::ALL.map(|god| {
+            let [trust, fear] = Feeling::ALL.map(|f| share(god, f));
+            Faith::new(trust, fear, why)
         });
         gods.faith.insert(child, faith);
     }
@@ -606,8 +661,8 @@ impl World {
         Some(log.push(tick, kind, causes, people, household, false))
     }
 
-    /// A household gives up to `grams` of its own food to a god, who gets `favour`
-    /// for every kilogram, begun ones left out. `None` if that comes to nothing.
+    /// A household gives `grams` of its own food to a god, who gets `favour` for it, or
+    /// what it has and as much less. `None` if that comes to nothing.
     pub(crate) fn offer_food(
         &mut self,
         home: HouseholdId,
@@ -618,8 +673,9 @@ impl World {
     ) -> Option<EventId> {
         self.gods.as_ref()?;
         let pantry = Food::Pantry(home);
-        let grams = grams.min(self.food.balance(pantry));
-        let favour = grams / 1000 * favour;
+        let wanted = grams.max(1);
+        let grams = wanted.min(self.food.balance(pantry));
+        let favour = favour * grams / wanted;
         if favour <= 0 {
             return None;
         }
@@ -659,7 +715,7 @@ impl World {
         let mut before: BTreeMap<(PersonId, God), Faith> = BTreeMap::new();
         let homeland = self.homeland;
         for change in changes {
-            let origin = self.here(self.person(change.person).origin);
+            let why = change.why.map(|e| self.here(e));
             let Some(held) = self
                 .gods
                 .as_mut()
@@ -669,23 +725,9 @@ impl World {
             };
             let faith = &mut held[change.god as usize];
             let was = *faith;
-            let (held, cited) = match change.feeling {
-                Feeling::Trust => (&mut faith.trust, &mut faith.trust_why),
-                Feeling::Fear => (&mut faith.fear, &mut faith.fear_why),
-            };
-            let after = held.saturating_add(change.by).clamp(0, MAX);
-            if after == *held {
+            faith.change(change.feeling, change.by, why);
+            if *faith == was {
                 continue;
-            }
-            *held = after;
-            if let Some(event) = change.why {
-                *cited = Far {
-                    land: homeland,
-                    event,
-                };
-            } else if cited.land != homeland {
-                // It fades with them here, far from where it happened.
-                *cited = origin;
             }
             before.entry((change.person, change.god)).or_insert(was);
         }
@@ -700,9 +742,10 @@ impl World {
             };
             let turn = (!believed).then(|| faith.strongest());
             // What they believed out of is what they have less of now: that is due to
-            // what last lowered it, or else it faded since what last renewed it.
-            let by = if believed { was } else { *faith };
-            let why = faith.why(by.strongest());
+            // what last lowered it, or else it faded since what last raised it.
+            let of = if believed { was } else { *faith }.strongest();
+            let lost = faith.lost(of).filter(|_| believed);
+            let why = lost.unwrap_or(faith.why(of));
             let why = if why.land == homeland {
                 why.event
             } else {
@@ -834,12 +877,21 @@ mod tests {
         let mut w = world();
         let home = w.households[0].id;
         let before = w.food.balance(Food::Pantry(home));
-        let given = w.offer_food(home, God::You, 3_500, 2, &[FOUNDING]);
+        let given = w.offer_food(home, God::You, 3_500, 6, &[FOUNDING]);
         let given = w.events.get(given.expect("given")).expect("logged");
         assert_eq!(given.kind.favour(), Some((God::You, 6)));
         assert_eq!(w.food.balance(Food::Pantry(home)), before - 3_500);
         assert_eq!(w.food.volume(Food::Offered), 3_500);
-        assert_eq!(w.offer_food(home, God::You, 900, 2, &[FOUNDING]), None);
+        // What one person eats in a day counts too.
+        let day = w.offer_food(home, God::You, 900, 3, &[FOUNDING]);
+        let day = w.events.get(day.expect("given")).expect("logged");
+        assert_eq!(day.kind.favour(), Some((God::You, 3)));
+        assert_eq!(w.offer_food(home, God::You, 900, 0, &[FOUNDING]), None);
+        // Who has not so much gives what is there, and gets as much less for it.
+        let left = w.food.balance(Food::Pantry(home));
+        let half = w.offer_food(home, God::Rival, 2 * left, 8, &[FOUNDING]);
+        let half = w.events.get(half.expect("given")).expect("logged");
+        assert_eq!(half.kind.favour(), Some((God::Rival, 4)));
         let (god, heads, favour) = (God::Rival, 9, 9);
         for kind in [
             EventKind::Prayed { god, heads, favour },
@@ -847,8 +899,8 @@ mod tests {
         ] {
             assert!(w.emit_favour(kind, &[FOUNDING], &[], None).is_some());
         }
-        assert_eq!(gods(&w).of(God::You).held(), FIRST_FAVOUR + 6);
-        assert_eq!(gods(&w).of(God::Rival).held(), FIRST_FAVOUR + 18);
+        assert_eq!(gods(&w).of(God::You).held(), FIRST_FAVOUR + 9);
+        assert_eq!(gods(&w).of(God::Rival).held(), FIRST_FAVOUR + 22);
         assert_eq!(w.audit(), Vec::<String>::new());
     }
 

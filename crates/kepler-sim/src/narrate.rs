@@ -523,7 +523,13 @@ fn credited(
     verdict: Verdict,
     right: bool,
 ) -> String {
+    // Whoever does not agree says so next, by name.
+    let mut later = world.events.iter().skip(event.id.index() + 1);
+    let mut today = later.by_ref().take_while(|e| e.tick == event.tick);
+    let divided =
+        today.any(|e| matches!(e.kind, EventKind::Credited { what: other, .. } if other == what));
     let by = match event.people.len() {
+        0 if divided => "most of the village".to_string(),
         0 => "the village".to_string(),
         _ => who_all(world, event),
     };

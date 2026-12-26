@@ -25,6 +25,7 @@ use crate::ids::EventId;
 use crate::ledger::Food;
 use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
+use crate::systems::faith::most_cited;
 use crate::systems::works::pressed;
 use crate::works::{SOUND, Stage, WHOLE};
 use crate::world::{StoreBand, World};
@@ -65,7 +66,6 @@ const FEAST_GRAMS: i64 = 1_500;
 const FEASTS_SPARE: i64 = 10;
 /// One home short of food in so many forbids a feast.
 const MANY_SHORT: usize = 15;
-const MOST_CAUSES: usize = 3;
 
 pub struct Shrines;
 
@@ -124,33 +124,6 @@ fn once(causes: impl IntoIterator<Item = EventId>) -> Vec<EventId> {
     all
 }
 
-/// The events that made most of those who hold so much feel as they do, those this
-/// land knows.
-fn behind(
-    world: &World,
-    god: God,
-    feeling: Feeling,
-    so_much: impl Fn(i32) -> bool,
-) -> Vec<EventId> {
-    let Some(gods) = &world.gods else {
-        return Vec::new();
-    };
-    let mut told: Vec<(usize, EventId)> = Vec::new();
-    for beliefs in gods.faith.values() {
-        let faith = &beliefs[god as usize];
-        let why = faith.why(feeling);
-        if !so_much(faith.of(feeling)) || why.land != world.homeland {
-            continue;
-        }
-        match told.iter_mut().find(|t| t.1 == why.event) {
-            Some(t) => t.0 += 1,
-            None => told.push((1, why.event)),
-        }
-    }
-    told.sort_by_key(|(n, event)| (std::cmp::Reverse(*n), *event));
-    told.into_iter().take(MOST_CAUSES).map(|t| t.1).collect()
-}
-
 fn begin(world: &mut World) {
     let free = world.works.under_way().is_none()
         && under_way(world).is_none()
@@ -184,9 +157,10 @@ fn begin(world: &mut World) {
     let old = gods.shrine(god, built_of).map(|(i, s)| (i, s.event));
     let index = old.map_or(gods.shrines.len(), |o| o.0);
     let mood = gods.of(god).told.2;
-    let causes = behind(world, god, built_of, |f| f >= DEVOUT)
-        .into_iter()
-        .chain([mood]);
+    let held = gods.faith.values().map(|b| &b[god as usize]);
+    let devout = held.filter(|f| f.of(built_of) >= DEVOUT);
+    let causes = most_cited(world, devout.map(|f| f.why(built_of)));
+    let causes = causes.into_iter().chain([mood]);
     let causes = once(causes.chain(old.map(|o| o.1)));
     let toil = world.homeland.profile().building.toil_percent;
     let of_new = if old.is_some() { RUIN_PERCENT } else { 100 };
@@ -244,8 +218,12 @@ fn tend(world: &mut World, index: usize) {
         god,
         built_of,
     };
-    // What last changed the feeling of those who no longer come.
-    let lapsed = |w: &World| behind(w, god, built_of, |f| f < BELIEVES).into_iter();
+    // What took their faith from those who once came. If it only faded, nothing did.
+    let lapsed = |w: &World| {
+        let held = w.gods.iter().flat_map(|g| g.faith.values());
+        let ended = held.filter_map(|b| b[god as usize].ended(built_of));
+        most_cited(w, ended).into_iter()
+    };
     let mut told = None;
     if shrine.stage == Stage::Building {
         let stuck = !visited || pressed(world) || now - shrine.begun > GIVEN_UP;
@@ -505,7 +483,8 @@ mod tests {
         let mut w = world();
         let all = God::ALL.map(|god| Feeling::ALL.map(|f| (god, f)));
         credited(&mut w, all.as_flattened(), EventId(0));
-        live(&mut w, 8 * 360, all.as_flattened(), EventId(0));
+        // One after the other, in turn with what the village builds for itself.
+        live(&mut w, 10 * 360, all.as_flattened(), EventId(0));
         let gods = w.gods.as_ref().expect("gods");
         assert_eq!(gods.shrines.len(), 4);
         let valley = Valley::generate_in(w.homeland, w.seed);
