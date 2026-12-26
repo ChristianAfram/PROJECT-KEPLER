@@ -179,7 +179,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 104 | M8b the experiment that could sink it: three bands for hunger (`m8/quarters`) | opus | high | **failed**: 5 of 12 lines (six bands 5 or 7), hunger deaths fall by 57 to 100 %; without bands 12 of 12, 40 lives of the full model run anew are identical. No averaged quarters |
 | 107 | M8b instead: homes that stand for many (weights, nothing averaged), measured before it is built | opus | high | running |
 | 105 | M8b four rules of growth with W5 (`m7/found`, package P3) | opus | high | after W6 |
-| 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | running |
+| 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | plans accepted by the orchestrator (20d4cc2: village to megacity, 339,289 houses in 2.1 s of processor time, from made-up histories); now woods, river, walls and centre, then the viewer |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
