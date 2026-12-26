@@ -78,10 +78,10 @@ const ROOF_M: f32 = 9.5;
 const ROOF_EDGE_M: f32 = 4.0;
 /// Nearer than this to what is looked at, the lens throws the rest a little out
 /// of focus; it does so as a real one would, so beyond this no one could tell.
-const FOCUS_M: f32 = 20.0;
-const F_STOPS: f32 = 2.0;
+const FOCUS_M: f32 = 8.0;
+const F_STOPS: f32 = 5.6;
 /// The widest a point is blurred, pixels, and from where on all is equally far.
-const BLUR_PX: f32 = 7.0;
+const BLUR_PX: f32 = 4.0;
 const BLUR_FAR_M: f32 = 400.0;
 /// Light bleeding about bright things, and how much the picture is sharpened.
 const BLOOM: f32 = 0.06;

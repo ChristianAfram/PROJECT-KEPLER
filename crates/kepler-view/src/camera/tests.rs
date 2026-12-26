@@ -225,15 +225,15 @@ fn the_view_goes_over_roofs_and_ground_without_a_step() {
 
 #[test]
 fn only_close_by_does_the_lens_blur_anything_and_never_much() {
-    assert!(focused(25.0).is_none() && focused(300.0).is_none());
-    for away in [2.0, 6.0, 12.0, 19.0] {
+    assert!(focused(12.0).is_none() && focused(300.0).is_none());
+    for away in [2.0, 4.0, 7.5] {
         let lens = focused(away).expect("close by it blurs");
         assert_eq!(lens.focal_distance, away);
-        assert!(lens.max_circle_of_confusion_diameter <= 8.0);
-        // The hills behind somebody at a dozen metres stay hills.
+        assert!(lens.max_circle_of_confusion_diameter <= 4.0);
+        // The houses behind somebody a few steps off stay houses.
         let focal = 0.5 * lens.sensor_height / (0.5 * LENS).tan();
         let circle = focal * focal / (lens.aperture_f_stops * (away - focal));
         let pixels = circle / lens.sensor_height * 1_080.0;
-        assert!(away < 12.0 || pixels < 2.5, "{away}: {pixels}");
+        assert!(away < 4.0 || pixels < 2.5, "{away}: {pixels}");
     }
 }

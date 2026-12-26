@@ -16,16 +16,17 @@ const MOON_LOWEST: f32 = 0.35;
 /// Exposure against sun elevation in degrees: the eye opening as light goes. By
 /// day it shows a grey card on sunlit ground as grey; from sunset on it lags
 /// behind the failing light, by three steps in the end, and night is dark.
-const EV100: [(f32, f32); 6] = [
-    (-12.0, 5.3),
-    (-5.0, 6.9),
+const EV100: [(f32, f32); 7] = [
+    (-12.0, 4.9),
+    (-9.0, 5.0),
+    (-5.0, 6.4),
     (0.0, 9.8),
     (6.0, 11.2),
-    (18.0, 12.9),
-    (45.0, 14.6),
+    (18.0, 12.8),
+    (45.0, 14.3),
 ];
 /// Exposure steps opened under a full overcast, as the eye would.
-const OVERCAST_EV: f32 = 1.0;
+const OVERCAST_EV: f32 = 0.8;
 /// Exposure steps taken off at night when time races, to soften day and night.
 const RACING_NIGHT_EV: f32 = 0.8;
 
@@ -39,10 +40,13 @@ const MOONLIGHT: f32 = 75.0;
 /// Fill from the whole grey sky when overcast at noon, cd/m2.
 /// What that makes of the clouds on screen is what `sky` draws, or the ground
 /// would be lit by another sky than the one above it.
-const GREY_SKY: f32 = 10_000.0;
+const GREY_SKY: f32 = 9_000.0;
 /// Stars and the glow of the air, cd/m2: more than there is, so that the eye can
 /// find its way. A clear day has no such fill; its sky is worked out.
 const NIGHT_FILL: f32 = 2.2;
+/// Cool fill in the shade while the sun is low, cd/m2. Not physics, that sky is
+/// worked out: an eye used to golden light sees the shade bluer than it is.
+const LOW_SUN_FILL: f32 = 320.0;
 
 /// Unit vector towards the sun in render space (x east, y up, -z north).
 /// `minutes` is sim time, fraction included.
@@ -147,7 +151,7 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
         grey,
         moon_lux: MOONLIGHT * night * (1.0 - 0.6 * grey),
-        fill: NIGHT_FILL * night + day * grey * GREY_SKY * behind,
+        fill: NIGHT_FILL * night + day * (LOW_SUN_FILL * golden).lerp(GREY_SKY * behind, grey),
         fill_colour,
         day,
         golden,

@@ -25,13 +25,13 @@ use crate::sky::sun::Look;
 /// What the eye settles towards, as the logarithm to 2 of mean brightness before
 /// the tone curve: by day a little under a grey card (0.18 is -2.5), by night
 /// three steps under that.
-const DAY_MEAN: f32 = -2.7;
+const DAY_MEAN: f32 = -2.5;
 const NIGHT_MEAN: f32 = -5.6;
 /// The share of the way it goes there, and the most steps it opens and closes.
-/// All of the way would make every place equally bright.
-const GOES: f32 = 0.5;
-const OPENS: f32 = 0.9;
-const CLOSES: f32 = 1.1;
+/// All of the way would make every place equally bright, and snow grey.
+const GOES: f32 = 0.35;
+const OPENS: f32 = 0.8;
+const CLOSES: f32 = 0.5;
 /// Steps a second: a bright place is got used to sooner than a dark one.
 const TO_BRIGHT: f32 = 0.9;
 const TO_DARK: f32 = 0.45;
@@ -49,7 +49,9 @@ const DARK_CD: f32 = 60.0;
 /// [`PIVOT`]: the AgX curve is made flat to be graded, and a print is steeper.
 /// A power keeps shade above black, where a straight line would cut it off, and
 /// deepens colours a little as film does.
-const CONTRAST: f32 = 1.20;
+const CONTRAST: f32 = 1.12;
+/// More while the sun is low: there is less between its light and the shade.
+const LOW_SUN_CONTRAST: f32 = 0.08;
 /// More in rain, whose wet shows its darks.
 const RAIN_CONTRAST: f32 = 0.08;
 /// The brightness that contrast leaves alone: a grey card in the light.
@@ -58,9 +60,9 @@ const PIVOT: f32 = 0.20;
 const RAIN_EV: f32 = 0.55;
 /// Colour after the tone curve, which washes it out: by day, under grey sky, in
 /// the dark, where the eye hardly sees any.
-const COLOUR_DAY: f32 = 1.14;
+const COLOUR_DAY: f32 = 1.10;
 const COLOUR_GREY: f32 = 1.0;
-const COLOUR_NIGHT: f32 = 0.85;
+const COLOUR_NIGHT: f32 = 0.72;
 
 /// Steps by which the exposure is opened (or closed, below 0) when the picture
 /// measures `mean`.
@@ -140,7 +142,7 @@ fn adapt(
 /// shade beside it stays blue.
 pub fn grade(look: &Look, wet: f32) -> ColorGrading {
     let grey = look.grey * look.day;
-    let power = CONTRAST + RAIN_CONTRAST * wet;
+    let power = CONTRAST + LOW_SUN_CONTRAST * look.golden + RAIN_CONTRAST * wet;
     let section = ColorGradingSection {
         gamma: 1.0 / power,
         gain: PIVOT.powf(1.0 / power - 1.0),

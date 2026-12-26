@@ -82,12 +82,15 @@ const HAZE_MOST: f32 = 0.28;
 const MIST_OVER_M: f32 = 0.5;
 const MIST_DEPTH: f32 = 5.5;
 const MIST_MOST: f32 = 0.0055;
+/// How much of the hue of far air is that of the sky low over it; the rest is
+/// chosen, cooler, or the hills turn green at sunset. The brightness is the sky's.
+const AIR_HUE: f32 = 0.45;
 /// Far air is never shown brighter than this; the sky about the sun is.
 const BRIGHTEST_AIR: f32 = 0.9;
 /// What wet air turns aside per metre near a lamp, in pouring rain and in thick
 /// mist, and from how far such a glow is drawn.
-const RAIN_TURNS: f32 = 0.010;
-const MIST_TURNS: f32 = 0.018;
+const RAIN_TURNS: f32 = 0.0028;
+const MIST_TURNS: f32 = 0.006;
 const HALOS_TO_M: f32 = 160.0;
 /// Exposure steps taken off in the dark between two shots of the title.
 const DARK_EV: f32 = 9.0;
@@ -237,9 +240,10 @@ fn haze_density(cloud: f32, rain_um_h: f32) -> f32 {
 
 /// The part of the sky's light that far air shows: what the picture's own sky has
 /// there is thinned the same way by `air.wesl`.
-fn far_air(horizon: &Horizon, scale: f32) -> (Vec3, Vec3) {
+fn far_air(horizon: &Horizon, near: Vec3, scale: f32) -> (Vec3, Vec3) {
     let shown = |v: Vec3| (v * scale).min(Vec3::splat(BRIGHTEST_AIR));
     let aside = shown(horizon.aside);
+    let aside = (near * (aside.y / near.y.max(1e-4))).lerp(aside, AIR_HUE);
     (aside, (shown(horizon.towards) - aside).max(Vec3::ZERO))
 }
 
@@ -414,9 +418,10 @@ fn air(
     let valley = timeline.valley();
     let river = *river.of(&timeline).get_or_insert_with(|| lowest(valley));
     let scale = exposure.exposure();
-    let (aside, towards) = far_air(&low, scale);
+    let near = horizon(&look, mood.cloud);
+    let (aside, towards) = far_air(&low, near, scale);
     let clear = (1.0 - grey) * look.day;
-    let horizon_colour = horizon(&look, mood.cloud).lerp(aside, clear) * Vec3::from(land.horizon);
+    let horizon_colour = near.lerp(aside, clear) * Vec3::from(land.horizon);
     let glow = towards * clear;
     let turned = RAIN_TURNS * rain * (1.0 - mood.snow) + MIST_TURNS * misty;
     let (burn, places, lights) = if turned > 0.0 {
