@@ -37,6 +37,10 @@ use stand::{Plant, Tile, Woods};
 use tree::{LODS, Skeleton, Variant};
 
 const MOST_TREES: usize = 12_000;
+/// Shrubs and young growth that close the edge of the woods, taken from
+/// [`MOST_TREES`], and how far from their tree they stand, metres.
+const MOST_UNDERGROWTH: usize = 1_800;
+const UNDERGROWTH_M: f32 = 8.0;
 /// Loose trees, orchards and hedges, taken from [`MOST_TREES`].
 const MOST_LOOSE: usize = 1_600;
 /// Spacing of the densest forest, metres.
@@ -213,12 +217,19 @@ fn in_the_woods(valley: &Valley, cell: (i32, i32), p: [f32; 2]) -> Tree {
     if m > 0.993 {
         return tree(p, cell, V::Dead, 1.0);
     }
+    if m > 0.985 {
+        return tree(p, cell, V::Fallen, 1.0);
+    }
     if woodland(valley, p) < 0.8 {
         if m < 0.5 {
             return tree(p, cell, pick(&[V::Hawthorn, V::Hazel, V::Scrub], n), 1.0);
         }
         if m < 0.75 {
-            let young = if conifers { V::SpruceB } else { V::Ash };
+            let young = if conifers {
+                V::SpruceB
+            } else {
+                pick(&[V::Ash, V::SilverBirchB], n)
+            };
             return tree(p, cell, young, 0.5);
         }
     }
@@ -233,8 +244,10 @@ fn in_the_woods(valley: &Valley, cell: (i32, i32), p: [f32; 2]) -> Tree {
         &[V::BeechA, V::BeechB]
     } else if stand < -0.4 {
         &[V::Ash, V::OakB]
+    } else if noise(p, 120.0, 92) > 0.45 {
+        &[V::SilverBirchA, V::SilverBirchB]
     } else {
-        &[V::OakA, V::OakB, V::OakA, V::OldOak]
+        &[V::OakA, V::OakB, V::OakC, V::OakA, V::OakC, V::OldOak]
     };
     let variant = pick(kinds, hash(cell.0, cell.1, 60));
     // Under a closed canopy crowns meet; at the edge they stand smaller.
@@ -276,6 +289,30 @@ fn forest_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, budget: usiz
         .take(budget)
         .map(|&(cell, p, _)| in_the_woods(valley, cell, p))
         .collect()
+}
+
+/// Bushes and saplings beside the outer trees, so that no wood stands on
+/// bare stems with the meadow seen under it.
+fn undergrowth(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, woods: &[Tree]) -> Vec<Tree> {
+    use Variant as V;
+    let edge = woods
+        .iter()
+        .filter(|t| woodland(valley, t.at) < 0.93 && apart(t.at, valley.square) < 2_200.0);
+    edge.flat_map(|t| {
+        let cell = (t.at[0] as i32, t.at[1] as i32);
+        (0..3).filter_map(move |k| {
+            let own = (cell.0.wrapping_add(k * 53), cell.1.wrapping_sub(k * 29));
+            let angle = TAU * hash(own.0, own.1, 140);
+            let reach = UNDERGROWTH_M * (0.35 + 0.65 * hash(own.0, own.1, 141));
+            let p = [t.at[0] + reach * angle.cos(), t.at[1] + reach * angle.sin()];
+            let n = hash(own.0, own.1, 142);
+            let kind = pick(&[V::Scrub, V::Scrub, V::Hazel, V::Hawthorn], n);
+            let size = 0.45 + 0.6 * hash(own.0, own.1, 143);
+            (open(valley, river, p) && lanes.clear(p, 3.0)).then(|| tree(p, own, kind, size))
+        })
+    })
+    .take(MOST_UNDERGROWTH)
+    .collect()
 }
 
 /// Every lane there will ever be, to keep trunks and crowns off them.
@@ -369,7 +406,8 @@ fn hedges(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
                 piece.turn = field.angle + FRAC_PI_2 * side as f32;
                 out.push(piece);
                 if kind > 0.87 && lanes.clear(p, 5.0) {
-                    let standard = pick(&[V::OakA, V::Ash, V::OakB], hash(cell.0, cell.1, 79));
+                    let kinds = [V::OakA, V::Ash, V::OakC, V::OakB, V::PoplarB];
+                    let standard = pick(&kinds, hash(cell.0, cell.1, 79));
                     let size = 0.45 + 0.65 * hash(cell.0, cell.1, 89);
                     out.push(tree(p, cell, standard, size));
                 }
@@ -435,6 +473,17 @@ fn gardens(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
     out
 }
 
+/// What one grove is of: mostly one or two sorts, or all look alike.
+fn grove_kinds(cell: (i32, i32)) -> [Variant; 3] {
+    use Variant as V;
+    match (hash(cell.0, cell.1, 95) * 4.0) as u32 {
+        0 => [V::OakA, V::OakC, V::OakB],
+        1 => [V::BeechA, V::BeechB, V::OakB],
+        2 => [V::SilverBirchA, V::SilverBirchB, V::SilverBirchA],
+        _ => [V::Ash, V::OakA, V::PoplarB],
+    }
+}
+
 /// Orchards, hedges, then little groves in the meadows.
 fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
     use Variant as V;
@@ -461,12 +510,7 @@ fn loose_trees(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> 
                 if out > 22.0 {
                     tree(p, own, pick(&[V::Hawthorn, V::Hazel, V::Scrub], n), 1.0)
                 } else {
-                    tree(
-                        p,
-                        own,
-                        pick(&[V::OakA, V::OakB, V::Ash, V::BeechB], n),
-                        0.85,
-                    )
+                    tree(p, own, pick(&grove_kinds(cell), n), 0.85)
                 }
             })
         })
@@ -513,7 +557,17 @@ fn riverside(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
                     let bush = pick(&[V::Hazel, V::Scrub, V::Hawthorn], kind / 0.6);
                     tree(p, cell, bush, size + 0.25)
                 } else {
-                    let tall = pick(&[V::Ash, V::OakB, V::OakA, V::BeechB], (kind - 0.6) / 0.4);
+                    // Willows at the water; poplars stand a stretch together.
+                    let tall = if noise(p, 170.0, 94) > 0.4 {
+                        pick(&[V::PoplarA, V::PoplarB], (kind - 0.6) / 0.4)
+                    } else if back < BANK_M + 30.0 {
+                        pick(
+                            &[V::WillowA, V::WillowB, V::WillowA, V::Ash],
+                            (kind - 0.6) / 0.4,
+                        )
+                    } else {
+                        pick(&[V::Ash, V::OakB, V::OakA, V::BeechB], (kind - 0.6) / 0.4)
+                    };
                     tree(p, cell, tall, size)
                 });
             }
@@ -529,7 +583,9 @@ fn english(site: &Site) -> Vec<Tree> {
     let (valley, river, lanes) = (site.valley, &site.river, &site.lanes);
     let mut trees = loose_trees(valley, river, lanes);
     trees.extend(riverside(valley, river, lanes));
-    let woods = forest_trees(valley, river, lanes, MOST_TREES - trees.len());
+    let budget = MOST_TREES - trees.len() - MOST_UNDERGROWTH;
+    let woods = forest_trees(valley, river, lanes, budget);
+    trees.extend(undergrowth(valley, river, lanes, &woods));
     trees.extend(woods);
     trees
 }

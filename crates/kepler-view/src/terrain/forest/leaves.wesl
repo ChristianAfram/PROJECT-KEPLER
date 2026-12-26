@@ -96,6 +96,11 @@ struct Plant {
     colour: vec4<f32>,
 }
 
+// Which bough a point of a crown belongs to, as in impostor.rs.
+fn branch(p: vec3<f32>) -> f32 {
+    return 0.5 + 0.25 * (sin(p.x * 1.3 + p.y * 0.7) + sin(p.z * 1.6 - p.y * 1.1));
+}
+
 fn sway(world: vec3<f32>, origin: vec3<f32>, local: vec3<f32>, flutter: f32, time: f32) -> vec3<f32> {
     let phase = dot(origin.xz, vec2(0.071, 0.113));
     let high = clamp((world.y - origin.y) / 14.0, 0.0, 1.5);
@@ -137,8 +142,14 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     var brown = false;
     if turns {
         target_colour *= season.tint.rgb;
-        // Each tree turns, and drops its leaves, at its own time.
-        let turned = clamp(season.autumn * 1.9 - h.z * 0.9 + (random - 0.5) * 0.5, 0.0, 1.0)
+        // Each tree turns, and drops its leaves, at its own time, and on each
+        // tree the boughs one by one, the sunny side first.
+        var ahead = 0.0;
+        if !pictured {
+            let south = normalize((model * vec4(local, 1.0)).xz - origin.xz + vec2(0.001)).y;
+            ahead = 0.8 * (branch(local) - 0.5) + 0.2 * south;
+        }
+        let turned = clamp(season.autumn * 1.9 - h.z * 0.9 + (random - 0.5) * 0.5 + ahead, 0.0, 1.0)
             * step(0.001, season.autumn);
         var pick = u32(fract(h.x * 13.7) * 3.999);
         // Northern leaves have their own colours: yellow birches, red scrub.
@@ -179,6 +190,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
 
     out.world = (model * vec4(local, 1.0)).xyz;
     out.world = sway(out.world, origin, local, colour.a, time);
+    target_colour *= 0.76 + 0.48 * branch(local);
     var recolour = vec4(target_colour / dot(base, LUMA), strength);
     if shed {
         layer = select(TWIGS, BROWN, brown);
@@ -323,7 +335,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             + N * 0.55 + vec3(0.0, 0.3, 0.0));
         leafy = found.colour.g;
         light = found.colour.r;
-        colour = mix(select(BARK_FAR, PALE_BARK, in.color.a > 0.5), in.color.rgb, leafy);
+        // The baked shade of each bough, turned further where it is high.
+        let own = in.color.rgb * (0.76 + 0.48 * found.colour.b);
+        let warm = own * mix(vec3(0.82, 1.08, 1.0), vec3(1.3, 0.88, 0.7), found.colour.b);
+        colour = mix(select(BARK_FAR, PALE_BARK, in.color.a > 0.5),
+                     mix(own, warm, season.autumn), leafy);
     } else if in.color.a < 0.0 {
         colour = found.colour.rgb * in.color.rgb;
         leafy = 0.0;

@@ -79,6 +79,13 @@ pub enum Variant {
     Dead,
     StumpA,
     StumpB,
+    OakC,
+    PoplarA,
+    PoplarB,
+    WillowA,
+    WillowB,
+    SilverBirchA,
+    SilverBirchB,
     // The desert.
     PalmA,
     PalmB,
@@ -123,11 +130,35 @@ impl Variant {
 }
 
 /// The plants of the valley.
-pub const VARIANTS: [Variant; 18] = {
+pub const VARIANTS: [Variant; 26] = {
     use Variant::*;
     [
-        OakA, OakB, OldOak, BeechA, BeechB, Ash, SpruceA, SpruceB, Pine, Hawthorn, Hazel, Scrub,
-        HedgeA, HedgeB, Apple, Dead, StumpA, StumpB,
+        OakA,
+        OakB,
+        OldOak,
+        BeechA,
+        BeechB,
+        Ash,
+        SpruceA,
+        SpruceB,
+        Pine,
+        Hawthorn,
+        Hazel,
+        Scrub,
+        HedgeA,
+        HedgeB,
+        Apple,
+        Dead,
+        StumpA,
+        StumpB,
+        OakC,
+        PoplarA,
+        PoplarB,
+        WillowA,
+        WillowB,
+        SilverBirchA,
+        SilverBirchB,
+        Fallen,
     ]
 };
 
@@ -294,13 +325,14 @@ fn lobes(rng: &mut Rng, c: &Crown) -> Vec<(Vec3, f32)> {
         // Round the trunk by the golden angle, so that no side stays empty.
         let a = i as f32 * 2.4 + rng.within(-0.4, 0.4);
         let up = -0.75 + 1.35 * (i as f32 + rng.within(0.2, 0.8)) / (c.lobes - 1) as f32;
-        let ring = (1.0 - up * up).sqrt() * rng.within(0.55, 0.82);
+        // Some limbs reach well out and others fall short: a ragged outline.
+        let ring = (1.0 - up * up).sqrt() * rng.within(0.45, 1.0);
         let at = Vec3::new(
             a.cos() * ring * c.spread,
             up * half,
             a.sin() * ring * c.spread,
         );
-        out.push((centre + at, c.spread * rng.within(0.30, 0.46)));
+        out.push((centre + at, c.spread * rng.within(0.23, 0.47)));
     }
     out
 }
@@ -593,10 +625,95 @@ pub fn grow(variant: Variant) -> Skeleton {
             });
             tree
         }
+        V::OakC => {
+            let c = crown(11.5, 8.0, 0.24, 0.62, 12, 1_650, 1.2, 0.65);
+            crowned(rng, &c, oak(layer::OAK[1]))
+        }
+        V::PoplarA => poplar(rng, 21.0, 2.3),
+        V::PoplarB => poplar(rng, 17.0, 2.0),
+        V::WillowA => willow(rng, 11.0, 6.2),
+        V::WillowB => willow(rng, 8.5, 4.8),
+        V::SilverBirchA => {
+            let c = crown(15.0, 3.3, 0.34, 0.24, 10, 850, 0.9, 1.25);
+            silver_birch(rng, &c)
+        }
+        V::SilverBirchB => {
+            let c = crown(11.0, 2.7, 0.3, 0.17, 9, 620, 0.85, 1.2);
+            silver_birch(rng, &c)
+        }
         V::StumpA => stump(rng, 0.42, 0.55, conifer(Fir, layer::FIR, 0.95)),
         V::StumpB => stump(rng, 0.3, 0.4, conifer(Fir, layer::FIR, 0.8)),
         _ => super::abroad::grow(rng, variant),
     }
+}
+
+/// A Lombardy poplar: a narrow flame of upright wood from near the ground.
+fn poplar(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
+    let c = Crown {
+        height,
+        spread,
+        base: 0.1,
+        trunk: height * 0.022,
+        lobes: 17,
+        cards: 1_100,
+        leaf: 0.95,
+        flat: 2.1,
+    };
+    let bark = Vec3::new(1.0, 0.98, 0.9);
+    let tree = bare(Species::Aspen, BROADLEAF, [layer::BEECH[0]; 2], bark, 0.0);
+    let mut tree = crowned(rng, &c, tree);
+    // Drawn in towards the top and the foot.
+    let pinch = |p: &mut Vec3| {
+        let t = (p.y / height).clamp(0.0, 1.0);
+        let k = 0.35 + 1.0 * (t * PI * 0.85 + 0.25).sin().max(0.0);
+        p.x *= k;
+        p.z *= k;
+    };
+    for limb in &mut tree.limbs {
+        limb.path.iter_mut().for_each(|(p, _)| pinch(p));
+    }
+    for card in &mut tree.cards {
+        pinch(&mut card.foot);
+        pinch(&mut card.core);
+    }
+    tree
+}
+
+/// A willow by the water: a short thick bole and curtains of hanging twigs.
+fn willow(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
+    let c = Crown {
+        height,
+        spread,
+        base: 0.34,
+        trunk: height * 0.055,
+        lobes: 11,
+        cards: 1_000,
+        leaf: 0.8,
+        flat: 0.7,
+    };
+    let bark = Vec3::new(0.85, 0.8, 0.68);
+    let tree = bare(Species::Willow, BROADLEAF, [layer::ASH; 2], bark, 0.0);
+    let mut tree = crowned(rng, &c, tree);
+    for card in &mut tree.cards {
+        let at = card.foot + card.along * 0.5;
+        let out = Vec3::new(at.x, 0.0, at.z).normalize_or(Vec3::X);
+        let long = rng.within(1.1, 2.6).min(at.y * 0.9);
+        card.foot = at + Vec3::Y * 0.3;
+        card.along = (out * 0.22 - Vec3::Y).normalize() * long;
+        let side = out.cross(Vec3::Y);
+        let turned = Quat::from_rotation_y(rng.within(-0.8, 0.8)) * side;
+        card.across = turned * 0.36;
+        card.cup = out * 0.12;
+    }
+    tree
+}
+
+/// A birch of the valley: a thin pale stem and a light, open crown.
+fn silver_birch(rng: &mut Rng, c: &Crown) -> Skeleton {
+    let pale = Vec3::new(3.4, 3.6, 3.5);
+    let mut tree = bare(Species::Birch, BROADLEAF, [layer::BEECH[1]; 2], pale, 0.02);
+    tree.cover = 0.45;
+    crowned(rng, c, tree)
 }
 
 pub(super) fn conifer(species: Species, leaves: u8, bark: f32) -> Skeleton {

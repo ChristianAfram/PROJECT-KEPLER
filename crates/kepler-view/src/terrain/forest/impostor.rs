@@ -63,6 +63,12 @@ fn frame_of(mesh: &Wood) -> Frame {
     frame
 }
 
+/// Which bough a point of a crown belongs to, 0..1, as a shade of its own:
+/// the same rule as `branch` in `leaves.wesl`, so that far pictures agree.
+fn branch(p: Vec3) -> f32 {
+    0.5 + 0.25 * ((p.x * 1.3 + p.y * 0.7).sin() + (p.z * 1.6 - p.y * 1.1).sin())
+}
+
 /// Whether the ragged leaves of a card cover this point of it.
 fn speckle(uv: Vec2, card: f32, cover: f32) -> bool {
     let from_middle = (uv - 0.5).length() * 2.0;
@@ -73,8 +79,8 @@ fn speckle(uv: Vec2, card: f32, cover: f32) -> bool {
 
 struct Canvas {
     depth: Vec<f32>,
-    /// Light and leafness of what is nearest, if anything.
-    texel: Vec<Option<(f32, f32)>>,
+    /// Light, leafness and branch shade of what is nearest, if anything.
+    texel: Vec<Option<(f32, f32, f32)>>,
 }
 
 const WIDE: usize = SIZE * SAMPLES;
@@ -123,28 +129,31 @@ impl Canvas {
                     mesh.colours[tri[0]][0].min(1.0) * 0.8
                 };
                 let light = light * (0.78 + 0.22 * up.clamp(-1.0, 1.0));
+                let at: Vec3 = (0..3)
+                    .map(|k| Vec3::from(mesh.positions[tri[k]]) * w[k])
+                    .sum();
                 self.depth[i] = depth;
-                self.texel[i] = Some((light, if leaf { 1.0 } else { 0.0 }));
+                self.texel[i] = Some((light, if leaf { 1.0 } else { 0.0 }, branch(at)));
             }
         }
     }
 
-    /// Average the samples into texels of (light, leafness, coverage).
+    /// Average the samples into texels of (light, leafness, branch, coverage).
     fn shrink(&self) -> Vec<Vec4> {
         (0..SIZE * SIZE)
             .map(|i| {
                 let (x, y) = (i % SIZE * SAMPLES, i / SIZE * SAMPLES);
-                let mut sum = Vec3::ZERO;
+                let mut sum = Vec4::ZERO;
                 for (dx, dy) in (0..SAMPLES).flat_map(|d| (0..SAMPLES).map(move |e| (d, e))) {
-                    if let Some((light, leaf)) = self.texel[(y + dy) * WIDE + x + dx] {
-                        sum += Vec3::new(light, leaf, 1.0);
+                    if let Some((light, leaf, branch)) = self.texel[(y + dy) * WIDE + x + dx] {
+                        sum += Vec4::new(light, leaf, 1.0, branch);
                     }
                 }
                 let n = sum.z.max(1.0);
                 Vec4::new(
                     sum.x / n,
                     sum.y / n,
-                    0.0,
+                    sum.w / n,
                     sum.z / (SAMPLES * SAMPLES) as f32,
                 )
             })
@@ -295,7 +304,7 @@ mod tests {
     fn pictures_keep_their_cover_down_the_mips() {
         let stock = Stock::grow(&tree::VARIANTS);
         let (image, frames) = bake(&stock);
-        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 32);
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 46);
         let oak = stock.index(Variant::OakA).and_then(|i| frames[i]);
         assert!(oak.is_some_and(|p| p.frame.radius > 5.0));
         let data = image.data.unwrap();
