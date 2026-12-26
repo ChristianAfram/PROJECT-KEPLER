@@ -192,20 +192,38 @@ fn is_tie(event: &Event) -> bool {
 fn speaks(cause: &Event, effect: &Event) -> bool {
     let soon = effect.tick - cause.tick <= SOON;
     let ties = is_tie(effect);
+    let of_village = |e: &Event| {
+        matches!(
+            e.kind,
+            EventKind::HarvestDone { .. }
+                | EventKind::GranaryLow { .. }
+                | EventKind::GranaryEmpty
+                | EventKind::StoreBurned { .. }
+                | EventKind::WorkFinished { .. }
+        )
+    };
+    // One mouth more or less is among the causes of an empty store, and of every
+    // hungry winter that a family has after they came. That is no news of either.
+    if of_village(effect)
+        && !of_village(cause)
+        && !matches!(cause.kind, EventKind::WorkBegun { .. })
+    {
+        return false;
+    }
+    let want = matches!(
+        effect.kind,
+        EventKind::HouseholdShort { .. }
+            | EventKind::WorkScarce
+            | EventKind::WentHungry
+            | EventKind::Weakened
+    ) || of_village(effect);
+    if want && !soon {
+        return false;
+    }
     match cause.kind {
         EventKind::HarvestDone {
             per_ha_permille, ..
-        } => {
-            let want = matches!(
-                effect.kind,
-                EventKind::GranaryLow { .. }
-                    | EventKind::GranaryEmpty
-                    | EventKind::HouseholdShort { .. }
-                    | EventKind::WentHungry
-                    | EventKind::Weakened
-            );
-            ties || want && soon && per_ha_permille < GOOD_HARVEST
-        }
+        } => ties || want && per_ha_permille < GOOD_HARVEST,
         EventKind::FoodWon { .. } => ties,
         EventKind::WorkFinished { .. } => ties || soon,
         EventKind::GranaryLow { .. }
