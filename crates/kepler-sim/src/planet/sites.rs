@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Planet;
 use super::grain::{Grain, smooth};
+use super::local::LocalClimate;
 use super::sphere::{CellId, Dir, RADIUS_KM, add, cross, distance_km, scale, sub, unit};
-use super::surface::{Reach, Wet};
+use super::surface::{Reach, Wet, river_beside};
 use super::water::{Flow, width_m};
 use crate::homeland::Homeland;
 
@@ -21,6 +22,10 @@ use crate::homeland::Homeland;
 pub const APART_KM: f64 = 8.0;
 /// Points out of 1,000 from which a place is good enough to settle.
 pub const GOOD: i32 = 430;
+/// Points from which a place feeds a village at all: the last to be settled.
+pub const POOR: i32 = 250;
+/// A river so near runs through the village's own land, metres.
+pub const BESIDE_M: f64 = 1_000.0;
 /// Places a cell can offer. A site's number is its cell's times this and more.
 const OFFERS: u32 = 3;
 
@@ -107,9 +112,18 @@ pub struct Site {
     pub place: Dir,
     pub homeland: Homeland,
     pub reasons: Reasons,
+    /// Water of the largest river within [`BESIDE_M`], cubic metres a second.
+    pub river_m3_s: f64,
+    pub climate: LocalClimate,
 }
 
 impl Site {
+    /// Whether it is one of the poorer places, which nobody takes before the good
+    /// ones near by are gone.
+    pub fn is_poor(&self) -> bool {
+        self.score() < GOOD
+    }
+
     pub fn score(&self) -> i32 {
         self.reasons.score()
     }
@@ -128,21 +142,65 @@ fn worth(homeland: Homeland) -> [f64; 5] {
     }
 }
 
+/// All places of a planet, the best first.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Sites {
+    all: Vec<Site>,
+    /// So many of them are good.
+    good: usize,
+    /// Every site's place in `all`, by number.
+    by_id: Vec<(SiteId, u32)>,
+}
+
+impl Sites {
+    fn new(all: Vec<Site>) -> Self {
+        let numbers = all.iter().zip(0..);
+        let mut by_id: Vec<(SiteId, u32)> = numbers.map(|(s, k)| (s.id, k)).collect();
+        by_id.sort_unstable();
+        Self {
+            good: all.partition_point(|s| !s.is_poor()),
+            by_id,
+            all,
+        }
+    }
+}
+
 impl Planet {
     /// All good places for a village, the best first, never nearer to each other
     /// than [`APART_KM`].
     pub fn sites(&self) -> &[Site] {
-        &self.sites
+        &self.sites.all[..self.sites.good]
+    }
+
+    /// The poorer places, the best first, as far from each other and from the good
+    /// ones.
+    pub fn poor_sites(&self) -> &[Site] {
+        &self.sites.all[self.sites.good..]
+    }
+
+    /// Good and poorer places, the best first.
+    pub fn all_sites(&self) -> &[Site] {
+        &self.sites.all
     }
 
     pub fn site(&self, id: SiteId) -> Option<&Site> {
-        self.sites.iter().find(|s| s.id == id)
+        let k = self.sites.by_id.binary_search_by_key(&id, |s| s.0).ok()?;
+        self.sites.all.get(self.sites.by_id[k].1 as usize)
     }
 
-    /// Sites within so many kilometres as the crow flies, the best first.
+    /// All sites in a cell, by number.
+    pub fn sites_in(&self, c: CellId) -> impl Iterator<Item = &Site> {
+        let from = SiteId(c.0 * OFFERS);
+        let first = self.sites.by_id.partition_point(|s| s.0 < from);
+        let here = self.sites.by_id[first..].iter();
+        let here = here.take_while(move |s| s.0.0 < from.0 + OFFERS);
+        here.map(|s| &self.sites.all[s.1 as usize])
+    }
+
+    /// Good sites within so many kilometres as the crow flies, the best first.
     pub fn sites_near(&self, place: Dir, km: f64) -> impl Iterator<Item = &Site> {
         let near = move |s: &&Site| distance_km(s.place, place) <= km;
-        self.sites.iter().filter(near)
+        self.sites().iter().filter(near)
     }
 
     /// Where the first four villages stand, in the order of [`Homeland::ALL`]:
@@ -167,7 +225,7 @@ impl Planet {
                     && !(north && self.is_southern(s.place))
                     && continent.is_none_or(|k| self.continent[s.cell.index()] == Some(k))
             };
-            self.sites.iter().filter(here).copied().collect()
+            self.sites().iter().filter(here).copied().collect()
         };
         let peoples = Homeland::ALL.map(of);
         if peoples.iter().any(Vec::is_empty) {
@@ -210,7 +268,7 @@ const FIRST_APART_KM: f64 = 110.0;
 
 // ---- the search ------------------------------------------------------------
 
-pub(super) fn find(planet: &Planet) -> Vec<Site> {
+pub(super) fn find(planet: &Planet) -> Sites {
     let chance = Grain::new(planet.seed, "planet-sites");
     let running = |c: CellId| planet.has_water(c).then(|| planet.reach(c)).flatten();
     let rivers: Vec<Option<Reach>> = planet.sphere.cells().map(running).collect();
@@ -233,17 +291,20 @@ pub(super) fn find(planet: &Planet) -> Vec<Site> {
             if planet.sphere.cell_at(place) != c {
                 continue;
             }
-            let reasons = judge(planet, c, place, offer, &near);
-            let (Some(reasons), Some(homeland)) = (reasons, planet.homeland[c.index()]) else {
+            let judged = judge(planet, c, place, offer, &near);
+            let (Some((reasons, height)), Some(homeland)) = (judged, planet.homeland[c.index()])
+            else {
                 continue;
             };
-            if reasons.score() >= GOOD {
+            if reasons.score() >= POOR {
                 offers.push(Site {
                     id: SiteId(c.0 * OFFERS + offer),
                     cell: c,
                     place,
                     homeland,
                     reasons,
+                    river_m3_s: river_beside(place, &near, BESIDE_M),
+                    climate: planet.climate_at(place, height, homeland),
                 });
             }
         }
@@ -260,7 +321,7 @@ pub(super) fn find(planet: &Planet) -> Vec<Site> {
         }
         free
     });
-    offers
+    Sites::new(offers)
 }
 
 /// A place in this cell to look at.
@@ -328,8 +389,15 @@ fn place(planet: &Planet, c: CellId, offer: u32, near: &[&Reach], chance: &Grain
     }
 }
 
-/// `None` if nobody could build there.
-fn judge(planet: &Planet, c: CellId, place: Dir, offer: u32, near: &[&Reach]) -> Option<Reasons> {
+/// What speaks for a place and against it, and its height. `None` if nobody could
+/// build there.
+fn judge(
+    planet: &Planet,
+    c: CellId,
+    place: Dir,
+    offer: u32,
+    near: &[&Reach],
+) -> Option<(Reasons, f64)> {
     let i = c.index();
     let here = planet.spot_among(place, near);
     if here.wet != Wet::Dry || here.height < 0.6 {
@@ -435,5 +503,5 @@ fn judge(planet: &Planet, c: CellId, place: Dir, offer: u32, near: &[&Reach]) ->
     }
     points[5] = -(steep.round() as i32);
     points[6] = -(harsh.round() as i32);
-    Some(Reasons(points))
+    Some((Reasons(points), here.height))
 }

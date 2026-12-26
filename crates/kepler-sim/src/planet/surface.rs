@@ -18,7 +18,7 @@ const HALVINGS: u32 = 8;
 /// neighbour of the nearest one, more than to the farthest point between cells.
 const HEARD_KM: f64 = 20.0;
 /// How far from its centre a cell's rivers meet, at most.
-const STRAY_KM: f64 = 5.5;
+const STRAY_KM: f64 = 7.0;
 /// Straight pieces a river is drawn with from one cell to the next.
 const PIECES: usize = 48;
 /// A river's level ground gives way to the hills over this distance, metres.
@@ -141,8 +141,9 @@ impl Surface {
     }
 
     /// Every cell near by says how the ground would run on from its centre, and
-    /// is heard the more the nearer it is; at a centre nobody else is.
-    fn at(&self, sphere: &Sphere, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
+    /// is heard the more the nearer it is; at a centre nobody else is. The hills
+    /// between the cells come on top.
+    fn plain(&self, sphere: &Sphere, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
         let (mut sum, mut weights) = (0.0, 0.0);
         let mut hear = |c: CellId| {
             let i = c.index();
@@ -157,10 +158,14 @@ impl Surface {
         let c = around[0].0;
         hear(c);
         sphere.neighbours(c).iter().for_each(|m| hear(*m));
+        sum / weights
+    }
+
+    fn hills_at(&self, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
         let rough = around
             .iter()
             .map(|(c, share)| share * self.rough[c.index()]);
-        sum / weights + self.hill(p, rough.sum())
+        self.hill(p, rough.sum())
     }
 }
 
@@ -196,7 +201,7 @@ impl Planet {
     }
 
     fn uncut(&self, p: Dir, around: &[(CellId, f64); 3]) -> f64 {
-        self.surface.at(&self.sphere, p, around)
+        self.surface.plain(&self.sphere, p, around) + self.surface.hills_at(p, around)
     }
 
     fn wet(&self, height: f64, around: &[(CellId, f64); 3]) -> Spot {
@@ -306,9 +311,10 @@ impl Planet {
     /// The same where the rivers near it are known already.
     pub(super) fn spot_among(&self, p: Dir, reaches: &[&Reach]) -> Spot {
         let around = self.sphere.around(p);
-        let uncut = self.uncut(p, &around);
+        let plain = self.surface.plain(&self.sphere, p, &around);
+        let uncut = plain + self.surface.hills_at(p, &around);
         let dry = self.wet(uncut, &around);
-        let (mut weights, mut target, mut water) = (0.0, 0.0, 0.0);
+        let (mut weights, mut target, mut water, mut wide) = (0.0, 0.0, 0.0, 0.0);
         let mut nearest: Option<(f64, f64, f64)> = None;
         let known = VALLEY_MOST_M / RADIUS_KM / 1_000.0;
         for reach in reaches {
@@ -316,7 +322,9 @@ impl Planet {
                 continue;
             }
             let half = width_m(reach.m3_s) / 2.0;
-            let (away, level) = nearest_on(&reach.way, p);
+            let Some((away, level)) = nearest_on(&reach.way, p, VALLEY_MOST_M + half) else {
+                continue;
+            };
             let bank = away - half;
             let fades = 1.0 - bank.max(0.0) / VALLEY_MOST_M;
             if fades <= 0.0 {
@@ -325,6 +333,7 @@ impl Planet {
             let weight = (fades / (bank.max(0.0) + 30.0)).powi(3);
             weights += weight;
             water += weight * level;
+            wide += weight * half.min(150.0);
             // The level ground beside a river rises gently away from it.
             target += weight * (level + 1.2 + 0.006 * bank.max(0.0));
             if nearest.is_none_or(|n| bank < n.0) {
@@ -344,10 +353,10 @@ impl Planet {
                 surface: level,
             };
         }
-        let floor = 120.0 + 5.0 * half.min(150.0);
+        let floor = 120.0 + 5.0 * wide / weights;
         let level = target / weights;
         // The higher the hills, the farther back they stand.
-        let side = VALLEY_SIDE_M + 3.0 * (uncut - level).abs().min(1_200.0);
+        let side = VALLEY_SIDE_M + 3.0 * (plain - level).abs().min(1_200.0);
         let hills = smooth(floor, floor + side, bank);
         // Where a river comes down to a lake or the sea its valley ends.
         let ends = match dry.wet {
@@ -360,28 +369,67 @@ impl Planet {
     }
 }
 
+/// Water of the largest river whose bank is so near to a point, cubic metres a
+/// second; 0 without one.
+pub(super) fn river_beside(p: Dir, reaches: &[&Reach], metres: f64) -> f64 {
+    let near = reaches.iter().filter(|r| {
+        let most = metres + width_m(r.m3_s) / 2.0;
+        nearest_on(&r.way, p, most).is_some()
+    });
+    near.map(|r| r.m3_s).fold(0.0, f64::max)
+}
+
 /// Straight distance on the unit sphere.
 fn chord(a: Dir, b: Dir) -> f64 {
     let off = sub(a, b);
     dot(off, off).sqrt()
 }
 
-/// Metres from a point to a river, and the water's height there. Away from the
-/// bank it is that of the whole stretch near by, or every bend would fold the
-/// valley's side.
-fn nearest_on(way: &[(Dir, f64)], p: Dir) -> (f64, f64) {
-    let near = (20.0 / RADIUS_KM / 1_000.0_f64).powi(2);
-    let (mut best, mut sum, mut weights) = (f64::MAX, 0.0, 0.0);
-    for pair in way.windows(2) {
-        let ((a, high), (b, low)) = (pair[0], pair[1]);
-        let (ab, ap) = (sub(b, a), sub(p, a));
-        let t = (dot(ap, ab) / dot(ab, ab).max(1e-18)).clamp(0.0, 1.0);
-        let off = sub(ap, scale(ab, t));
-        let far = dot(off, off);
-        let weight = (near / (far + near)).powi(2);
-        best = best.min(far);
-        weights += weight;
-        sum += weight * (high + (low - high) * t);
+/// Metres from a point to a river, and the water's height there: the mean over
+/// the whole way, where what is near counts by far the most. The nearest point
+/// alone would fold the valley's side at every bend. Each straight piece is summed
+/// exactly, with a weight of one over the fourth power of the distance.
+/// `None` for a river farther away than `most`.
+fn nearest_on(way: &[(Dir, f64)], p: Dir, most: f64) -> Option<(f64, f64)> {
+    let metres = RADIUS_KM * 1_000.0;
+    // Length of a piece, the point's foot along it, the squares of how far the
+    // point is across from it and from its nearest part.
+    let measure = |pair: &[(Dir, f64)]| {
+        let (ab, ap) = (sub(pair[1].0, pair[0].0), sub(p, pair[0].0));
+        let long = dot(ab, ab).sqrt().max(1e-12);
+        let foot = dot(ap, ab) / long;
+        let across = (dot(ap, ap) - foot * foot).max(0.0);
+        let past = (-foot).max(foot - long).max(0.0);
+        (
+            long * metres,
+            foot * metres,
+            across * metres * metres,
+            (across + past * past) * metres * metres,
+        )
+    };
+    let best = way
+        .windows(2)
+        .map(|w| measure(w).3)
+        .fold(f64::MAX, f64::min);
+    if best >= most * most {
+        return None;
     }
-    (best.sqrt() * RADIUS_KM * 1_000.0, sum / weights)
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for pair in way.windows(2) {
+        let (long, foot, across, far) = measure(pair);
+        // What is ten times as far weighs nothing.
+        if far > 100.0 * (best + 400.0) {
+            continue;
+        }
+        let (from, to) = (-foot, long - foot);
+        let near = across + 400.0;
+        let root = near.sqrt();
+        let whole = |s: f64| (s / (near + s * s) + (s / root).atan() / root) / (2.0 * near);
+        let first = |s: f64| -0.5 / (near + s * s);
+        let weight = whole(to) - whole(from);
+        let (high, falls) = (pair[0].1, (pair[1].1 - pair[0].1) / long);
+        weights += weight;
+        sum += weight * (high + falls * foot) + (first(to) - first(from)) * falls;
+    }
+    Some((best.sqrt(), sum / weights))
 }

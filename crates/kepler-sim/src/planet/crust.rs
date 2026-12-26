@@ -32,6 +32,9 @@ pub struct Crust {
     /// Young volcanic rock, 0..=1.
     pub ash: Vec<f64>,
     pub sea: Vec<bool>,
+    /// How easily water cuts the rock, about 1. No two cells are alike, or all
+    /// streams on a slope would run side by side.
+    pub soft: Vec<f64>,
 }
 
 pub fn build(sphere: &Sphere, seed: u64) -> Crust {
@@ -103,7 +106,9 @@ pub fn build(sphere: &Sphere, seed: u64) -> Crust {
     }
     chains(sphere, seed, &young, &mut base, &mut ash);
 
-    let mut height = wear(sphere, &base, &lift);
+    let mut rock = Dice::new(seed, "planet-rock", 0);
+    let soft: Vec<f64> = (0..n).map(|_| rock.range(0.55, 1.45)).collect();
+    let mut height = wear(sphere, &base, &lift, &soft);
     let lakes = Grain::new(seed, "planet-hollows");
     for c in sphere.cells() {
         let (i, p) = (c.index(), sphere.centre(c));
@@ -129,6 +134,7 @@ pub fn build(sphere: &Sphere, seed: u64) -> Crust {
         plate: young.of,
         ash,
         sea,
+        soft,
     }
 }
 
@@ -417,7 +423,7 @@ fn chains(sphere: &Sphere, seed: u64, plates: &Plates, base: &mut [f64], ash: &m
 
 /// The land rises and rivers cut into it, round after round, which is what
 /// gives ranges their ridges and valleys that branch.
-fn wear(sphere: &Sphere, base: &[f64], lift: &[f64]) -> Vec<f64> {
+fn wear(sphere: &Sphere, base: &[f64], lift: &[f64], soft: &[f64]) -> Vec<f64> {
     let n = sphere.len();
     let mut height = base.to_vec();
     let mut before = height.clone();
@@ -426,7 +432,7 @@ fn wear(sphere: &Sphere, base: &[f64], lift: &[f64]) -> Vec<f64> {
             height[i] += lift[i] * LIFT_M / AGES as f64;
         }
         let sea: Vec<bool> = height.iter().map(|h| *h <= 0.0).collect();
-        let flood = flood(sphere, &height, |i| sea[i].then_some(0.0));
+        let flood = flood(sphere, &height, soft, |i| sea[i].then_some(0.0));
         let mut gathers = vec![1.0_f64; n];
         for &i in flood.order.iter().rev() {
             if let Some(d) = flood.drain[i] {
@@ -436,7 +442,7 @@ fn wear(sphere: &Sphere, base: &[f64], lift: &[f64]) -> Vec<f64> {
         // Lowest first, so that what is downstream has been worn already.
         for &i in &flood.order {
             if let Some(d) = flood.drain[i] {
-                let cut = WEAR * gathers[i].sqrt();
+                let cut = WEAR * soft[i] * gathers[i].sqrt();
                 let filled = flood.level[i];
                 height[i] = (filled + cut * height[d].max(0.0)) / (1.0 + cut);
             }

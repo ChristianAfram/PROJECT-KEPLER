@@ -1,14 +1,19 @@
-//! Gate W1: a land that makes sense. The limits are those of `docs/GATES.md`;
-//! where it gives no number, the one used is a constant here.
+//! Gates W1, a land that makes sense, and W2, villages found villages. The limits are
+//! those of `docs/GATES.md`; where it gives no number, the one used is a constant here.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kepler_sim::Homeland;
-use kepler_sim::planet::sites::{APART_KM, GOOD};
+use kepler_sim::coarse::Counts;
+use kepler_sim::continent::Continent;
+use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
-use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Sphere, Wet, ground};
+use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
+use kepler_sim::settlements::{Life, Settlement};
 
 const SEEDS: u64 = 20;
 const MOST_SECONDS: f64 = 10.0;
@@ -32,6 +37,8 @@ struct Facts {
     /// By the same belts: how much colder it is above 3,000 m than below 500 m.
     colder_high: Vec<f64>,
     good: [usize; 4],
+    /// Share of the good sites that lie at a great river or a harbour.
+    well_placed: f64,
     first: usize,
     first_on_one_land: bool,
 }
@@ -102,6 +109,10 @@ fn look(seed: u64) -> Facts {
                 .collect()
         },
         good: Homeland::ALL.map(|h| p.sites().iter().filter(|s| s.homeland == h).count()),
+        well_placed: {
+            let well = |s: &&Site| Flow::of(s.river_m3_s) == Flow::GreatRiver || p.is_harbour(s);
+            p.sites().iter().filter(well).count() as f64 / p.sites().len() as f64
+        },
         first: first.iter().flatten().count(),
         first_on_one_land: first.is_some_and(|f| {
             let land = |k: usize| p.continent[f[k].cell.index()];
@@ -295,6 +306,15 @@ fn w1_the_same_seed_gives_the_same_planet_on_one_thread_and_on_more() {
     assert_ne!(Planet::new(1).hash(), Planet::new(2).hash());
 }
 
+/// For gate W5: towns can only be told to grow at good places if few places are.
+#[test]
+fn few_sites_lie_at_a_great_river_or_a_harbour() {
+    for f in facts() {
+        let share = f.well_placed;
+        assert!((0.05..0.35).contains(&share), "seed {}: {share:.2}", f.seed);
+    }
+}
+
 // ---- what the gate rests on ------------------------------------------------
 
 fn planet() -> &'static Planet {
@@ -322,10 +342,15 @@ fn neighbours_know_each_other_and_the_cells_cover_the_planet_once() {
 #[test]
 fn sites_stand_apart_on_dry_land_and_say_why() {
     let p = planet();
-    let sites = p.sites();
+    let sites = p.all_sites();
+    assert!(p.sites().iter().all(|s| s.score() >= GOOD && !s.is_poor()));
+    let poor = p.poor_sites();
+    assert!(poor.iter().all(|s| s.score() < GOOD && s.is_poor()));
+    assert_eq!(p.sites().len() + poor.len(), sites.len());
+    assert!(poor.len() > 2_000, "{} poorer places", poor.len());
     let mut by_cell = vec![Vec::new(); p.sphere.len()];
     for (k, s) in sites.iter().enumerate() {
-        assert!(s.score() >= GOOD);
+        assert!(s.score() >= POOR);
         assert_eq!(s.score(), s.reasons.0.iter().sum::<i32>());
         assert!(!s.reasons.for_it().is_empty());
         assert_eq!(p.sphere.cell_at(s.place), s.cell);
@@ -333,6 +358,10 @@ fn sites_stand_apart_on_dry_land_and_say_why() {
         assert_eq!(p.site(s.id), Some(s));
         assert!(k == 0 || sites[k - 1].score() >= s.score());
         by_cell[s.cell.index()].push(s);
+    }
+    for c in p.sphere.cells() {
+        assert_eq!(p.sites_in(c).count(), by_cell[c.index()].len());
+        assert!(p.sites_in(c).all(|s| s.cell == c));
     }
     for s in sites {
         let ring = p.sphere.neighbours(s.cell).iter().chain([&s.cell]);
@@ -382,6 +411,46 @@ fn a_way_is_as_long_there_and_back_but_for_the_climb() {
     assert_eq!(near[0], (first[0].cell, 0.0));
     let days = p.days_from(first[0].cell);
     assert_eq!(near.len(), days.iter().filter(|d| **d <= 3.0).count());
+}
+
+#[test]
+fn boats_reach_other_lands_from_harbour_to_harbour_and_only_if_asked_for() {
+    let p = planet();
+    let from = p.first_sites().expect("four sites")[0];
+    let land = |c: CellId| p.continent[c.index()];
+    let mut others = p.sites().iter().filter(|s| land(s.cell) == Some(1));
+    let to = others.next().expect("a second continent");
+    assert_eq!(p.travel(from.place, to.place), None);
+    assert_eq!(p.travel_with(from.place, to.place, &p.boats(0.5)), None);
+
+    let boats = p.boats(6.0);
+    let there = p.travel_with(from.place, to.place, &boats).expect("a way");
+    let back = p.travel_with(to.place, from.place, &boats).expect("a way");
+    let climb = (p.height[to.cell.index()] - p.height[from.cell.index()]) / 1_000.0;
+    assert!((there.km - back.km).abs() < 1e-6 && there.days_at_sea > 0.0);
+    // Boats do not climb: from harbour to harbour that part is lost.
+    assert!((there.days - back.days - (UP - DOWN) * climb).abs() < 1.0);
+    assert_eq!(there.cells.first(), Some(&from.cell));
+    assert_eq!(there.cells.last(), Some(&to.cell));
+    for pair in there.cells.windows(2) {
+        assert!(p.sphere.neighbours(pair[0]).contains(&pair[1]), "{pair:?}");
+        for (land, sea) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+            let leaves = p.is_land(land) && p.sea[sea.index()];
+            assert!(!leaves || boats.harbours.contains(&land), "{land}");
+        }
+    }
+    // On one land and without a harbour it is the way on foot.
+    let near = p
+        .sites()
+        .iter()
+        .find(|s| land(s.cell) == land(from.cell) && s.id != from.id);
+    let near = near.expect("another site").place;
+    let mut none = p.boats(6.0);
+    none.harbours.clear();
+    assert_eq!(
+        p.travel_with(from.place, near, &none),
+        p.travel(from.place, near)
+    );
 }
 
 fn moved(from: Dir, east_m: f64, north_m: f64) -> Dir {
@@ -445,4 +514,126 @@ fn a_ground_is_cut_from_the_planet_and_its_rivers_run_down() {
         with_sea += usize::from(g.shore);
     }
     assert!(with_river > 10 && with_sea > 3, "{with_river} {with_sea}");
+}
+
+#[test]
+fn every_site_knows_the_climate_of_its_place_by_its_own_seasons() {
+    let p = planet();
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut north, mut south) = (0, 0);
+    for s in p.sites() {
+        let here = &s.climate;
+        assert_eq!(here.southern, p.is_southern(s.place));
+        let lat = lat_lon(s.place).0.abs();
+        if lat > 25.0 {
+            assert!(here.warmth_c[1] > here.warmth_c[3], "{}: {here:?}", s.id);
+            *(if here.southern {
+                &mut south
+            } else {
+                &mut north
+            }) += 1;
+        }
+        let usual = &s.homeland.profile().climate;
+        assert!((here.mean_c - usual.mean_c - here.off.warmer_c).abs() < 1e-9);
+        assert!((here.normal_year_um / usual.normal_year_um - here.off.rain).abs() < 1e-9);
+        assert!((here.season_rain.iter().sum::<f64>() - 4.0).abs() < 1e-9);
+        // A year of the cell itself, but for its height and its neighbours' share.
+        let cell = p.mean_warmth(s.cell);
+        assert!(
+            (here.mean_c - cell).abs() < 12.0,
+            "{}: {cell} {here:?}",
+            s.id
+        );
+        assert_eq!(
+            here.winter.is_some(),
+            here.year_swing_c * 0.985 > here.mean_c
+        );
+        assert!(
+            seen.insert(here.mean_c.to_bits()),
+            "{} is like another",
+            s.id
+        );
+    }
+    assert!(north > 500 && south > 500, "{north} {south}");
+}
+
+/// Gate W2.
+const W2_SEEDS: u64 = 10;
+const W2_YEARS: u32 = 1000;
+const W2_SETTLEMENTS: usize = 300;
+const W2_OF_TEN: usize = 8;
+
+fn counts(village: &Settlement) -> &Counts {
+    match &village.life {
+        Life::Coarse(far) => &far.counts,
+        Life::Full(_) => panic!("nobody looked at {}", village.id),
+    }
+}
+
+/// How many are lived in at the end, and what is wrong with their foundings.
+fn found_villages(seed: u64) -> (usize, Vec<String>) {
+    let mut land = Continent::new(Planet::new(seed)).expect("room for four villages");
+    land.advance_years(W2_YEARS, 1);
+    let mut wrong = land.audit();
+    let mut taken: BTreeMap<_, [i64; 3]> = BTreeMap::new();
+    for village in &land.villages()[4..] {
+        let founding = village.founded.as_ref().expect("founded by somebody");
+        let all = [
+            founding.people().count() as i64,
+            founding.food(),
+            founding.money(),
+        ];
+        // The books of the daughter begin with what her founders brought.
+        let counts = counts(village);
+        let brought = [all[0], counts.food.opening, counts.money.opening];
+        if brought != all || all.contains(&0) {
+            wrong.push(format!("{}: {all:?} went, {brought:?} came", village.id));
+        }
+        let sums = taken.entry(founding.mother).or_default();
+        sums.iter_mut()
+            .zip(all)
+            .for_each(|(sum, more)| *sum += more);
+        // The founding, those who set out, and at least one reason for it.
+        let chain = land.how_founded(village.id);
+        let from_mother = chain.get(1).is_some_and(|c| c.village == founding.mother);
+        if chain.len() < 3 || !from_mother {
+            wrong.push(format!("{}: founded without a cause", village.id));
+        }
+    }
+    for village in land.villages() {
+        let counts = counts(village);
+        let (heads, food) = (counts.census.founders, counts.food.founders);
+        let gave = [heads, food, counts.money.founders];
+        if gave != taken.remove(&village.id).unwrap_or_default() {
+            wrong.push(format!("{}: gave {gave:?}, not what they took", village.id));
+        }
+    }
+    let (living, all) = (land.living().count(), land.villages().len());
+    let people: i64 = land.living().map(|v| v.life.residents()).sum();
+    println!("seed {seed}: {living} settlements with {people} people, {all} founded in all");
+    (living, wrong)
+}
+
+#[test]
+fn w2_villages_found_villages() {
+    let next = AtomicU64::new(1);
+    let work = || {
+        let seeds = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
+        let seeds = seeds.take_while(|s| *s <= W2_SEEDS);
+        seeds.map(found_villages).collect::<Vec<_>>()
+    };
+    let all: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+        let other = scope.spawn(work);
+        let mut mine = work();
+        mine.extend(other.join().expect("the villages live"));
+        mine
+    });
+    assert_eq!(all.len() as u64, W2_SEEDS);
+    let wrong: Vec<&String> = all.iter().flat_map(|(_, wrong)| wrong).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let enough = all.iter().filter(|(n, _)| *n >= W2_SETTLEMENTS).count();
+    assert!(
+        enough >= W2_OF_TEN,
+        "{enough} of {W2_SEEDS} seeds have {W2_SETTLEMENTS} settlements"
+    );
 }

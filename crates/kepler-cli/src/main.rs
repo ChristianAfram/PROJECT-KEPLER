@@ -9,6 +9,8 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod compare;
+mod many;
 mod planet;
 mod realm;
 
@@ -50,7 +52,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 74] = [
+const KINDS: [&str; 75] = [
     "founding",
     "command",
     "weather-turned",
@@ -125,6 +127,7 @@ const KINDS: [&str; 74] = [
     "shrine-ruined",
     "feast-held",
     "god-forgotten",
+    "counted",
 ];
 
 #[derive(Parser)]
@@ -274,7 +277,9 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5.
+    /// Time a fresh world against gate G5, many far settlements against gate E1 or the
+    /// villages of a planet against gate W3, or hold the coarse model against the full
+    /// one.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -283,6 +288,21 @@ enum Action {
         /// The homeland, or all of them.
         #[arg(long, default_value = "valley")]
         land: Lands,
+        /// Time so many settlements of the coarse model, in all lands by turns, the
+        /// first of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        settlements: Option<u32>,
+        /// Hold the coarse model against the full one over so many seeds of every land,
+        /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
+        #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
+        compare: Option<u32>,
+        /// Time the villages that found each other on the planet of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land")]
+        world: bool,
+        /// Threads for `--settlements`, `--compare` and `--world`. The result is the
+        /// same on any number.
+        #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
     },
     /// Make up a planet from a seed: its main numbers, and a map of it. Changes no
     /// world.
@@ -564,10 +584,25 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             saved.write(file).map_err(|e| explain(e, file))?;
             format!("loaded {} into {}\n", from.display(), file.display())
         }
-        Action::Bench { years, seed, land } => {
-            return Ok(match land {
-                Lands::One(land) => bench(*years, *seed, *land),
-                Lands::All => realm::bench(*years, *seed),
+        Action::Bench {
+            years,
+            seed,
+            land,
+            settlements,
+            compare,
+            world,
+            threads,
+        } => {
+            if *world {
+                return many::world(*years, *seed, *threads);
+            }
+            if let Some(seeds) = compare {
+                return Ok(compare::bench(*seeds, *years, *threads));
+            }
+            return Ok(match (settlements, land) {
+                (Some(settlements), _) => many::bench(*settlements, *years, *seed, *threads),
+                (None, Lands::One(land)) => bench(*years, *seed, *land),
+                (None, Lands::All) => realm::bench(*years, *seed),
             });
         }
         Action::Planet { seed, map, json } => planet::show(*seed, map.as_deref(), *json)?,
@@ -1353,6 +1388,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::ShrineRuined { .. } => 71,
         EventKind::FeastHeld { .. } => 72,
         EventKind::GodForgotten { .. } => 73,
+        EventKind::Counted(_) => 74,
     };
     KINDS[index]
 }

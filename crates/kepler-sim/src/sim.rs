@@ -71,6 +71,10 @@ impl Sim {
         self.advance(years * YEAR);
     }
 
+    pub(crate) fn tell(&mut self, news: impl FnOnce(&mut World)) {
+        news(&mut self.world);
+    }
+
     pub(crate) fn into_world(self) -> World {
         self.world
     }

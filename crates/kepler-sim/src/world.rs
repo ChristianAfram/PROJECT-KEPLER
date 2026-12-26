@@ -429,7 +429,7 @@ impl World {
     }
 
     /// What newborns and newcomers are called.
-    fn names(&self) -> &'static Names {
+    pub(crate) fn names(&self) -> &'static Names {
         if self.works.since > 0 {
             Names::of_old()
         } else {
@@ -979,7 +979,7 @@ impl World {
     }
 
     /// The only way to get a plot, so that `holders` misses nobody.
-    fn take_plot(&mut self, home: HouseholdId, plot: u32) {
+    pub(crate) fn take_plot(&mut self, home: HouseholdId, plot: u32) {
         self.households[home.index()].plot = Some(plot);
         self.holders.insert(plot, home);
     }
@@ -1060,7 +1060,7 @@ impl World {
     }
 
     /// Add to the person list and household. Ids are handed out in order.
-    fn enrol(&mut self, person: Person) {
+    pub(crate) fn enrol(&mut self, person: Person) {
         assert_eq!(person.id.index(), self.people.len());
         self.households[person.household.index()]
             .members
@@ -1141,23 +1141,28 @@ impl World {
             left: t.left,
             arrived: t.arrived,
         });
+        self.begin_month();
+    }
+
+    pub(crate) fn begin_month(&mut self) {
         self.tally = MonthTally {
-            rain_before: rained,
+            rain_before: self.water.volume(Water::Sky) + self.water.volume(Water::Summoned),
             ..MonthTally::default()
         };
     }
 
-    /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
-    pub(crate) fn found(seed: u64, valley: &Valley, tradition: Tradition) -> Self {
+    /// The land as its founders find it at the turn of a year, `now`, before any of
+    /// them is entered.
+    pub(crate) fn untouched(seed: u64, valley: &Valley, tradition: Tradition, now: Tick) -> Self {
         let profile = valley.homeland.profile();
         let waters = &profile.waters;
         let founding = EventId(0);
         let mut events = EventLog::default();
-        events.push(0, EventKind::Founding, &[], &[], None, false);
+        events.push(now, EventKind::Founding, &[], &[], None, false);
         // The weather the founders found was not of their making: a root.
         let regime = Regime::Normal;
         let weather = events.push(
-            0,
+            now,
             EventKind::WeatherTurned { regime },
             &[],
             &[],
@@ -1165,7 +1170,7 @@ impl World {
             false,
         );
         let start = WaterMark {
-            tick: 0,
+            tick: now,
             soil_permille: waters.soil_permille as i32,
             river_level_mm: 800,
             rained_um: 0,
@@ -1179,7 +1184,7 @@ impl World {
         let mut world = Self {
             seed,
             homeland: valley.homeland,
-            tick: 0,
+            tick: now,
             land,
             weather: WeatherState {
                 regime,
@@ -1258,7 +1263,21 @@ impl World {
             gods: None,
             on_a_road: false,
         };
+        for (bucket, um) in [
+            (Water::Soil, SOIL_CAPACITY_UM * waters.soil_permille / 1000),
+            (Water::Groundwater, waters.groundwater_um),
+            (Water::River, waters.river_um),
+        ] {
+            world.water.transfer(Water::Founding, bucket, um);
+        }
+        world
+    }
 
+    /// The founding: tick 0, some 50 households, 200 people, a stocked granary.
+    pub(crate) fn found(seed: u64, valley: &Valley, tradition: Tradition) -> Self {
+        let profile = valley.homeland.profile();
+        let founding = EventId(0);
+        let mut world = Self::untouched(seed, valley, tradition, 0);
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
             let surnames = world.names().surnames;
@@ -1283,13 +1302,6 @@ impl World {
         world
             .money
             .transfer(Money::Founding, Money::Treasury, profile.founding.treasury);
-        for (bucket, um) in [
-            (Water::Soil, SOIL_CAPACITY_UM * waters.soil_permille / 1000),
-            (Water::Groundwater, waters.groundwater_um),
-            (Water::River, waters.river_um),
-        ] {
-            world.water.transfer(Water::Founding, bucket, um);
-        }
         // Founded in midwinter: enough until the first harvest, and some spare.
         let grain = world.daily_need() * profile.founding.grain_months * MONTH / DAY;
         world.food.transfer(Food::Founding, Food::Granary, grain);

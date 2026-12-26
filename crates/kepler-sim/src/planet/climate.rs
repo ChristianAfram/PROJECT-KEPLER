@@ -32,7 +32,7 @@ const SWING: [(f64, f64); 5] = [
     (90.0, 20.0),
 ];
 /// Colder by this for every metre of height.
-const PER_METRE: f64 = 0.0055;
+pub(super) const PER_METRE: f64 = 0.0055;
 /// Degrees by which a strong wind from the south warms the north.
 const CARRIED: f64 = 5.0;
 /// Degrees of latitude by which the belts follow the sun, spring first.

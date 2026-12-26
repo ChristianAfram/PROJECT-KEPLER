@@ -8,9 +8,11 @@
 //!
 //! What happened to people beyond the settlement comes from a coarser model. The
 //! sentence says that they were away, and `line` marks it `(approximate)`;
-//! whoever uses `describe` alone must do so too.
+//! whoever uses `describe` alone must do so too. So does what happened in the
+//! settlement while it was only counted.
 
 use crate::clock::Tick;
+use crate::coarse::log::Told;
 use crate::commands::{Command, Mark};
 use crate::customs::{Form, Lesson};
 use crate::events::{
@@ -25,10 +27,22 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {
     let mut words = capitalise(sentence(world, event));
-    if event.approximate && !event.people.is_empty() {
+    if event.approximate && !event.people.is_empty() && !while_counted(world, event) {
         words += &format!(", away from {}", place(world));
     }
     words
+}
+
+/// Whether it happened, or was found, where people live, but while they were only
+/// counted: then that is the first thing it cites.
+fn while_counted(world: &World, event: &Event) -> bool {
+    let first = event.causes.first().and_then(|c| world.events.get(*c));
+    first.is_some_and(|c| {
+        matches!(
+            c.kind,
+            EventKind::Counted(Told::TakenOver { .. } | Told::Starved { .. } | Told::Looked { .. })
+        )
+    })
 }
 
 /// `describe` with id and date in front: `e123 Y4 M09 D30  The harvest ...`.
@@ -53,6 +67,7 @@ fn place(world: &World) -> &'static str {
 fn sentence(world: &World, event: &Event) -> String {
     match &event.kind {
         EventKind::Founding => format!("a village was founded in {}", place(world)),
+        EventKind::Counted(told) => told.sentence(),
         EventKind::Command(command) => command_sentence(world, event, God::You, *command),
         EventKind::RivalDeed(command) => command_sentence(world, event, God::Rival, *command),
 
@@ -1090,6 +1105,7 @@ mod tests {
                 EventKind::GodForgotten { god },
             ]);
         }
+        kinds.extend(Told::one_of_each().into_iter().map(EventKind::Counted));
         for source in FoodSource::ALL {
             kinds.push(EventKind::FoodWon {
                 source,
