@@ -11,11 +11,11 @@ use std::collections::BTreeSet;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{Date, YEAR};
-use kepler_sim::stories::{Story, stories};
+use kepler_sim::stories::{Story, StoryKind, stories};
 use kepler_sim::{EventId, PersonId, World};
 
 use super::look::{Appear, Icon, Tip, capitals, icon_button};
-use super::{PointerOnUi, Selection, button, chronicle, label, theme};
+use super::{PointerOnUi, Selection, button, chronicle, faith, label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::Rig;
 use crate::crowd::PersonMark;
@@ -83,11 +83,90 @@ struct List;
 #[derive(Component, Clone, Copy)]
 struct Asks(Want);
 
-/// "Year 15 to year 23, still going".
-fn span(story: &Story) -> String {
+/// "The valley, year 15 to year 23, still going".
+fn span(world: &World, story: &Story) -> String {
+    let land = faith::raised(world.homeland.profile().place);
     let (from, until) = (Date::at(story.from).year, Date::at(story.until).year);
     let ended = if story.ended { "ended" } else { "still going" };
-    format!("Year {from} to year {until}, {ended}")
+    format!("{land}, year {from} to year {until}, {ended}")
+}
+
+/// What is still going stands out from what is over.
+fn standing(story: &Story) -> Color {
+    if story.ended {
+        theme::QUIET
+    } else {
+        theme::ACTIVE
+    }
+}
+
+/// A sentence without the words that date it from the one before.
+fn undated(text: &str) -> Option<&str> {
+    let fixed = [
+        "And ",
+        "That same day ",
+        "Within the month ",
+        "That winter ",
+        "That spring ",
+        "That summer ",
+        "That autumn ",
+        "Later that winter ",
+        "Later that spring ",
+        "Later that summer ",
+        "Later that autumn ",
+        "The next winter ",
+        "The next spring ",
+        "The next summer ",
+        "The next autumn ",
+    ];
+    if let Some(rest) = fixed.iter().find_map(|opener| text.strip_prefix(opener)) {
+        return Some(rest);
+    }
+    if let Some(rest) = text.strip_prefix("In the ") {
+        return rest.split_once(", ").map(|(_, rest)| rest);
+    }
+    let (count, rest) = text.split_once(" later ")?;
+    // "Four years later", but not somebody's name further on.
+    let years = count.ends_with(" years") && count.split(' ').count() == 2;
+    years.then_some(rest)
+}
+
+/// How a story began, its turn and where it stands, in the sim's sentences. A
+/// sentence that follows one left out is dated by its year instead.
+fn preview(world: &World, story: &Story) -> String {
+    let at = |wanted: &dyn Fn(EventId) -> bool| story.told.iter().position(|s| wanted(s.event));
+    let turn = at(&|id| id == story.turn);
+    // Where the title is what somebody did about the turn.
+    let answer = match story.kind {
+        StoryKind::Rival => at(&|id| {
+            let event = world.events.get(id);
+            event.is_some_and(|e| e.causes.contains(&story.turn))
+        }),
+        _ => None,
+    };
+    let last = story.told.len().checked_sub(1);
+    let beats: BTreeSet<usize> = [Some(0), turn, answer, last]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut before = None;
+    let mut lines = Vec::new();
+    for n in beats {
+        let Some(sentence) = story.told.get(n) else {
+            continue;
+        };
+        let follows = before.map_or(n == 0, |b| b + 1 == n);
+        before = Some(n);
+        let text = &sentence.text;
+        let dated = (!follows).then(|| undated(text)).flatten();
+        lines.push(match (dated, world.events.get(sentence.event)) {
+            (Some(rest), Some(event)) => {
+                format!("In year {}, {rest}", Date::at(event.tick).year)
+            }
+            _ => text.clone(),
+        });
+    }
+    lines.join(" ")
 }
 
 /// The stories that went on in the year that just ended and were not told of,
@@ -420,18 +499,12 @@ fn refresh(
         words(
             &mut commands,
             block,
-            &span(story),
+            &span(world, story),
             theme::SMALL,
-            theme::ACTIVE,
+            standing(story),
         );
-        let two: Vec<&str> = story.told.iter().take(2).map(|s| s.text.as_str()).collect();
-        words(
-            &mut commands,
-            block,
-            &two.join(" "),
-            theme::BODY,
-            theme::SOFT,
-        );
+        let told = preview(world, story);
+        words(&mut commands, block, &told, theme::BODY, theme::SOFT);
     }
     if tales.stories.len() > tales.limit {
         commands.spawn((button("Show more"), asks(Want::Older), ChildOf(list)));
@@ -443,7 +516,13 @@ fn spawn_story(commands: &mut Commands, list: Entity, world: &World, story: &Sto
     commands.spawn((button("All stories"), asks(Want::List), ChildOf(back)));
     let block = commands.spawn((column(4.0), ChildOf(list))).id();
     words(commands, block, &story.title, 24.0, theme::INK);
-    words(commands, block, &span(story), theme::SMALL, theme::ACTIVE);
+    words(
+        commands,
+        block,
+        &span(world, story),
+        theme::SMALL,
+        standing(story),
+    );
     // Each sentence leads to the event it tells of.
     let told = commands.spawn((column(8.0), ChildOf(list))).id();
     for sentence in &story.told {
@@ -553,9 +632,9 @@ mod tests {
         let shown = texts(&mut app);
         let first = &all[0];
         assert!(shown.contains(&first.title));
-        assert!(shown.contains(&span(first)));
-        let last = &first.told.last().expect("told").text;
-        assert!(!shown.contains(last), "two lines only");
+        let world = app.world().resource::<Timeline>().world();
+        assert!(shown.contains(&span(world, first)));
+        assert!(shown.contains(&preview(world, first)));
         want(&mut app, Want::Read(first.events[0]));
         let shown = texts(&mut app);
         for sentence in &first.told {
@@ -569,6 +648,61 @@ mod tests {
         assert_eq!(
             *app.world().resource::<Selection>(),
             Selection::Person(first.people[0])
+        );
+    }
+
+    #[test]
+    fn a_preview_tells_how_it_began_its_turn_and_where_it_stands() {
+        let realm = lived();
+        let world = realm.land(Homeland::Valley);
+        let all = stories(world);
+        let mut answered = false;
+        for story in &all {
+            let told = preview(world, story);
+            let has = |n: usize| {
+                let text = story.told[n].text.as_str();
+                told.contains(undated(text).unwrap_or(text))
+            };
+            assert!(has(0) && has(story.told.len() - 1), "{told}");
+            let turn = story.told.iter().position(|s| s.event == story.turn);
+            assert!(turn.is_none_or(has), "{}: {told}", story.title);
+            if story.kind == StoryKind::Rival {
+                assert!(
+                    told.contains("forgive")
+                        || told.contains("cast out")
+                        || told.contains("blame")
+                        || told.contains("feud"),
+                    "{}: {told}",
+                    story.title
+                );
+                answered = true;
+            }
+            let span = span(world, story);
+            assert!(span.starts_with("The valley, year "), "{span}");
+            assert_eq!(span.ends_with("still going"), !story.ended);
+        }
+        assert!(answered, "nothing a rival would not forgive");
+    }
+
+    #[test]
+    fn a_sentence_that_leans_on_a_skipped_one_loses_its_opener() {
+        for (text, rest) in [
+            (
+                "Four years later Aldo and Beatrix fell in love.",
+                "Aldo and Beatrix fell in love.",
+            ),
+            (
+                "That same day Beatrix would not forgive Rosa.",
+                "Beatrix would not forgive Rosa.",
+            ),
+            ("In the winter of year 12, Aldo built.", "Aldo built."),
+            ("Later that spring Aldo left.", "Aldo left."),
+        ] {
+            assert_eq!(undated(text), Some(rest));
+        }
+        assert_eq!(
+            undated("The two houses have not made peace to this day."),
+            None
         );
     }
 
