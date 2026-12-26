@@ -42,6 +42,7 @@ use kepler_sim::{
 use crate::moving::{Leave, time_is_seen};
 use crate::screen::time_passes;
 
+pub(crate) mod walk;
 pub mod worlds;
 
 /// Multiples of the base rate: 1x is one sim minute per real second, which is
@@ -110,6 +111,8 @@ pub struct Timeline {
     carry: f64,
     /// The file it was read from, if that holds other branches as well.
     kept: Option<Arc<save::Saved>>,
+    /// Set if this is a village of a world of many.
+    walk: Option<walk::Walk>,
 }
 
 impl Timeline {
@@ -139,6 +142,7 @@ impl Timeline {
             resume: 1,
             carry: 0.0,
             kept: None,
+            walk: None,
         }
     }
 
@@ -199,6 +203,11 @@ impl Timeline {
         true
     }
 
+    /// The scene stands: whatever looks at a land when it is new looks once more.
+    pub(crate) fn look_again(&mut self) {
+        self.visit += 1;
+    }
+
     /// Changes with every successful [`Self::show`].
     pub fn visit(&self) -> u32 {
         self.visit
@@ -236,11 +245,24 @@ impl Timeline {
 
     /// An intervention in the shown land: logged by the sim, visible as an event.
     pub fn command(&mut self, command: Command) -> EventId {
+        if let Some(event) = self.walk_command(command) {
+            return event;
+        }
         self.held.apply(self.shown(), command)
     }
 
     /// Run the same systems at once, without drawing the time in between.
     pub fn skip(&mut self, ticks: Tick) {
+        let now = self.world().tick;
+        if let Some(walk) = &mut self.walk {
+            walk.skip(now + ticks);
+        }
+        self.pass(ticks);
+    }
+
+    fn pass(&mut self, ticks: Tick) {
+        let now = self.world().tick;
+        let ticks = self.walk.as_ref().map_or(ticks, |w| w.may(now, ticks));
         self.held.advance(ticks);
     }
 
@@ -249,8 +271,9 @@ impl Timeline {
         self.carry += (real_seconds * f64::from(self.speed)).min(MAX_STEP);
         let whole = self.carry.floor();
         self.carry -= whole;
-        self.held.advance(whole as Tick);
-        whole > 0.0
+        let before = self.world().tick;
+        self.pass(whole as Tick);
+        self.world().tick > before
     }
 }
 

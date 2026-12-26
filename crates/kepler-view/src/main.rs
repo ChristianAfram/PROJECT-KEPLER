@@ -14,6 +14,7 @@ use kepler_view::bridge::{Moment, install, install_realm, realm_among, world_amo
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::globe::Start;
+use kepler_view::globe::down::trip::Trip;
 use kepler_view::globe::many::{Many, Night, kept};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::screen::Screen;
@@ -106,6 +107,10 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 900)]
     height: u32,
+    /// Fly over the first village of --many, to these heights in turn, kilometres.
+    /// With --shot a numbered picture is taken at each.
+    #[arg(long, value_delimiter = ',', requires = "many", requires = "frames")]
+    trip: Vec<f64>,
     /// Quit after this many frames and report frame times. Turns vsync off.
     #[arg(long)]
     frames: Option<u32>,
@@ -291,6 +296,10 @@ fn main() -> AppExit {
     let kept = kept.and_then(|settings| settings.quality);
     app.insert_resource(Setting::new(quality.map_or(kept, Choice::fixed)));
     app.insert_resource(Tour(args.visit));
+    app.insert_resource(Trip {
+        heights: args.trip,
+        shot: args.shot.clone(),
+    });
     let end = app
         .add_plugins(
             DefaultPlugins

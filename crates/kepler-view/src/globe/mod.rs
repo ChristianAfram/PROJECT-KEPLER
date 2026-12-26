@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -28,13 +28,16 @@ use kepler_sim::planet::{Ground as Land, Planet, Site};
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
+use crate::capture::Capture;
 use crate::screen::Screen;
 
 pub mod camera;
 mod clouds;
 mod colour;
 pub mod cube;
+pub mod dale;
 pub mod data;
+pub mod down;
 mod hud;
 pub mod lod;
 pub mod many;
@@ -182,17 +185,36 @@ fn minutes(hour: &Hour, timeline: Option<&Timeline>) -> f64 {
     hour.0.unwrap_or_else(|| timeline.map_or(0.0, |t| t.now()))
 }
 
+/// Nothing is left of the planet that was shown.
+fn take_down(world: &mut World) {
+    let mut all = world.query_filtered::<Entity, With<OfGlobe>>();
+    let all: Vec<Entity> = all.iter(world).collect();
+    for entity in all {
+        // A parent may have taken it along already.
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut settled) = world.get_resource_mut::<Settled>() {
+        settled.0 = true;
+    }
+    world.remove_resource::<Scene>();
+    world.remove_resource::<Atlas>();
+    if let Some(mut watched) = world.get_resource_mut::<many::Watched>() {
+        watched.0 = None;
+    }
+}
+
 /// Put the globe up or take it down as the screen changes.
 fn open_close(
     mut commands: Commands,
     screen: Option<Res<Screen>>,
     cameras: Query<Entity, With<GlobeCamera>>,
     mut village: Query<(Entity, &mut Camera), With<MainCamera>>,
-    all: Query<Entity, With<OfGlobe>>,
     mut settled: ResMut<Settled>,
-    watched: Option<ResMut<many::Watched>>,
+    down: Option<Res<down::Down>>,
 ) {
-    let wanted = up(screen);
+    let wanted = down::is_drawn(screen, down);
     let is_up = !cameras.is_empty();
     if wanted == is_up {
         return;
@@ -213,16 +235,8 @@ fn open_close(
     }
     settled.0 = !wanted;
     if !wanted {
-        for entity in &all {
-            commands.entity(entity).despawn();
-        }
-        commands.remove_resource::<Scene>();
-        commands.remove_resource::<Atlas>();
-        // The thread of a world of many writes it to disk, and ends.
-        commands.remove_resource::<many::Many>();
-        if let Some(mut watched) = watched {
-            watched.0 = None;
-        }
+        commands.queue(many::let_go);
+        commands.queue(take_down);
         return;
     }
     commands.spawn((
@@ -274,6 +288,7 @@ fn prepare(
     meshes: Option<ResMut<Assets<Mesh>>>,
     clouds: Option<ResMut<Assets<Cloud>>>,
     skies: Option<ResMut<Assets<Sky>>>,
+    mut down: ResMut<down::Down>,
 ) {
     if scene.is_some() {
         return;
@@ -341,8 +356,16 @@ fn prepare(
         view = GlobeView::over(target, height);
         view.heading = heading.map_or(view.heading, f64::to_radians);
         view.tilt = tilt.map_or(view.tilt, f64::to_radians);
+        let mut lower = view;
+        lower.height_km = height;
+        down.then = (height < camera::NEAREST_KM && many.is_some()).then_some(lower);
     }
-    commands.insert_resource(Orbit::at(view));
+    let mut orbit = Orbit::at(view);
+    if start.view.is_some() && many.is_some() {
+        // It falls there from a little above, as a player would come.
+        orbit.shown.height_km = view.height_km * 1.1;
+    }
+    commands.insert_resource(orbit);
 
     let clouds_image = images.add(material::cloud_cube(made.clouds.clone(), clouds::SIZE));
     let radius = (kepler_sim::planet::RADIUS_KM + CLOUD_HEIGHT_KM) as f32;
@@ -379,8 +402,8 @@ fn prepare(
 }
 
 /// The pose of the eye over the ground as it is seen.
-fn pose_of(world: &Atlas, view: &GlobeView) -> camera::Pose {
-    view.pose(|d| world.terrain.surface_km(d))
+fn pose_of(world: &Atlas, orbit: &Orbit) -> camera::Pose {
+    orbit.pose(|d| world.terrain.surface_km(d))
 }
 
 fn fly(
@@ -388,24 +411,36 @@ fn fly(
     world: Option<Res<Atlas>>,
     timeline: Option<Res<Timeline>>,
     hour: Res<Hour>,
+    (near, plan): (Res<down::Near>, Option<Res<Capture>>),
     orbit: Option<ResMut<Orbit>>,
-    mut camera: Query<&mut Transform, (With<GlobeCamera>, Without<Sunlight>)>,
+    mut camera: Query<(&mut Transform, &mut Projection), (With<GlobeCamera>, Without<Sunlight>)>,
     mut light: Query<&mut Transform, With<Sunlight>>,
 ) {
     let (Some(world), Some(mut orbit)) = (world, orbit) else {
         return;
     };
-    orbit.follow(f64::from(time.delta_secs().min(0.1)));
-    let pose = pose_of(&world, &orbit.shown);
+    // Nobody sees the way of an unattended run, whose frames are slow.
+    let most = if plan.is_some_and(|p| p.frames.is_some()) {
+        1.0
+    } else {
+        0.1
+    };
+    if orbit.led.is_none() {
+        orbit.follow(f64::from(time.delta_secs().min(most)));
+    }
+    let pose = pose_of(&world, &orbit);
     let (eye, forward, upward) = lod::eye_in_picture(&pose);
-    for mut at in &mut camera {
+    for (mut at, mut projection) in &mut camera {
+        if let Projection::Perspective(lens) = &mut *projection
+            && lens.fov != pose.lens as f32
+        {
+            lens.fov = pose.lens as f32;
+        }
         *at = Transform::from_translation(eye.as_vec3())
             .looking_to(forward.as_vec3(), upward.as_vec3());
     }
-    let towards = cube::render_f32(sun::direction(
-        minutes(&hour, timeline.as_deref()),
-        world.meridian,
-    ));
+    let own = sun::direction(minutes(&hour, timeline.as_deref()), world.meridian);
+    let towards = cube::render_f32(near.sun(own));
     for mut at in &mut light {
         at.look_to(-towards, towards.any_orthonormal_vector());
     }
@@ -437,7 +472,7 @@ fn stream(
     scene: Option<ResMut<Scene>>,
     orbit: Option<Res<Orbit>>,
     timeline: Option<Res<Timeline>>,
-    (hour, many): (Res<Hour>, Option<Res<many::Many>>),
+    (hour, many, near): (Res<Hour>, Option<Res<many::Many>>, Res<down::Near>),
     window: Query<&Window>,
     mut settled: ResMut<Settled>,
     mut visible: Query<&mut Visibility>,
@@ -458,11 +493,11 @@ fn stream(
         .iter()
         .next()
         .map_or(Vec2::new(1600.0, 900.0), |w| w.physical_size().as_vec2());
-    let pose = pose_of(&world, &orbit.shown);
-    let sight = lod::Sight::of(&pose, f64::from(size.x), f64::from(size.y), LENS);
+    let pose = pose_of(&world, &orbit);
+    let sight = lod::Sight::of(&pose, f64::from(size.x), f64::from(size.y), pose.lens);
 
     // The season turns slowly: told to every square when it can be seen.
-    let season = Vec4::from_array(sun::seasons(minutes(&hour, timeline.as_deref())));
+    let season = near.season(sun::seasons(minutes(&hour, timeline.as_deref())));
     if season.distance(scene.season) > 0.02 {
         scene.season = season;
         for square in scene.squares.values() {
@@ -569,7 +604,7 @@ fn stream(
     }
     let done = choice.want.is_empty() && busy == 0 && uploads == 0;
     if done && !settled.0 {
-        info!(
+        debug!(
             "the planet: {} squares shown, {} kept",
             choice.show.len(),
             scene.squares.len()
@@ -641,12 +676,12 @@ impl Plugin for GlobePlugin {
                     (prepare, fly, stream)
                         .chain()
                         .in_set(Globe::Picture)
-                        .run_if(|screen: Option<Res<Screen>>| up(screen)),
+                        .run_if(down::is_drawn),
                 )
                     .chain()
-                    .in_set(Phase::Show),
+                    .after(Phase::Show),
             )
-            .add_plugins((hud::HudPlugin, many::ManyPlugin));
+            .add_plugins((hud::HudPlugin, many::ManyPlugin, down::DownPlugin));
     }
 }
 
@@ -655,6 +690,10 @@ pub struct GlobePicturePlugin;
 
 impl Plugin for GlobePicturePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(material::GlobeMaterialsPlugin);
+        embedded_asset!(app, "veil.wesl");
+        app.add_plugins((
+            material::GlobeMaterialsPlugin,
+            UiMaterialPlugin::<down::Veil>::default(),
+        ));
     }
 }

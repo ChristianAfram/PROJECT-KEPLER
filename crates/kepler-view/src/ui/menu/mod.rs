@@ -18,8 +18,8 @@ use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
-use crate::globe::many::Many;
-use crate::globe::many::kept::is_many;
+use crate::globe::many::kept::{Keeping, is_many};
+use crate::globe::many::{Many, let_go, save_now};
 use crate::keys::{Act, Acts, Keys};
 use crate::quality::Quality;
 use crate::screen::{Bare, Screen};
@@ -420,6 +420,7 @@ fn act_on(world: &mut World, what: Do) {
             }
         }
         Do::Many => {
+            let_go(world);
             let seed = clock_seed();
             let many = match world.get_resource::<Worlds>() {
                 Some(worlds) => worlds.found_many(seed, name_for(seed)),
@@ -474,6 +475,11 @@ fn act_on(world: &mut World, what: Do) {
             world.resource_mut::<Screen>().set_if_neq(screen);
         }
         Do::Save if kept(world) => save_by_hand(world),
+        Do::Save if walks(world) => {
+            let before = world.get_resource::<Worlds>().map(|w| w.saves);
+            world.resource_mut::<Menu>().manual = before;
+            save_now(world);
+        }
         Do::Save => notice(world, "This world is not kept".into()),
         Do::SaveAndQuit => {
             if kept(world) {
@@ -571,6 +577,14 @@ fn act_on(world: &mut World, what: Do) {
             }
         }
     }
+}
+
+/// Somebody is down in a village of a world of many that is kept.
+pub(super) fn walks(world: &World) -> bool {
+    let many = world.get_resource::<Many>();
+    let walks = world.get_resource::<Timeline>();
+    walks.is_some_and(|t| t.village().is_some())
+        && many.is_some_and(|m| m.snapshot.keeping != Keeping::Not)
 }
 
 fn list_worlds(world: &mut World) {
@@ -678,6 +692,7 @@ fn to_title(world: &mut World) {
 /// Go on with a world of many that is on disk.
 fn watch_many(world: &mut World, path: &Path) {
     to_title(world);
+    let_go(world);
     let many = world.resource_mut::<Worlds>().open_many(path);
     world.insert_resource(many);
     world.insert_resource(Screen::Planet);

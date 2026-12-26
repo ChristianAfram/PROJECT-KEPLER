@@ -10,6 +10,10 @@
 //! the building stalls the frame. [`Timeline::show`] may also be called
 //! directly; everything follows it. Another world comes the same way, once
 //! [`Worlds`] has it ready.
+//!
+//! A village of a world of many is put together behind the planet's picture instead,
+//! with no panel: what stands of the last one goes a little at a time, and then each
+//! frame takes one step of [`Arrive`], see [`Moving::slowly`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,6 +50,14 @@ pub struct Arrive;
 /// Forgets what was about the land just left. Not run at startup.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Leave;
+
+/// How many steps [`Arrive`] has, and which of them is to run alone: on the way down
+/// to a village they are taken one in a frame. `None` runs them all.
+#[derive(Resource, Default)]
+struct Steps {
+    many: usize,
+    only: Option<usize>,
+}
 
 /// Order within [`Arrive`].
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -128,7 +140,13 @@ struct Veil {
 /// How many programs of the graphics card are still being prepared, told by the
 /// renderer. Until then things are missing from the picture.
 #[derive(Resource, Clone, Default)]
-struct Unprepared(Arc<AtomicUsize>);
+pub(crate) struct Unprepared(Arc<AtomicUsize>);
+
+impl Unprepared {
+    pub fn is_ready(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
+    }
+}
 
 fn tell_unprepared(cache: Option<Res<PipelineCache>>, told: Res<Unprepared>) {
     let waiting = cache.map_or(0, |c| c.waiting_pipelines().count());
@@ -149,12 +167,56 @@ pub struct Moving {
     since: Option<Instant>,
     /// The panel is up for a world that is not here yet.
     waiting: bool,
+    slow: Option<Slow>,
 }
+
+/// A land that is changed behind another picture.
+#[derive(Default)]
+struct Slow {
+    left: bool,
+    /// Entities of the old one that still stand.
+    old: Vec<Entity>,
+    step: usize,
+    /// Only take down, and build nothing.
+    clears: bool,
+    /// The longest that one frame was held up by it, milliseconds.
+    longest: f64,
+}
+
+/// No land is half built.
+pub(crate) fn stands(moving: Option<Res<Moving>>) -> bool {
+    moving.is_none_or(|m| !m.is_slow())
+}
+
+/// What a frame may spend on taking the old land down.
+const TAKING_DOWN: Duration = Duration::from_millis(2);
 
 impl Moving {
     /// The picture is of a land, not of the panel or of the land being left.
     pub fn settled(&self, travel: &Travel) -> bool {
-        self.veil.is_none() && travel.to.is_none()
+        self.veil.is_none() && travel.to.is_none() && self.slow.is_none()
+    }
+
+    /// Build the land now shown behind the picture of the planet, a step in a frame.
+    pub(crate) fn slowly(&mut self) {
+        self.slow = Some(Slow::default());
+    }
+
+    /// Take down what stands and build nothing in its place.
+    pub(crate) fn clear(&mut self) {
+        self.slow = Some(Slow {
+            clears: true,
+            ..default()
+        });
+    }
+
+    pub(crate) fn is_slow(&self) -> bool {
+        self.slow.is_some()
+    }
+
+    /// Have the shown land built again behind the panel, as when it is new.
+    pub(crate) fn again(&mut self) {
+        (self.built, self.slow) = (u32::MAX, None);
     }
 
     /// The panel is up: nobody sees what a key would do.
@@ -181,7 +243,25 @@ pub fn on_arrival<M>(
     if !app.is_plugin_added::<MovingPlugin>() {
         app.add_plugins(MovingPlugin);
     }
-    app.add_systems(Arrive, systems)
+    let mut steps = app.world_mut().resource_mut::<Steps>();
+    let step = steps.many;
+    steps.many += 1;
+    let its_turn = move |steps: Res<Steps>| steps.only.is_none_or(|only| only == step);
+    app.add_systems(Arrive, systems.run_if(its_turn))
+}
+
+/// Take one step of [`Arrive`]. Whether there was one left to take.
+fn step(world: &mut World, n: usize) -> bool {
+    if n >= world.resource::<Steps>().many {
+        return false;
+    }
+    let since = Instant::now();
+    world.resource_mut::<Steps>().only = Some(n);
+    let _ = world.try_run_schedule(Arrive);
+    world.resource_mut::<Steps>().only = None;
+    let took = since.elapsed().as_secs_f64() * 1000.0;
+    debug!("step {n} of arriving took {took:.1} ms");
+    true
 }
 
 fn cover(world: &mut World, under: Under, frames: u8) {
@@ -330,7 +410,52 @@ fn tell_progress(
     }
 }
 
+/// One frame's share of a change that nobody is to see.
+fn go_slowly(world: &mut World, mut slow: Slow) {
+    let since = Instant::now();
+    let mut done = false;
+    if !slow.left {
+        slow.left = true;
+        let _ = world.try_run_schedule(Leave);
+        let mut old = world.query_filtered::<Entity, With<OfLand>>();
+        slow.old = old.iter(world).collect();
+    } else if !slow.old.is_empty() {
+        while since.elapsed() < TAKING_DOWN
+            && let Some(entity) = slow.old.pop()
+        {
+            // A parent may have taken it along already.
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    } else if slow.clears {
+        done = true;
+    } else {
+        done = !step(world, slow.step);
+        slow.step += 1;
+    }
+    slow.longest = slow.longest.max(since.elapsed().as_secs_f64() * 1000.0);
+    if done {
+        if !slow.clears {
+            world.resource_mut::<Timeline>().look_again();
+        }
+        info!(
+            "{} steps behind the planet's picture, the longest {:.0} ms",
+            slow.step.saturating_sub(1),
+            slow.longest
+        );
+        let visit = world.resource::<Timeline>().visit();
+        world.resource_mut::<Moving>().built = visit;
+    } else {
+        world.resource_mut::<Moving>().slow = Some(slow);
+    }
+}
+
 fn go(world: &mut World) {
+    if let Some(slow) = world.resource_mut::<Moving>().slow.take() {
+        go_slowly(world, slow);
+        return;
+    }
     change_worlds(world);
     if world.resource::<Moving>().waiting {
         return;
@@ -457,6 +582,7 @@ impl Plugin for MovingPlugin {
         }
         app.insert_resource(unprepared)
             .init_resource::<Travel>()
+            .init_resource::<Steps>()
             .init_resource::<Moving>()
             .configure_sets(Arrive, (ArriveSet::Scans, ArriveSet::Build).chain())
             .add_systems(PostStartup, cover_first)
@@ -466,6 +592,8 @@ impl Plugin for MovingPlugin {
                     .after(InputSystems)
                     .before(InputFocusSystems::Dispatch),
             )
+            // What draws a land rests while that land is changed a step at a time.
+            .configure_sets(Update, Phase::Show.run_if(stands))
             .add_systems(PreStartup, |world: &mut World| {
                 let _ = world.try_run_schedule(Arrive);
             })

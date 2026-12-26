@@ -7,18 +7,31 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use kepler_sim::clock::YEAR;
+use kepler_sim::Command;
+use kepler_sim::clock::{Tick, YEAR};
 use kepler_sim::continent::keep::Card;
 
 use super::kept::{self, Keeper};
-use super::living::{Living, Pace, Snapshot, roomy};
+use super::living::{Guest, Living, Pace, Snapshot, roomy};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     Pace(Pace),
     Watch(Option<u32>),
     /// Minutes between two saves of a world that is kept.
     SaveEvery(u8),
+    /// Save it now.
+    Save,
+    /// Somebody comes to a village; the answer is [`Many::guest`].
+    Open(u32),
+    /// A power used there, at a minute of its clock.
+    Give(u32, Tick, Command),
+    /// How far whoever is there has lived, so that it can be saved as it is.
+    Lived(u32, Tick),
+    /// The month is over there. The answer is the next one.
+    Turn(u32),
+    /// Whoever walked there leaves, at that minute.
+    Leave(u32, Tick),
 }
 
 /// Where a world of many comes from.
@@ -31,12 +44,14 @@ enum Begin {
 const SHOWN_EVERY: Duration = Duration::from_millis(150);
 
 type Slot = Arc<Mutex<Option<Snapshot>>>;
+type Visit = Arc<Mutex<Option<Guest>>>;
 
 /// The world being watched; dropping it ends its thread.
 #[derive(Resource)]
 pub struct Many {
     asks: Sender<Ask>,
     slot: Slot,
+    visit: Visit,
     pub snapshot: Arc<Snapshot>,
     /// Counts the snapshots taken, to tell when one is new.
     pub taken: u64,
@@ -70,10 +85,12 @@ impl Many {
         let (asks, asked) = channel();
         let slot = Slot::default();
         let left = slot.clone();
+        let visit = Visit::default();
+        let guest = visit.clone();
         let path = keeper.as_ref().map(|k| k.path.clone());
         let spawned = thread::Builder::new()
             .name("world of many".into())
-            .spawn(move || run(&begin, keeper, &asked, &left));
+            .spawn(move || run(&begin, keeper, &asked, &left, &guest));
         match spawned {
             Ok(thread) => kept::enlist(path, thread),
             Err(why) => error!("the world of many has no thread: {why}"),
@@ -81,6 +98,7 @@ impl Many {
         Self {
             asks,
             slot,
+            visit,
             snapshot: Arc::default(),
             taken: 0,
             planet: None,
@@ -92,6 +110,7 @@ impl Many {
         Self {
             asks: channel().0,
             slot: Slot::default(),
+            visit: Visit::default(),
             snapshot: Arc::new(snapshot),
             taken: 1,
             planet: None,
@@ -124,6 +143,11 @@ impl Many {
         self.planet.is_some() && self.taken == 0
     }
 
+    /// The village that was opened, or its next month, once it is here.
+    pub fn guest(&self) -> Option<Guest> {
+        self.visit.try_lock().ok()?.take()
+    }
+
     /// Stand until the years asked for have passed: for an unattended run,
     /// whose first frame is to show them.
     pub fn wait(&mut self) {
@@ -151,19 +175,36 @@ fn show(slot: &Slot, snapshot: Snapshot) {
     drop(old);
 }
 
-fn heed(living: &mut Living, ask: Ask) {
+fn heed(living: &mut Living, ask: Ask, visit: &Visit) {
+    let bring = |guest: Option<Guest>| {
+        if guest.is_some() {
+            *visit.lock().unwrap_or_else(PoisonError::into_inner) = guest;
+        }
+    };
     match ask {
         Ask::SaveEvery(minutes) => {
             if let Some(keeper) = &mut living.keeper {
                 keeper.every = Duration::from_secs(60 * u64::from(minutes));
             }
         }
+        Ask::Open(village) => bring(living.open(village)),
+        Ask::Give(village, minute, command) => living.give(village, minute, command),
+        Ask::Lived(village, minute) => living.walk_to(village, minute),
+        Ask::Save => living.save(),
+        Ask::Turn(village) => bring(living.turn(village)),
+        Ask::Leave(village, minute) => living.leave(village, minute),
         Ask::Pace(pace) => living.set_pace(pace),
         Ask::Watch(village) => living.watched = village,
     }
 }
 
-fn run(begin: &Begin, mut keeper: Option<Keeper>, asked: &Receiver<Ask>, slot: &Slot) {
+fn run(
+    begin: &Begin,
+    mut keeper: Option<Keeper>,
+    asked: &Receiver<Ask>,
+    slot: &Slot,
+    visit: &Visit,
+) {
     // One is left to the picture.
     let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
     let (seed, continent, years) = match *begin {
@@ -180,12 +221,12 @@ fn run(begin: &Begin, mut keeper: Option<Keeper>, asked: &Receiver<Ask>, slot: &
     living.keeper = keeper;
     // A new world is kept as soon as it stands.
     living.save();
-    live(&mut living, years, asked, slot);
+    live(&mut living, years, asked, slot, visit);
     living.save();
 }
 
 /// Until nobody watches it any more.
-fn live(living: &mut Living, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
+fn live(living: &mut Living, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit) {
     let mut shown = Instant::now();
     show(slot, living.snapshot(years == 0));
     for year in 1..=years {
@@ -196,7 +237,7 @@ fn live(living: &mut Living, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
         // What is asked meanwhile is kept; nobody left to tell ends it.
         loop {
             match asked.try_recv() {
-                Ok(ask) => heed(living, ask),
+                Ok(ask) => heed(living, ask, visit),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -231,7 +272,7 @@ fn live(living: &mut Living, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
         let asked_something = ask.is_some();
         let rested = living.pace == Pace::Paused;
         while let Some(this) = ask {
-            heed(living, this);
+            heed(living, this, visit);
             ask = asked.try_recv().ok();
         }
         let now = Instant::now();

@@ -81,7 +81,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let across = abs(in.uv.y);
     let half = in.uv_b.x;
     // The stream runs along uv.x; all patterns live in its own metres.
-    let flow = vec2(in.uv.x, in.uv.y * half);
+    // The sea and the lakes are deeper than any river, and run nowhere.
+    let flow = select(vec2(in.uv.x, in.uv.y * half), in.world_position.xz, in.uv_b.y > 15.0);
     let t = globals.time * stream.speed;
     let away = distance(in.world_position.xyz, view.world_position);
 

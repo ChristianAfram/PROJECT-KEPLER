@@ -3,7 +3,7 @@
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, observe};
+use bevy::ui_widgets::{Activate, ScrollArea, observe};
 use kepler_sim::clock::{Date, Tick, YEAR};
 use kepler_sim::homeland::Homeland;
 
@@ -13,7 +13,7 @@ use super::living::{Pace, Page, Snapshot, Village};
 use super::runner::{Ask, Many};
 use super::{Night, Watched, visit};
 use crate::bridge::Phase;
-use crate::globe::camera::{ARRIVAL_KM, GlobeView, Orbit};
+use crate::globe::camera::{GlobeView, NEAREST_KM, Orbit};
 use crate::globe::hud::Solid;
 use crate::globe::{Atlas, OfGlobe, up};
 use crate::keys::{Act, Acts};
@@ -603,7 +603,9 @@ fn build(
         .insert(Node {
             position_type: PositionType::Absolute,
             left: px(16),
-            top: px(104),
+            top: px(114),
+            // Down to the foot of the smallest window; what is longer is scrolled.
+            max_height: vh(82),
             width: px(PAGE_WIDTH),
             flex_direction: FlexDirection::Column,
             row_gap: px(5),
@@ -638,6 +640,20 @@ fn build(
         label(heads_words(village), theme::TITLE, theme::INK),
         ChildOf(card),
     ));
+    let body = commands
+        .spawn((
+            ScrollArea,
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(5),
+                overflow: Overflow::scroll_y(),
+                flex_shrink: 1.0,
+                min_height: px(0),
+                ..default()
+            },
+            ChildOf(card),
+        ))
+        .id();
     match (founding_words(page), village.mother) {
         (Some(words), Some(mother)) => {
             commands.spawn((
@@ -646,11 +662,11 @@ fn build(
                     theme::BODY,
                     theme::SOFT,
                 ),
-                ChildOf(card),
+                ChildOf(body),
             ));
-            commands.spawn((label(words, theme::BODY, theme::INK), ChildOf(card)));
+            commands.spawn((label(words, theme::BODY, theme::INK), ChildOf(body)));
             if let Some(of) = snapshot.villages.get(mother as usize) {
-                commands.spawn((Node::default(), ChildOf(card), children![link(mother, of)]));
+                commands.spawn((Node::default(), ChildOf(body), children![link(mother, of)]));
             }
         }
         _ => {
@@ -660,12 +676,12 @@ fn build(
                     theme::BODY,
                     theme::SOFT,
                 ),
-                ChildOf(card),
+                ChildOf(body),
             ));
         }
     }
     if !page.daughters.is_empty() {
-        commands.spawn((heading("Daughter villages"), ChildOf(card)));
+        commands.spawn((heading("Daughter villages"), ChildOf(body)));
         let row = commands
             .spawn((
                 Node {
@@ -675,7 +691,7 @@ fn build(
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                ChildOf(card),
+                ChildOf(body),
             ))
             .id();
         for daughter in page.daughters.iter().take(DAUGHTERS_SHOWN) {
@@ -691,9 +707,9 @@ fn build(
             ));
         }
     }
-    commands.spawn((heading("People"), ChildOf(card)));
+    commands.spawn((heading("People"), ChildOf(body)));
     let curve = commands
-        .spawn((Curve(snapshot.tick / YEAR), Node::default(), ChildOf(card)))
+        .spawn((Curve(snapshot.tick / YEAR), Node::default(), ChildOf(body)))
         .id();
     draw_curve(commands, images, curve, village, page);
     commands.spawn((
@@ -703,7 +719,7 @@ fn build(
             theme::SMALL,
             theme::QUIET,
         ),
-        ChildOf(card),
+        ChildOf(body),
     ));
     for (words, chain) in [
         ("How it came to be", &page.causes),
@@ -714,14 +730,14 @@ fn build(
         if chain.is_empty() || (village.mother.is_none() && words.starts_with("How")) {
             continue;
         }
-        commands.spawn((heading(words), ChildOf(card)));
+        commands.spawn((heading(words), ChildOf(body)));
         for (tick, sentence) in chain.iter().take(LINES_SHOWN) {
             commands.spawn((
                 Node {
                     column_gap: px(8),
                     ..default()
                 },
-                ChildOf(card),
+                ChildOf(body),
                 children![
                     (
                         label(format!("Year {}", year(*tick)), theme::SMALL, theme::QUIET),
@@ -746,7 +762,7 @@ fn build(
         commands.spawn((
             Left,
             label(left.clone(), theme::SMALL, theme::QUIET),
-            ChildOf(card),
+            ChildOf(body),
         ));
     }
     let at = village.at;
@@ -761,7 +777,7 @@ fn build(
             (
                 button("Go there"),
                 observe(move |_: On<Activate>, mut orbit: ResMut<Orbit>| {
-                    orbit.goal = GlobeView::over(at, ARRIVAL_KM);
+                    orbit.goal = GlobeView::over(at, NEAREST_KM);
                     orbit.soft = true;
                 }),
             ),

@@ -1,7 +1,7 @@
 //! The world of many as its own thread keeps it: the sim, and what is worked out once
-//! to draw it. All that leaves here is a [`Snapshot`]; all
-//! that comes in is a [`Pace`] and whom to tell about. The only order given to
-//! the sim is the passing of months.
+//! to draw it. What leaves here is a [`Snapshot`], and a copy of a village that is
+//! walked in ([`Guest`]); what comes in is a [`Pace`], whom to tell about, and what is
+//! done in that village.
 //!
 //! Names, numbers and what happened are the simulation's own annals. `approximate`,
 //! made up by the viewer: where a way runs between the middles of two cells, the faint
@@ -9,11 +9,11 @@
 //! this is the way it would take today), and which events are worth telling, see
 //! [`super::news`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy::math::DVec3;
-use kepler_sim::clock::{MONTH, Tick, YEAR};
+use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::coarse::found::Why;
 use kepler_sim::continent::{Continent, Far};
 use kepler_sim::homeland::Homeland;
@@ -21,7 +21,8 @@ use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::sphere::CellId;
 use kepler_sim::planet::ways::Grade;
 use kepler_sim::planet::{Planet, RADIUS_KM, SiteId};
-use kepler_sim::settlements::Order;
+use kepler_sim::settlements::{Life, Order, Settlement};
+use kepler_sim::{Command, Sim};
 
 use super::kept::{Keeper, Keeping};
 use super::news;
@@ -132,6 +133,20 @@ pub struct Snapshot {
     pub keeping: Keeping,
 }
 
+/// The hour at which somebody comes to a village on the first day of a month.
+const MORNING: Tick = 11 * HOUR;
+
+/// A village where somebody walks: a copy, good until the month is over. What is done
+/// in it is done here as well, at the same minute, so the two stay one.
+#[derive(Clone, Debug)]
+pub struct Guest {
+    pub village: u32,
+    pub site: SiteId,
+    pub sim: Sim,
+    /// The last minute it may be lived to alone.
+    pub until: Tick,
+}
+
 /// The seed from the one asked for on whose planet four villages find room.
 pub fn roomy(seed: u64) -> (u64, Continent) {
     (seed..)
@@ -157,6 +172,8 @@ pub struct Living {
     lines: BTreeMap<(CellId, CellId, Option<u32>, Option<u32>), [DVec3; WAY_POINTS]>,
     /// The cells from a mother village to her daughter, found once.
     walks: BTreeMap<(SiteId, SiteId), Vec<CellId>>,
+    /// Left by whoever walked there; counted again when the month is over.
+    left: BTreeSet<u32>,
 }
 
 impl Living {
@@ -176,12 +193,12 @@ impl Living {
             heights: BTreeMap::new(),
             lines: BTreeMap::new(),
             walks: BTreeMap::new(),
+            left: BTreeSet::new(),
         };
-        // Nobody walks in a village of a world that was just opened.
-        let open = living.continent.living().map(|v| v.id).collect::<Vec<_>>();
-        for id in open {
-            living.continent.apply(Order::LookAway(id));
-        }
+        // Whoever walked in a village when it was saved has left it at that minute.
+        let open = living.continent.living();
+        let open = open.filter(|v| matches!(v.life, Life::Full(_)));
+        living.left = open.map(|v| v.id.0).collect();
         living.take_note();
         living
     }
@@ -247,13 +264,75 @@ impl Living {
         let mut left = months;
         while left > 0 {
             let to_turn = ((YEAR - self.tick().rem_euclid(YEAR)) / MONTH) as u32;
-            let step = left.min(to_turn);
+            let step = if self.left.is_empty() {
+                left.min(to_turn)
+            } else {
+                1
+            };
             self.continent.advance_months(step, self.threads);
+            for village in std::mem::take(&mut self.left) {
+                self.continent.apply(Order::LookAway(SettlementId(village)));
+            }
             left -= step;
             if step == to_turn {
                 self.take_note();
             }
         }
+    }
+
+    // ---- walking in a village ----------------------------------------------
+
+    /// Somebody comes to a village, at the minute to which any other has been walked in
+    /// this month. The world stands meanwhile. `None` if nobody lives there.
+    pub fn open(&mut self, village: u32) -> Option<Guest> {
+        self.set_pace(Pace::Paused);
+        let id = SettlementId(village);
+        self.left.remove(&village);
+        self.continent.apply(Order::Look(id));
+        let ahead = self.continent.villages().iter().map(Settlement::ahead);
+        let minute = ahead.max().filter(|m| *m > 0).unwrap_or(MORNING);
+        self.continent.run_ahead(id, minute);
+        self.guest(village)
+    }
+
+    fn guest(&self, village: u32) -> Option<Guest> {
+        let settlement = self.continent.villages().get(village as usize)?;
+        let Life::Full(sim) = &settlement.life else {
+            return None;
+        };
+        Some(Guest {
+            village,
+            site: settlement.site,
+            sim: sim.as_ref().clone(),
+            until: sim.world().tick - settlement.ahead() + MONTH - 1,
+        })
+    }
+
+    /// It has lived up to `minute` of its own clock. One of a month that is over is
+    /// behind it already.
+    pub fn walk_to(&mut self, village: u32, minute: Tick) {
+        let ahead = minute - self.tick();
+        self.continent.run_ahead(SettlementId(village), ahead);
+    }
+
+    /// A power is used there at that minute.
+    pub fn give(&mut self, village: u32, minute: Tick, command: Command) {
+        self.walk_to(village, minute);
+        self.continent
+            .apply(Order::Give(SettlementId(village), command));
+    }
+
+    /// The month is over there: all others live it too, and it goes on with what has
+    /// come from them.
+    pub fn turn(&mut self, village: u32) -> Option<Guest> {
+        self.months(1);
+        self.guest(village)
+    }
+
+    /// Whoever walked there leaves. It stays as it is until the month is over.
+    pub fn leave(&mut self, village: u32, minute: Tick) {
+        self.walk_to(village, minute);
+        self.left.insert(village);
     }
 
     /// Of a year that is over.

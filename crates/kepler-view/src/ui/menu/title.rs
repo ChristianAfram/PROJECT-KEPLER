@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use crate::bridge::worlds::{Here, Worlds};
+use crate::globe::many::{Many, kept_words};
 use crate::ui::look::{capitals, thread};
 use crate::ui::theme;
 
@@ -113,11 +114,16 @@ pub(super) fn pause(world: &mut World, saved_min: Option<u64>) {
     let here = world.get_resource::<Here>();
     let kept = here.is_some_and(Here::is_kept);
     let name = here.map(|h| h.name.clone()).unwrap_or_default();
+    let walks = super::walks(world);
     add(world, inner, capitals("Paused", 36.0, theme::INK));
     add(world, inner, thread(240.0, false));
     let under = if kept {
         let saved = saved_min.map_or("Not saved since you came".into(), ago);
         format!("{name}. {saved}.")
+    } else if walks {
+        let many = world.get_resource::<Many>();
+        let saved = many.map_or(String::new(), |m| kept_words(&m.snapshot.keeping));
+        format!("In a village of a world of many. {saved}.")
     } else {
         "This world is not kept".into()
     };
@@ -128,14 +134,20 @@ pub(super) fn pause(world: &mut World, saved_min: Option<u64>) {
         ..default()
     },));
     entry(world, inner, Do::GoOn, "Go on");
-    if kept {
+    if kept || walks {
         entry(world, inner, Do::Save, "Save");
     }
-    entry(world, inner, Do::CopyAs, "Save a copy as...");
+    if !walks {
+        entry(world, inner, Do::CopyAs, "Save a copy as...");
+    }
     entry(world, inner, Do::Worlds, "Worlds");
     entry(world, inner, Do::Settings, "Settings");
     entry(world, inner, Do::Help, "Help");
     entry(world, inner, Do::ToTitle, "To the title");
-    let quit = if kept { "Save and quit" } else { "Quit" };
+    let quit = if kept || walks {
+        "Save and quit"
+    } else {
+        "Quit"
+    };
     entry(world, inner, Do::SaveAndQuit, quit);
 }

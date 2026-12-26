@@ -334,6 +334,11 @@ fn occupants(world: &World) -> Vec<Option<HouseholdId>> {
     plots
 }
 
+/// Plots that were ever built on, as far as the valley has them.
+pub fn built(world: &World, valley: &Valley) -> usize {
+    occupants(world).len().min(valley.homes.len())
+}
+
 fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>) -> Dwelling {
     let size = household
         .map(|id| world.household(id))

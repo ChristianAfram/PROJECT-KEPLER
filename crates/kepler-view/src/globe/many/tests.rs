@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 
 use bevy::math::{DVec3, Vec2};
 use bevy::prelude::*;
-use kepler_sim::clock::{MONTH, YEAR};
+use kepler_sim::Command;
+use kepler_sim::clock::{DAY, MONTH, YEAR};
 use kepler_sim::continent::Continent;
 use kepler_sim::homeland::Homeland;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::RADIUS_KM;
 use kepler_sim::planet::ways::Grade;
+use kepler_sim::settlements::Life;
 
 use super::draw::{self, Lens};
 use super::kept::{self, Keeping};
@@ -449,4 +451,113 @@ fn a_world_that_was_left_comes_back_as_it_was() {
     worlds.remove(&entry).expect("put aside");
     assert!(worlds.list().is_empty(), "and it stays away");
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn world_what_is_done_in_a_village_is_done_in_the_world_and_nowhere_else() {
+    let (seed, continent) = begun();
+    let mut unseen = Living::new(seed, continent.clone(), 2);
+    let mut living = Living::new(seed, continent, 2);
+    unseen.months(30);
+    living.months(30);
+    let mut guest = living.open(1).expect("somebody lives there");
+    let ground = living.continent.ground_of(SettlementId(1));
+    assert_eq!(ground.expect("it is there").0, guest.sim.world().homeland);
+
+    let power = Command::GiftGrain { tons: 5 };
+    guest.sim.advance(5_000);
+    let minute = guest.sim.world().tick;
+    guest.sim.apply(power);
+    living.give(1, minute, power);
+    guest.sim.advance(700);
+    living.leave(1, guest.sim.world().tick);
+    let theirs = |living: &Living, n: usize| living.continent.villages()[n].hash();
+    let again = living.open(1).expect("still there");
+    assert_eq!(again.sim.hash(), guest.sim.hash(), "the minute it was left");
+    living.leave(1, again.sim.world().tick);
+
+    // When the month is over it is counted again, and nobody else noticed.
+    living.months(1);
+    unseen.months(1);
+    let life = &living.continent.villages()[1].life;
+    assert!(matches!(life, Life::Coarse(_)));
+    for n in [0, 2, 3] {
+        assert_eq!(theirs(&living, n), theirs(&unseen, n), "village {n}");
+    }
+}
+
+/// Down in a village somebody lives by minutes: what is written is that village at its
+/// own minute, ahead of the others, and the world goes on as if it had not been away.
+#[test]
+fn world_a_village_somebody_is_in_is_saved_at_its_own_minute() {
+    let folder = std::env::temp_dir().join(format!("kepler-walked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let worlds = Worlds::at(folder.clone());
+    let mut many = worlds.found_many(7, "Walked in");
+    wait(&mut many, &|s| s.ready);
+    let path = many_file(&worlds);
+    many.ask(Ask::Open(1));
+    let guest = |many: &Many| {
+        let since = Instant::now();
+        loop {
+            if let Some(guest) = many.guest() {
+                return guest;
+            }
+            assert!(since.elapsed() < Duration::from_secs(120), "nobody came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut there = guest(&many);
+    let power = Command::GiftGrain { tons: 5 };
+    there.sim.advance(3 * DAY + 77);
+    many.ask(Ask::Give(1, there.sim.world().tick, power));
+    there.sim.apply(power);
+    there.sim.advance(700);
+    let minute = there.sim.world().tick;
+    many.ask(Ask::Lived(1, minute));
+    // Nobody leaves the village first.
+    drop(many);
+    kept::join(Some(&path));
+
+    let read = Continent::read(&path, 2).expect("what was written");
+    let village = &read.villages()[1];
+    assert_eq!((read.tick(), village.ahead()), (0, minute));
+    let Life::Full(sim) = &village.life else {
+        panic!("it was open");
+    };
+    assert_eq!(sim.hash(), there.sim.hash(), "that minute");
+
+    // Opening it changes nothing, and coming back finds that very minute.
+    let mut again = Living::new(7, read.clone(), 2);
+    assert_eq!(again.continent.hash(), read.hash());
+    let (seed, continent) = begun();
+    let mut never = Living::new(seed, continent, 2);
+    never.open(1).expect("somebody lives there");
+    never.give(1, minute - 700, power);
+    never.leave(1, minute);
+    assert_eq!(again.continent.hash(), never.continent.hash());
+    let back = again.open(1).expect("still there");
+    assert_eq!(back.sim.hash(), there.sim.hash());
+    again.leave(1, minute);
+    never.open(1);
+    never.leave(1, minute);
+    again.months(3);
+    never.months(3);
+    assert_eq!(again.continent.hash(), never.continent.hash());
+    assert!(matches!(
+        again.continent.villages()[1].life,
+        Life::Coarse(_)
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn many_file(worlds: &Worlds) -> std::path::PathBuf {
+    let since = Instant::now();
+    loop {
+        if let Some(entry) = worlds.list().first() {
+            return entry.path.clone();
+        }
+        assert!(since.elapsed() < Duration::from_secs(120), "no file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

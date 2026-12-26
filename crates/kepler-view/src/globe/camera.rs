@@ -12,6 +12,8 @@ use kepler_sim::planet::RADIUS_KM;
 use kepler_sim::planet::sphere::compass;
 
 use super::cube::sim;
+use super::noise::smooth;
+use crate::camera::LOOK_ABOVE;
 
 /// Height of the eye above the ground, kilometres: from one kilometre to twice
 /// the planet's radius, so three radii from its middle.
@@ -23,6 +25,12 @@ pub const FARTHEST_KM: f64 = 2.0 * RADIUS_KM;
 pub const CLEARANCE_KM: f64 = 0.7;
 /// Vertical field of view, radians: the whole ball fits from farthest out.
 pub const LENS: f64 = 0.75;
+/// The village's own lens, a little longer, and between which heights the one goes
+/// over into the other, kilometres.
+const VILLAGE_LENS: f64 = crate::camera::LENS as f64;
+const CHANGES_KM: (f64, f64) = (1.6, 6.0);
+/// No view at all is tilted more, radians.
+const FLATTEST: f64 = 1.5;
 /// How firmly the view is drawn to its goal, 1/s.
 const FIRM: f64 = 12.0;
 const SOFT: f64 = 3.5;
@@ -55,6 +63,12 @@ fn curve(points: &[(f64, f64)], height: f64) -> f64 {
     low + (high - low) * (height / near).ln() / (far / near).ln()
 }
 
+/// The field of view at a height, radians.
+pub fn lens(height_km: f64) -> f64 {
+    let far = smooth(CHANGES_KM.0.ln(), CHANGES_KM.1.ln(), height_km.ln());
+    VILLAGE_LENS + (LENS - VILLAGE_LENS) * far
+}
+
 pub fn rest_tilt(height_km: f64) -> f64 {
     curve(&REST, height_km)
 }
@@ -80,6 +94,8 @@ pub struct Pose {
     pub eye: DVec3,
     pub forward: DVec3,
     pub up: DVec3,
+    /// Vertical field of view, radians.
+    pub lens: f64,
 }
 
 /// East and north along the ground; at the very pole any two will do.
@@ -111,9 +127,10 @@ impl GlobeView {
     pub fn pose(&self, ground: impl Fn(DVec3) -> f64) -> Pose {
         let up = self.target.normalize();
         let (ahead, _) = self.ways();
-        let tilt = self.tilt.clamp(0.0, most_tilt(self.height_km));
+        // Coming up out of a village it may still look flatter than it will be let.
+        let tilt = self.tilt.clamp(0.0, FLATTEST);
         let (sin, cos) = tilt.sin_cos();
-        let at = up * (RADIUS_KM + ground(up));
+        let at = up * (RADIUS_KM + ground(up) + f64::from(LOOK_ABOVE) / 1_000.0);
         let back = up * cos - ahead * sin;
         let mut eye = at + back * (self.height_km / cos);
         let lowest = RADIUS_KM + ground(eye.normalize()) + CLEARANCE_KM;
@@ -127,6 +144,7 @@ impl GlobeView {
             eye,
             forward,
             up: (upward - forward * upward.dot(forward)).normalize(),
+            lens: lens(self.height_km),
         }
     }
 
@@ -184,6 +202,10 @@ pub struct Orbit {
     pace: [f64; 6],
     /// Going somewhere by itself and not by the player's hand.
     pub soft: bool,
+    /// It comes no lower than this, kilometres: what lies below may not stand yet.
+    pub floor: f64,
+    /// Where the eye is while the village's own camera leads, see [`super::down`].
+    pub led: Option<Pose>,
 }
 
 impl Orbit {
@@ -193,7 +215,30 @@ impl Orbit {
             shown: view,
             pace: [0.0; 6],
             soft: false,
+            floor: NEAREST_KM,
+            led: None,
         }
+    }
+
+    /// Taken over from the village's camera: here now, and here a moment before.
+    pub fn take(&mut self, shown: GlobeView, before: GlobeView, dt: f64, goal: GlobeView) {
+        (self.shown, self.goal, self.led) = (shown, goal, None);
+        self.goal.tilt = goal.tilt.min(most_tilt(goal.height_km));
+        let rate = |now: f64, then: f64| (now - then) / dt.max(1e-3);
+        let (a, b) = (shown.target, before.target);
+        self.pace = [
+            rate(a.x, b.x),
+            rate(a.y, b.y),
+            rate(a.z, b.z),
+            rate(shown.height_km.ln(), before.height_km.ln()),
+            // Never the long way round.
+            (shown.heading - before.heading).sin() / dt.max(1e-3),
+            rate(shown.tilt, before.tilt),
+        ];
+    }
+
+    pub fn pose(&self, ground: impl Fn(DVec3) -> f64) -> Pose {
+        self.led.unwrap_or_else(|| self.shown.pose(ground))
     }
 
     pub fn follow(&mut self, dt: f64) {
@@ -215,7 +260,13 @@ impl Orbit {
             goal.target
         };
         let mut height = at.height_km.ln();
-        spring(&mut height, zoom, goal.height_km.ln(), firm, dt);
+        spring(
+            &mut height,
+            zoom,
+            goal.height_km.max(self.floor).ln(),
+            firm,
+            dt,
+        );
         at.height_km = height.exp();
         // The short way round.
         let tau = std::f64::consts::TAU;

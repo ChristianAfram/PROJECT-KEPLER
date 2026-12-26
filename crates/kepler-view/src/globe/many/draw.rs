@@ -15,7 +15,7 @@ use kepler_sim::planet::RADIUS_KM;
 use kepler_sim::planet::ways::Grade;
 
 use super::living::{Snapshot, Village, WAY_POINTS};
-use crate::globe::camera::{LENS, Pose};
+use crate::globe::camera::Pose;
 
 /// The colour of each people: told apart by hue and by lightness, so that they
 /// stay apart on snow, sand and forest, also for the colour-blind.
@@ -43,7 +43,7 @@ pub struct Lens {
 
 impl Lens {
     pub fn new(pose: Pose, size: Vec2) -> Self {
-        let half = f64::from((LENS as f32 / 2.0).tan());
+        let half = (pose.lens / 2.0).tan();
         Self {
             right: pose.forward.cross(pose.up),
             towards: pose.eye.normalize(),

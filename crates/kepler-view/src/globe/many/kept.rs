@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use kepler_sim::clock::Tick;
 use kepler_sim::continent::Continent;
+use kepler_sim::settlements::Settlement;
 
 use crate::bridge::worlds::{ENDING_OF_MANY, backup_of, keep_card_of_many, with_ending};
 
@@ -37,14 +38,22 @@ pub enum Keeping {
     Failed,
 }
 
+/// The date, the number of orders, and how far villages are ahead that are walked in.
+type State = (Tick, usize, Tick);
+
+fn state(continent: &Continent) -> State {
+    let ahead = continent.villages().iter().map(Settlement::ahead).sum();
+    (continent.tick(), continent.orders().len(), ahead)
+}
+
 pub struct Keeper {
     pub path: PathBuf,
     pub name: String,
     pub every: Duration,
     tell: Sender<Told>,
     tried: Instant,
-    /// The date and the number of orders it has on disk.
-    kept: Option<(Tick, usize)>,
+    /// What it has on disk.
+    kept: Option<State>,
     failed: bool,
 }
 
@@ -76,8 +85,9 @@ impl Keeper {
     /// Unless it is on disk as it is.
     pub fn save(&mut self, continent: &Continent, threads: usize) {
         self.tried = Instant::now();
-        let now = (continent.tick(), continent.orders().len());
+        let now = state(continent);
         if self.kept == Some(now) {
+            let _ = self.tell.send(Told::Saved(self.path.clone()));
             return;
         }
         let written = write(continent, &self.path, &self.name, threads);
@@ -101,7 +111,7 @@ impl Keeper {
         join(Some(&self.path));
         match Continent::read(&self.path, threads) {
             Ok(continent) => {
-                self.kept = Some((continent.tick(), continent.orders().len()));
+                self.kept = Some(state(&continent));
                 Some(continent)
             }
             Err(why) => {

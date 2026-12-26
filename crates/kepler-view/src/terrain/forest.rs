@@ -16,6 +16,7 @@ use kepler_sim::works::Works;
 use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
+use crate::made::Made;
 use crate::moving::{ArriveSet, OfLand, on_arrival};
 use crate::road::track as road;
 use crate::scans::Scans;
@@ -569,50 +570,75 @@ fn range(changes: &[(f32, f32); LODS], lod: usize) -> VisibilityRange {
     }
 }
 
+/// The woods of a land as they are found, before anything is on screen.
+pub(crate) struct Grove {
+    grown: Grown,
+    pictures: Image,
+    far: Vec<stand::Far>,
+    near: stand::Seedlings,
+}
+
+impl Grove {
+    pub fn of(valley: &Valley, world: &kepler_sim::World) -> Self {
+        let started = std::time::Instant::now();
+        let stock = Stock::grow(flora::of(valley.homeland).variants);
+        let (pictures, frames) = impostor::bake(&stock);
+        let all: Vec<_> = plant(valley)
+            .iter()
+            .map(|tree| stand::placed(valley, tree))
+            .collect();
+        let felled = cleared(valley, &world.works, Some(&Sanctuaries::of(world)));
+        let gone: Vec<bool> = all.iter().map(|p| is_felled(valley, &felled, p)).collect();
+        let trees = left(&all, &gone);
+        let far = stand::pictures(&trees, &stock, &frames);
+        let near = stand::Seedlings::of(&trees, &stock);
+        info!(
+            "{} plants grown in {:.2} s",
+            trees.len(),
+            started.elapsed().as_secs_f32()
+        );
+        let grown = Grown {
+            all,
+            gone,
+            felled,
+            stock,
+            frames,
+            material: Handle::default(),
+        };
+        Self {
+            grown,
+            pictures,
+            far,
+            near,
+        }
+    }
+}
+
 pub(super) fn spawn(
     timeline: Res<Timeline>,
     server: Res<AssetServer>,
+    made: Option<ResMut<Made>>,
     mut scans: ResMut<Scans>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Greenery>>,
 ) {
-    let started = std::time::Instant::now();
-    let valley = timeline.valley();
-    let flora = flora::of(valley.homeland);
-    let stock = Stock::grow(flora.variants);
-    let (pictures, frames) = impostor::bake(&stock);
+    let made = made.and_then(|mut m| m.grove.take());
+    let grove = made.unwrap_or_else(|| Grove::of(timeline.valley(), timeline.world()));
+    let flora = flora::of(timeline.valley().homeland);
     let leaves = material::load_scans(&server, flora.leaves);
     scans.await_image(&leaves);
-    let material = materials.add(material::material(leaves, images.add(pictures)));
+    let material = materials.add(material::material(leaves, images.add(grove.pictures)));
     commands.insert_resource(Planted(material.clone()));
-    let all: Vec<_> = plant(valley)
-        .iter()
-        .map(|tree| stand::placed(valley, tree))
-        .collect();
-    let sanctuaries = Sanctuaries::of(timeline.world());
-    let felled = cleared(valley, &timeline.world().works, Some(&sanctuaries));
-    let gone: Vec<bool> = all.iter().map(|p| is_felled(valley, &felled, p)).collect();
-    let trees = left(&all, &gone);
-    let tiles = stand::pictures(&trees, &stock, &frames);
     let of = OfLand::of(&timeline);
-    stand::spawn_pictures(&mut commands, tiles, &mut meshes, &material, of);
-    let mut woods = Woods::new(&trees, &stock, flora.changes_m, &mut meshes);
+    stand::spawn_pictures(&mut commands, grove.far, &mut meshes, &material, of);
+    let mut woods = Woods::plant(grove.near, flora.changes_m, &mut meshes);
     woods.of = of;
     commands.insert_resource(woods);
-    info!(
-        "{} plants grown in {:.2} s",
-        trees.len(),
-        started.elapsed().as_secs_f32()
-    );
     commands.insert_resource(Grown {
-        all,
-        gone,
-        felled,
-        stock,
-        frames,
         material,
+        ..grove.grown
     });
 }
 
