@@ -17,7 +17,7 @@ use crate::bridge::{Phase, Timeline};
 /// is `PRAYER_LASTS` of `kepler_sim::systems::faith`, which is not public.
 const ANSWER_DAYS: i64 = 12;
 /// Years without a deed from which on the player is warned. In trials a god who
-/// did nothing was forgotten in the sixth to thirteenth year.
+/// did nothing was forgotten in the sixth to twelfth year.
 const QUIET_YEARS: i64 = 3;
 /// Favour in hand from which people give noticeably less.
 const HOARD: i64 = 450;
