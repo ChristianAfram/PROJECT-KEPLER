@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-import kepler_view::light::across::across;
+import kepler_view::light::across::seen_along;
 
 struct Stream {
     // Colour of deep water, and how fast it swallows the bed, per metre.
@@ -167,7 +167,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var bank = vec4(0.0);
     if shine > 0.02 && bounced.y > 0.0 {
         let reach = clamp(away * 0.9, 25.0, 400.0);
-        bank = across(in.world_position.xyz + vec3(0.0, 0.05, 0.0), bounced, reach, in.position.xy);
+        bank = seen_along(in.world_position.xyz + vec3(0.0, 0.05, 0.0), bounced, reach, in.position.xy);
     }
     pbr.specular_occlusion *= 1.0 - bank.a * water;
 

@@ -19,8 +19,8 @@ const EV100: [(f32, f32); 6] = [
     (-5.0, 6.9),
     (0.0, 9.8),
     (6.0, 11.2),
-    (18.0, 12.5),
-    (40.0, 13.7),
+    (18.0, 12.9),
+    (40.0, 14.3),
 ];
 /// Exposure steps opened under a full overcast, as the eye would.
 const OVERCAST_EV: f32 = 1.0;

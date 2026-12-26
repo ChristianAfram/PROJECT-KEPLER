@@ -25,7 +25,7 @@ fn deep_at(uv: vec2<f32>) -> f32 {
 
 // The light that comes back along `ray` from `start`, and how sure that is.
 @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS && !MULTISAMPLED)
-fn across(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) -> vec4<f32> {
+fn seen_along(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) -> vec4<f32> {
     let shift = pixel + 5.588238 * f32(globals.frame_count % 64u);
     let noise = fract(52.9829189 * fract(dot(shift, vec2<f32>(0.06711056, 0.00583715))));
     var stride = reach * (GROWS - 1.0) / (pow(GROWS, f32(STEPS)) - 1.0);
@@ -64,6 +64,6 @@ fn across(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) -> vec
 }
 
 @else
-fn across(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) -> vec4<f32> {
+fn seen_along(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
