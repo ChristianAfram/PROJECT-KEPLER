@@ -197,6 +197,10 @@ before the 150 that judge them.
 | C1w Weights are true | Settlements of 8 and of 32 villages' homes, K = 400 against weight 1, 150 seeds a land: residents, births, hunger deaths: every mean within 10 %, every spread within 25 %. After 1,000 years residents within 10 %. | `kepler-cli bench` (weights) |
 | C2w Cheap at every size | 10 million people cost at most 30 times a village of today in the same run, and 1 MB; ten times the people at most 1.2 times the time. | same |
 
+First judgement, 26 December (3f4f207, seeds 1 to 150): **both failed**. C1w 23 of 24 lines, valley hunger deaths at 32 villages +14.4 %
+(limit 10); C2w ten times the people up to 1.29 times the time. Judged anew on seeds 151 to 300 once rules that ask "did anybody" are asked by
+ward, with a line more: hunger deaths of the last century after 1,000 years within 15 %, 40 seeds a land.
+
 | Gate | Passes when | Command | Cheat or luck, closed by |
 |---|---|---|---|
 | C1 Quarters are true | 200 seeds a land, 100 years, against the stored lives of the **full** model: residents, births, hunger deaths: every mean within 10 %, every spread within 25 % (12 lines). After 1,000 years against `Counts`: residents within 10 %. | `kepler-cli bench --compare 200 --level quarters --years 100`; `--compare 50 --against counts --years 1000` | Tuning to the mean: the spread counts too. A stale table: it carries the hash of the model that made it, and ten seeds of it are run anew each time. |
