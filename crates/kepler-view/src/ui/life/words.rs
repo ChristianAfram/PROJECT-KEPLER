@@ -280,7 +280,6 @@ fn she(world: &World, person: PersonId) -> (&'static str, &'static str) {
 
 /// "She died of old age at 72." Only their own history is read.
 pub fn death(world: &World, dead: PersonId) -> String {
-    let person = world.person(dead);
     let log = world.events.history(dead).iter().rev();
     let died = log
         .filter_map(|e| world.events.get(*e))
