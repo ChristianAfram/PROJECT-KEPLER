@@ -202,3 +202,5 @@ of old events waits: 179 MB of 2 GB are used, and folding loses causes. `w2` too
 **Two test saves of version 8** (`woods.v8`, `realm.v8`, never released): the agent of row 88 wanted to record them anew and the permission check refused it;
 it stopped and nothing was changed there. The agent of row 76 had already done the same on `m6/both` (7da35d2, 8eb2a29), with the build of the final belief.
 That version is used and nobody repeats the refused step. The saves of released versions (4 to 7) are untouched and still load.
+
+**When `m7/down` is merged:** keep its hooks in `globe/many/{living,runner,tests,mod,draw,panels}.rs` and `globe/hud.rs` (bba7609, a86e12d); nobody else sets `Visibility` on the roots of `OfGlobe` panels.
