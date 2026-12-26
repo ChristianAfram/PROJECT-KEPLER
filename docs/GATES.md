@@ -187,7 +187,15 @@ Written on 26 December 2026, before any code. Terms: `docs/briefs/BRIEF_CITIES.m
 **Town** here: 2,000 heads, under half of hands in the fields, a third of the food from other settlements, all three for ten years running. A big farming village is none.
 
 **C1 failed on 26 December 2026** for quarters of three or six averaged bands, in the experiment made before building: hunger deaths fell by
-57 to 100 %. C1 and C2 stay here as failed for that design. Weighted homes are tried instead; their gates come beside these once measured.
+57 to 100 %. C1 and C2 stay here as failed for that design.
+
+Weighted homes instead: in a town at most K homes are kept, each standing for w. Limits as in C1, fixed after a first look at 20 to 30 seeds and
+before the 150 that judge them.
+
+| Gate | Passes when | Command |
+|---|---|---|
+| C1w Weights are true | Settlements of 8 and of 32 villages' homes, K = 400 against weight 1, 150 seeds a land: residents, births, hunger deaths: every mean within 10 %, every spread within 25 %. After 1,000 years residents within 10 %. | `kepler-cli bench` (weights) |
+| C2w Cheap at every size | 10 million people cost at most 30 times a village of today in the same run, and 1 MB; ten times the people at most 1.2 times the time. | same |
 
 | Gate | Passes when | Command | Cheat or luck, closed by |
 |---|---|---|---|
