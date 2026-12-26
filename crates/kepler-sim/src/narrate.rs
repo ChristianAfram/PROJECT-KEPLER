@@ -27,7 +27,7 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 mod tales;
 
 pub(crate) use tales::hero_name;
-pub use tales::{root, told};
+pub use tales::{root, telling, told};
 
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {
@@ -230,6 +230,7 @@ fn sentence(world: &World, event: &Event) -> String {
             let why = match reason {
                 LeaveReason::Hunger => "because of hunger",
                 LeaveReason::NoWork => "because there was no work",
+                LeaveReason::OwnWill => "because one of them had decided to",
             };
             format!("{} left {} {why}", group(world, event), place(world))
         }
@@ -534,11 +535,39 @@ fn sentence(world: &World, event: &Event) -> String {
             power(world, event, *command),
             match why {
                 Refusal::NoMyths => "this world was founded without stories and lives",
-                Refusal::NotYet => "that cannot be done yet",
                 Refusal::NobodyThere => "nobody grown of that name lives here",
                 Refusal::NotTold => "that story is not told here today",
                 Refusal::AlreadySo => "it is told that way already",
+                Refusal::NobodyToLive => "only a grown villager can be lived in",
+                Refusal::Living => "one life is lived at a time",
+                Refusal::GivenUp => "that life was given up when a power was used",
+                Refusal::NotLiving => "nobody's life is lived",
+                Refusal::FarAway => "they were far from the village",
+                Refusal::NoEvening => "it was not the evening to decide anything",
+                Refusal::TooLate => "the evening was too short for it",
+                Refusal::NotNow => "nobody and nothing there raised the question",
+                Refusal::DecidedLately => "that had been decided within the year",
             }
+        ),
+        EventKind::Answered { choice, yes } => {
+            let asker = event.people.get(1);
+            let asker = asker.map_or("nobody".into(), |p| named(world, *p));
+            let what = match choice {
+                Choice::Court(_) => "to be courted by",
+                Choice::Trade(_) => "to teach their trade to",
+                Choice::Forgive(_) => "to make peace with",
+                Choice::LeadOut => "to go out into the world with",
+                Choice::Tell { .. } => "to tell it as it was told by",
+                _ => "to stand by the word of",
+            };
+            let says = if *yes { "agreed" } else { "refused" };
+            format!("{} {says} {what} {asker}", who(world, event))
+        }
+        EventKind::TradeTaken { from, to } => format!(
+            "{} gave up the work of a {} for that of a {}",
+            who(world, event),
+            from.name(),
+            to.name()
         ),
     }
 }
@@ -610,8 +639,7 @@ fn chosen(world: &World, choice: Choice) -> String {
         Choice::SpeakForCustom(form) => {
             format!("chose to speak for a village that {}", form.practice())
         }
-        Choice::Tell { change: None, .. } => "chose to tell a story as it was told to them".into(),
-        Choice::Tell { .. } => "chose to tell a story another way".into(),
+        Choice::Tell { tale, change } => tales::chosen(world, tale, change),
         Choice::Pray(god) => format!("chose to pray to {}", title(god)),
         Choice::TurnAway(god) => format!("chose to turn away from {}", title(god)),
         Choice::Stay => "chose to stay".into(),
@@ -981,7 +1009,7 @@ fn percent(permille: i32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::clock::YEAR;
     use crate::customs::{CustomKind, Tradition};
@@ -1041,11 +1069,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn every_kind_reads_as_a_sentence() {
-        let w = world();
-        let p = w.people.first().map(|p| p.id).expect("a founder");
-        let h = w.households.first().map(|h| h.id);
+    /// Every kind of event, with this person in those that name one.
+    pub(crate) fn every_kind(p: PersonId) -> Vec<EventKind> {
         let occupations = [
             Occupation::Child,
             Occupation::Farmer,
@@ -1288,7 +1313,7 @@ mod tests {
             Command::LeaveLife,
         ];
         for command in slots.into_iter().chain(lived) {
-            let why = Refusal::NotYet;
+            let why = Refusal::NotNow;
             kinds.extend([
                 EventKind::Command(command),
                 EventKind::CommandRefused { command, why },
@@ -1326,7 +1351,23 @@ mod tests {
             EventKind::LineEnded,
             EventKind::Chosen { choice },
             EventKind::KeptCompany,
+            EventKind::TradeTaken {
+                from: Occupation::Farmer,
+                to: Occupation::Crafter,
+            },
         ]);
+        let asked = [
+            choice,
+            Choice::Trade(Occupation::Hunter),
+            Choice::Forgive(p),
+            Choice::LeadOut,
+            Choice::SpeakForWork(WorkKind::Mill),
+        ];
+        for choice in asked {
+            for yes in [true, false] {
+                kinds.push(EventKind::Answered { choice, yes });
+            }
+        }
         kinds.extend(Slot::ALL.map(|slot| EventKind::TaleChanged { tale, slot }));
         for source in FoodSource::ALL {
             kinds.push(EventKind::FoodWon {
@@ -1365,7 +1406,15 @@ mod tests {
             kinds.push(EventKind::Died { reason, age: 30 });
         }
 
-        for kind in kinds {
+        kinds
+    }
+
+    #[test]
+    fn every_kind_reads_as_a_sentence() {
+        let w = world();
+        let p = w.people.first().map(|p| p.id).expect("a founder");
+        let h = w.households.first().map(|h| h.id);
+        for kind in every_kind(p) {
             let mut e = event(40 * YEAR, kind.clone(), &[p], h);
             for people in [vec![p], Vec::new()] {
                 e.people = people;

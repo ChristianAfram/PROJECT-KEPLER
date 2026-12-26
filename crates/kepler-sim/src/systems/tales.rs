@@ -22,10 +22,14 @@
 //!   brought up on, first of all that of which the like happened last:
 //!   `systems::customs` counts it and `systems::works` begins nothing that is
 //!   shunned. It has to be renewed within 12 years or it lapses, which is not logged.
+//! - Told by one person, when the player who lives their life decides so ([`tell`]).
+//!   Those they stand beside know the story from then on, and it is fresh again. They
+//!   can have it another way, out of what they know themselves (`change::by_one`), and
+//!   the village has it so from then on if who they said it to agrees.
 //!
 //! Stories go over the road with families and with caravans that sold something: see
 //! [`carried`] and `World::hear_tale`, which [`crate::realm`] calls. What a story does
-//! for the gods in it is one number, [`keeps`], which slows how trust and fear fade.
+//! for the gods in it is one number, [`Keepers::keeps`], which slows how trust and fear fade.
 //!
 //! `approximate`: who told whom is not logged, only what became of the story.
 
@@ -829,6 +833,79 @@ impl World {
         }
         self.tales = Some(tales);
     }
+}
+
+// ---- told by one person ----------------------------------------------------
+
+fn seat_of(world: &World, who: PersonId, tale: TaleId) -> Option<(usize, Held)> {
+    let (at, _) = held_here(world, tale)?;
+    let tales = world.tales.as_ref()?;
+    let held = tales.held[at];
+    tales.knows(who, held.seat).then_some((at, held))
+}
+
+/// What somebody could tell this evening: every story they know as it is told, and
+/// with each slot as they might have it, if people have not only just got used to
+/// another one. With the event that made the story what it is.
+pub(super) fn to_tell(world: &World, who: PersonId) -> Vec<(TaleId, Option<Slot>, EventId)> {
+    let Some(tales) = &world.tales else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for held in tales.held.iter().filter(|h| tales.knows(who, h.seat)) {
+        let Some(tale) = tales.get(held.tale) else {
+            continue;
+        };
+        let nth = id(world, held.tale);
+        all.push((nth, None, tale.event));
+        if world.tick - held.changed >= BETWEEN_CHANGES {
+            let ways = change::by_one(world, tales, held, who);
+            all.extend(ways.iter().map(|w| (nth, Some(w.slot), tale.event)));
+        }
+    }
+    all
+}
+
+/// Somebody tells a story to those they stand beside. Who cannot bear them does not
+/// listen. A story that has just been told so is fresh again.
+pub(super) fn tell(world: &mut World, who: PersonId, tale: TaleId, to: &[PersonId]) {
+    let Some((at, held)) = seat_of(world, who, tale) else {
+        return;
+    };
+    let listens = |p: &PersonId| {
+        let felt = world.ties.as_ref().map_or(0, |t| t.warmth(*p, who));
+        felt >= 0 && world.person(*p).age(world.tick) >= LISTENS_AT
+    };
+    let hearing: Vec<PersonId> = to.iter().copied().filter(listens).collect();
+    let now = world.tick;
+    if let Some(tales) = &mut world.tales {
+        hearing
+            .iter()
+            .for_each(|p| tales.known.learn(*p, held.seat));
+        tales.held[at].fresh = now;
+    }
+}
+
+/// The village has it as this person told it, because of the word of who agreed.
+pub(super) fn retell_as(
+    world: &mut World,
+    who: PersonId,
+    tale: TaleId,
+    slot: Slot,
+    agreed: EventId,
+) {
+    let Some((at, held)) = seat_of(world, who, tale) else {
+        return;
+    };
+    let Some(mut tales) = world.tales.take() else {
+        return;
+    };
+    let mut ways = change::by_one(world, &tales, &held, who).into_iter();
+    if let Some(way) = ways.find(|w| w.slot == slot) {
+        let because: Vec<EventId> = [agreed].into_iter().chain(way.because).collect();
+        change(world, &mut tales, at, slot, way.telling, &because);
+    }
+    world.tales = Some(tales);
 }
 
 // ---- dreams ----------------------------------------------------------------

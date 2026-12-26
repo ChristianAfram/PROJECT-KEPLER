@@ -938,6 +938,7 @@ impl<'a> Teller<'a> {
                 FeudEnd::HouseEnded => {
                     "the feud was over, for one side had nobody left to carry it".to_string()
                 }
+                FeudEnd::Forgiven => "one forgave, and that ended the feud".to_string(),
             },
             (EventKind::IdeaPassedOver { work }, Some(a), Some(b)) => {
                 let (a, b) = (self.who(a, t), self.whom(b, t));
@@ -990,6 +991,7 @@ impl<'a> Teller<'a> {
                 let why = match reason {
                     LeaveReason::Hunger => "hunger drove",
                     LeaveReason::NoWork => "want of work drove",
+                    LeaveReason::OwnWill => "a will of their own drove",
                 };
                 format!("{why} {who} out of the village")
             }
@@ -1212,6 +1214,7 @@ pub(crate) fn between(world: &World, event: &Event) -> String {
                 FeudEnd::Hardship => "ended in a hardship that struck both",
                 FeudEnd::Gift => "ended when one helped the other",
                 FeudEnd::HouseEnded => "ended, for nobody was left to carry it on",
+                FeudEnd::Forgiven => "ended when one forgave the other",
             };
             format!("the feud between {home} and {with} {how}")
         }

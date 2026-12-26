@@ -91,21 +91,20 @@ fn a_realm_from_before_myths_has_none_and_the_same_hash() {
 
 #[test]
 fn a_life_is_refused_with_the_reason() {
-    let person = PersonId(3);
+    let person = PersonId(9_999);
     let choice = Choice::Stay;
     let commands = [
-        Command::Live { person },
-        Command::Choose { choice },
-        Command::LeaveLife,
+        (Command::Live { person }, Refusal::NobodyToLive),
+        (Command::Choose { choice }, Refusal::NotLiving),
+        (Command::LeaveLife, Refusal::NotLiving),
     ];
-    for (myths, reason) in [
-        (WithMyths::Off, Refusal::NoMyths),
-        (WithMyths::On, Refusal::NotYet),
-    ] {
+    for myths in [WithMyths::Off, WithMyths::On] {
         let mut sim = found(Homeland::Valley, 2, myths);
         let favour = |sim: &Sim| sim.world().gods.as_ref().map(|g| g.standing[0].held());
         let before = favour(&sim);
-        for command in commands {
+        for (command, why) in commands {
+            let without = myths == WithMyths::Off;
+            let reason = if without { Refusal::NoMyths } else { why };
             let event = sim.apply(command);
             let kind = &sim.world().events.get(event).expect("logged").kind;
             assert_eq!(

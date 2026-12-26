@@ -14,7 +14,7 @@ use crate::gods::{God, Gods};
 use crate::homeland::{Homeland, Profile, Way};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
-use crate::life::Lives;
+use crate::life::{Course, Lives};
 use crate::names::Names;
 use crate::people::{
     Activity, Household, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status, daily_need,
@@ -350,6 +350,10 @@ pub struct World {
     /// realm knows.
     #[serde(skip)]
     pub(crate) on_a_road: bool,
+    /// Another run of luck than the one the seed gives, for telling what luck did. 0 in
+    /// every world but those of [`crate::Sim::with_other_luck`]. Not saved.
+    #[serde(skip)]
+    pub(crate) other_luck: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -529,7 +533,12 @@ impl World {
             bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
         }
         if let (Some(tales), Some(lives)) = (&self.tales, &self.lives) {
-            bytes = postcard::to_extend(&(tales, lives), bytes).expect("tales serialise");
+            let before = (tales, &lives.lived, &lives.wills);
+            bytes = postcard::to_extend(&before, bytes).expect("tales serialise");
+            // Where nobody was ever lived in there is nothing more to say.
+            if lives.course != Course::default() {
+                bytes = postcard::to_extend(&lives.course, bytes).expect("lives serialise");
+            }
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -625,7 +634,12 @@ impl World {
     // ---- for systems -------------------------------------------------------
 
     pub(crate) fn dice(&self, stream: &str) -> Dice {
-        Dice::new(self.seed, stream, self.tick)
+        Dice::new(self.luck(), stream, self.tick)
+    }
+
+    /// What all dice are thrown from. The land is made from the seed alone.
+    pub(crate) fn luck(&self) -> u64 {
+        self.seed ^ self.other_luck
     }
 
     /// Log an event about the valley as a whole.
@@ -1276,6 +1290,7 @@ impl World {
             tales: None,
             lives: None,
             on_a_road: false,
+            other_luck: 0,
         };
 
         let mut dice = world.dice("founding");

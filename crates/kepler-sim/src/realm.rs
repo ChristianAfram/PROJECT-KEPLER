@@ -38,11 +38,13 @@ use crate::gods::{Beliefs, God, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, RoadFood, RoadMoney};
+use crate::life::Course;
 use crate::people::Person;
 use crate::road::{
     Family, Identity, Journey, Load, Offer, Road, Roads, Traveller, days_now, offer, plenty,
 };
 use crate::systems::economy;
+use crate::systems::life;
 use crate::systems::migration;
 use crate::systems::people::travel_day;
 use crate::systems::tales;
@@ -398,7 +400,31 @@ impl Realm {
     // ---- time and commands -------------------------------------------------
 
     pub fn apply(&mut self, land: Homeland, command: Command) -> EventId {
-        commands::apply(&mut self.lands[land as usize], command)
+        let here = land as usize;
+        let course = |w: &World| {
+            w.lives
+                .as_ref()
+                .is_some_and(|l| l.course != Course::default())
+        };
+        let matters = life::is_own(&command) || self.lands.iter().any(course);
+        let turn = self.lands.iter().map(|w| w.commands.len() as u32).sum();
+        let mut others = (0..self.lands.len()).filter(|n| *n != here);
+        let elsewhere = others.find(|n| life::is_lived(&self.lands[*n]));
+        let one_life = elsewhere.filter(|_| matches!(command, Command::Live { .. }));
+        let event = match one_life {
+            Some(_) => commands::second_life(&mut self.lands[here], command),
+            None => commands::apply(&mut self.lands[here], command),
+        };
+        if let Some(lives) = self.lands[here].lives.as_mut().filter(|_| matters) {
+            lives.course.turns.push((event, turn));
+        }
+        // A power used in one land ends a life in another.
+        let used = self.lands[here].events.get(event).map(|e| &e.kind);
+        let used = used.is_some_and(|k| k.deed().is_some());
+        if let Some(other) = elsewhere.filter(|_| used) {
+            commands::step_out(&mut self.lands[other]);
+        }
+        event
     }
 
     /// Let `ticks` sim minutes pass, on one thread. How a span is cut up never
@@ -610,6 +636,7 @@ impl Realm {
                 gods.faith.insert(id, held);
             }
         }
+        self.follow_life(journey, settled);
         self.show_ways(journey, settled);
         self.tell_tale(journey, settled);
     }
@@ -632,6 +659,22 @@ impl Realm {
         self.lands[to as usize].hear_tale(known, came, &here);
     }
 
+    /// Whoever is lived in and has settled in another land is lived in there now. What
+    /// they had decided was about the land they left.
+    fn follow_life(&mut self, journey: &Journey, settled: EventId) {
+        let to = journey.to as usize;
+        for t in journey.people() {
+            let from = (0..self.lands.len()).filter(|n| *n != to).find(|n| {
+                let lived = self.lands[*n].lives.as_ref().and_then(|l| l.lived);
+                lived.is_some() && lived == self.number(*n, t.who)
+            });
+            if let (Some(from), Some(id)) = (from, self.number(to, t.who)) {
+                life::leave_behind(&mut self.lands[from]);
+                life::arrive(&mut self.lands[to], id, settled);
+            }
+        }
+    }
+
     /// One way in which the people they came from differ from those they came to,
     /// if any, is there for all to see.
     fn show_ways(&mut self, journey: &Journey, settled: EventId) {
@@ -649,7 +692,7 @@ impl Realm {
     }
 
     fn dice(&self, land: Homeland, stream: &str, n: u32) -> Dice {
-        Dice::new(self.land(land).seed, &format!("{stream} {n}"), self.tick())
+        self.land(land).dice(&format!("{stream} {n}"))
     }
 
     /// The number somebody has in the register of a land, if any.
@@ -765,7 +808,11 @@ impl Realm {
         }
         for (home, left) in self.land(land).left_just_now() {
             match self.better_land(land, home) {
-                Some((to, days)) if self.dice(land, "choice", left.0).chance(GO_TO_NEIGHBOURS) => {
+                Some((to, days))
+                    if self
+                        .dice(land, "choice", self.land(land).unlived(left).0)
+                        .chance(GO_TO_NEIGHBOURS) =>
+                {
                     self.take_the_road(land, home, left, to, days);
                 }
                 _ => self.lands[land as usize].go_beyond(home, left),

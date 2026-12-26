@@ -26,6 +26,9 @@
 //! - Teachings. A story children are brought up on counts three for every step
 //!   towards the form it speaks for and against every step away from it, for as long
 //!   as it is renewed.
+//! - Listening. A word that somebody who is lived in spoke for a form, and that found
+//!   an ear, counts for the step towards it in the same way, but for more.
+//!
 //! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
 //!
 //! No rule asks for the homeland. Peoples differ because different things happen
@@ -39,6 +42,7 @@ use crate::events::{DeathReason, Event, EventKind, LeaveReason, StockBand};
 use crate::gods::Verdict;
 use crate::homeland::Way;
 use crate::ids::EventId;
+use crate::life::Choice;
 use crate::systems::{System, weather};
 use crate::tales::Moral;
 use crate::world::{BASE_PRICE, World};
@@ -55,6 +59,9 @@ const HEAT_C: f64 = 26.0;
 const HARD_FROST_C: f64 = -6.0;
 /// Share of a full stock from which it is plentiful, permille.
 const PLENTIFUL_PERMILLE: i32 = 600;
+
+/// What a word for a form counts towards it that people listened to.
+const A_WORD: i64 = 2;
 
 const FOUNDING: EventId = EventId(0);
 
@@ -200,14 +207,22 @@ fn remember(world: &mut World, new: Memory) {
 /// A memory and what it counts for a step.
 type Weighed<'a> = (i64, &'a Memory);
 
-/// The way that newcomers showed or a story teaches, if that is what is remembered.
+/// The way that newcomers showed, somebody spoke for or a story teaches, if that is
+/// what is remembered.
 fn shown(world: &World, memory: &Memory) -> Option<Form> {
-    if !matches!(memory.lesson, Lesson::Shown | Lesson::Taught) {
+    if !matches!(
+        memory.lesson,
+        Lesson::Shown | Lesson::Taught | Lesson::Urged
+    ) {
         return None;
     }
     let kind = &world.events.get(memory.event)?.kind;
     match kind {
-        EventKind::WayShown { form, .. } => Some(*form),
+        EventKind::WayShown { form, .. }
+        | EventKind::Answered {
+            choice: Choice::SpeakForCustom(form),
+            ..
+        } => Some(*form),
         _ => taught_form(world, kind),
     }
 }
@@ -226,11 +241,12 @@ fn taught_form(world: &World, kind: &EventKind) -> Option<Form> {
     }
 }
 
-/// What a form that was shown or taught counts for a step towards it.
+/// What a form that was shown, urged or taught counts for a step towards it.
 fn example(lesson: Lesson) -> i64 {
     match lesson {
         Lesson::Shown => SHOWN_WEIGHS,
         Lesson::Taught => TAUGHT_WEIGHS,
+        Lesson::Urged => A_WORD,
         _ => 0,
     }
 }
@@ -260,6 +276,8 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
             match reason {
                 LeaveReason::Hunger => Lesson::LeftHungry,
                 LeaveReason::NoWork => Lesson::LeftWorkless,
+                // Nothing was wrong with the village.
+                LeaveReason::OwnWill => return,
             },
             None,
         ),
@@ -276,6 +294,10 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
         {
             learn(Lesson::Taught, None)
         }
+        EventKind::Answered {
+            choice: Choice::SpeakForCustom(_),
+            yes: true,
+        } => learn(Lesson::Urged, None),
         // What one house alone holds a god to is no lesson for the others.
         EventKind::Credited { verdict, .. } if event.people.is_empty() => learn(
             match verdict {
@@ -343,6 +365,42 @@ fn feel_the_season(world: &mut World) {
 }
 
 // ---- weighing --------------------------------------------------------------
+
+/// The forms people would listen to somebody about: the ones a step away from what they
+/// do for which something they remember speaks already. With the latest that does.
+pub(super) fn talked_of(world: &World) -> Vec<(Form, EventId)> {
+    let memories = &world.customs.memories;
+    let latest = |because: Reasons| {
+        let speaks = |m: &&Memory| m.event != FOUNDING && weight_of(m.lesson, because) > 0;
+        memories.iter().rev().find(speaks).map(|m| m.event)
+    };
+    let mut talked = Vec::new();
+    for kind in CustomKind::ALL {
+        let held = world.customs.form(kind);
+        let mut note = |form: Form, because: Reasons| {
+            talked.extend(latest(because).map(|event| (form, event)));
+        };
+        match rule(kind) {
+            Rule::Graded {
+                forms, up, down, ..
+            } => {
+                let at = forms.iter().position(|f| *f == held).unwrap_or(0);
+                if let Some(next) = forms.get(at + 1) {
+                    note(*next, up);
+                }
+                if let Some(before) = at.checked_sub(1) {
+                    note(forms[before], down);
+                }
+            }
+            Rule::Choice { forms, .. } => {
+                for (form, because) in forms.iter().filter(|(f, _)| *f != held) {
+                    note(*form, because);
+                }
+            }
+        }
+    }
+    talked
+}
 
 struct Turn {
     to: Form,

@@ -19,6 +19,9 @@
 //! - Where people have ties, a household that has cause to leave is four times as
 //!   likely to when people it is close to went that month (`go_along`), and cites
 //!   their `Left` too, and what named the tie.
+//! - Who has been lived in goes or stays as they decided: whoever has made up their mind
+//!   to go leaves first (`go_as_decided`), alone if they may, else with their house,
+//!   `LeaveReason::OwnWill`. Where somebody decided to stay their house stays.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
@@ -52,6 +55,7 @@ use crate::events::{ArriveReason, EventKind, LeaveReason};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
+use crate::life::{self, Choice};
 use crate::people::HouseholdStatus;
 use crate::systems::System;
 use crate::systems::agriculture::seed_reserve;
@@ -113,6 +117,7 @@ impl System for Migration {
 
     fn run(world: &mut World) {
         let mut dice = world.dice(Self::NAME);
+        go_as_decided(world);
         // Judged before anyone leaves: a village that was starving this month
         // draws nobody, even if the starving have just gone.
         let anyone_short = world.resident_households().any(|h| h.short.is_some());
@@ -135,6 +140,36 @@ impl System for Migration {
 
 // ---- leaving ----------------------------------------------------------------
 
+/// Who would leave if this person did: they alone, or those of their house who are fit
+/// to. `None` if they cannot go.
+pub(crate) fn leavers_with(world: &World, person: PersonId) -> Option<Vec<PersonId>> {
+    let home = world.person(person).household;
+    if may_go_alone(world, home, person) {
+        return Some(vec![person]);
+    }
+    let travellers = able(world, home);
+    let goes = travellers.contains(&person) && may_travel(world, home, &travellers);
+    goes.then_some(travellers)
+}
+
+fn go_as_decided(world: &mut World) {
+    for (person, because) in life::goes(world) {
+        // Somebody of their house may have taken them along already.
+        if !world.person(person).is_resident() {
+            continue;
+        }
+        let Some(travellers) = leavers_with(world, person) else {
+            continue;
+        };
+        world.depart(&travellers, LeaveReason::OwnWill, &[because]);
+        if let Some(lives) = &mut world.lives {
+            for gone in travellers {
+                lives.drop_will(gone, |c| matches!(c, Choice::Go | Choice::LeadOut));
+            }
+        }
+    }
+}
+
 fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Dice) -> bool {
     let household = world.household(home);
     let Some(short) = household.short else {
@@ -144,7 +179,10 @@ fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Di
         return false;
     }
     let travellers = able(world, home);
-    if !may_travel(world, home, &travellers) || !dice.chance(hunger_chance(world, home, mouths)) {
+    if !may_travel(world, home, &travellers)
+        || !dice.chance(hunger_chance(world, home, mouths))
+        || life::house_stays(world, home)
+    {
         return false;
     }
     go_hungry(world, home, short, &travellers);
@@ -177,6 +215,7 @@ pub(crate) fn driven_out(world: &World) -> Vec<HouseholdId> {
             && h.short_days >= HUNGER_AFTER_DAYS
             && h.members.iter().any(|p| world.person(*p).hungry.is_some())
             && may_travel(world, h.id, &able(world, h.id))
+            && !life::house_stays(world, h.id)
     });
     homes.map(|h| h.id).collect()
 }
@@ -252,7 +291,7 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
         .members
         .iter()
         .copied()
-        .filter(|p| may_go_alone(world, home, *p))
+        .filter(|p| may_go_alone(world, home, *p) && !life::stays(world, *p))
         .collect();
     let mut causes = vec![workless];
     // What has kept work from paying since then.
@@ -267,7 +306,10 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
         return;
     }
     let travellers = able(world, home);
-    if may_travel(world, home, &travellers) && dice.chance(IDLE_HOUSEHOLD_LEAVE) {
+    if may_travel(world, home, &travellers)
+        && dice.chance(IDLE_HOUSEHOLD_LEAVE)
+        && !life::house_stays(world, home)
+    {
         world.depart(&travellers, LeaveReason::NoWork, &causes);
     }
 }
@@ -472,7 +514,7 @@ fn provision(world: &mut World, homes: &[HouseholdId]) {
 /// Households sent by the player, as many as find a plot, whatever custom says of
 /// strangers. A valley that stands empty they settle like anybody else.
 pub(crate) fn send_settlers(world: &mut World, wanted: u32, command: EventId) {
-    let mut dice = world.dice(&format!("settlers {command}"));
+    let mut dice = world.dice(&format!("settlers {}", world.unlived(command)));
     let deserted = world.residents.is_empty();
     let homes: Vec<HouseholdId> = (0..wanted)
         .map_while(|_| strangers(world, ArriveReason::Sent, &[command], &mut dice))

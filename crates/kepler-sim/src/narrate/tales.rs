@@ -20,7 +20,8 @@ pub fn told(world: &World, tale: &Tale) -> String {
     telling(world, facts.about, &tale.telling)
 }
 
-pub(super) fn telling(world: &World, about: About, told: &Telling) -> String {
+/// The same of a telling by itself, as somebody knows it who was told no more.
+pub fn telling(world: &World, about: About, told: &Telling) -> String {
     let mut words = format!(
         "{} {}, {}",
         capitalise(when(told.when)),
@@ -209,6 +210,15 @@ fn story_of(world: &World, id: TaleId) -> String {
 pub(super) fn dreamt(world: &World, tale: TaleId, slot: Slot) -> String {
     let story = story_of(world, tale);
     format!("a dream of {story}, and of {}", meaning(slot))
+}
+
+/// What somebody decided to tell, to follow their name.
+pub(super) fn chosen(world: &World, tale: TaleId, change: Option<Slot>) -> String {
+    let story = story_of(world, tale);
+    match change {
+        None => format!("chose to tell {story} as it was told to them"),
+        Some(slot) => format!("chose to tell {story}, and another way {}", meaning(slot)),
+    }
 }
 
 /// Every event that is about a story.

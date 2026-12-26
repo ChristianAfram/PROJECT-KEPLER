@@ -15,6 +15,8 @@
 //! - Trust and fear move by what is credited, the more the closer it was. What
 //!   nothing renews fades, more slowly for who knows a story with that god in it, and
 //!   children take after their parents.
+//! - Who is lived in can decide to pray to a god or to turn away from it. Then they
+//!   come to trust it, or cease to, and those close to them a little with them.
 //! - `worship`: what they give for it. Trust brings prayer and thanks, fear brings
 //!   offerings.
 
@@ -29,6 +31,7 @@ use crate::clock::{DAY, Tick, YEAR, is_due};
 use crate::events::{Event, EventKind, Far};
 use crate::gods::{BELIEVES, Beliefs, Change, Feeling, God, Gods, Verdict};
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::life::Choice;
 use crate::people::MAX;
 use crate::systems::System;
 use crate::systems::tales::Keepers;
@@ -72,6 +75,13 @@ const KIN: i32 = 600;
 const PLEASED: i32 = 350;
 const ALARMED: i32 = 550;
 
+/// Part of the way to whole trust that somebody goes who decides to pray, and to none who
+/// turns away; and what their house and who is close to them go along, permille.
+const RESOLVED: i32 = 600;
+const TAKEN_ALONG: i32 = 200;
+/// Warmth from which somebody is close enough for that.
+const CLOSE: i32 = 300;
+
 /// How many days people think of whom they last prayed to when something comes.
 const PRAYER_LASTS: Tick = 12 * DAY;
 /// What speaks for a god besides what they hold of it, on the same scale: prayer
@@ -97,6 +107,7 @@ impl System for Faith {
     fn run(world: &mut World) {
         let Some(gods) = &world.gods else { return };
         let from = gods.judged;
+        turn_as_decided(world, from);
         for happening in seen::since(world, from) {
             judge(world, &happening);
         }
@@ -110,6 +121,45 @@ impl System for Faith {
             gods.judged = seen;
         }
         keep_watch(world);
+    }
+}
+
+/// What somebody has decided about a god since then moves them, and who is close.
+fn turn_as_decided(world: &mut World, from: u32) {
+    let news = world.events.iter().skip(from as usize);
+    let decided = news.filter_map(|e| match e.kind {
+        EventKind::Chosen {
+            choice: Choice::Pray(god),
+        } => Some((e.id, *e.people.first()?, god, true)),
+        EventKind::Chosen {
+            choice: Choice::TurnAway(god),
+        } => Some((e.id, *e.people.first()?, god, false)),
+        _ => None,
+    });
+    let decided: Vec<(EventId, PersonId, God, bool)> = decided.collect();
+    for (chosen, who, god, prays) in decided {
+        let home = world.person(who).household;
+        let warmth = |p: PersonId| world.ties.as_ref().map_or(0, |t| t.warmth(p, who));
+        let mut changes = Vec::new();
+        for (person, held) in talkers(world) {
+            let part = if person == who {
+                RESOLVED
+            } else if world.person(person).household == home || warmth(person) >= CLOSE {
+                TAKEN_ALONG
+            } else {
+                continue;
+            };
+            let trust = held[god as usize].trust;
+            let far = if prays { MAX - trust } else { -trust };
+            changes.push(Change {
+                person,
+                god,
+                feeling: Feeling::Trust,
+                by: far * part / MAX,
+                why: Some(chosen),
+            });
+        }
+        world.sway_all(&changes);
     }
 }
 
@@ -294,7 +344,7 @@ fn who_did_it(
     let inside = Voices::of(inside.filter_map(|(p, _)| gods.faith.get(p)));
     let only_house = happening.reach == Reach::House;
     let asked = if only_house { &inside } else { &village };
-    let mut dice = world.dice(&format!("who did {}", happening.what));
+    let mut dice = world.dice(&format!("who did {}", world.unlived(happening.what)));
     // Doubters shrug at what believers wonder about, but not at a wonder.
     let dread = asked.fear[0].max(asked.fear[1]) * DREADED / MAX;
     let odd = happening.odd + if happening.good { 0 } else { dread };

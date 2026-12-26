@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use super::before_all;
-use crate::clock::{Tick, YEAR};
+use crate::clock::{Date, Tick, YEAR};
 use crate::customs::{CustomKind, Lesson};
 use crate::events::EventKind;
 use crate::gods::God;
-use crate::ids::EventId;
+use crate::ids::{EventId, PersonId};
 use crate::people::{HouseholdStatus, Status};
 use crate::systems::customs::{leaning, speaks_for};
 use crate::tales::{
@@ -88,6 +88,90 @@ pub fn possible(world: &World, tales: &Tales, held: &Held) -> Vec<Way> {
         way(Slot::Lesson, Telling { lesson, ..now }, because);
     }
     ways
+}
+
+/// Everything one person could make of a story they know, at most one thing for each
+/// slot. Only out of what they know themselves: the god they hold to, a parent of
+/// theirs who is dead, and what everybody sees and remembers.
+pub(super) fn by_one(world: &World, tales: &Tales, held: &Held, who: PersonId) -> Vec<Way> {
+    let found = tales.get(held.tale);
+    let Some((tale, facts)) = found.and_then(|t| Some((t, tales.facts(t)?))) else {
+        return Vec::new();
+    };
+    let now = tale.telling;
+    let mut ways = Vec::new();
+    let mut way = |slot, telling, because| {
+        ways.push(Way {
+            slot,
+            telling,
+            because,
+        });
+    };
+    if let Some((god, why)) = own_god(world, who)
+        && now.doer != Some(god)
+    {
+        let doer = Some(god);
+        way(
+            Slot::Doer,
+            Telling { doer, ..now },
+            why.into_iter().collect(),
+        );
+    }
+    if let Some((parent, why)) = dead_parent(world, who, now.when) {
+        let hero = Some(Hero {
+            land: world.homeland,
+            who: Named::Person(parent),
+        });
+        if now.hero != hero {
+            way(Slot::Hero, Telling { hero, ..now }, vec![why]);
+        }
+    }
+    if let Some(number) = now.number.more() {
+        way(Slot::Number, Telling { number, ..now }, Vec::new());
+    }
+    if let Some((when, last)) = longer_ago(world, now.when, facts.tick) {
+        way(Slot::When, Telling { when, ..now }, vec![last]);
+    }
+    if let Some((spot, why)) = told_there(world, tale) {
+        let place = Scene {
+            land: world.homeland,
+            spot,
+        };
+        way(Slot::Place, Telling { place, ..now }, why);
+    }
+    if let Some((lesson, because)) = lesson_here(world, facts.about, now.lesson) {
+        way(Slot::Lesson, Telling { lesson, ..now }, because);
+    }
+    ways
+}
+
+/// The god somebody believes in most, and why if it was here.
+fn own_god(world: &World, who: PersonId) -> Option<(God, Option<EventId>)> {
+    let gods = world.gods.as_ref()?;
+    let believes = |god: God| {
+        let faith = gods.faith(who, god).filter(|f| f.believes())?;
+        let why = faith.why(faith.strongest());
+        let here = (why.land == world.homeland).then_some(why.event);
+        Some((faith.trust.max(faith.fear), god, here))
+    };
+    let all = God::ALL.into_iter().filter_map(believes);
+    // The first of equals.
+    let most = all.reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    Some((most.1, most.2))
+}
+
+/// The elder of somebody's parents who lived here and is dead, if they could have been
+/// there by what the story says of when it was. With the last that was heard of them.
+fn dead_parent(world: &World, who: PersonId, when: When) -> Option<(PersonId, EventId)> {
+    let who = world.person(who);
+    let parents = [who.mother, who.father].into_iter().flatten();
+    let there = parents.filter(|p| {
+        let person = world.person(*p);
+        let born = Date::at(person.born).year as i32;
+        person.is_dead() && !matches!(when, When::Year(year) if born > year)
+    });
+    let elder = there.min_by_key(|p| (world.person(*p).born, *p))?;
+    Some((elder, *world.events.history(elder).last()?))
 }
 
 // ---- doer ------------------------------------------------------------------

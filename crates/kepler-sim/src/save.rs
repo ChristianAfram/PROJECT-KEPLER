@@ -274,6 +274,8 @@ macro_rules! written_by {
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
+                #[serde(skip)]
+                other_luck: u64,
             }
 
             #[derive(Deserialize)]
@@ -706,14 +708,18 @@ impl Timeline for Realm {
         let mut past = past.with_ties(ties).with_myths(self.lands[0].myths());
         let since = self.lands[0].works.since;
         past.build_after(since);
-        // Commands to different lands at one tick do not touch each other.
+        // Commands to different lands at one tick touch each other only where somebody is
+        // lived in, and then it is known which came first.
         let given = self.lands.iter().flat_map(|w| {
             let logged = w.commands.iter().take_while(|c| c.tick <= at);
-            logged.map(|c| (c.tick, w.homeland, c.command))
+            let turns = w.lives.iter().flat_map(|l| l.course.turns.iter().copied());
+            let turns: BTreeMap<EventId, u32> = turns.collect();
+            let turn = move |c: &LoggedCommand| turns.get(&c.event).copied();
+            logged.map(move |c| ((c.tick, turn(c)), w.homeland, c.command))
         });
         let mut given: Vec<_> = given.collect();
-        given.sort_by_key(|(tick, ..)| *tick);
-        for (tick, land, command) in given {
+        given.sort_by_key(|(when, ..)| *when);
+        for ((tick, _), land, command) in given {
             past.advance(tick - Realm::tick(&past));
             past.apply(land, command);
         }

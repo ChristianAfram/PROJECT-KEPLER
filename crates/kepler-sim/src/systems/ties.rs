@@ -22,6 +22,11 @@
 //!   - `HouseBurned`: another house takes them in.
 //!   - `Married`: who loved one of the two and was not chosen resents the other.
 //!   - `Died` of hunger: the closest kin blame who refused the house food that year.
+//!   - What somebody chose whose life the player lives: who quarrels wrongs the other
+//!     and is wronged; who forgives lets go of their grudge, and if the other agrees a
+//!     feud is over; food that was promised to a house in need is brought there, and who was told to
+//!     their face that there is none for them has been refused; a yes to
+//!     who courts and an evening in company bring two closer.
 //!   - `IdeaPassedOver`: who was not listened to resents who was.
 //! - Naming. `Befriended`, `FellInLove` and `FellOut` are logged as a tie passes a
 //!   mark, and cite what it was that did it and how the two had met. Of all they are
@@ -45,6 +50,7 @@ use crate::clock::{DAY, MONTH, Tick, YEAR, is_due};
 use crate::events::{DeathReason, Event, EventKind, FeudEnd, FoodSource};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
+use crate::life::{self, Choice};
 use crate::people::{Occupation, Person};
 use crate::systems::{System, demography};
 use crate::ties::{
@@ -73,6 +79,9 @@ const BEREFT: i32 = 600;
 const OUTDONE: i32 = 450;
 const PASSED_OVER: i32 = 450;
 const DECLARED_UPON: i32 = 300;
+const QUARRELLED: i32 = 450;
+const SAID_YES: i32 = 250;
+const AN_EVENING: i32 = 60;
 /// What a child feels who takes up a feud or is cast out, and what is left of a
 /// grudge once there is peace.
 const HANDED_DOWN: i32 = -450;
@@ -302,6 +311,7 @@ impl Village<'_> {
             (EventKind::Died { reason, .. }, _) => {
                 let starved = matches!(reason, DeathReason::Starvation | DeathReason::Weakness);
                 for dead in &event.people {
+                    self.look_for_heir(*dead, event.id);
                     self.pass_on(*dead, event.id);
                     if starved {
                         self.blame(*dead, event);
@@ -320,7 +330,91 @@ impl Village<'_> {
                     self.slight(passed, followed, PASSED_OVER, &[event.id]);
                 }
             }
+            (EventKind::Chosen { choice }, Some(home)) => {
+                self.decided(*choice, event.people[0], home, event);
+            }
+            (EventKind::Answered { choice, yes: true }, _) => {
+                if let [asked, asker] = event.people[..] {
+                    self.agreed(*choice, asked, asker, event.id);
+                }
+            }
+            (EventKind::KeptCompany, _) => {
+                if let [a, b] = event.people[..] {
+                    self.warm(a, b, AN_EVENING, event.id);
+                }
+            }
             _ => {}
+        }
+    }
+
+    // ---- the life that is lived --------------------------------------------
+
+    /// In whom a life goes on is up to what they were to each other, which is about to
+    /// be let go.
+    fn look_for_heir(&mut self, dead: PersonId, died: EventId) {
+        let lived = self.world.lives.as_ref().and_then(|l| l.lived);
+        if lived != Some(dead) {
+            return;
+        }
+        let heir = life::heir(self.world, Some(&self.ties), dead);
+        if let Some(lives) = &mut self.world.lives {
+            lives.course.passing = Some(life::Passing { dead, died, heir });
+        }
+    }
+
+    /// What somebody decided that needs nobody's leave.
+    fn decided(&mut self, choice: Choice, who: PersonId, home: HouseholdId, event: &Event) {
+        match choice {
+            Choice::Quarrel(with) => {
+                self.slight(who, with, QUARRELLED, &[event.id]);
+                self.slight(with, who, QUARRELLED, &[event.id]);
+            }
+            Choice::Forgive(whom) => self.let_go(who, whom, event.id),
+            Choice::Give(to) | Choice::Deny(to) => {
+                let Some(short) = self.world.household(to).short else {
+                    return;
+                };
+                let gives = choice == Choice::Give(to);
+                if gives && self.world.household(home).short.is_some() {
+                    return;
+                }
+                if let Some(asker) = self.head(to) {
+                    if !gives {
+                        self.refuse(to, [who, asker], &[event.id, short]);
+                        return;
+                    }
+                    let shared = self.give(home, to, [who, asker], &[event.id, short]);
+                    if let Some(n) = self.ties.feud_between(self.world, home, to) {
+                        self.reconcile(n, to, shared);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn agreed(&mut self, choice: Choice, asked: PersonId, asker: PersonId, event: EventId) {
+        match choice {
+            Choice::Court(_) => self.warm(asked, asker, SAID_YES, event),
+            Choice::Forgive(_) => {
+                self.let_go(asked, asker, event);
+                let homes = (self.house(asked), self.house(asker));
+                if let Some(n) = self.ties.feud_between(self.world, homes.0, homes.1) {
+                    self.make_peace(n, FeudEnd::Forgiven, &[event]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Nothing is left of a grudge but that it was there.
+    fn let_go(&mut self, from: PersonId, to: PersonId, why: EventId) {
+        let now = self.world.tick;
+        if let Some(tie) = self.ties.get_mut(from, to).filter(|t| t.warmth < 0) {
+            tie.warmth = tie.warmth.max(AFTER_PEACE);
+            if tie.kind == TieKind::Grudge {
+                self.ties.name(from, to, TieKind::Known, why, now);
+            }
         }
     }
 
@@ -681,6 +775,15 @@ impl Village<'_> {
         let Some(giver) = self.head(asked) else {
             return false;
         };
+        if let Some((who, gives, because)) = life::feeds(self.world, asked, home) {
+            let causes = [short, because];
+            if gives {
+                self.give(asked, home, [who, asker], &causes);
+            } else {
+                self.refuse(home, [who, asker], &causes);
+            }
+            return gives;
+        }
         let (felt, tie) = self.ties.feeling(self.world, asked, home);
         let beyond = (self.days_in(asked) - KEEPS_DAYS) as i32 * 5;
         let store = match self.world.economy.store_band {
@@ -703,11 +806,16 @@ impl Village<'_> {
         if store < 0 {
             causes.push(self.world.economy.store_event);
         }
-        let refused = self.log_of(EventKind::FoodRefused, &causes, [giver, asker], Some(home));
+        self.refuse(home, [giver, asker], &causes);
+        false
+    }
+
+    fn refuse(&mut self, home: HouseholdId, who: [PersonId; 2], causes: &[EventId]) {
+        let [giver, asker] = who;
+        let refused = self.log_of(EventKind::FoodRefused, causes, who, Some(home));
         let kin = self.ties.get(asker, giver).map(|t| t.kind) == Some(TieKind::Kin);
         let hurt = if kin { REFUSED_BY_KIN } else { REFUSED };
         self.slight(asker, giver, hurt, &[refused]);
-        false
     }
 
     fn give(

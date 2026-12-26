@@ -24,7 +24,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
 use crate::life::Choice;
 use crate::people::{MAX, Occupation, Person};
-use crate::systems::{fire, migration, tales};
+use crate::systems::{fire, life, migration, tales};
 use crate::tales::{Slot, TaleId};
 use crate::works::{Idea, Stage, WorkKind};
 use crate::world::{Regime, World};
@@ -446,20 +446,51 @@ fn impossible(world: &World, god: God, command: Command) -> Option<Refusal> {
                 }
             }
         }
-        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {
-            Some(match world.tales {
-                None => Refusal::NoMyths,
-                Some(_) => Refusal::NotYet,
-            })
-        }
+        _ if life::is_own(&command) => life::refusal(world, command),
         _ => None,
     }
+}
+
+/// Nothing comes of a command.
+pub(crate) fn refuse(
+    world: &mut World,
+    command: Command,
+    why: Refusal,
+    causes: &[EventId],
+) -> EventId {
+    let event = world.emit(EventKind::CommandRefused { command, why }, causes);
+    if life::is_own(&command) {
+        life::note_own(world, event);
+    }
+    event
 }
 
 /// What the player orders.
 pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
     let command = command.bounded();
     let event = act(world, God::You, command, &[]);
+    keep(world, command, event)
+}
+
+/// The player asks for a second life while they live one in another land.
+pub(crate) fn second_life(world: &mut World, command: Command) -> EventId {
+    if world.lives.is_none() {
+        return apply(world, command);
+    }
+    let event = refuse(world, command, Refusal::Living, &[]);
+    keep(world, command, event)
+}
+
+/// The player used a power in another land and with that gave up the life in this one.
+/// Not among the commands, for it follows from the other.
+pub(crate) fn step_out(world: &mut World) {
+    let command = Command::LeaveLife;
+    let event = world.emit(EventKind::Command(command), &[]);
+    life::note_own(world, event);
+    life::leave(world, event, true);
+}
+
+fn keep(world: &mut World, command: Command, event: EventId) -> EventId {
     world.commands.push(LoggedCommand {
         tick: world.tick,
         command,
@@ -476,9 +507,11 @@ pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[Event
     let command = command.bounded();
     let (tick, price) = (world.tick, price(&command));
     if let Some(why) = impossible(world, god, command) {
-        return world.emit(EventKind::CommandRefused { command, why }, causes);
+        return refuse(world, command, why, causes);
     }
+    // To step down is free even to a god whom everybody has forgotten.
     if let Some(gods) = &world.gods
+        && !life::is_own(&command)
         && !gods.can_afford(god, &command)
     {
         let held = gods.of(god).held();
@@ -551,7 +584,14 @@ pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[Event
             tales::dream(world, god, person, tale, slot, event);
         }
         // Refused above.
-        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {}
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {
+            life::note_own(world, event);
+            life::obey(world, command, event);
+        }
+    }
+    // Nobody is a god and lives a life: to use a power is to give it up for good.
+    if god == God::You && !life::is_own(&command) {
+        life::leave(world, event, true);
     }
     event
 }
