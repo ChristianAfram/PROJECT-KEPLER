@@ -16,9 +16,9 @@
 //!   livelihood since. `weak` and ill people cannot travel and stay behind, so
 //!   travellers always include an adult who is neither, and children are never left
 //!   without an adult.
-//! - Where people have ties, a household that has cause to leave goes in the same
-//!   month as people it is close to (`go_along`), and cites their `Left` too, and
-//!   what named the tie.
+//! - Where people have ties, a household that has cause to leave is four times as
+//!   likely to when people it is close to went that month (`go_along`), and cites
+//!   their `Left` too, and what named the tie.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
@@ -32,6 +32,9 @@
 //! - A household that is `Away` (at most 15 years, with an adult, longest away
 //!   first) makes up 60 % of arrivals while any are left. Otherwise `newcomers`,
 //!   75 % couples with 0-3 children, the rest single adults.
+//! - Where people have ties, one household a month at most comes home to somebody it is
+//!   close to (`come_home`), once the store is Ample again and nobody here lacks work.
+//!   It asks for no plenty beyond that, and cites the tie too.
 //! - By custom strangers are sent for (these chances rise, and the custom is
 //!   among the causes) or turned away; those who left may always come back.
 //! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
@@ -93,6 +96,10 @@ const ARRIVE_FOR_WORK: f64 = 0.4;
 /// Food that settlers of an empty valley bring beyond the harvest day, days.
 const PROVISIONS_SPARE_DAYS: i64 = 30;
 const RETURN_SHARE: f64 = 0.6;
+/// How much sooner than by itself a household goes when people it is close to go.
+const GOES_ALONG: f64 = 4.0;
+/// Chance per month that one household comes home to people it is close to.
+const HOMECOMING: f64 = 0.35;
 const MAX_AWAY: Tick = 15 * YEAR;
 const COUPLE_SHARE: f64 = 0.75;
 const MAX_HUNGRY_CAUSES: usize = 2;
@@ -117,9 +124,10 @@ impl System for Migration {
                 leave_idle(world, home, &mut dice);
             }
         }
-        go_along(world, before, mouths);
+        go_along(world, before, mouths, &mut dice);
         if !anyone_short {
             arrive(world, &mut dice);
+            come_home(world, &mut dice);
         }
     }
 }
@@ -266,8 +274,9 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
 /// Households that go because people they are close to went this month (since event
 /// number `before`). Only those who might have left by themselves: they are short of
 /// food and the store will not last, or their work has not paid for long and their
-/// savings are gone. One follows each that left.
-fn go_along(world: &mut World, before: usize, mouths: i64) {
+/// savings are gone, and they go sooner than by themselves, not for certain: a
+/// village that empties at once never knows a bare store. One follows each that left.
+fn go_along(world: &mut World, before: usize, mouths: i64, dice: &mut Dice) {
     if world.ties.is_none() {
         return;
     }
@@ -276,13 +285,13 @@ fn go_along(world: &mut World, before: usize, mouths: i64) {
     let left: Vec<(EventId, Vec<PersonId>)> = left.map(|e| (e.id, e.people.clone())).collect();
     for (event, gone) in left {
         let homes = world.resident_households().filter_map(|h| {
-            let hungry = h.short.filter(|_| {
-                h.short_days >= HUNGER_AFTER_DAYS && hunger_chance(world, h.id, mouths) > 0.0
-            });
+            let hungry = h.short.filter(|_| h.short_days >= HUNGER_AFTER_DAYS);
+            let hungry = hungry.map(|short| (short, hunger_chance(world, h.id, mouths)));
+            let hungry = hungry.filter(|(_, chance)| *chance > 0.0);
             let idle = h
                 .workless
                 .filter(|_| h.idle_days >= IDLE_AFTER_DAYS && !has_savings(world, h.id));
-            let trouble = hungry.or(idle)?;
+            let (trouble, chance) = hungry.or(idle.map(|w| (w, IDLE_HOUSEHOLD_LEAVE)))?;
             let reason = match hungry {
                 Some(_) => LeaveReason::Hunger,
                 None => LeaveReason::NoWork,
@@ -293,10 +302,13 @@ fn go_along(world: &mut World, before: usize, mouths: i64) {
             // no reason to go.
             let named = (tie.kind != TieKind::Known).then_some(tie.why);
             let causes: Vec<EventId> = [trouble, event].into_iter().chain(named).collect();
-            may_travel(world, h.id, &travellers).then_some((tie, reason, causes, travellers))
+            may_travel(world, h.id, &travellers)
+                .then_some((tie, chance, reason, causes, travellers))
         });
         let closest = homes.max_by_key(|(tie, ..)| (tie.warmth, std::cmp::Reverse(tie.from)));
-        if let Some((_, reason, causes, travellers)) = closest {
+        if let Some((_, chance, reason, causes, travellers)) = closest
+            && dice.chance((chance * GOES_ALONG).min(1.0))
+        {
             world.depart(&travellers, reason, &causes);
         }
     }
@@ -378,6 +390,42 @@ fn arrive(world: &mut World, dice: &mut Dice) {
         causes.extend(world.customs.departure(CustomKind::Newcomers));
     }
     welcome(world, reason, causes, dice);
+}
+
+/// One of the households that went and still have somebody here they are close to:
+/// they come back once what drove them out is over, whether or not the village has
+/// so much that it draws strangers. The dearest first.
+fn come_home(world: &mut World, dice: &mut Dice) {
+    if world.ties.is_none() || world.economy.store_band != StoreBand::Ample {
+        return;
+    }
+    // A village that cannot keep its own people busy has no room for more.
+    if world.resident_households().any(|h| h.workless.is_some()) {
+        return;
+    }
+    let homes = away(world).filter_map(|(_, home)| {
+        let left = left_event(world, home)?;
+        let reason = match world.events.get(left)?.kind {
+            EventKind::Left {
+                reason: LeaveReason::Hunger,
+            } => ArriveReason::Plenty,
+            EventKind::Left {
+                reason: LeaveReason::NoWork,
+            } => ArriveReason::Work,
+            _ => return None,
+        };
+        let tie = ties::calls_home(world, world.household(home))?;
+        Some((tie, home, left, reason))
+    });
+    let dearest = homes.max_by_key(|(tie, home, ..)| (tie.warmth, std::cmp::Reverse(*home)));
+    if let Some((tie, home, left, reason)) = dearest
+        && dice.chance(HOMECOMING)
+    {
+        let mut causes = arrival_causes(world, reason);
+        causes.extend([left, tie.why]);
+        // No free plot: they stay away.
+        world.come_back(home, reason, &causes);
+    }
 }
 
 /// Nobody is left: the fields are free for whoever brings what the founders
@@ -517,19 +565,20 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
     }
 }
 
+/// The households that might still come back, and since when they have been gone.
+fn away(world: &World) -> impl Iterator<Item = (Tick, HouseholdId)> {
+    world.households.iter().filter_map(|h| match h.status {
+        HouseholdStatus::Away { since } if world.tick - since <= MAX_AWAY => {
+            let grown = |p: &PersonId| world.person(*p).age(world.tick) >= ADULT_AGE;
+            h.members.iter().any(grown).then_some((since, h.id))
+        }
+        _ => None,
+    })
+}
+
 /// The household to ask home first, with the event of its leaving.
 fn longest_away(world: &World) -> Option<(HouseholdId, EventId)> {
-    let (_, home) = world
-        .households
-        .iter()
-        .filter_map(|h| match h.status {
-            HouseholdStatus::Away { since } if world.tick - since <= MAX_AWAY => {
-                let grown = |p: &PersonId| world.person(*p).age(world.tick) >= ADULT_AGE;
-                h.members.iter().any(grown).then_some((since, h.id))
-            }
-            _ => None,
-        })
-        .min()?;
+    let (_, home) = away(world).min()?;
     Some((home, left_event(world, home)?))
 }
 
@@ -561,6 +610,7 @@ mod tests {
     use crate::events::Event;
     use crate::people::Occupation;
     use crate::sim::Sim;
+    use crate::ties::Bonds;
     use crate::valley::Valley;
 
     fn village(seed: u64) -> World {
@@ -916,5 +966,91 @@ mod tests {
         for _ in 0..48 {
             assert!(month(&mut w).is_empty());
         }
+    }
+
+    /// Two houses of a village with ties, whose heads are kin, and the event that
+    /// made them so.
+    fn kin(seed: u64) -> (World, [HouseholdId; 2], EventId) {
+        let mut w = village(seed);
+        w.bind(Bonds::On);
+        let homes = [HouseholdId(0), HouseholdId(9)];
+        let [a, b] = homes.map(|h| w.household(h).members[0]);
+        let why = w.emit_person(EventKind::Born, &[EventId(0)], a);
+        let ties = w.ties.as_mut().expect("bound");
+        for (from, to) in [(a, b), (b, a)] {
+            ties.add(from, to, 600, why, 0);
+            ties.name(from, to, TieKind::Kin, why, 0);
+        }
+        (w, homes, why)
+    }
+
+    #[test]
+    fn who_is_close_to_somebody_here_comes_home_once_hunger_is_over() {
+        for seed in 0..10 {
+            let (mut w, [home, _], why) = kin(seed);
+            // Nothing else draws anybody.
+            w.land.arable_ha = 1;
+            feed(&mut w);
+            w.economy.days_of_food = 0;
+            for gone in [home, HouseholdId(5)] {
+                let members = w.household(gone).members.clone();
+                w.depart(&members, LeaveReason::Hunger, &[EventId(0)]);
+            }
+            w.economy.store_band = StoreBand::Low;
+            for _ in 0..12 {
+                assert!(month(&mut w).is_empty());
+            }
+            w.economy.store_band = StoreBand::Ample;
+            // Nor to where the neighbours are without work.
+            let workless = w.emit_household(EventKind::WorkScarce, &[EventId(0)], HouseholdId(3));
+            w.households[3].workless = Some(workless);
+            for _ in 0..12 {
+                assert!(month(&mut w).is_empty());
+            }
+            w.households[3].workless = None;
+            let come: Vec<Event> = (0..48).flat_map(|_| month(&mut w)).collect();
+            // The other house has nobody here and stays away.
+            assert_eq!(come.len(), 1, "seed {seed}: {come:?}");
+            assert_eq!(come[0].household, Some(home));
+            assert!(matches!(come[0].kind, EventKind::Returned { .. }));
+            let left = left_event(&w, HouseholdId(5)).expect("left");
+            assert!(come[0].causes.contains(&why) && !come[0].causes.contains(&left));
+            assert!(
+                come[0]
+                    .causes
+                    .iter()
+                    .any(|c| is_left(&w.events.get(*c).unwrap().clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn who_goes_along_goes_sooner_than_alone_but_not_for_certain() {
+        let (mut w, [first, second], why) = kin(1);
+        let members = w.household(first).members.clone();
+        let before = w.events.len();
+        let left = w.depart(&members, LeaveReason::NoWork, &[EventId(0)]);
+        let workless = w.emit_household(EventKind::WorkScarce, &[EventId(0)], second);
+        let home = &mut w.households[second.index()];
+        (home.workless, home.idle_days) = (Some(workless), IDLE_AFTER_DAYS);
+        let purse = Money::Purse(second);
+        let all = w.money.balance(purse);
+        w.money.transfer(purse, Money::Hinterland, all);
+        let mut went = 0;
+        for month in 0..1_000 {
+            let mut w = w.clone();
+            let mut dice = Dice::new(1, "along", month);
+            let events = w.events.len();
+            go_along(&mut w, before, 1, &mut dice);
+            if let Some(e) = w.events.iter().nth(events) {
+                assert_eq!(
+                    (e.household, &e.causes[..]),
+                    (Some(second), &[workless, left, why][..])
+                );
+                went += 1;
+            }
+        }
+        let alone = (1_000.0 * IDLE_HOUSEHOLD_LEAVE) as i32;
+        assert!((2 * alone..7 * alone).contains(&went), "{went} of 1000");
     }
 }

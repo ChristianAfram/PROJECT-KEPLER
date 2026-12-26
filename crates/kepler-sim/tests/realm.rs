@@ -312,7 +312,7 @@ fn p3_every_power_loses_nothing_between_the_lands() {
         (1_200, valley, Command::Fever { severity: 1 }),
     ];
     for seed in 1..=3 {
-        let mut realm = Realm::found(seed, Tradition::Living, Roads::Open).gated();
+        let mut realm = Realm::found(seed, Tradition::Living, Roads::Open).ordered();
         let mut watch = Watch::new(seed, &realm);
         for day in 0..6 * 360 {
             for (_, land, command) in orders.iter().filter(|(at, ..)| *at == day) {
@@ -771,7 +771,7 @@ fn l3_the_road_is_taken_for_a_reason_of_the_other_land() {
 /// A gift that dwarfs the harvests is why others come, not the harvest.
 #[test]
 fn l3_a_great_gift_is_what_draws_others() {
-    let mut realm = Realm::found(4, Tradition::Living, Roads::Open).gated();
+    let mut realm = Realm::found(4, Tradition::Living, Roads::Open).ordered();
     realm.apply(Homeland::Valley, Command::Drought { years: 3 });
     realm.apply(Homeland::Desert, Command::Drought { years: 3 });
     realm.apply(Homeland::Snow, Command::Cold { years: 3 });

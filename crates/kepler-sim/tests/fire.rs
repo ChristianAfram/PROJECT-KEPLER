@@ -39,7 +39,7 @@ fn sound(w: &World) {
 
 /// A village in the first months of a drought.
 fn parched(seed: u64) -> Sim {
-    let mut sim = Sim::new(seed).gated();
+    let mut sim = Sim::new(seed).ordered();
     sim.apply(Command::Drought { years: 2 });
     sim.advance_days(150);
     sim
@@ -161,7 +161,7 @@ fn a_burnt_house_is_lived_through_and_given_to_nobody_else() {
 #[test]
 fn a_burnt_house_stands_again_where_the_ways_are_fixed() {
     for land in Homeland::ALL {
-        let mut sim = Sim::found_with(land, 2, Tradition::Fixed).gated();
+        let mut sim = Sim::found_with(land, 2, Tradition::Fixed).ordered();
         sim.advance_days(150);
         set_alight(&mut sim);
         sim.advance_years(1);
@@ -177,7 +177,7 @@ fn a_burnt_house_stands_again_where_the_ways_are_fixed() {
 #[test]
 fn a_struck_store_loses_part_of_itself_through_the_burnt_account() {
     for seed in 1..=10 {
-        let mut sim = Sim::new(seed).gated();
+        let mut sim = Sim::new(seed).ordered();
         sim.advance_years(1);
         let before = sim.world().clone();
         let command = sim.apply(Command::Strike { at: Mark::Store });
