@@ -483,7 +483,8 @@ mod tests {
         let mut w = world();
         let all = God::ALL.map(|god| Feeling::ALL.map(|f| (god, f)));
         credited(&mut w, all.as_flattened(), EventId(0));
-        live(&mut w, 8 * 360, all.as_flattened(), EventId(0));
+        // One after the other, in turn with what the village builds for itself.
+        live(&mut w, 10 * 360, all.as_flattened(), EventId(0));
         let gods = w.gods.as_ref().expect("gods");
         assert_eq!(gods.shrines.len(), 4);
         let valley = Valley::generate_in(w.homeland, w.seed);
