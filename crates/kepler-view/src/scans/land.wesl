@@ -438,7 +438,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Dark wet earth at the water's edge.
     colour *= 1.0 - 0.45 * smoothstep(0.8, 1.0, damp) * (1.0 - snow);
     // Ruts are darker, the earth between them paler.
-    colour *= 1.0 - 0.18 * rut * (1.0 - snow) * (1.0 - cobbles);
+    colour *= 1.0 - 0.07 * rut * (1.0 - snow) * (1.0 - cobbles);
+    // Dry trodden earth is paler than the grass, or lanes are black at dusk.
+    colour *= 1.0 + 0.3 * lane * (1.0 - season.wet) * (1.0 - snow) * (1.0 - cobbles);
     // Trodden snow turns to slush.
     colour = mix(colour, vec3(0.20, 0.17, 0.14), snow * max(lane, 0.6 * trodden) * 0.55);
 
@@ -461,8 +463,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     colour = mix(colour, MIRE, wet * paved * (0.3 + 0.55 * mire));
     let hollow = detail(at, 4.2, footprint) * 0.65 + detail(at, 0.8, footprint) * 0.35
         + 0.30 * rut + 0.05 * lane;
-    let puddle = smoothstep(0.73, 0.78, hollow) * clamp(earth + 0.5 * paved, 0.0, 1.0)
-        * smoothstep(0.05, 0.5, wet);
+    let standing_water = clamp(earth + 0.5 * paved, 0.0, 1.0) * smoothstep(0.05, 0.5, wet);
+    // The ground about a puddle is dark and dull; only the water itself
+    // shines, or every one of them wears a white ring.
+    colour *= 1.0 - 0.3 * smoothstep(0.69, 0.79, hollow) * standing_water;
+    let puddle = smoothstep(0.78, 0.80, hollow) * standing_water;
     colour = mix(colour, vec3(0.040, 0.032, 0.024), puddle * 0.7);
     rough = mix(rough, 0.07, puddle);
     slope *= 1.0 - puddle;
@@ -514,7 +519,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let here = sunk(into.r);
             let low = vec2(sunk((east + fray - 0.5) * 2.0 * REACH_M), sunk((north + fray - 0.5) * 2.0 * REACH_M));
             // Downhill is towards the deeper.
-            relief += (low - here) * 2.2 * seen;
+            relief += (low - here) * 1.6 * seen * low_sun;
         }
     }
 
@@ -604,7 +609,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Soaked grass only darkens; wet earth and stone shine, water mirrors.
     pbr.material.reflectance *= 1.0 - wet * (1.0 - puddle) * mix(0.7, mix(0.8, 0.5, film), hard);
     // Or the whole square would be one pale mirror of the sky.
-    pbr.specular_occlusion *= mix(1.0, mix(GLOSS_MUD, GLOSS_FILM, film), wet * hard * (1.0 - puddle));
+    pbr.specular_occlusion *= mix(1.0, mix(GLOSS_MUD, GLOSS_FILM, film), wet * hard * (1.0 - puddle))
+        * mix(1.0, 0.65, puddle);
     pbr.diffuse_occlusion *= mix(ao, 1.0, smoothstep(0.1, 1.0, footprint));
 
     var out: FragmentOutput;
