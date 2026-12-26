@@ -19,7 +19,7 @@
 //!   god, on food from the common store, never while food is short.
 
 use crate::clock::{DAY, MONTH, Tick, YEAR};
-use crate::events::EventKind;
+use crate::events::{EventKind, Far};
 use crate::gods::{BELIEVES, Feeling, God, Gods, Shrine, Verdict};
 use crate::ids::EventId;
 use crate::ledger::Food;
@@ -185,6 +185,7 @@ fn begin(world: &mut World) {
         last_visit: now,
         begun_by: event,
         event,
+        parted: None,
     };
     if let Some(gods) = &mut world.gods {
         match gods.shrines.get_mut(index) {
@@ -218,11 +219,17 @@ fn tend(world: &mut World, index: usize) {
         god,
         built_of,
     };
-    // What took their faith from those who once came. If it only faded, nothing did.
+    // What took their faith from those who once came, or took them from here. If it
+    // only faded, nothing did.
     let lapsed = |w: &World| {
         let held = w.gods.iter().flat_map(|g| g.faith.values());
         let ended = held.filter_map(|b| b[god as usize].ended(built_of));
-        most_cited(w, ended).into_iter()
+        let since = |why: &Far| {
+            let event = w.events.get(why.event);
+            why.land == w.homeland && event.is_some_and(|e| e.tick >= shrine.begun)
+        };
+        let lapsed = most_cited(w, ended.filter(since));
+        lapsed.into_iter().chain(shrine.parted)
     };
     let mut told = None;
     if shrine.stage == Stage::Building {
@@ -467,6 +474,59 @@ mod tests {
         }
         assert_eq!(w.gods.as_ref().expect("gods").shrines.len(), 1);
         assert_eq!(w.audit(), Vec::<String>::new());
+    }
+
+    /// Everybody trusts the player until the shrine stands. `then` empties it.
+    fn emptied(then: impl Fn(&mut World)) -> World {
+        let mut w = world();
+        let why = act(&mut w, God::You, Command::Rain { mm: 10 }, &[]);
+        let held = [(God::You, Feeling::Trust)];
+        credited(&mut w, &held, why);
+        live(&mut w, 3 * 360, &held, why);
+        first(&w, 0, |k| matches!(k, EventKind::ShrineFinished { .. }));
+        then(&mut w);
+        w
+    }
+
+    #[test]
+    fn a_shrine_decays_for_what_emptied_it_and_for_nothing_older() {
+        let old = EventId(0);
+        let w = emptied(|w| {
+            let first = w.residents[0];
+            for p in w.residents.clone() {
+                // An old doubt, from before there was a shrine, does not count.
+                w.sway(p, God::You, Feeling::Trust, -MAX, old);
+                if p == first {
+                    w.sway(p, God::You, Feeling::Trust, MAX, old);
+                }
+            }
+            live(w, 4 * 360, &[], old);
+        });
+        let worn = first(&w, 0, |k| matches!(k, EventKind::ShrineWorn { .. }));
+        assert!(!worn.causes.contains(&old), "{:?}", worn.causes);
+        let begun = first(&w, 0, |k| matches!(k, EventKind::ShrineBegun { .. })).tick;
+        let causes = worn
+            .causes
+            .iter()
+            .map(|c| w.events.get(*c).expect("logged"));
+        assert!(causes.into_iter().all(|c| c.tick >= begun));
+    }
+
+    #[test]
+    fn a_shrine_remembers_who_was_taken_from_it() {
+        let mut w = emptied(|_| {});
+        let before = w.gods.as_ref().expect("gods").shrines[0].parted;
+        let gone = w.residents[1];
+        let event = w.emit(EventKind::GranaryEmpty, &[EventId(0)]);
+        let doubter = w.residents[2];
+        w.sway(doubter, God::You, Feeling::Trust, -MAX, event);
+        w.part_with(doubter, EventId(0));
+        assert_eq!(w.gods.as_ref().expect("gods").shrines[0].parted, before);
+        w.part_with(gone, event);
+        assert_eq!(
+            w.gods.as_ref().expect("gods").shrines[0].parted,
+            Some(event)
+        );
     }
 
     #[test]
