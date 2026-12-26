@@ -608,3 +608,59 @@ fn b1_favour_is_shown_and_spent_from_the_command_line() {
     assert!(!ok(&dir, "status").contains("favour"));
     assert_eq!(ok(&dir, "faith"), "this world was founded without gods\n");
 }
+
+#[test]
+fn s1_a_life_is_lived_from_the_command_line() {
+    let dir = Dir::new("life");
+    ok(
+        &dir,
+        "new --seed 7 --land woods --customs living --gods on --ties on --myths on",
+    );
+    ok(&dir, "run --years 2");
+    assert!(ok(&dir, "evening").contains("nobody's life is lived"));
+    let young = "live p57";
+    assert!(ok(&dir, young).contains("You began to live the life of "));
+    assert!(ok(&dir, "choose stay").contains("Nothing came of "));
+
+    let evening = ok(&dir, "evening --next");
+    assert!(evening.contains(" 18:00\n"), "{evening}");
+    assert!(evening.contains("beside them:") && evening.contains("3.0 hours are left"));
+    let told = ok(&dir, "choose stay");
+    let chosen = told.lines().nth(1).expect("the choice");
+    assert!(chosen.contains(" chose to stay"), "{told}");
+    let chosen = event_id(chosen);
+    let later = ok(&dir, "evening");
+    assert!(later.contains("2.5 hours are left") && later.contains("holds to: stay"));
+    // Any words but those of a choice, and what is not to be known yet.
+    refused(&dir, "choose dance");
+    refused(&dir, &format!("became {chosen}"));
+    assert_eq!(ok(&dir, "became"), "");
+
+    // A power ends it for good, and then it can be told.
+    let power = ok(&dir, "do rain 1");
+    assert!(power.contains("You left the life of "), "{power}");
+    assert!(ok(&dir, "live p57").contains("given up when a power was used"));
+    assert!(ok(&dir, "became").contains(" chose to stay"));
+    assert!(ok(&dir, &format!("became {chosen}")).contains("nothing came of it"));
+    refused(&dir, "became e1");
+
+    ok(&dir, &format!("branch otherwise --at-choice {chosen}"));
+    let otherwise = ok(&dir, "evening --next --branch otherwise");
+    assert!(otherwise.contains("3.0 hours are left") && otherwise.contains("  stay ("));
+    assert!(ok(&dir, "choose go --branch otherwise").contains(" chose to go"));
+
+    ok(
+        &dir,
+        "new --seed 7 --land all --customs living --myths on --force",
+    );
+    refused(&dir, "live p1");
+    assert!(ok(&dir, "live p1 --land snow").contains("snow:"));
+    // Where a life is lived is known from here on.
+    assert!(ok(&dir, "evening --next").contains("beside them:"));
+    assert!(ok(&dir, "choose stay").contains(" chose to stay"));
+    ok(&dir, "leave-life");
+    refused(&dir, "evening");
+
+    ok(&dir, "new --seed 7 --force");
+    assert!(ok(&dir, "live p1").contains("founded without stories and lives"));
+}

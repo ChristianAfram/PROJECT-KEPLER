@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod life;
 mod realm;
 
 use std::fmt::Write as _;
@@ -223,6 +224,54 @@ enum Action {
         #[arg(long, default_value = TRUNK)]
         branch: String,
     },
+    /// Step down and live the life of a villager.
+    Live {
+        person: PersonId,
+        /// Where, in a world of all lands.
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// Decide something in the life that is lived, in the words of `evening`.
+    Choose {
+        #[arg(required = true, num_args = 1..=3)]
+        choice: Vec<String>,
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// Be a god again.
+    LeaveLife {
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// What the one whose life is lived knows, whom they stand beside of an evening and
+    /// what they can decide.
+    Evening {
+        /// Let time pass until the next evening first.
+        #[arg(long)]
+        next: bool,
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
+    /// What became of a choice, the most lasting first; or every choice of the lives
+    /// that are over.
+    Became {
+        /// The event of the choice.
+        choice: Option<EventId>,
+        #[arg(long, default_value_t = 10)]
+        first: usize,
+        #[arg(long)]
+        land: Option<Homeland>,
+        #[arg(long, default_value = TRUNK)]
+        branch: String,
+    },
     /// The world as it is now.
     Status {
         /// One land of a world of all lands.
@@ -308,6 +357,12 @@ enum Action {
         /// Completed years since the founding; the parent's head if omitted.
         #[arg(long, value_parser = clap::value_parser!(i64).range(0..=MAX_YEARS))]
         at_year: Option<i64>,
+        /// The event of a choice: from the morning of that day, to live it otherwise.
+        #[arg(long, conflicts_with = "at_year")]
+        at_choice: Option<EventId>,
+        /// Where the choice was made, in a world of all lands.
+        #[arg(long, requires = "at_choice")]
+        land: Option<Homeland>,
     },
     /// Compare two branches.
     Diff {
@@ -451,10 +506,16 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         Action::New { .. }
         | Action::Run { .. }
         | Action::Do { .. }
+        | Action::Live { .. }
+        | Action::Choose { .. }
+        | Action::LeaveLife { .. }
+        | Action::Evening { next: true, .. }
         | Action::Branch { .. }
         | Action::Load { .. } => Some(Lock::take(file)?),
         Action::Save { to } => Some(Lock::take(to)?),
         Action::Status { .. }
+        | Action::Evening { .. }
+        | Action::Became { .. }
         | Action::Customs { .. }
         | Action::Works { .. }
         | Action::Faith { .. }
@@ -514,7 +575,42 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             on,
             land,
             branch,
-        } => intervene(file, branch, *what, on, *land)?,
+        } => order(file, branch, ordered(*what, on)?, *land)?,
+        Action::Live {
+            person,
+            land,
+            branch,
+        } => order(file, branch, Command::Live { person: *person }, *land)?,
+        Action::Choose {
+            choice,
+            land,
+            branch,
+        } => {
+            let choice = choice.join(" ").parse()?;
+            order(file, branch, Command::Choose { choice }, *land)?
+        }
+        Action::LeaveLife { land, branch } => order(file, branch, Command::LeaveLife, *land)?,
+        Action::Evening { next, land, branch } => {
+            let head = if *next {
+                life::advance(file, branch, *land)?
+            } else {
+                Head::read(file, branch)?
+            };
+            life::evening(head.lived(*land)?)
+        }
+        Action::Became {
+            choice,
+            first,
+            land,
+            branch,
+        } => {
+            let head = Head::read(file, branch)?;
+            match (head.pick(*land)?, choice) {
+                (Asked::Realm(_), _) => return Err(realm::NAME_A_LAND.into()),
+                (Asked::Land(world), Some(choice)) => life::became(world, *choice, *first)?,
+                (Asked::Land(world), None) => life::choices(world),
+            }
+        }
         Action::Works { land, branch } => {
             let head = Head::read(file, branch)?;
             match head.pick(*land)? {
@@ -531,7 +627,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             let head = Head::read(file, branch)?;
             match (head.pick(*land)?, person) {
                 (Asked::Land(world), None) => told_stories(world, *first),
-                (Asked::Land(world), Some(person)) => life(world, *person)?,
+                (Asked::Land(world), Some(person)) => told_life(world, *person)?,
                 (Asked::Realm(realm), None) => realm::stories(realm, *first),
                 (Asked::Realm(_), Some(_)) => return Err(realm::NAME_A_LAND.into()),
             }
@@ -592,9 +688,18 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             name,
             from,
             at_year,
+            at_choice,
+            land,
         } => {
-            let at = at_year.map(|y| y * YEAR);
+            let mut at = at_year.map(|y| y * YEAR);
             check_name(name)?;
+            if let Some(choice) = at_choice {
+                let head = Head::read(file, from)?;
+                match head.pick(*land)? {
+                    Asked::Land(world) => at = Some(life::day_of(world, *choice)?),
+                    Asked::Realm(_) => return Err(realm::NAME_A_LAND.into()),
+                }
+            }
             match read(file)? {
                 Saved::Land(archive) => branch(archive, file, from, name, at)?,
                 Saved::Realm(archive) => branch(archive, file, from, name, at)?,
@@ -730,6 +835,14 @@ impl Head {
             Saved::Realm(archive) => archive.sim(branch).map(|r| Self::Realm(Box::new(r))),
         };
         head.map_err(|e| explain(e, path))
+    }
+
+    /// The land that is asked for, or else the one where a life is lived.
+    fn lived(&self, land: Option<Homeland>) -> Result<&World, String> {
+        match self.pick(land)? {
+            Asked::Land(world) => Ok(world),
+            Asked::Realm(realm) => life::land_of(realm).ok_or(realm::NAME_A_LAND.into()),
+        }
     }
 
     /// The land that is asked for, or else the whole.
@@ -932,18 +1045,16 @@ fn tonnes(grams: i64) -> f64 {
     grams as f64 / GRAMS_PER_TONNE
 }
 
-fn intervene(
+fn order(
     file: &Path,
     branch: &str,
-    what: Intervention,
-    on: &[String],
+    command: Command,
     land: Option<Homeland>,
 ) -> Result<String, String> {
-    let command = ordered(what, on)?;
     command.check()?;
     let mut archive = match read(file)? {
         Saved::Land(archive) => archive,
-        Saved::Realm(archive) => return realm::intervene(archive, file, branch, command, land),
+        Saved::Realm(archive) => return realm::order(archive, file, branch, command, land),
     };
     let mut sim = archive.sim(branch).map_err(|e| explain(e, file))?;
     is_of(sim.world(), land)?;
@@ -1029,7 +1140,7 @@ fn ordered(what: Intervention, on: &[String]) -> Result<Command, String> {
 }
 
 /// The order itself and, for one that is pointed at something, what came of it
-/// at once.
+/// at once. For any other the life that it ended.
 fn followed(world: &World, command: Command, event: EventId) -> impl Iterator<Item = EventId> {
     let pointed = matches!(
         command,
@@ -1037,14 +1148,14 @@ fn followed(world: &World, command: Command, event: EventId) -> impl Iterator<It
             | Command::Heal { .. }
             | Command::Inspire { .. }
             | Command::Dream { .. }
+            | Command::Live { .. }
+            | Command::Choose { .. }
+            | Command::LeaveLife
     );
-    let after = if pointed { world.events.len() } else { 1 };
-    world
-        .events
-        .iter()
-        .skip(event.index())
-        .take(after)
-        .map(|e| e.id)
+    let after = world.events.iter().skip(event.index());
+    let told =
+        after.filter(move |e| pointed || e.id == event || matches!(e.kind, EventKind::LifeLeft));
+    told.map(|e| e.id)
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -1485,7 +1596,7 @@ fn told_stories(world: &World, first: usize) -> String {
     out
 }
 
-fn life(world: &World, person: PersonId) -> Result<String, String> {
+fn told_life(world: &World, person: PersonId) -> Result<String, String> {
     let Some(who) = world.people.get(person.index()) else {
         return Err(format!("there is no person {person}"));
     };

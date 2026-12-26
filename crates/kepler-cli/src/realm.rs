@@ -16,8 +16,8 @@ use kepler_sim::{
 };
 
 use crate::{
-    Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, followed, kind_name, sample,
-    subject, timed, told_diff, tonnes, write,
+    Question, Report, WHY_LINES, YearRow, asked, custom_line, explain, followed, kind_name, life,
+    sample, subject, timed, told_diff, tonnes, write,
 };
 
 pub const NAME_A_LAND: &str = "this world has four lands; name one with --land";
@@ -31,7 +31,7 @@ fn line(realm: &Realm, at: Far) -> String {
 }
 
 /// As many threads as there are lands, or cores. The result is the same.
-fn threads() -> usize {
+pub fn threads() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     cores.min(Homeland::ALL.len())
 }
@@ -134,15 +134,18 @@ fn advance_year(realm: &mut Realm, ticks: Tick) -> (i64, Vec<usize>, YearRow) {
     (Date::at(realm.tick() - 1).year, residents, all)
 }
 
-pub fn intervene(
+pub fn order(
     mut archive: RealmArchive,
     file: &Path,
     branch: &str,
     command: Command,
     land: Option<Homeland>,
 ) -> Result<String, String> {
-    let land = land.ok_or(NAME_A_LAND)?;
     let mut realm = archive.sim(branch).map_err(|e| explain(e, file))?;
+    // What is decided in a life is decided where it is lived.
+    let own = matches!(command, Command::Choose { .. } | Command::LeaveLife);
+    let there = life::land_of(&realm).filter(|_| own).map(|w| w.homeland);
+    let land = land.or(there).ok_or(NAME_A_LAND)?;
     let event = realm.apply(land, command);
     let told: String = followed(realm.land(land), command, event)
         .map(|event| line(&realm, Far { land, event }) + "\n")
