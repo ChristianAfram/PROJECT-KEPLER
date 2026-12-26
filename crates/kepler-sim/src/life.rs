@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Tick, YEAR};
+use crate::commands::Command;
 use crate::customs::Form;
+use crate::events::Refusal;
 use crate::gods::God;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Occupation;
@@ -376,6 +378,13 @@ pub fn standing(world: &World) -> Standing {
     }
 }
 
+/// Why this person's life cannot be taken up now, `None` if it can. For a front end
+/// to offer it only where the command would be obeyed.
+pub fn refusal_to_live(world: &World, person: PersonId) -> Option<Refusal> {
+    let command = Command::Live { person };
+    crate::systems::life::refusal(world, command)
+}
+
 /// What this person has made up their mind about, oldest first. Nothing for whoever
 /// was never lived in and promised nothing to who was, and in a world without lives.
 pub fn will_of(world: &World, person: PersonId) -> &[Will] {
@@ -619,6 +628,23 @@ mod tests {
                 Whom::YoungKin
             })
         }
+    }
+
+    #[test]
+    fn a_life_is_offered_where_the_command_is_obeyed() {
+        let mut sim = Sim::from_world(village(3));
+        let world = sim.world();
+        let ages = |p: &PersonId| world.person(*p).age(world.tick);
+        let grown = world.residents.iter().copied();
+        let grown = grown.filter(|p| ages(p) >= LIVED_FROM).min();
+        let young = world.residents.iter().copied();
+        let young = young.filter(|p| ages(p) < LIVED_FROM).min();
+        let (grown, young) = (grown.expect("grown"), young.expect("young"));
+        assert_eq!(refusal_to_live(world, grown), None);
+        assert_eq!(refusal_to_live(world, young), Some(Refusal::NobodyToLive));
+        sim.apply(Command::Live { person: grown });
+        assert_eq!(standing(sim.world()), Standing::Lives(grown));
+        assert_eq!(refusal_to_live(sim.world(), grown), Some(Refusal::Living));
     }
 
     #[test]

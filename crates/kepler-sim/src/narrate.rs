@@ -531,20 +531,7 @@ fn sentence(world: &World, event: &Event) -> String {
         EventKind::CommandRefused { command, why } => format!(
             "nothing came of {}, for {}",
             power(world, event, *command),
-            match why {
-                Refusal::NoMyths => "this world was founded without stories and lives",
-                Refusal::NotYet => "that cannot be done yet",
-                Refusal::NobodyToLive => "only a grown villager can be lived in",
-                Refusal::Living => "one life is lived at a time",
-                Refusal::GivenUp => "that life was given up when a power was used",
-                Refusal::NotLiving => "nobody's life is lived",
-                Refusal::FarAway => "they were far from the village",
-                Refusal::NoEvening => "it was not the evening to decide anything",
-                Refusal::TooLate => "the evening was too short for it",
-                Refusal::NotNow => "nobody and nothing there raised the question",
-                Refusal::DecidedLately => "that had been decided within the year",
-                Refusal::NoTales => "the village tells no stories",
-            }
+            why.words()
         ),
         EventKind::Answered { choice, yes } => {
             let asker = event.people.get(1);
@@ -846,6 +833,26 @@ fn command_sentence(world: &World, event: &Event, by: God, command: Command) -> 
         Command::LeaveLife => return format!("{} let go of the life lived", title(by)),
     };
     format!("{} {did} {}", title(by), power(world, event, command))
+}
+
+impl Refusal {
+    /// Why nothing came of it, to stand after "for".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NoMyths => "this world was founded without stories and lives",
+            Self::NotYet => "that cannot be done yet",
+            Self::NobodyToLive => "only a grown villager can be lived in",
+            Self::Living => "one life is lived at a time",
+            Self::GivenUp => "that life was given up when a power was used",
+            Self::NotLiving => "nobody's life is lived",
+            Self::FarAway => "they were far from the village",
+            Self::NoEvening => "it was not the evening to decide anything",
+            Self::TooLate => "the evening was too short for it",
+            Self::NotNow => "nobody and nothing there raised the question",
+            Self::DecidedLately => "that had been decided within the year",
+            Self::NoTales => "the village tells no stories",
+        }
+    }
 }
 
 /// A power as a thing: "20 t of grain", "lightning on the store on the square".
