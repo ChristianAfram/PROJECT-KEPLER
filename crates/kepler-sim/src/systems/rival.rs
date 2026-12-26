@@ -313,8 +313,7 @@ fn heed(
     about: EventId,
     wants: &mut Vec<Want>,
 ) {
-    let deed = to_answer(world, gods).map(|a| a.1);
-    let causes: Vec<EventId> = [prayer, about].into_iter().chain(deed).collect();
+    let causes = [prayer, about];
     let [bread, silver] = presents(world, gods, character);
     let about = world.events.get(about).map(|e| &e.kind);
     match about {
@@ -455,23 +454,8 @@ fn court(
     let own = gods.of(God::Rival).told.2;
     let weak = gods.believers(God::You) * 2 < heads;
     let score = if weak { 450 } else { 150 };
-    // How the village stands to both, where the player is weak that first. That it
-    // has just lost somebody is a reason too, but not that it did years ago.
-    let loss = gods.of(God::You).last_loss;
-    let news = |e: EventId| {
-        world
-            .events
-            .get(e)
-            .is_some_and(|e| world.tick - e.tick < YEAR)
-    };
-    let mut causes = if weak { vec![theirs] } else { vec![own] };
-    if weak && news(loss) && loss != theirs {
-        causes.push(loss);
-    }
-    let last = if weak { own } else { theirs };
-    if !causes.contains(&last) {
-        causes.push(last);
-    }
+    // How the village stands to both, where the player is weak that first.
+    let causes = if weak { [theirs, own] } else { [own, theirs] };
     let rich = gods.of(God::Rival).held() >= RICH;
     if (rich && !losing(gods)) || prayed(world, God::Rival, STILL_PRAYED_TO).is_none() {
         for present in presents(world, gods, character) {
