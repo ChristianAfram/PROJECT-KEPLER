@@ -11,7 +11,7 @@ import kepler_view::globe::air::{
     develop, grain, noise3, scatter, sun_way, sunlight, turned, Air, GROUND, SUN,
 };
 
-import kepler_view::globe::near::{crown, furrows, octaves, relief, seen, wave, Relief, Tree};
+import kepler_view::globe::near::{crown, dune, framed, furrows, octaves, relief, seen, wave, Dune, Relief, Tree};
 
 struct Ground {
     // Shares of spring, summer, autumn and winter.
@@ -144,11 +144,14 @@ fn eased(told: f32, half: f32) -> f32 {
 // Every level tells a shore at least this far off.
 const TOLD_KM: f32 = 0.28;
 
-fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32) -> Look {
+// Shallow river water over sand, and what it carries out to sea.
+const SILT: vec3<f32> = vec3<f32>(0.046, 0.076, 0.060);
+
+fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32, mouth: f32) -> Look {
     let bars = noise(at, 1.3, 5, pixel);
     // Sand bars lie along the shore.
     let rows = sin((off / 0.075 + 1.4 * bars.w) * 6.283) * exp(-off / 0.16) * seen(0.075, pixel);
-    let deep = max(metres * (1.0 + 0.7 * bars.w) + 0.9 * rows * min(metres, 1.0), 0.0) + 9.0 * off;
+    let deep = max(metres * (1.0 + 0.7 * bars.w) + 0.9 * rows * min(metres, 1.0), 0.0) + 9.0 * off + 2.6 * mouth;
     let weed = smoothstep(0.0, 0.34, noise(at + 7.0, 0.9, 7, pixel).w + 0.1 * bars.w);
     let bed = mix(vec3<f32>(0.33, 0.28, 0.18), vec3<f32>(0.035, 0.050, 0.028), 0.65 * weed);
     let through = exp(-deep * vec3<f32>(0.62, 0.21, 0.21));
@@ -156,6 +159,8 @@ fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32) -> 
     var body = mix(vec3<f32>(0.0040, 0.0150, 0.032), vec3<f32>(0.0065, 0.026, 0.038), exp(-deep / 120.0));
     body = mix(body, vec3<f32>(0.015, 0.041, 0.046), clamp(0.8 * mud, 0.0, 1.0));
     var base = mix(body, bed, through);
+    // What a river brings hangs in the water off its mouth.
+    base = mix(base, SILT, 0.9 * mouth);
     // Wind draws long streaks and dark cat's-paws over it.
     let paws = noise(at, 2.6, 6, pixel).w;
     base *= 1.0 + 0.22 * paws;
@@ -164,16 +169,18 @@ fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32) -> 
     let broken = smoothstep(-0.05, 0.25, noise(at + 3.0, 0.16, 4, pixel).w);
     let line = smoothstep(0.86, 0.99, sin(swell * 6.283)) * exp(-off / 0.030) * broken;
     let wash = smoothstep(0.007, 0.001, off) * (0.35 + 0.65 * broken);
-    let foam = max(line * seen(0.02, pixel), wash * clamp(0.006 / pixel, 0.0, 1.0));
+    let foam = (1.0 - smoothstep(0.1, 0.5, mouth)) * max(line * seen(0.02, pixel), wash * clamp(0.006 / pixel, 0.0, 1.0));
     base = mix(base, vec3<f32>(0.62, 0.66, 0.66), 0.8 * foam);
     let ruffle = noise(at, 0.05, 4, pixel).xyz * 0.05 * 0.35 + noise(at, 0.8, 3, pixel).xyz * 0.8 * 0.05;
     return Look(base, up, 1.0 - foam, ruffle, 1.0, 1.0);
 }
 
-fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>) -> Look {
+fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: vec3<f32>, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>) -> Look {
     let shore = clamp(eased(told.r, ground.reading.y), -TOLD_KM, TOLD_KM);
     let river = eased(told.g, ground.reading.z);
-    let half_wide = told.b * told.b * 0.4;
+    // Towards the sea a river widens.
+    let nears = smoothstep(0.95 * TOLD_KM, 0.0, abs(shore));
+    let half_wide = told.b * told.b * 0.4 * (1.0 + 1.7 * nears * nears);
     let sun = sun_way();
     // Within half a pixel of the shore it is both.
     let wet = smoothstep(0.6 * pixel, -0.6 * pixel, shore);
@@ -183,7 +190,11 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
     var sea: Look;
     if wet > 0.0 {
         let metres = lean.a * lean.a * 400.0;
-        sea = sea_look(at, up, pixel, metres, max(-shore, 0.0));
+        let spread = noise(at + 14.0, 0.35, 4, pixel).w;
+        let plume = (river - half_wide * 0.6 + 0.05 * spread + 0.5 * min(shore, 0.0)) / (half_wide + 0.03);
+        let mouth = smoothstep(1.0, 0.0, plume) * exp(min(shore, 0.0) / 0.13)
+            * smoothstep(-0.95 * TOLD_KM, -0.4 * TOLD_KM, shore) * step(0.0005, half_wide);
+        sea = sea_look(at, up, pixel, metres, max(-shore, 0.0), mouth);
         let lead = smoothstep(0.05, 0.0, abs(noise(at, 9.0, 5, pixel).w));
         sea.base = mix(sea.base, vec3<f32>(0.57, 0.60, 0.65) * (1.0 - 0.6 * lead), ice);
         sea.open *= 1.0 - ice;
@@ -207,17 +218,19 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
     let rocky = kind.a;
 
     // Open ground: patches of many sizes, greener where water gathers.
-    let broad = noise(at + 1.0, 2.1, 5, pixel);
-    let small = noise(at + 2.0, 0.19, 6, pixel);
+    // On the level: what the long side of a pixel's print cannot show would be
+    // drawn out into streaks.
+    let broad = noise(at + 1.0, 2.1, 5, long_pixel);
+    let small = noise(at + 2.0, 0.19, 6, long_pixel);
     let grey = dot(colour.rgb, vec3<f32>(0.3, 0.6, 0.1));
     var base = mix(vec3<f32>(grey), colour.rgb, 0.86 - 0.24 * green);
-    base *= 0.88 + 0.30 * broad.w + 0.42 * small.w;
+    base *= 0.88 + 0.30 * broad.w + mix(0.24, 0.42, smoothstep(0.003, 0.040, pixel)) * small.w;
     let parched = smoothstep(0.0, 0.5, broad.w + 0.5 * small.w + 0.35 * crest);
     base = mix(base, base * vec3<f32>(1.32, 1.10, 0.95), 0.75 * parched);
     let moist = clamp(-crest + 0.6 * broad.w, 0.0, 1.0) * green;
     base = mix(base, base * vec3<f32>(0.50, 0.72, 0.55), 0.8 * moist);
     // Bare soil shows on crests, on slopes and in worn patches.
-    let worn = noise(at + 5.0, 0.62, 7, pixel).w + 0.22 * crest + 0.5 * min(steep, 0.6);
+    let worn = noise(at + 5.0, 0.62, 7, long_pixel).w + 0.22 * crest + 0.5 * min(steep, 0.6);
     let bare = smoothstep(0.30, 0.46, worn) * (1.0 - 0.35 * green);
     base = mix(base, vec3<f32>(0.185, 0.130, 0.080) * (1.0 + 0.5 * small.w), 0.65 * bare * green);
 
@@ -227,35 +240,30 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
     let stone = mix(vec3<f32>(0.080, 0.069, 0.060), vec3<f32>(0.20, 0.172, 0.142), smoothstep(-0.75, 0.75, 0.7 * beds + 0.7 * crest));
     base = mix(base, stone * (1.0 + 0.4 * small.w), 0.92 * rock);
 
-    // Dunes: long crests across the wind, steep to the lee, small ones on large.
+    // Dunes: one sharp crest each, across the wind, a lit side and a dark one.
+    var sunlit = 1.0;
     if dunes > 0.01 {
         let wind = normalize(vec3<f32>(0.71, 0.62, 0.33));
-        let veer = wave(waves, wrapped, at, 11.0).xyz;
-        let blown = normalize(wind + 0.35 * veer - up * dot(wind + 0.35 * veer, up));
-        var size = 1.7;
-        var tall = 0.0;
-        var loose = 1.0;
-        var told_by = 1.0;
-        for (var i = 0; i < 3; i++) {
-            let share = clamp(size / (6.0 * pixel) - 1.0, 0.0, 1.0) * dunes;
-            if share <= 0.0 {
-                break;
-            }
-            let way = furrows(at / size, blown);
-            let phase = fract(atan2(way.y, way.x) / 6.2831853);
-            // Long and gently up the windward side, then short down the slip face,
-            // on which no small dune stands.
-            let slip = smoothstep(0.73, 0.80, phase) * smoothstep(1.0, 0.90, phase);
-            let rise = mix(0.24 * sin(min(phase / 0.75, 1.0) * 3.1416), -0.50, slip);
-            slope += blown * rise * share * loose;
-            tall += told_by * share * loose * select((1.0 - phase) * 4.0, phase / 0.75, phase < 0.75);
-            told_by *= 0.22;
-            loose *= 0.45 * (1.0 - slip) * smoothstep(0.0, 0.25, phase);
-            size *= 0.24;
-        }
-        let sand = mix(vec3<f32>(0.30, 0.165, 0.075), vec3<f32>(0.42, 0.255, 0.125), clamp(0.75 * tall, 0.0, 1.0))
-            * (1.0 + 0.16 * broad.w + 0.10 * small.w);
-        base = mix(base, sand, 0.85 * dunes);
+        let veer = wave(waves, wrapped, at, 19.0).xyz;
+        let blown = normalize(wind + 0.24 * veer - up * dot(wind + 0.24 * veer, up));
+        let light = -dot(sun, blown) / max(dot(sun, up), 0.05);
+        let size = 2.6;
+        let share = clamp(size / (6.0 * pixel) - 1.0, 0.0, 1.0) * dunes;
+        // Its line wavers as sand is blown faster here than there.
+        let waver = wave(waves, wrapped, at + 3.0, 2.3).w * 0.30 + wave(waves, wrapped, at + 5.0, 0.8).w * 0.05;
+        let way = furrows((at + blown * waver) / size, blown);
+        let phase = fract(atan2(way.y, way.x) / 6.2831853);
+        // Lower where two rows meet, and here and there only a swell.
+        let high = smoothstep(0.35, 1.0, length(way)) * clamp(0.75 + 0.8 * wave(waves, wrapped, at + 9.0, 6.0).w, 0.25, 1.3);
+        let form = dune(phase, max(high * share, 0.02), light);
+        slope = mix(slope, slope * 0.3, dunes) + blown * form.rise;
+        sunlit = 1.0 - form.shadow * smoothstep(0.02, 0.2, share);
+        // Ripples too low to throw a shadow.
+        let ripple = noise(at, 0.11, 3, pixel);
+        slope -= (ripple.xyz - up * dot(ripple.xyz, up)) * 0.11 * 0.035 * dunes;
+        let sand = mix(vec3<f32>(0.345, 0.205, 0.100), vec3<f32>(0.405, 0.255, 0.130), smoothstep(0.0, 0.7, form.tall * high))
+            * (1.0 + 0.12 * broad.w);
+        base = mix(base, sand, dunes);
     }
 
     // The level floor beside a river: old channels, reeds, gravel.
@@ -270,8 +278,10 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
     let riparian = 0.5 * smoothstep(0.10 + half_wide, 0.0, river) * step(0.0005, half_wide) * smoothstep(0.15, 0.4, damp);
     let kinds = noise(at + 6.0, 1.6, 7, pixel);
     let clumps = noise(at + 8.0, 0.11, 4, pixel);
+    // None on the sand or in the water.
+    let dry_land = smoothstep(0.05, 0.13, shore) * mix(1.0, smoothstep(0.0, 0.012, river - half_wide), clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0));
     let stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
-        - 0.35 * bare + riparian - 0.25 * channel;
+        - 0.35 * bare + riparian - 0.25 * channel - 3.0 * dunes - 1.5 * (1.0 - dry_land);
     // Here a wood ends at a line, there it thins out over half a kilometre.
     let thins = 0.04 + 0.34 * smoothstep(-0.15, 0.4, noise(at + 16.0, 4.3, 3, pixel).w);
     let sharp = thins * smoothstep(0.003, 0.02, pixel) + 0.03;
@@ -289,30 +299,50 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
     let skin = (clumps.xyz * 0.11 * 0.55 + small.xyz * 0.19 * 0.16);
     let sun_flat = sun - up * dot(sun, up);
     let long = 0.017 / max(dot(sun, up), 0.18);
-    var sunned = 1.0;
     // Trees throw their shadow out over the open ground beside them.
     let sunward = stand + 0.62 * dot(fray.xyz, sun_flat) * long;
     let thrown = smoothstep(0.0, 0.06, sunward) * seen(0.03, pixel);
     var under = 0.7 * thrown;
-    var leaning = skin;
-    let crowns = smoothstep(0.0055, 0.0025, pixel);
-    if crowns > 0.0 && stand > -0.45 {
-        // Twelve metres a tree at most.
-        let units = 256.0 * f32(1u << (DEEPEST - ground.square.z));
-        let q = (vec2<f32>(ground.square.xy) + place) * units;
-        let dense = clamp(0.96 * smoothstep(-0.10, 0.12, stand) + 0.05 * smoothstep(-0.45, 0.0, stand), 0.0, 1.0);
-        let tree = crown(q, dense);
-        let to_sun = vec2<f32>(dot(sun_flat, ground.right.xyz), dot(sun_flat, ground.above.xyz)) * long / 0.012;
-        let other = crown(q + 0.55 * to_sun, dense);
-        cover = mix(cover, tree.cover, crowns);
-        under = mix(under, 0.85 * other.cover, crowns);
-        leaning += crowns * (ground.right.xyz * tree.lean.x + ground.above.xyz * tree.lean.y) * -0.75;
-        trees *= 1.0 + crowns * (0.5 * tree.tint - 0.2);
+    slope = mix(slope, slope * 0.8 - skin, cover);
+    slope -= small.xyz * 0.19 * 0.10 * (1.0 - cover) * (1.0 - 0.85 * dunes);
+    // From near they stand up from the ground: single trees nineteen
+    // metres apart, and further off groups of them.
+    var faces = vec3<f32>(0.0, 0.0, 1.0);
+    var stands = 0.0;
+    let rim = clamp(pixel / 0.004, 0.10, 0.5);
+    let to_eye = framed(toward, ground.right.xyz, ground.above.xyz, up);
+    let to_sun = framed(sun, ground.right.xyz, ground.above.xyz, up);
+    let singly = smoothstep(0.0055, 0.0030, pixel);
+    let groups = smoothstep(0.028, 0.015, pixel) * (1.0 - singly);
+    if singly + groups > 0.0 && dunes < 0.5 {
+        let units = 160.0 * f32(1u << (DEEPEST - ground.square.z)) * select(0.5, 1.0, singly > 0.0);
+        // Crowns are lumps of leaves, no two alike.
+        let leaf = wave(waves, wrapped, at, 0.0065) * seen(0.0065, pixel);
+        let q = (vec2<f32>(ground.square.xy) + place) * units + 0.07 * leaf.xy;
+        // Shrubs and tussocks between them, too low for a shadow of their own.
+        let low = singly * smoothstep(0.0034, 0.0018, pixel) * dry_land * smoothstep(0.1, 0.4, damp) * (1.0 - 0.7 * rock);
+        if low > 0.0 {
+            let tuft = crown(q * 3.0, to_eye, 0.45 + 0.35 * scrub, 0.5);
+            let lit = 0.62 + 0.75 * max(dot(normalize(tuft.faces + vec3<f32>(0.0, 0.0, 0.5)), to_sun), 0.0);
+            base *= mix(1.0, lit * mix(0.62, 1.15, tuft.tint), 0.75 * low * tuft.cover);
+        }
+        // In a wood they close; bushes and lone trees are strewn over the open.
+        let strewn = (0.03 + 0.30 * scrub + 0.10 * smoothstep(0.1, 0.5, small.w)) * smoothstep(0.12, 0.45, damp) * (1.0 - rock) * dry_land;
+        let dense = clamp(max(0.97 * smoothstep(-0.12, 0.10, stand), strewn), 0.0, 1.0);
+        let tree = crown(q, to_eye, dense, rim);
+        let other = crown(q, to_sun, dense, 0.35);
+        stands = max(singly, groups);
+        cover = mix(cover, max(tree.cover, 0.55 * smoothstep(0.0, 0.3, stand)), stands);
+        under = mix(under, 0.75 * other.cover, stands);
+        // Light goes some way through leaves.
+        faces = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), tree.faces + 0.55 * to_sun + 0.40 * leaf.xyz, stands * tree.cover));
+        // Each its own green, lighter at the top, dark where it meets the next.
+        let own = mix(vec3<f32>(0.80, 0.86, 0.85), vec3<f32>(1.45, 1.28, 1.05), tree.tint * tree.tint);
+        let inner = mix(0.55, 1.20, smoothstep(-0.1, 0.9, tree.faces.z)) * mix(0.45, 1.0, tree.cover) * (1.0 + 0.45 * leaf.w);
+        trees = mix(trees, trees * 1.5 * own * inner, stands);
     }
     base = mix(base, trees, cover);
-    sunned *= 1.0 - under * (1.0 - cover);
-    slope = mix(slope, slope * 0.8 - leaning, cover);
-    slope -= small.xyz * 0.19 * 0.10 * (1.0 - cover) * (1.0 - 0.85 * dunes);
+    var sunned = sunlit * (1.0 - under * (1.0 - cover));
 
     // Snow by today's warmth: it stays in the hollows and leaves the crests and
     // the steep faces.
@@ -343,28 +373,37 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, place: vec2<f32>, colour:
         let off = river + half_wide * 0.45 * swell;
         // Now on the one side, now on the other.
         let bend = noise(at + 15.0, 1.1, 3, pixel).w + 0.4 * noise(at + 15.0, 0.12, 4, pixel).w;
-        let bar = smoothstep(0.12, 0.34, bend * (told.a * 2.0 - 1.0) * 2.2) * smoothstep(0.004, 0.012, half_wide);
-        let strand = smoothstep(0.012 + 0.7 * half_wide, 0.0, off) * seen(0.03, pixel);
-        base = mix(base, vec3<f32>(0.255, 0.215, 0.150) * (1.0 + 0.3 * small.w), strand * mix(0.35, 0.95, bar) * (1.0 - 0.5 * cover) * (1.0 - lying));
+        let bar = smoothstep(0.12, 0.34, bend * (told.a * 2.0 - 1.0) * 2.2) * smoothstep(0.004, 0.012, half_wide) * smoothstep(0.10, 0.95 * TOLD_KM, shore);
+        let strand = smoothstep(0.012 + 0.7 * half_wide, 0.0, off) * clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0)
+            * clamp(0.30 + 1.8 * noise(at + 18.0, 0.33, 4, pixel).w + bar, 0.0, 1.0);
+        base = mix(base, vec3<f32>(0.255, 0.215, 0.150) * (1.0 + 0.3 * small.w), strand * mix(0.45, 0.95, bar) * (1.0 - 0.5 * cover) * (1.0 - lying));
         // Never thinner than a pixel, but fainter for it.
         let thick = max(half_wide, 0.55 * pixel);
         let firm = mix(0.30, 1.0, min(half_wide / thick, 1.0));
         let line = off + half_wide - thick + bar * 0.9 * half_wide;
         let stream = smoothstep(0.5 * pixel, -0.5 * pixel, line) * firm;
         let depth = clamp(-off / max(half_wide, 1e-4), 0.0, 1.0);
-        var tint = mix(vec3<f32>(0.072, 0.070, 0.042), vec3<f32>(0.014, 0.026, 0.026), smoothstep(0.0, 0.45, depth + 0.3 * small.w - 0.4 * bar));
+        var tint = mix(vec3<f32>(0.115, 0.105, 0.062), vec3<f32>(0.016, 0.031, 0.030), smoothstep(0.05, 0.85, depth + 0.35 * swell - 0.5 * bar));
         tint = mix(tint, vec3<f32>(0.075, 0.070, 0.042), 0.6 * smoothstep(0.6, 0.15, damp));
+        let by_sea = smoothstep(0.26, 0.0, shore + 0.04 * swell * smoothstep(0.0, 0.1, shore));
+        // From far off only its dark middle is seen, between trees.
+        tint = mix(vec3<f32>(0.017, 0.032, 0.030), tint, clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0));
+        // Where it meets the sea both are one water.
+        tint = mix(tint, SILT, 0.9 * by_sea);
+        // Smooth reaches mirror the sky, ruffled ones less.
+        tint += vec3<f32>(0.012, 0.018, 0.024) * min(half_wide / thick, 1.0) * smoothstep(-0.2, 0.4, noise(at + 17.0, 0.09, 4, pixel).w + 0.4 * swell) * (1.0 - by_sea);
         let frozen = smoothstep(-4.0, -9.0, warm);
         base = mix(base, mix(tint, white * 0.8, frozen), stream);
-        // Smoother than the sea, and mostly in the shade of its banks.
-        open = 0.4 * stream * (1.0 - frozen);
+        open = mix(0.35 + 0.35 * clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0), 1.0, by_sea) * stream * (1.0 - frozen);
         slope *= 1.0 - stream;
         sunned = mix(sunned, 1.0, stream);
     }
 
     // Hollows see less of the sky.
     let airy = clamp(1.0 + 0.45 * crest * smoothstep(0.02, 0.35, steep), 0.6, 1.2) * (1.0 - 0.35 * under * (1.0 - cover));
-    let normal = normalize(up - slope);
+    var normal = normalize(up - slope);
+    let stood = stands * cover * (1.0 - lying) * (1.0 - min(1.4 * open, 1.0));
+    normal = normalize(mix(normal, ground.right.xyz * faces.x + ground.above.xyz * faces.y + up * faces.z, stood));
     let ruffle = noise(at, 0.12, 3, pixel).xyz * 0.12 * 0.3;
     var land = Look(base, normal, open, ruffle, sunned, airy);
     if wet > 0.0 {
@@ -401,7 +440,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         // still shows.
         let foot = vec2<f32>(length(dpdx(in.world)), length(dpdy(in.world)));
         let narrow = max(0.8 * sqrt(foot.x * foot.y), 1e-4);
-        look = near_look(in.world, up, narrow, place, colour, lean, warmth, told, kind);
+        let wide = max(0.45 * max(foot.x, foot.y), narrow);
+        look = near_look(in.world, up, narrow, wide, -view_way, place, colour, lean, warmth, told, kind);
     } else {
         look = far_look(in.world, up, pixel, colour, lean, warmth);
     }
