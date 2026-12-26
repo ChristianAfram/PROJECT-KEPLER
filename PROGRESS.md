@@ -162,7 +162,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`docs/briefs/BRIEF_M9.md`) | opus | high | done and accepted; gates Y1 to Y4 and S1 to S5 are in `docs/GATES.md` |
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | done: prayer drawn as the sim has it, a line that says what is asked and whether you can pay, a divided village in the news; 311 of 313 viewer tests in the last full run and the two failures fixed after it (agent's runs), pictures looked at. From its play: a cruel god ends nearly as strong as a kind one, sent to row 76 |
 | 89 | M5 check of the fixes of row 87 (read only) | opus | medium | done: 9 of 13 fixed, four viewer points fixed on `m6/view2` and brought over; three new small faults: two fixed by the orchestrator with tests (e2bd62b), a divided village missing from the news goes to row 86; three doubtful ones to row 76 |
-| 90 | M9 stub for tales and lives, then R1 Tales: gates Y1 and Y2 in the four lands (`m9/tales`) | opus | high | running |
+| 90 | M9 stub for tales and lives, then R1 Tales (`m9/tales` c3bfc66) | opus | high | done over the four lands: Y1 (made up 15 %, founding 2 %, one kind 35 %) and Y2 (2.34 and 2.40 of 6 slots) hold; Y3 first half 1.53 over ten seeds, **1.49 on the six not tuned on: open**; no finds, no splits yet; 32 to 37 µs a village and year (aim 10) |
 | 91 | M7 viewer: the living world map, villages, foundings, ways, pages (`m7/map`) | sonnet | medium | running |
 | 92 | M9 R3 One life: gates S1, S3, and S2 tried before any screen (`m9/life`, on the stub 8950e07) | opus | high | running |
 | 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look` cdd15b4) | sonnet | medium | accepted by the orchestrator (night, rain and roofs good; trees and the valley from above are not), merged on `m6/fix` 7e6c277, CI running |
@@ -184,6 +184,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 109 | Realism, bar GTA 6 (`docs/briefs/BRIEF_REAL2.md`): trees, autumn meadow, lanes (`m7/trees`) | sonnet | medium | running |
 | 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | running |
 | 111 | Realism, same bar: people up close (`m7/people`) | opus | high | running |
+| 112 | M9 tales and lives joined, the founder's tale, S2 again (`m9/one`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
