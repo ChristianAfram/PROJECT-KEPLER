@@ -187,8 +187,8 @@ impl Character {
         Self {
             kindness: dice.range(150.0, 850.0) as u32,
             eagerness: 1.0 / dice.range(8.0, 90.0),
-            reserve: dice.range(0.0, 240.0) as i64,
-            openhanded: dice.range(400.0, 900.0) as i64,
+            reserve: dice.range(0.0, 160.0) as i64,
+            openhanded: dice.range(500.0, 1000.0) as i64,
             likes: std::array::from_fn(|_| {
                 let like = dice.below(4) as u64 + 1;
                 like * like
