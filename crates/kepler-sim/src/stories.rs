@@ -168,14 +168,34 @@ struct Plot {
 const KEY: i32 = 10;
 
 impl Plot {
+    /// The events that are told, of those found, which are sorted by worth: the turn
+    /// and what is bound to it by causes, as many as a story takes, then whatever is
+    /// worth most. `None` if too few hang together.
+    fn chosen(&self, world: &World) -> Option<Vec<EventId>> {
+        let causes = |e: &EventId| world.events.get(*e).map_or(&[][..], |e| &e.causes);
+        let bound = |a: &EventId, b: &EventId| causes(a).contains(b) || causes(b).contains(a);
+        let mut found = self.events.iter().map(|(_, e)| *e);
+        let mut chosen = vec![found.find(|e| *e == self.turn)?];
+        while chosen.len() < FEWEST {
+            let mut found = self.events.iter().map(|(_, e)| *e);
+            let next = found.find(|e| !chosen.contains(e) && chosen.iter().any(|c| bound(c, e)));
+            chosen.push(next?);
+        }
+        for (_, event) in &self.events {
+            if chosen.len() < MOST && !chosen.contains(event) {
+                chosen.push(*event);
+            }
+        }
+        Some(chosen)
+    }
+
     fn story(mut self, world: &World) -> Option<Story> {
         self.events.sort_unstable_by_key(|(worth, e)| (-worth, *e));
         self.events.dedup_by_key(|(_, e)| *e);
         // The same event twice with unlike worth.
         let mut seen = BTreeSet::new();
         self.events.retain(|(_, e)| seen.insert(*e));
-        self.events.truncate(MOST);
-        let mut events: Vec<EventId> = self.events.iter().map(|(_, e)| *e).collect();
+        let mut events = self.chosen(world)?;
         events.sort_unstable();
         let tick = |e: &EventId| world.events.get(*e).map(|e| e.tick);
         let (from, until) = (tick(events.first()?)?, tick(events.last()?)?);
@@ -187,11 +207,8 @@ impl Plot {
                 .iter()
                 .any(|p| e.people.contains(p) || at_home(p))
         });
-        let whole = about_them.count() >= FEWEST
-            && hang_together(world, &events, self.turn) >= FEWEST
-            && until - from >= LEAST_SPAN
-            && events.contains(&self.turn)
-            && events[0] != self.turn;
+        let whole =
+            about_them.count() >= FEWEST && until - from >= LEAST_SPAN && events[0] != self.turn;
         if !whole {
             return None;
         }
@@ -215,23 +232,6 @@ impl Plot {
             weight: self.weight,
         })
     }
-}
-
-/// How many of these events are bound to `one` by causes, itself among them.
-fn hang_together(world: &World, events: &[EventId], one: EventId) -> usize {
-    let causes = |e: &EventId| world.events.get(*e).map_or(&[][..], |e| &e.causes);
-    let mut bound = vec![one];
-    let mut n = 0;
-    while let Some(at) = bound.get(n).copied() {
-        n += 1;
-        for event in events {
-            let linked = causes(event).contains(&at) || causes(&at).contains(event);
-            if linked && !bound.contains(event) {
-                bound.push(*event);
-            }
-        }
-    }
-    bound.len()
 }
 
 struct Finder<'w> {
