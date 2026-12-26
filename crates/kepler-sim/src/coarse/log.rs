@@ -12,6 +12,7 @@ use crate::clock::Tick;
 use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
 use crate::ids::EventId;
+use crate::settlements::Cited;
 use crate::works::WorkKind;
 use crate::world::Regime;
 
@@ -151,6 +152,11 @@ pub enum Told {
 }
 
 impl Told {
+    /// What led to it in another settlement, most important of all its causes.
+    pub(crate) fn elsewhere(&self) -> Option<Cited> {
+        None
+    }
+
     /// For what a full world tells in no other way. No full stop at the end.
     pub(crate) fn sentence(&self) -> String {
         let of = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });

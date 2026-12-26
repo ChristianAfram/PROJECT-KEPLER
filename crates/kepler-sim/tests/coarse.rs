@@ -5,11 +5,11 @@ use std::sync::Mutex;
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::coarse::look::Unwatched;
-use kepler_sim::ids::SettlementId;
+use kepler_sim::ids::{EventId, SettlementId};
 use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Person, Status};
-use kepler_sim::settlements::{Life, Order, Settlement, Settlements, SiteId};
+use kepler_sim::settlements::{Cited, Life, Order, Settlement, Settlements, SiteId};
 use kepler_sim::world::MonthRow;
 use kepler_sim::{Command, EventKind, Homeland, Sim, World, clock};
 
@@ -508,4 +508,59 @@ fn an_order_without_effect_is_not_logged() {
         panic!("somebody looks");
     };
     assert_eq!(sim.hash(), Sim::found(Homeland::Valley, 22).hash());
+}
+
+/// What an event says, whoever tells it. Of a counted one only the day is the same
+/// for certain, for a full world tells it in its own words.
+fn day_of(settlements: &Settlements, cited: Cited) -> i64 {
+    let tale = settlements.told(cited).expect("cited for good");
+    tale.tick().div_euclid(clock::DAY)
+}
+
+/// A number given to an event leads to it through any looking and looking away.
+#[test]
+fn what_is_cited_from_elsewhere_is_found_however_often_somebody_looks() {
+    let mut all = founded(23, 2);
+    let id = SettlementId(1);
+    all.advance_months(12 * 12, 2);
+    let counted = |all: &Settlements| match &all.get(id).expect("founded").life {
+        Life::Coarse(far) => far.counts.log.entries().len() as u32,
+        Life::Full(_) => panic!("nobody looks"),
+    };
+    let entries = counted(&all);
+    let mut known: Vec<(Cited, i64)> = Vec::new();
+    for n in 0..entries {
+        let Some(cited) = all.cite(id, EventId(n)) else {
+            assert_eq!(n, 1, "only the beginning of the counting explains nothing");
+            continue;
+        };
+        assert_eq!(all.cite(id, EventId(n)), Some(cited), "it keeps its number");
+        known.push((cited, day_of(&all, cited)));
+    }
+    assert_eq!(all.cite(id, EventId(entries)), None);
+    assert_eq!(all.cite(SettlementId(2), EventId(0)), None);
+    for round in 0..3 {
+        assert!(all.apply(Order::Look(id)));
+        all.advance_months(3, 2);
+        let Life::Full(sim) = &all.get(id).expect("founded").life else {
+            panic!("somebody looks");
+        };
+        let newest = EventId(sim.world().events.len() as u32 - 1);
+        let cited = all.cite(id, newest).expect("it happened");
+        known.push((cited, day_of(&all, cited)));
+        for back in [false, true] {
+            if back {
+                assert!(all.apply(Order::LookAway(id)));
+                all.advance_months(17, 2);
+            }
+            for (cited, day) in &known {
+                assert_eq!(day_of(&all, *cited), *day, "{cited}, {round}");
+                let why = all.why(*cited);
+                assert_eq!(why.first().map(|s| s.depth), Some(0));
+                assert!(why.iter().all(|s| s.home == id));
+            }
+        }
+    }
+    let (first, _) = known[0];
+    assert_eq!(first.to_string().parse(), Ok(first));
 }

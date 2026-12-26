@@ -21,7 +21,7 @@ use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::CustomKind;
 use crate::dice::Dice;
-use crate::events::{EventKind, StockBand};
+use crate::events::{Event, EventKind, StockBand};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
@@ -69,6 +69,11 @@ impl Unwatched {
 
     /// Watch again.
     pub fn look(self) -> Sim {
+        self.look_and_find().0
+    }
+
+    /// Watch again. By entry of the counted history, the event that it is from now on.
+    pub(crate) fn look_and_find(self) -> (Sim, Vec<EventId>) {
         let Self { mut counts, left } = self;
         let world = left.map_or_else(
             || Sim::found(counts.homeland, counts.seed).into_world(),
@@ -76,9 +81,17 @@ impl Unwatched {
         );
         if counts.tick > counts.since {
             counts.close_the_books();
-            return Sim::from_world(Look::at(&counts, world).world());
+            let look = Look::at(&counts, world);
+            return (Sim::from_world(look.world), look.events);
         }
-        Sim::from_world(world)
+        // Only what stood there already was told: the land, the taking over, the weather.
+        let events = vec![EventId(0), EventId(0), world.weather.regime_event];
+        (Sim::from_world(world), events)
+    }
+
+    /// An event from before the counting began.
+    pub(crate) fn known(&self, event: EventId) -> Option<&Event> {
+        self.left.as_ref()?.events.get(event)
     }
 }
 
@@ -152,10 +165,6 @@ impl<'a> Look<'a> {
         look.world.customs.heard = look.world.events.len();
         look.world.begin_month();
         look
-    }
-
-    fn world(self) -> World {
-        self.world
     }
 
     fn dice(&self, stream: &str, tick: Tick) -> Dice {
