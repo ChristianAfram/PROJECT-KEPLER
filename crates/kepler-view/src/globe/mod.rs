@@ -6,6 +6,8 @@
 //! The planet is made off the main thread, and so is every square of its
 //! ground (`patch.rs`); `lod.rs` says which are wanted.
 //!
+//! In a world of many ([`many`]) the planet is that world's, with its villages.
+//!
 //! `approximate`: the villages of the game do not yet stand on this planet.
 //! What the sim knows ends at its cells, rivers and sites: colour, snow line,
 //! clouds, storms, waves and stars are made for the eye.
@@ -35,6 +37,7 @@ pub mod cube;
 pub mod data;
 mod hud;
 pub mod lod;
+pub mod many;
 mod material;
 mod noise;
 pub mod patch;
@@ -86,6 +89,17 @@ impl Default for Settled {
     fn default() -> Self {
         Self(true)
     }
+}
+
+/// The minute by which sun and seasons stand, where the village's clock does not
+/// say.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct Hour(pub Option<f64>);
+
+/// The order within the frame: the planet's picture first, what lies on it after.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Globe {
+    Picture,
 }
 
 /// The planet of one seed, ready to be shown.
@@ -158,8 +172,8 @@ fn up(screen: Option<Res<Screen>>) -> bool {
     screen.is_some_and(|s| *s == Screen::Planet)
 }
 
-fn minutes(timeline: Option<&Timeline>) -> f64 {
-    timeline.map_or(0.0, |t| t.now())
+fn minutes(hour: &Hour, timeline: Option<&Timeline>) -> f64 {
+    hour.0.unwrap_or_else(|| timeline.map_or(0.0, |t| t.now()))
 }
 
 /// Put the globe up or take it down as the screen changes.
@@ -170,6 +184,7 @@ fn open_close(
     mut village: Query<(Entity, &mut Camera), With<MainCamera>>,
     all: Query<Entity, With<OfGlobe>>,
     mut settled: ResMut<Settled>,
+    watched: Option<ResMut<many::Watched>>,
 ) {
     let wanted = up(screen);
     let is_up = !cameras.is_empty();
@@ -197,6 +212,11 @@ fn open_close(
         }
         commands.remove_resource::<Scene>();
         commands.remove_resource::<Atlas>();
+        // A world of many is not kept: its thread ends with it.
+        commands.remove_resource::<many::Many>();
+        if let Some(mut watched) = watched {
+            watched.0 = None;
+        }
         return;
     }
     commands.spawn((
@@ -239,6 +259,9 @@ fn prepare(
     scene: Option<Res<Scene>>,
     timeline: Option<Res<Timeline>>,
     start: Res<Start>,
+    hour: Res<Hour>,
+    many: Option<Res<many::Many>>,
+    mut watched: Option<ResMut<many::Watched>>,
     mut making: ResMut<Making>,
     mut chosen: ResMut<Chosen>,
     images: Option<ResMut<Assets<Image>>>,
@@ -254,8 +277,13 @@ fn prepare(
     else {
         return;
     };
-    let seed = timeline.as_ref().map_or(7, |t| t.seed());
-    let now = minutes(timeline.as_deref());
+    let seed = match &many {
+        // The thread says which planet its villages found room on.
+        Some(many) if many.snapshot.villages.is_empty() => return,
+        Some(many) => many.snapshot.seed,
+        None => timeline.as_ref().map_or(7, |t| t.seed()),
+    };
+    let now = minutes(&hour, timeline.as_deref());
     let shares = sun::seasons(now);
     let season = (0..4)
         .max_by(|a, b| shares[*a].total_cmp(&shares[*b]))
@@ -289,7 +317,16 @@ fn prepare(
     let meridian = home.y.atan2(home.x);
     chosen.0 = start.place.filter(|p| *p < places.len());
 
-    let mut view = GlobeView::over(home, camera::FARTHEST_KM);
+    let mut farthest = camera::FARTHEST_KM;
+    if let Some(watched) = watched.as_mut()
+        && many.is_some()
+    {
+        chosen.0 = None;
+        watched.0 = start.place.map(|p| p as u32);
+        // Near enough to see the first villages apart.
+        farthest = 3_600.0;
+    }
+    let mut view = GlobeView::over(home, farthest);
     if let Some((lat, lon, height, heading, tilt)) = start.view {
         let target = DVec3::from(kepler_sim::planet::sphere::from_lat_lon(lat, lon));
         view = GlobeView::over(target, height);
@@ -339,6 +376,7 @@ fn fly(
     time: Res<Time<Real>>,
     world: Option<Res<Atlas>>,
     timeline: Option<Res<Timeline>>,
+    hour: Res<Hour>,
     orbit: Option<ResMut<Orbit>>,
     mut camera: Query<&mut Transform, (With<GlobeCamera>, Without<Sunlight>)>,
     mut light: Query<&mut Transform, With<Sunlight>>,
@@ -353,7 +391,10 @@ fn fly(
         *at = Transform::from_translation(eye.as_vec3())
             .looking_to(forward.as_vec3(), upward.as_vec3());
     }
-    let towards = cube::render_f32(sun::direction(minutes(timeline.as_deref()), world.meridian));
+    let towards = cube::render_f32(sun::direction(
+        minutes(&hour, timeline.as_deref()),
+        world.meridian,
+    ));
     for mut at in &mut light {
         at.look_to(-towards, towards.any_orthonormal_vector());
     }
@@ -385,6 +426,7 @@ fn stream(
     scene: Option<ResMut<Scene>>,
     orbit: Option<Res<Orbit>>,
     timeline: Option<Res<Timeline>>,
+    (hour, many): (Res<Hour>, Option<Res<many::Many>>),
     window: Query<&Window>,
     mut settled: ResMut<Settled>,
     mut visible: Query<&mut Visibility>,
@@ -409,7 +451,7 @@ fn stream(
     let sight = lod::Sight::of(&pose, f64::from(size.x), f64::from(size.y), LENS);
 
     // The season turns slowly: told to every square when it can be seen.
-    let season = Vec4::from_array(sun::seasons(minutes(timeline.as_deref())));
+    let season = Vec4::from_array(sun::seasons(minutes(&hour, timeline.as_deref())));
     if season.distance(scene.season) > 0.02 {
         scene.season = season;
         for square in scene.squares.values() {
@@ -513,7 +555,8 @@ fn stream(
             choice.want.len()
         );
     }
-    settled.0 = done;
+    // A world of many is waited for until its years have passed.
+    settled.0 = done && many.is_none_or(|m| m.snapshot.ready);
 
     // Show the chosen and hide the rest.
     let shown = choice.show;
@@ -564,18 +607,20 @@ impl Plugin for GlobePlugin {
             .init_resource::<Settled>()
             .init_resource::<Making>()
             .init_resource::<Chosen>()
+            .init_resource::<Hour>()
             .add_systems(
                 Update,
                 (
                     open_close,
                     (prepare, fly, stream)
                         .chain()
+                        .in_set(Globe::Picture)
                         .run_if(|screen: Option<Res<Screen>>| up(screen)),
                 )
                     .chain()
                     .in_set(Phase::Show),
             )
-            .add_plugins(hud::HudPlugin);
+            .add_plugins((hud::HudPlugin, many::ManyPlugin));
     }
 }
 

@@ -980,3 +980,17 @@ fn the_title_leads_to_the_planet_and_no_menu_answers_there() {
     game.update();
     assert!(game.find(Do::Planet).is_some(), "and back");
 }
+
+#[test]
+fn the_title_begins_a_world_of_many_apart_from_the_valley() {
+    let mut game = Game::on(Screen::Title);
+    game.walk_to(Do::Many);
+    game.key(KeyCode::Enter);
+    assert_eq!(game.screen(), Screen::Planet);
+    assert_eq!(game.page(), None);
+    assert!(
+        game.app
+            .world()
+            .contains_resource::<crate::globe::many::Many>()
+    );
+}

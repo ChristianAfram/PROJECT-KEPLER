@@ -13,6 +13,7 @@ use kepler_view::bridge::{Moment, install, install_realm, realm_among, world_amo
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::globe::Start;
+use kepler_view::globe::many::{Many, Night};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::screen::Screen;
 use kepler_view::settings;
@@ -29,12 +30,20 @@ struct Args {
     /// Look at the planet of the world's seed from orbit.
     #[arg(long, conflicts_with = "title")]
     planet: bool,
+    /// A new world of many villages on a planet of its own, this many years
+    /// after the first four.
+    #[arg(long, conflicts_with_all = ["title", "planet"])]
+    many: Option<u32>,
+    /// Look at the world of many by night.
+    #[arg(long, requires = "many")]
+    night: bool,
     /// Where the eye starts over the planet: latitude, longitude, height in
     /// kilometres, and if wished the heading and the tilt in degrees.
-    #[arg(long, requires = "planet", value_parser = orbit, allow_hyphen_values = true)]
+    #[arg(long, value_parser = orbit, allow_hyphen_values = true)]
     over: Option<Orbit>,
-    /// Choose a place on the planet from the start, 0 for the first.
-    #[arg(long, requires = "planet")]
+    /// Choose a place on the planet from the start, 0 for the first; in a
+    /// world of many, the number of the village whose page is open.
+    #[arg(long)]
     place: Option<usize>,
     /// Bring up the title whatever else is asked for.
     #[arg(long)]
@@ -246,8 +255,12 @@ fn main() -> AppExit {
     settings::install(&mut app, unattended);
     if title {
         app.insert_resource(Screen::Title);
-    } else if args.planet {
+    } else if args.planet || args.many.is_some() {
         app.insert_resource(Screen::Planet);
+    }
+    if let Some(years) = args.many {
+        app.insert_resource(Many::start(args.seed, years));
+        app.insert_resource(Night(args.night));
     }
     app.insert_resource(Start {
         view: args.over,

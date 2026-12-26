@@ -26,6 +26,8 @@ pub struct Place {
     pub size: f32,
     pub name: String,
     pub site: Option<SiteId>,
+    /// Its number in the world of many.
+    pub village: Option<u32>,
 }
 
 /// All places, the weightiest first.
@@ -142,6 +144,7 @@ pub fn first_places(terrain: &Terrain) -> Places {
                 size: site.score() as f32,
                 name: capitalised(site.homeland.profile().place),
                 site: Some(site.id),
+                village: None,
             })
             .collect(),
     )
@@ -270,6 +273,7 @@ mod tests {
                     size: ((k * 7_919) % n) as f32,
                     name: format!("Village {k}"),
                     site: None,
+                    village: None,
                 }
             })
             .collect();

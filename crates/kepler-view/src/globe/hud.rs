@@ -10,6 +10,7 @@ use bevy::window::PrimaryWindow;
 use kepler_sim::planet::RADIUS_KM;
 
 use super::camera::{FARTHEST_KM, GlobeView, LENS, Orbit};
+use super::many::{Many, Watched, draw, inside_panels};
 use super::places::{self, MOST_DOTS};
 use super::{Atlas, Chosen, GlobeCamera, up};
 use crate::bridge::Phase;
@@ -30,12 +31,16 @@ struct OfHud;
 #[derive(Component)]
 struct Loading;
 
+/// What the loading panel is waiting for, in words.
+#[derive(Component)]
+struct Waited;
+
 #[derive(Component)]
 struct Overlay;
 
 /// A panel or button that takes the pointer for itself.
 #[derive(Component)]
-struct Solid;
+pub(super) struct Solid;
 
 #[derive(Component)]
 struct Account(usize);
@@ -71,8 +76,10 @@ fn loading(
     mut commands: Commands,
     world: Option<Res<Atlas>>,
     settled: Res<super::Settled>,
+    many: Option<Res<Many>>,
     shown: Query<Entity, With<Loading>>,
     overlay: Query<(), With<Overlay>>,
+    mut waited: Query<&mut Text, With<Waited>>,
 ) {
     // The first squares are wanted too; later ones arrive unnoticed.
     let done = world.is_some() && (settled.0 || !overlay.is_empty());
@@ -81,9 +88,22 @@ fn loading(
             commands.entity(entity).despawn();
         }
         if overlay.is_empty() {
-            overlay_on(&mut commands);
+            overlay_on(&mut commands, many.is_some());
         }
         return;
+    }
+    if let Some(many) = &many {
+        let year = kepler_sim::clock::Date::at(many.snapshot.tick).year;
+        let words = if many.snapshot.tick > 0 {
+            format!("The villages have reached year {year}")
+        } else {
+            "Making a new land and its first four villages".to_string()
+        };
+        for mut text in &mut waited {
+            if text.0 != words {
+                text.0 = words.clone();
+            }
+        }
     }
     if shown.is_empty() && overlay.is_empty() {
         commands.spawn((
@@ -102,20 +122,31 @@ fn loading(
             BackgroundColor(Color::srgb(0.022, 0.025, 0.030)),
             GlobalZIndex(90),
             children![
-                capitals("The planet", 40.0, theme::INK),
+                capitals(
+                    if many.is_some() {
+                        "A world of many"
+                    } else {
+                        "The planet"
+                    },
+                    40.0,
+                    theme::INK
+                ),
                 thread(260.0, true),
-                label(
-                    "Making the land, the sea and the sky",
-                    theme::BODY,
-                    theme::QUIET
+                (
+                    Waited,
+                    label(
+                        "Making the land, the sea and the sky",
+                        theme::BODY,
+                        theme::QUIET
+                    ),
                 ),
             ],
         ));
     }
 }
 
-fn overlay_on(commands: &mut Commands) {
-    commands.spawn((
+fn overlay_on(commands: &mut Commands, many: bool) {
+    let mut overlay = commands.spawn((
         OfHud,
         Overlay,
         Node {
@@ -126,71 +157,79 @@ fn overlay_on(commands: &mut Commands) {
         },
         GlobalZIndex(20),
         Pickable::IGNORE,
-        children![
-            (
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(24),
-                    top: px(18),
-                    ..default()
-                },
-                Pickable::IGNORE,
-                children![(capitals("The planet", 26.0, theme::INK), on_picture())],
-            ),
-            (
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: px(16),
-                    top: px(14),
-                    column_gap: px(8),
-                    padding: UiRect::all(px(5)),
-                    border_radius: BorderRadius::all(px(10)),
-                    ..default()
-                },
-                BackgroundColor(theme::PANEL),
-                Solid,
-                Hovered::default(),
-                children![
-                    (
-                        button("The whole planet"),
-                        observe(|_: On<Activate>, mut orbit: ResMut<Orbit>| {
-                            whole(&mut orbit);
-                        }),
-                    ),
-                    (
-                        button("Back to the title"),
-                        observe(|_: On<Activate>, mut screen: ResMut<Screen>| {
-                            *screen = Screen::Title;
-                        }),
-                    ),
-                ],
-            ),
-            (
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(12),
-                    width: percent(100),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                Pickable::IGNORE,
-                children![(
-                    Node {
-                        padding: UiRect::axes(px(12), px(4)),
-                        border_radius: BorderRadius::all(px(9)),
-                        ..default()
-                    },
-                    BackgroundColor(theme::PANEL.with_alpha(0.55)),
-                    children![label(
-                        "Drag to turn the planet, right drag to tilt, wheel to come closer. \
-                         Click a place.",
-                        theme::SMALL,
-                        theme::INK,
-                    )],
-                )],
-            ),
-        ],
+        children![(
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(16),
+                top: px(14),
+                column_gap: px(8),
+                padding: UiRect::all(px(5)),
+                border_radius: BorderRadius::all(px(10)),
+                ..default()
+            },
+            BackgroundColor(theme::PANEL),
+            Solid,
+            Hovered::default(),
+            children![
+                (
+                    button("The whole planet"),
+                    observe(|_: On<Activate>, mut orbit: ResMut<Orbit>| {
+                        whole(&mut orbit);
+                    }),
+                ),
+                (
+                    button(if many {
+                        "Leave this world"
+                    } else {
+                        "Back to the title"
+                    }),
+                    observe(|_: On<Activate>, mut screen: ResMut<Screen>| {
+                        *screen = Screen::Title;
+                    }),
+                ),
+            ],
+        ),],
     ));
+    // A world of many has its own head and controls, see `many::panels`.
+    if many {
+        return;
+    }
+    overlay.with_children(|overlay| {
+        overlay.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(24),
+                top: px(18),
+                ..default()
+            },
+            Pickable::IGNORE,
+            children![(capitals("The planet", 26.0, theme::INK), on_picture())],
+        ));
+        overlay.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(12),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+            children![(
+                Node {
+                    padding: UiRect::axes(px(12), px(4)),
+                    border_radius: BorderRadius::all(px(9)),
+                    ..default()
+                },
+                BackgroundColor(theme::PANEL.with_alpha(0.55)),
+                children![label(
+                    "Drag to turn the planet, right drag to tilt, wheel to come closer. \
+                         Click a place.",
+                    theme::SMALL,
+                    theme::INK,
+                )],
+            )],
+        ));
+    });
 }
 
 fn whole(orbit: &mut Orbit) {
@@ -341,8 +380,11 @@ fn marker(k: usize) -> impl Bundle {
                     position_type: PositionType::Absolute,
                     left: px(10),
                     top: px(-10),
+                    padding: UiRect::horizontal(px(4)),
+                    border_radius: BorderRadius::all(px(5)),
                     ..default()
                 },
+                BackgroundColor(Color::NONE),
                 Pickable::IGNORE,
             ),
         ],
@@ -355,16 +397,31 @@ fn mark(
     world: Option<Res<Atlas>>,
     orbit: Option<Res<Orbit>>,
     chosen: Res<Chosen>,
+    (many, watched): (Option<Res<Many>>, Res<Watched>),
+    panels: Query<(&ComputedNode, &UiGlobalTransform), With<Solid>>,
     bare: Option<Res<Bare>>,
     scale: Option<Res<UiScale>>,
     overlay: Query<(), With<Overlay>>,
     camera: Query<(&Camera, &Projection), With<GlobeCamera>>,
     mut on_screen: ResMut<OnScreen>,
-    mut markers: Query<(Entity, &Marker, &mut Node, &mut Visibility), Without<MarkerDot>>,
-    mut dots: Query<(&ChildOf, &mut Node, &mut BorderColor), (With<MarkerDot>, Without<Marker>)>,
+    mut markers: Query<
+        (Entity, &Marker, &mut Node, &mut Visibility),
+        (Without<MarkerDot>, Without<MarkerName>),
+    >,
+    mut dots: Query<
+        (&ChildOf, &mut Node, &mut BorderColor, &mut Visibility),
+        (With<MarkerDot>, Without<Marker>, Without<MarkerName>),
+    >,
     mut names: Query<
-        (&ChildOf, &mut Text, &mut TextColor, &mut Visibility),
-        (With<MarkerName>, Without<Marker>),
+        (
+            &ChildOf,
+            &mut Text,
+            &mut TextColor,
+            &mut Visibility,
+            &mut Node,
+            &mut BackgroundColor,
+        ),
+        (With<MarkerName>, Without<Marker>, Without<MarkerDot>),
     >,
 ) {
     on_screen.0.clear();
@@ -376,6 +433,16 @@ fn mark(
     };
     let pose = super::pose_of(&world, &orbit.shown);
     let bare = bare.is_some_and(|b| b.0) || overlay.is_empty();
+    // A world of many brings its places with each snapshot, and the one
+    // watched is the chosen one.
+    let places = many.as_ref().map_or(&world.places, |m| &m.snapshot.places);
+    let chosen = match &many {
+        Some(_) => watched.0.and_then(|n| {
+            (0..places.len()).find(|k| places.get(*k).and_then(|p| p.village) == Some(n))
+        }),
+        None => chosen.0,
+    };
+    let height = pose.eye.length() - RADIUS_KM;
     if !bare {
         // The camera's transform of this frame, not yet spread to the others.
         let right = pose.forward.cross(pose.up);
@@ -389,7 +456,23 @@ fn mark(
                 Vec2::new(x as f32 + 1.0, 1.0 - y as f32) * size / 2.0
             })
         };
-        on_screen.0 = world.places.thin(pose.eye, size, chosen.0, project);
+        on_screen.0 = places.thin(pose.eye, size, chosen, project);
+    }
+    if many.is_some() {
+        // No name half under a panel.
+        let panels: Vec<Rect> = panels
+            .iter()
+            .map(|(node, at)| {
+                let logical = node.inverse_scale_factor();
+                Rect::from_center_size(at.translation * logical, node.size() * logical + 8.0)
+            })
+            .collect();
+        for shown in &mut on_screen.0 {
+            let letters = places.get(shown.place).map_or(0, |p| p.name.len());
+            let low = shown.at + Vec2::new(8.0, -10.0);
+            let room = Rect::from_corners(low, low + Vec2::new(7.6 * letters as f32 + 8.0, 20.0));
+            shown.named &= !inside_panels(&panels, room);
+        }
     }
     let scale = scale.map_or(1.0, |s| s.0);
     let mut pool = vec![None; MOST_DOTS];
@@ -416,17 +499,22 @@ fn mark(
     let shown_by = |child: &ChildOf,
                     markers: &Query<
         (Entity, &Marker, &mut Node, &mut Visibility),
-        Without<MarkerDot>,
+        (Without<MarkerDot>, Without<MarkerName>),
     >| {
         let (_, marker, _, _) = markers.get(child.parent()).ok()?;
         on_screen.0.get(marker.0).copied()
     };
-    for (child, mut node, mut border) in &mut dots {
+    for (child, mut node, mut border, mut visibility) in &mut dots {
         let Some(shown) = shown_by(child, &markers) else {
             continue;
         };
-        let picked = chosen.0 == Some(shown.place);
+        let picked = chosen == Some(shown.place);
         let wide = if picked { 16.0 } else { 11.0 };
+        // In a world of many the marks are painted on the planet itself.
+        visibility.set_if_neq(match many {
+            Some(_) => Visibility::Hidden,
+            None => Visibility::Inherited,
+        });
         let wanted = (px(wide), px(wide), px(-wide / 2.0), px(-wide / 2.0));
         if (node.width, node.height, node.left, node.top) != wanted {
             (node.width, node.height, node.left, node.top) = wanted;
@@ -434,18 +522,28 @@ fn mark(
         let ink = if picked { theme::ACTIVE } else { theme::INK };
         border.set_if_neq(BorderColor::all(ink));
     }
-    for (child, mut text, mut colour, mut visibility) in &mut names {
+    for (child, mut text, mut colour, mut visibility, mut node, mut back) in &mut names {
         let Some(shown) = shown_by(child, &markers) else {
             continue;
         };
-        let name = world
-            .places
-            .get(shown.place)
-            .map_or("", |p| p.name.as_str());
+        let place = places.get(shown.place);
+        let name = place.map_or("", |p| p.name.as_str());
+        // Beside the mark, on a slip of shade to be read on ice and on sand.
+        let (left, shade) = match (&many, place) {
+            (Some(_), Some(p)) => (
+                draw::radius(p.size as u32, height) + 4.0,
+                theme::PANEL.with_alpha(0.62),
+            ),
+            _ => (10.0, Color::NONE),
+        };
+        if node.left != px(left) {
+            node.left = px(left);
+        }
+        back.set_if_neq(BackgroundColor(shade));
         if text.0 != name {
             text.0 = name.to_string();
         }
-        let ink = if chosen.0 == Some(shown.place) {
+        let ink = if chosen == Some(shown.place) {
             theme::ACTIVE
         } else {
             theme::INK
@@ -482,9 +580,14 @@ fn steer(
     mut screen: ResMut<Screen>,
     mut bare: Option<ResMut<Bare>>,
     mut held: ResMut<Held>,
+    many: Option<Res<Many>>,
+    mut watched: ResMut<Watched>,
 ) {
     if acts.escape() {
-        if chosen.0.is_some() {
+        // A world of many is left by its button: it is not kept.
+        if many.is_some() {
+            watched.0 = None;
+        } else if chosen.0.is_some() {
             chosen.0 = None;
         } else {
             *screen = Screen::Title;
@@ -547,14 +650,31 @@ fn steer(
         && !on_panel
         && let Some(pointer) = pointer
     {
-        chosen.0 = picked(&on_screen.0, pointer);
+        match &many {
+            Some(many) => {
+                let size = window.map_or(Vec2::ZERO, Window::size);
+                let lens = draw::Lens::new(super::pose_of(&world, &orbit.shown), size);
+                watched.0 = draw::pick(&many.snapshot, &lens, pointer);
+            }
+            None => chosen.0 = picked(&on_screen.0, pointer),
+        }
     }
 
-    if acts.just(Act::Village)
-        && let Some(home) = world.places.get(chosen.0.unwrap_or(0))
-    {
-        orbit.goal = GlobeView::over(home.at, 30.0);
-        orbit.soft = true;
+    if acts.just(Act::Village) {
+        let home = match &many {
+            Some(many) => {
+                let n = watched.0.unwrap_or(0) as usize;
+                many.snapshot.villages.get(n).map(|v| (v.at, 150.0))
+            }
+            None => world
+                .places
+                .get(chosen.0.unwrap_or(0))
+                .map(|p| (p.at, 30.0)),
+        };
+        if let Some((home, height)) = home {
+            orbit.goal = GlobeView::over(home, height);
+            orbit.soft = true;
+        }
     }
     if acts.just(Act::Wide) {
         whole(&mut orbit);

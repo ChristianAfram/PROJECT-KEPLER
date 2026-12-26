@@ -18,6 +18,7 @@ use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
+use crate::globe::many::Many;
 use crate::keys::{Act, Acts, Keys};
 use crate::quality::Quality;
 use crate::screen::{Bare, Screen};
@@ -56,6 +57,8 @@ enum Page {
 enum Do {
     Continue,
     Planet,
+    /// A new world of many villages, watched from above.
+    Many,
     NewWorld,
     Worlds,
     Settings,
@@ -414,6 +417,11 @@ fn act_on(world: &mut World, what: Do) {
             if let Some(entry) = latest.and_then(|list| list.into_iter().next()) {
                 begin(world, Then::Open(entry.path));
             }
+        }
+        Do::Many => {
+            world.insert_resource(Many::start(clock_seed(), 0));
+            world.resource_mut::<Menu>().close_all();
+            world.resource_mut::<Screen>().set_if_neq(Screen::Planet);
         }
         Do::Planet => {
             world.resource_mut::<Menu>().close_all();

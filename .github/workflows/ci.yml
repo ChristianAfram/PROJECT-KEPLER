@@ -1,7 +1,8 @@
 name: ci
 on:
   push:
-    branches: [main]
+    # And the branches on which parts of a milestone are written.
+    branches: [main, 'm[0-9]*/**']
   pull_request:
 
 concurrency:
@@ -39,12 +40,32 @@ jobs:
             mesa-vulkan-drivers libvulkan1 xvfb
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude kepler-sim --exclude kepler-cli
       - name: Gate V2, 600 frames on software Vulkan
         run: |
           cargo build -p kepler-view
           xvfb-run -a -s "-screen 0 640x360x24" ./target/debug/kepler-view \
             --width 640 --height 360 --speed 25 --frames 600
+
+  # Centuries of many worlds take as long as everything else together.
+  sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # The gates older than gods and ties, without them and with both.
+        both: ['off', 'on']
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      KEPLER_GODS: ${{ matrix.both }}
+      KEPLER_TIES: ${{ matrix.both }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli
 
   windows:
     runs-on: windows-latest
