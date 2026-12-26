@@ -12,7 +12,7 @@ use super::living::{Pace, Page, Snapshot, Village};
 use super::runner::{Ask, Many};
 use super::{Night, Watched, visit};
 use crate::bridge::Phase;
-use crate::globe::camera::{ARRIVAL_KM, GlobeView, Orbit};
+use crate::globe::camera::{GlobeView, NEAREST_KM, Orbit};
 use crate::globe::hud::Solid;
 use crate::globe::{Atlas, OfGlobe, up};
 use crate::keys::{Act, Acts};
@@ -696,7 +696,7 @@ fn build(
             (
                 button("Go there"),
                 observe(move |_: On<Activate>, mut orbit: ResMut<Orbit>| {
-                    orbit.goal = GlobeView::over(at, ARRIVAL_KM);
+                    orbit.goal = GlobeView::over(at, NEAREST_KM);
                     orbit.soft = true;
                 }),
             ),

@@ -11,7 +11,8 @@ use kepler_sim::planet::{Flow, RADIUS_KM};
 
 use super::colour::{self, Cells, Land};
 use super::cube::{self, Key};
-use super::data::{River, Terrain};
+use super::dale::Round;
+use super::data::River;
 use super::noise::smooth;
 use super::patch::{TEXELS, VALLEYS_FROM, byte, srgb};
 
@@ -160,7 +161,7 @@ const NO_WATER_M: f64 = 60.0;
 /// Ground this near to the water's level, metres, may hide an islet or a pool.
 const SHOAL_M: f64 = 8.0;
 
-fn shape(terrain: &Terrain, key: Key) -> Shape {
+fn shape(terrain: &Round, key: Key) -> Shape {
     let valleys = key.level >= VALLEYS_FROM;
     let texel_km = key.side_km() / (TEXELS - 1) as f64;
     // The sim's finest waves are 200 m long.
@@ -400,7 +401,7 @@ fn rounded(river: &River, parts: usize) -> Vec<DVec3> {
     out
 }
 
-fn banks(terrain: &Terrain, key: Key, flat: &Flat) -> Vec<Bank> {
+fn banks(terrain: &Round, key: Key, flat: &Flat) -> Vec<Bank> {
     let texel_km = key.side_km() / (TEXELS - 1) as f64;
     let mut out = vec![
         Bank {
@@ -430,7 +431,7 @@ fn banks(terrain: &Terrain, key: Key, flat: &Flat) -> Vec<Bank> {
         let high = (a.max(b) + reach).min((WIDE - 1) as f64);
         (low <= high).then_some(low as usize..=high as usize)
     };
-    for river in &terrain.rivers {
+    for river in &terrain.rivers(flat.middle, size) {
         let near = size + river.reach + (HALO_KM + river.width_km()) / RADIUS_KM;
         if !shown(river.flow, texel_km) || river.middle.distance_squared(flat.middle) > near * near
         {
@@ -470,7 +471,7 @@ fn banks(terrain: &Terrain, key: Key, flat: &Flat) -> Vec<Bank> {
     out
 }
 
-pub fn paint(terrain: &Terrain, key: Key) -> Pictures {
+pub fn paint(terrain: &Round, key: Key) -> Pictures {
     let read = reading(key);
     let texel_km = read.texel_km;
     let shape = shape(terrain, key);
@@ -599,8 +600,12 @@ mod tests {
 
     use kepler_sim::planet::{Planet, Wet};
 
-    use super::super::cube::sim;
+    use super::super::data::Terrain;
     use super::*;
+
+    fn key_middle(key: Key) -> DVec3 {
+        key.dir(0.5, 0.5)
+    }
 
     fn terrain() -> &'static Terrain {
         static MADE: OnceLock<Terrain> = OnceLock::new();
@@ -636,12 +641,12 @@ mod tests {
         for level in NEAR_FROM..=9 {
             let mut wrong_by: f64 = 0.0;
             let key = holding(home(), level);
-            let pictures = paint(terrain, key);
+            let pictures = paint(&Round::new(terrain, Vec::new()), key);
             let read = reading(key);
             for (k, four) in pictures.fields.as_chunks::<4>().0.iter().enumerate() {
                 let at = |v: usize| v as f64 / (TEXELS - 1) as f64;
                 let d = key.dir(at(k % TEXELS), at(k / TEXELS));
-                let wet = terrain.planet.relief(sim(d)).wet != Wet::Dry;
+                let wet = terrain.spot(d, false).wet != Wet::Dry;
                 let shore = told(four[0], read.shore_km);
                 if (shore < 0.0) != wet {
                     wrong_by = wrong_by.max(shore.abs());
@@ -683,7 +688,8 @@ mod tests {
                 x: left.x + 1,
                 ..left
             };
-            let (a, b) = (paint(terrain, left), paint(terrain, right));
+            let of = |key| paint(&terrain.round(key_middle(key), 40.0), key);
+            let (a, b) = (of(left), of(right));
             for (a, b, side) in [
                 (&a.albedo, &b.albedo, TEXELS),
                 (&a.normal, &b.normal, TEXELS),

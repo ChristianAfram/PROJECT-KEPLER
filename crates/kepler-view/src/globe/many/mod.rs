@@ -14,8 +14,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use kepler_sim::clock::{DAY, HOUR, YEAR};
 
-use super::camera::{GlobeView, LENS, Orbit};
-use super::{Atlas, GlobeCamera, Hour, LAYER, OfGlobe, Start, lod, up};
+use super::camera::{GlobeView, Orbit};
+use super::noise::smooth;
+use super::{Atlas, GlobeCamera, Hour, LAYER, OfGlobe, Start, lod};
 use crate::bridge::Phase;
 
 pub mod draw;
@@ -26,7 +27,7 @@ pub mod runner;
 #[cfg(test)]
 mod tests;
 
-pub use living::{Pace, Snapshot};
+pub use living::{Guest, Pace, Snapshot};
 pub use panels::inside_panels;
 pub use runner::{Ask, Many};
 
@@ -38,6 +39,8 @@ const NIGHT_HOUR: i64 = 23;
 const MOST_TRACES: usize = 40;
 /// Height from which a village and its neighbours are seen, kilometres.
 const CROWD_KM: f64 = 300.0;
+/// Between these heights the marks fade as somebody comes down, kilometres.
+const MARKS_KM: (f64, f64) = (2.0, 5.0);
 /// Height from which a village is looked at when asked for, kilometres.
 const VISIT_KM: f64 = 220.0;
 
@@ -195,7 +198,7 @@ fn lay_over(
         ));
         return;
     };
-    let pose = super::pose_of(&world, &orbit.shown);
+    let pose = super::pose_of(&world, &orbit);
     // A world at rest under a resting eye is painted once.
     let now = draw::Painted {
         pose,
@@ -211,7 +214,10 @@ fn lay_over(
     *painted = Some((now, handle.id()));
     let lens = draw::Lens::new(pose, size);
     let sun = super::sun::direction(hour.0.unwrap_or(0.0), world.meridian);
-    let paint = draw::paint(&many.snapshot, &lens, sun, watched.0, &traces.shown);
+    let mut paint = draw::paint(&many.snapshot, &lens, sun, watched.0, &traces.shown);
+    // Close by, a village is no longer a mark on a map.
+    let marks = smooth(MARKS_KM.0, MARKS_KM.1, lens.height_km()) as f32;
+    paint.colour.iter_mut().for_each(|c| c[3] *= marks);
     let (middle, corners) = before_the_eye(&lens, &paint);
     at.translation = middle;
     if let Some(mut mesh) = meshes.get_mut(handle) {
@@ -225,7 +231,7 @@ fn lay_over(
 fn before_the_eye(lens: &draw::Lens, paint: &draw::Paint) -> (Vec3, Vec<[f32; 3]>) {
     let (eye, forward, upward) = lod::eye_in_picture(&lens.pose);
     let ahead = (lens.height_km() * 0.35).clamp(1.2, 5_000.0);
-    let half = f64::from((LENS as f32 / 2.0).tan());
+    let half = (lens.pose.lens / 2.0).tan();
     let forward = (forward * ahead).as_vec3();
     let right = (lod::eye_in_picture(&lens.pose).1.cross(upward) * ahead * half).as_vec3()
         * (lens.size.x / lens.size.y);
@@ -270,9 +276,9 @@ impl Plugin for ManyPlugin {
                     adopt.before(super::Globe::Picture),
                     lay_over
                         .after(super::Globe::Picture)
-                        .run_if(|screen: Option<Res<crate::screen::Screen>>| up(screen)),
+                        .run_if(super::down::is_drawn),
                 )
-                    .in_set(Phase::Show),
+                    .after(Phase::Show),
             )
             .add_systems(Update, watch.after(Phase::Show))
             .add_plugins(panels::PanelsPlugin);

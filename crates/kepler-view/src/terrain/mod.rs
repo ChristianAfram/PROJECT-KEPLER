@@ -13,7 +13,10 @@
 //! that lies in the woods and the fells; the valley has none in the sim, and is
 //! whitened while its temperature is freezing.
 
+pub(crate) use forest::Grove;
 pub use forest::standing;
+pub(crate) use ground::hills;
+pub(crate) use river::sea;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};

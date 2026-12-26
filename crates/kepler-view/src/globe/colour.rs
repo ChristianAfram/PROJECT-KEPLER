@@ -5,7 +5,7 @@ use bevy::math::DVec3;
 use kepler_sim::planet::RADIUS_KM;
 
 use super::cube::sim;
-use super::data::Terrain;
+use super::dale::Round;
 use super::noise::{gradient, rough, sloped, smooth};
 
 /// The broad strokes of the dry ground's colour.
@@ -68,7 +68,8 @@ pub struct Cells {
 }
 
 impl Cells {
-    pub fn at(terrain: &Terrain, dir: DVec3, texel_km: f64) -> Self {
+    pub fn at(round: &Round, dir: DVec3, texel_km: f64) -> Self {
+        let terrain = round.terrain;
         let planet = &terrain.planet;
         let around = planet.sphere.around(sim(bent(dir, texel_km)));
         // Eased shares: no crease along the lines between cells.
@@ -86,7 +87,7 @@ impl Cells {
             height: mean(&|i| planet.height[i].max(0.0)),
             warmth: [0, 1, 2, 3].map(|season| mean(&|i| planet.warmth[i][season])),
             damp: mean(&|i| grown(planet.damp[i].min(2.5), told[i].damp)),
-            wood: mean(&|i| grown(planet.wood[i], told[i].wood)),
+            wood: round.wood(dir, mean(&|i| grown(planet.wood[i], told[i].wood))),
             soil: mean(&|i| grown(planet.soil[i], told[i].soil)),
             steep: mean(&|i| planet.steep[i]),
             sandy: detail(dir, 60.0, 3, texel_km, 71),
@@ -577,6 +578,7 @@ mod tests {
 
     use kepler_sim::planet::{CellId, Planet};
 
+    use super::super::data::Terrain;
     use super::*;
 
     /// Walks from the middle of one triangle of cells to that of the next, over
@@ -601,7 +603,7 @@ mod tests {
                 let steps = (from.distance(to) * RADIUS_KM).ceil() as usize;
                 let seen: Vec<Cells> = (0..=steps)
                     .map(|s| from.lerp(to, s as f64 / steps as f64).normalize())
-                    .map(|d| Cells::at(terrain, d, texel_km))
+                    .map(|d| Cells::at(&Round::new(terrain, Vec::new()), d, texel_km))
                     .collect();
                 for of in [|c: &Cells| c.damp, |c: &Cells| c.wood] {
                     let low = seen.iter().map(of).fold(f64::MAX, f64::min);

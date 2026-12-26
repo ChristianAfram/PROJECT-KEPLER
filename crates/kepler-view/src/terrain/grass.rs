@@ -23,7 +23,7 @@ use bevy::shader::ShaderRef;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
-use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival, stands};
 use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
@@ -435,7 +435,10 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Leave, forget::<Patches>)
         .add_systems(Update, (blow, reeds).in_set(Phase::Show))
         // After the houses have been built and the camera placed.
-        .add_systems(PostUpdate, stream.before(TransformSystems::Propagate));
+        .add_systems(
+            PostUpdate,
+            stream.run_if(stands).before(TransformSystems::Propagate),
+        );
 }
 
 #[cfg(test)]

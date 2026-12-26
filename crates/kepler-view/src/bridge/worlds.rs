@@ -320,6 +320,10 @@ impl Worlds {
     /// Go back to how the played world was at `tick`. The years since then stay
     /// on disk as a world of their own.
     pub fn go_back(&mut self, timeline: &Timeline, here: &Here, tick: Tick) {
+        if timeline.is_walk() {
+            self.failure = Some(Failure::new("A village of many has no way back yet"));
+            return;
+        }
         let year = timeline.date().year;
         let (now, mut was) = (Snapshot::of(timeline, here), here.clone());
         let other = with_end(&here.name, &format!(" until year {year}"));
@@ -373,6 +377,10 @@ impl Worlds {
 
     /// Keep a copy under another name; the played world stays the one it is.
     pub fn save_copy(&mut self, timeline: &Timeline, here: &Here, name: &str) {
+        if timeline.is_walk() {
+            self.failure = Some(Failure::new("A world of many villages cannot be saved yet"));
+            return;
+        }
         if self.saving.is_some() {
             return;
         }

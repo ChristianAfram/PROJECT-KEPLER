@@ -54,9 +54,9 @@ const REST: [(f32, f32); 7] = [
     (60_000.0, 0.45),
 ];
 /// Vertical field of view, radians: a slightly long lens, as of a photograph.
-const LENS: f32 = 0.65;
+pub const LENS: f32 = 0.65;
 /// The eye looks this far above the ground at the focus, metres.
-const LOOK_ABOVE: f32 = 1.5;
+pub const LOOK_ABOVE: f32 = 1.5;
 /// How firmly the view is drawn to its goal, 1/s: by the player's hand, and
 /// when it goes somewhere by itself.
 const FIRM: f32 = 15.0;
@@ -260,6 +260,47 @@ impl Rig {
     pub fn show(&mut self, view: View, light: f32) {
         self.be_at(view);
         self.light = light;
+    }
+
+    /// Go to a view by itself.
+    pub fn head_for(&mut self, view: View) {
+        if self.goal != view {
+            (self.goal, self.soft) = (view, true);
+        }
+    }
+
+    /// Where the eye is on its way, and where it is wanted.
+    pub fn views(&self) -> [View; 2] {
+        [self.shown, self.goal]
+    }
+
+    /// Taken over from the planet's camera, see [`crate::globe::down`]: here now, and
+    /// here a moment before. With `home` it goes on to the village's own outlook.
+    pub fn take(&mut self, shown: View, before: View, dt: f32, goal: View, home: Option<View>) {
+        // The short way round to all of them.
+        let near = |view: View| {
+            let turns = ((shown.yaw - view.yaw) / std::f32::consts::TAU).round();
+            View {
+                yaw: view.yaw + turns * std::f32::consts::TAU,
+                ..view
+            }
+        };
+        let (before, goal, home) = (near(before), near(goal), home.map(near));
+        self.be_at(shown);
+        let dt = dt.max(1e-3);
+        self.pace = Pace {
+            focus: (shown.focus - before.focus) / dt,
+            zoom: (shown.distance / before.distance).ln() / dt,
+            yaw: (shown.yaw - before.yaw) / dt,
+            pitch: (shown.pitch - before.pitch) / dt,
+        };
+        self.goal = goal;
+        self.soft = false;
+        if let Some(home) = home {
+            (self.home, self.goal) = (home, home);
+            (self.soft, self.gathered) = (true, 0.3);
+        }
+        self.left_at = self.goal.focus;
     }
 
     /// Light let through, 0..=1.
@@ -592,7 +633,7 @@ fn lowest(valley: &Valley, roofs: &Roofs, eye: Vec3) -> f32 {
     })
 }
 
-fn place(
+pub(crate) fn place(
     time: Res<Time<Real>>,
     timeline: Res<Timeline>,
     worn: Option<Res<Worn>>,

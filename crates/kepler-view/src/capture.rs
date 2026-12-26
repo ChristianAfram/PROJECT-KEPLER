@@ -9,6 +9,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 
 use kepler_sim::Homeland;
 
+use crate::globe::down::trip::Trip;
 use crate::moving::{Moving, Travel};
 use crate::scans::Scans;
 
@@ -43,12 +44,16 @@ fn capture(
     tour: Res<Tour>,
     moving: Option<Res<Moving>>,
     mut travel: Option<ResMut<Travel>>,
-    globe: Option<Res<crate::globe::Settled>>,
+    (globe, trip): (Option<Res<crate::globe::Settled>>, Option<Res<Trip>>),
     mut run: Local<Run>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(last) = plan.frames else { return };
+    // A trip ends by itself.
+    if trip.is_some_and(|t| !t.heights.is_empty()) {
+        return;
+    }
     let veiled = moving
         .zip(travel.as_ref())
         .is_some_and(|(m, t)| !m.settled(t))

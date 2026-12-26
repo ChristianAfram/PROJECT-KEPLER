@@ -9,7 +9,7 @@ use bevy::ui_widgets::{Activate, observe};
 use bevy::window::PrimaryWindow;
 use kepler_sim::planet::RADIUS_KM;
 
-use super::camera::{FARTHEST_KM, GlobeView, LENS, Orbit};
+use super::camera::{FARTHEST_KM, GlobeView, NEAREST_KM, Orbit, lens};
 use super::many::{Many, Watched, draw, inside_panels};
 use super::places::{self, MOST_DOTS};
 use super::{Atlas, Chosen, GlobeCamera, up};
@@ -431,8 +431,9 @@ fn mark(
     let Some(size) = camera.logical_viewport_size() else {
         return;
     };
-    let pose = super::pose_of(&world, &orbit.shown);
-    let bare = bare.is_some_and(|b| b.0) || overlay.is_empty();
+    let pose = super::pose_of(&world, &orbit);
+    let near = many.is_some() && orbit.shown.height_km < 2.0;
+    let bare = near || bare.is_some_and(|b| b.0) || overlay.is_empty();
     // A world of many brings its places with each snapshot, and the one
     // watched is the chosen one.
     let places = many.as_ref().map_or(&world.places, |m| &m.snapshot.places);
@@ -446,7 +447,7 @@ fn mark(
     if !bare {
         // The camera's transform of this frame, not yet spread to the others.
         let right = pose.forward.cross(pose.up);
-        let half = f64::from((LENS as f32 / 2.0).tan());
+        let half = (pose.lens / 2.0).tan();
         let project = |p: DVec3| {
             let to = p - pose.eye;
             let ahead = to.dot(pose.forward);
@@ -623,7 +624,7 @@ fn steer(
     let shown = orbit.shown;
     // Kilometres of ground a pixel covers: turning slows with height.
     let distance = (shown.height_km / shown.tilt.cos()).min(1.4 * RADIUS_KM);
-    let per_px = distance * 2.0 * (LENS / 2.0).tan() / f64::from(height);
+    let per_px = distance * 2.0 * (lens(shown.height_km) / 2.0).tan() / f64::from(height);
 
     let mut slide = Vec2::ZERO;
     let mut turn = acts.axis(Act::TurnLeft, Act::TurnRight) * 1.4 * time.delta_secs();
@@ -665,8 +666,17 @@ fn steer(
         match &many {
             Some(many) => {
                 let size = window.map_or(Vec2::ZERO, Window::size);
-                let lens = draw::Lens::new(super::pose_of(&world, &orbit.shown), size);
-                watched.0 = draw::pick(&many.snapshot, &lens, pointer);
+                let lens = draw::Lens::new(super::pose_of(&world, &orbit), size);
+                let picked = draw::pick(&many.snapshot, &lens, pointer);
+                // Clicked once a village tells of itself, twice it is flown to.
+                if let Some(n) = picked.filter(|_| picked == watched.0)
+                    && let Some(village) = many.snapshot.villages.get(n as usize)
+                    && village.over.is_none()
+                {
+                    orbit.goal = GlobeView::over(village.at, NEAREST_KM);
+                    orbit.soft = true;
+                }
+                watched.0 = picked;
             }
             None => chosen.0 = picked(&on_screen.0, pointer),
         }
@@ -714,9 +724,9 @@ fn steer(
             .flatten()
             .zip(window)
             .and_then(|(at, window)| {
-                let pose = super::pose_of(&world, &orbit.shown);
+                let pose = super::pose_of(&world, &orbit);
                 let size = window.size();
-                let half = (LENS / 2.0).tan();
+                let half = (pose.lens / 2.0).tan();
                 let x = f64::from(at.x / size.x * 2.0 - 1.0) * half * f64::from(size.x / size.y);
                 let y = f64::from(1.0 - at.y / size.y * 2.0) * half;
                 let right = pose.forward.cross(pose.up);

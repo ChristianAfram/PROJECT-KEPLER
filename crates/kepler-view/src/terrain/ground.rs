@@ -13,6 +13,7 @@ use kepler_sim::valley::{SIZE_M, Valley};
 
 use super::{Builder, apart, cover_shares, matte, noise, smooth, srgb, woodland};
 use crate::bridge::{Phase, Timeline, day_passed};
+use crate::made::Made;
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
@@ -171,31 +172,43 @@ fn skirt(valley: &Valley, xs: &[f32], ys: &[f32]) -> Mesh {
     mesh.build()
 }
 
+/// The ground of a land in pieces, and last its rim.
+pub(crate) fn hills(valley: &Valley) -> Vec<Mesh> {
+    let mut out = Vec::new();
+    let (xs, ys) = (lines(valley.square[0]), lines(valley.square[1]));
+    for j in (0..ys.len() - 1).step_by(CHUNK) {
+        for i in (0..xs.len() - 1).step_by(CHUNK) {
+            out.push(chunk(
+                valley,
+                &xs[i..(i + CHUNK + 1).min(xs.len())],
+                &ys[j..(j + CHUNK + 1).min(ys.len())],
+            ));
+        }
+    }
+    out.push(skirt(valley, &xs, &ys));
+    out
+}
+
 pub(super) fn spawn(
     timeline: Res<Timeline>,
     scans: Res<Scans>,
+    made: Option<ResMut<Made>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let valley = timeline.valley();
-    let (xs, ys) = (lines(valley.square[0]), lines(valley.square[1]));
-    for j in (0..ys.len() - 1).step_by(CHUNK) {
-        for i in (0..xs.len() - 1).step_by(CHUNK) {
-            let mesh = chunk(
-                valley,
-                &xs[i..(i + CHUNK + 1).min(xs.len())],
-                &ys[j..(j + CHUNK + 1).min(ys.len())],
-            );
-            commands.spawn((
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(scans.land.clone()),
-                OfLand::of(&timeline),
-            ));
-        }
+    let made = made.and_then(|mut m| m.hills.take());
+    let mut hills = made.unwrap_or_else(|| hills(timeline.valley()));
+    let Some(rim) = hills.pop() else { return };
+    for mesh in hills {
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(scans.land.clone()),
+            OfLand::of(&timeline),
+        ));
     }
     commands.spawn((
-        Mesh3d(meshes.add(skirt(valley, &xs, &ys))),
+        Mesh3d(meshes.add(rim)),
         MeshMaterial3d(materials.add(matte())),
         OfLand::of(&timeline),
     ));

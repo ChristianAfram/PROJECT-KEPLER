@@ -15,7 +15,8 @@ use bevy::math::{DVec3, Vec3};
 use kepler_sim::planet::{Flow, RADIUS_KM, Wet};
 
 use super::colour::{self, Cells, Land};
-use super::cube::{self, Key, sim};
+use super::cube::{self, Key};
+use super::dale::Round;
 use super::data::{River, Terrain};
 use super::near::{self, NEAR_FROM, Pictures};
 
@@ -98,6 +99,19 @@ pub fn indices() -> Vec<u32> {
 /// The mesh's vertices without the skirt: kilometres above sea level, and
 /// where they lie in the planet's frame.
 pub fn shape(terrain: &Terrain, key: Key) -> (Vec<f64>, Vec<DVec3>) {
+    shape_of(&round(terrain, key), key)
+}
+
+/// The ground of a square, with the valleys of its sites once it is seen from near.
+fn round(terrain: &Terrain, key: Key) -> Round<'_> {
+    if key.level < NEAR_FROM {
+        return Round::new(terrain, Vec::new());
+    }
+    // The corners, and what the widened net and its rivers reach beyond them.
+    terrain.round(key.dir(0.5, 0.5), 0.85 * key.side_km() + 2.0)
+}
+
+fn shape_of(terrain: &Round, key: Key) -> (Vec<f64>, Vec<DVec3>) {
     let n = QUADS + 1;
     let valleys = key.level >= VALLEYS_FROM;
     let mut heights = Vec::with_capacity(n * n);
@@ -115,7 +129,8 @@ pub fn shape(terrain: &Terrain, key: Key) -> (Vec<f64>, Vec<DVec3>) {
 
 pub fn build(terrain: &Terrain, key: Key) -> Patch {
     let n = QUADS + 1;
-    let (heights, points) = shape(terrain, key);
+    let terrain = &round(terrain, key);
+    let (heights, points) = shape_of(terrain, key);
     let at = |k: usize| ((4 * k) as f32 + 0.5) / TEXELS as f32;
     let mut uvs: Vec<[f32; 2]> = (0..n * n).map(|v| [at(v % n), at(v / n)]).collect();
     let middle = key.dir(0.5, 0.5) * RADIUS_KM;
@@ -215,12 +230,12 @@ fn share(k: usize) -> f64 {
     (k as f64 - SPARE as f64) / (TEXELS - 1) as f64
 }
 
-fn sample(terrain: &Terrain, key: Key, heights: &[f64]) -> Vec<Texel> {
+fn sample(terrain: &Round, key: Key, heights: &[f64]) -> Vec<Texel> {
     let valleys = key.level >= VALLEYS_FROM;
     let ask = |column: usize, row: usize| {
         let (u, v) = (share(column), share(row));
         let d = key.dir(u, v);
-        let spot = terrain.planet.relief(sim(d));
+        let spot = terrain.spot(d, false);
         Texel {
             dir: d,
             surface: spot.surface,
@@ -280,7 +295,7 @@ fn sample(terrain: &Terrain, key: Key, heights: &[f64]) -> Vec<Texel> {
 }
 
 /// The cells' word for every texel of the widened net.
-fn cells(terrain: &Terrain, key: Key, texel_km: f64) -> impl Fn(usize, usize) -> Cells {
+fn cells(terrain: &Round, key: Key, texel_km: f64) -> impl Fn(usize, usize) -> Cells {
     let nodes = (WIDE - 1) / APART + 1;
     let net: Vec<Cells> = (0..nodes * nodes)
         .map(|k| {
@@ -351,7 +366,7 @@ fn away(texels: &[Texel], wanted: bool) -> Vec<f64> {
     out
 }
 
-fn strokes(terrain: &Terrain, key: Key) -> Vec<Stroke> {
+fn strokes(terrain: &Round, key: Key) -> Vec<Stroke> {
     let mut out = vec![Stroke::default(); TEXELS * TEXELS];
     let texel_km = key.side_km() / (TEXELS - 1) as f64;
     let middle = key.dir(0.5, 0.5);
@@ -364,7 +379,7 @@ fn strokes(terrain: &Terrain, key: Key) -> Vec<Stroke> {
             [at(s, key.x), at(t, key.y)]
         })
     };
-    for river in &terrain.rivers {
+    for river in &terrain.terrain.rivers {
         let Some(look) = stroke_of(river, texel_km) else {
             continue;
         };
@@ -464,7 +479,7 @@ pub(super) fn srgb(linear: f64) -> u8 {
     })
 }
 
-fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+fn paint(terrain: &Round, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let texels = sample(terrain, key, heights);
     let strokes = strokes(terrain, key);
     let texel_km = key.side_km() / (TEXELS - 1) as f64;

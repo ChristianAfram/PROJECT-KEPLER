@@ -10,12 +10,14 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use kepler_sim::World;
 use kepler_sim::valley::Valley;
 
+use crate::made::Made;
 use crate::road::track as road;
 use crate::settlement::projects::{self, Marks};
 use crate::settlement::shrines::{self, Sanctuaries};
-use crate::settlement::{plan, ways};
+use crate::settlement::{self, plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
 pub const SPAN_M: f32 = 2_048.0;
@@ -58,19 +60,43 @@ pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
         .collect()
 }
 
+/// The map as a land is found, and its picture for the graphics card.
+pub(crate) struct Drawn {
+    worn: Worn,
+    picture: Image,
+}
+
+impl Drawn {
+    pub fn of(valley: &Valley, world: &World) -> Self {
+        let built = settlement::built(world, valley);
+        let mut marks = projects::marks(valley, &world.works, built);
+        shrines::mark(&mut marks, valley, &Sanctuaries::of(world), built);
+        let mut worn = Worn::blank(valley);
+        worn.works = marks;
+        worn.draw(valley, built);
+        let picture = worn.picture();
+        Self { worn, picture }
+    }
+}
+
 impl Worn {
+    #[cfg(test)]
     pub(crate) fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
-        let mut worn = Self {
+        let mut worn = Self::blank(valley);
+        worn.draw(valley, 0);
+        worn.image = images.add(worn.picture());
+        worn
+    }
+
+    fn blank(valley: &Valley) -> Self {
+        Self {
             image: Handle::default(),
             texels: Vec::new(),
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
             works: Marks::default(),
             revision: 0,
-        };
-        worn.draw(valley, 0);
-        worn.image = images.add(worn.picture());
-        worn
+        }
     }
 
     /// The four channels at a valley position; all 0 beyond the map.
@@ -210,14 +236,13 @@ pub(crate) fn load(
     mut commands: Commands,
     timeline: Res<crate::bridge::Timeline>,
     mut images: ResMut<Assets<Image>>,
+    made: Option<ResMut<Made>>,
 ) {
-    let valley = timeline.valley();
-    let mut worn = Worn::new(valley, &mut images);
+    let made = made.and_then(|mut m| m.worn.take());
     // The works are there before anything grows.
-    let mut marks = projects::marks(valley, &timeline.world().works, 0);
-    shrines::mark(&mut marks, valley, &Sanctuaries::of(timeline.world()), 0);
-    worn.set_works(marks);
-    worn.follow(valley, 0, &mut images);
+    let Drawn { mut worn, picture } =
+        made.unwrap_or_else(|| Drawn::of(timeline.valley(), timeline.world()));
+    worn.image = images.add(picture);
     commands.insert_resource(worn);
 }
 
