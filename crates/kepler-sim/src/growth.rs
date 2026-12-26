@@ -56,11 +56,11 @@ impl Era {
     /// at least as many.
     pub fn houses_per_ha(self) -> f32 {
         match self {
-            Self::Wood => 14.0,
-            Self::Stone => 18.0,
-            Self::Brick => 20.0,
-            Self::Rail => 16.0,
-            Self::Wires => 5.0,
+            Self::Wood => 24.0,
+            Self::Stone => 30.0,
+            Self::Brick => 30.0,
+            Self::Rail => 19.0,
+            Self::Wires => 6.0,
         }
     }
 }
@@ -114,7 +114,7 @@ impl Grown {
     /// As many houses as surely find room in it. Beyond it a new quarter begins.
     pub fn room(&self) -> u32 {
         if self.id == 0 {
-            return 400;
+            return 600;
         }
         let most = self.hectares() * self.first.houses_per_ha();
         (most as u32).min(u32::from(u16::MAX))
@@ -219,11 +219,11 @@ pub fn radians(bearing: u16) -> f32 {
 }
 
 /// How much sooner people settle by a busy way than between two.
-const PULL: f32 = 0.4;
+const PULL: f32 = 0.42;
 /// Directions looked at for a new quarter, besides those of the arms.
 const ROUND: usize = 24;
-/// How near the middles of two quarters lie, against the sum of their halves.
-const CLOSE: f32 = 0.86;
+/// Of 37 points of its ground, how many may be built on when a quarter begins.
+const MOST_TAKEN: usize = 11;
 
 impl Growth {
     pub fn houses(&self) -> u32 {
@@ -248,22 +248,36 @@ impl Growth {
         front
     }
 
-    /// The nearest free ground in a direction for a quarter so wide.
+    /// The nearest ground in a direction where a quarter so wide finds room. It may
+    /// reach round what stands: a quarter fills the gaps that others left.
     fn free(&self, towards: f32, across: f32) -> f32 {
+        let discs: Vec<([f32; 2], f32)> = (self.quarters.iter().skip(1))
+            .map(|q| {
+                let (at, half) = q.disc();
+                let (sin, cos) = radians(q.bearing).sin_cos();
+                ([at * cos, at * sin], half)
+            })
+            .chain([([0.0, 0.0], f32::from(VILLAGE_M) * 0.9)])
+            .collect();
+        let is_taken = |x: f32, y: f32| {
+            let within = |(at, half): &([f32; 2], f32)| (at[0] - x).hypot(at[1] - y) < *half;
+            discs.iter().any(within)
+        };
+        let (sin, cos) = towards.sin_cos();
         let mut from = f32::from(VILLAGE_M);
         for _ in 0..400 {
             let middle = from + across / 2.0;
-            let taken = self.quarters.iter().skip(1).any(|q| {
-                let (at, half) = q.disc();
-                let cos = (radians(q.bearing) - towards).cos();
-                let apart = (at * at + middle * middle - 2.0 * at * middle * cos).max(0.0);
-                // Quarters are no discs and grow into the corners between them.
-                apart.sqrt() < CLOSE * (half + across / 2.0)
+            // A middle and three rings of points stand for its ground.
+            let taken = (0..37).filter(|k| {
+                let ring = (*k as f32 / 12.0).ceil();
+                let (s, c) = (*k as f32 * std::f32::consts::TAU / 12.0 + ring).sin_cos();
+                let r = ring / 3.3 * across / 2.0;
+                is_taken(middle * cos + r * c, middle * sin + r * s)
             });
-            if !taken {
+            if taken.count() <= MOST_TAKEN {
                 break;
             }
-            from += (across / 8.0).max(40.0);
+            from += (across / 10.0).max(40.0);
         }
         from
     }
@@ -277,7 +291,7 @@ impl Growth {
             .max(120.0);
         let arms: Vec<(u8, &Arm)> = (0..)
             .zip(&self.arms)
-            .filter(|(_, a)| a.left == NEVER && a.by == By::Land)
+            .filter(|(_, a)| a.left == NEVER && a.by != By::Water)
             .collect();
         let most = arms.iter().map(|(_, a)| a.loads).max().unwrap_or(0).max(1);
         let apart = |a: &Arm, towards: f32| {

@@ -9,6 +9,7 @@ pub mod animals;
 pub mod bridge;
 pub mod camera;
 pub mod capture;
+pub mod city;
 pub mod companion;
 pub mod crowd;
 pub mod figures;
