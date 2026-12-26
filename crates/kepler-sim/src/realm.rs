@@ -45,6 +45,7 @@ use crate::road::{
 use crate::systems::economy;
 use crate::systems::migration;
 use crate::systems::people::travel_day;
+use crate::systems::tales;
 use crate::tales::WithMyths;
 use crate::ties::Bonds;
 use crate::valley::Valley;
@@ -56,6 +57,9 @@ const GO_TO_NEIGHBOURS: f64 = 0.7;
 
 /// How long a land knows that strangers from it were turned away elsewhere.
 const REFUSAL_REMEMBERED: Tick = 5 * YEAR;
+
+/// Chance that the drivers of a caravan tell a story where they sold something.
+const DRIVERS_TELL: f64 = 0.05;
 
 /// Who is who across the lands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -520,6 +524,13 @@ impl Realm {
         match journey.load {
             Load::Caravan { ask } => {
                 let (event, sold, pence) = world.meet_caravan(&journey, ask);
+                if sold > 0
+                    && self
+                        .dice(journey.to, "tale", journey.id)
+                        .chance(DRIVERS_TELL)
+                {
+                    self.tell_tale(&journey, event);
+                }
                 let food = journey.food - sold;
                 self.go_back(journey, event, food, pence, Load::CaravanHome);
             }
@@ -591,6 +602,25 @@ impl Realm {
             }
         }
         self.show_ways(journey, settled);
+        self.tell_tale(journey, settled);
+    }
+
+    /// A family that stays, or a caravan that sold something, tells a story from home:
+    /// what most of them know.
+    fn tell_tale(&mut self, journey: &Journey, came: EventId) {
+        let (from, to) = (journey.from, journey.to);
+        let left: Vec<PersonId> = match &journey.load {
+            Load::Family(family) => family.people.iter().map(|t| t.person.id).collect(),
+            // The drivers are nobody in particular.
+            Load::Caravan { .. } => self.land(from).residents.clone(),
+            Load::CaravanHome | Load::FamilyHome(_) => return,
+        };
+        let known = tales::carried(self.land(from), &left, journey.set_out);
+        let Some(known) = known else { return };
+        let here = journey.people().iter();
+        let here = here.filter_map(|t| self.number(to as usize, t.who));
+        let here: Vec<PersonId> = here.collect();
+        self.lands[to as usize].hear_tale(known, came, &here);
     }
 
     /// One way in which the people they came from differ from those they came to,

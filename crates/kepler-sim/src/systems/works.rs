@@ -32,6 +32,8 @@
 //!   cites the idea and, if that had to wait, what ended the waiting. A ruin of the
 //!   kind is built up again, for less. An idea that waited too long is forgotten,
 //!   which is not logged.
+//! - What an old story that is taught here speaks against, nobody thinks of, and an
+//!   idea of it that somebody was given waits in vain.
 //! - What a work gives is cited by what comes of it (`makers`): the harvest names
 //!   the mill, the smithy and, after a bad season, the channel; the sowing the
 //!   clearings; a full store the storehouse and the barn; the herders' season the
@@ -57,6 +59,7 @@ use crate::people::Occupation;
 use crate::systems::System;
 use crate::systems::economy::main_haul;
 use crate::systems::shrines;
+use crate::systems::tales::shunned;
 use crate::ties;
 use crate::works::{Cost, Idea, SOUND, Sites, Stage, WHOLE, Wait, Work, WorkKind};
 use crate::world::{FieldStage, Regime, RiverBand, SoilBand, StoreBand, World};
@@ -557,7 +560,7 @@ fn think(world: &mut World) {
     let needs = &world.homeland.profile().building.needs;
     let mut best: Option<(i64, WorkKind, Vec<EventId>)> = None;
     for kind in WorkKind::ALL {
-        if next_of(world, kind).is_none() {
+        if next_of(world, kind).is_none() || shunned(world, kind) {
             continue;
         }
         let since = back.thought_of[kind as usize];
@@ -708,6 +711,9 @@ fn price(world: &World, kind: WorkKind, nth: u32) -> Cost {
 pub fn waits_for(world: &World) -> Option<Wait> {
     let idea = world.works.idea?;
     let nth = next_of(world, idea.kind)?;
+    if shunned(world, idea.kind) {
+        return Some(Wait::Shunned);
+    }
     if !world.works.burnt.is_empty() {
         return Some(Wait::Homes);
     }

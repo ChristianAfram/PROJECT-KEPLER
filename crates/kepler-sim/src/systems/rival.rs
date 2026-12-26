@@ -13,7 +13,8 @@
 //! Its [`Character`] comes from the world's seed and is nowhere stored. What it sees
 //! becomes a list of things it might do, each with what moved it: help where people
 //! suffer, frighten those who follow the player, answer what the player did, court
-//! a village where the player is weak. It keeps favour back for need, waits at
+//! a village where the player is weak, send a dream that puts its name on a good deed
+//! in a story that many know. It keeps favour back for need, waits at
 //! least [`BETWEEN_DEEDS`] and then for a day that suits it. It frightens only a
 //! village that has people and food to spare, because it wants believers.
 //!
@@ -28,10 +29,13 @@ use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::{Command, Mark, act};
 use crate::dice::Dice;
 use crate::events::EventKind;
-use crate::gods::{BELIEVES, God, Gods, price};
+use crate::gods::{BELIEVES, Feeling, God, Gods, price};
 use crate::ids::{EventId, PersonId};
 use crate::people::Occupation;
 use crate::systems::System;
+use crate::systems::tales::leaves;
+use crate::tales::{Held, Slot, Tale, TaleId};
+use crate::ties;
 use crate::works::{Stage, WorkKind};
 use crate::world::{RiverBand, SoilBand, StoreBand, World};
 
@@ -67,6 +71,8 @@ const FAVOUR_PER_TONNE: i64 = 8;
 const POUNDS_PER_FAVOUR: i64 = 5;
 /// Hunger that its last gift of grain did not end is nothing that another would end.
 const BETWEEN_RELIEFS: Tick = 6 * MONTH;
+/// One in so many has to know a story for it to care whose name is in it.
+const WELL_KNOWN: usize = 3;
 /// Days of bread a gift is meant to cover in need.
 const RELIEF_DAYS: i64 = 30;
 /// Least favour worth spending on a present, and most grain and silver in any gift, in
@@ -295,6 +301,7 @@ fn look(world: &World, gods: &Gods, character: &Character, dice: &mut Dice, want
     sickness(world, comfort, wants);
     thirst(world, comfort, wants);
     court(world, gods, character, dice, wants);
+    fame(world, gods, wants);
     // While it is prayed to, its answer waits for the next prayer.
     if let Some((_, deed)) = answer
         && prayed(world, God::Rival, STILL_PRAYED_TO).is_none()
@@ -495,6 +502,54 @@ fn court(
             want(wants, Command::Inspire { person, work }, score, &causes);
         }
     }
+}
+
+/// Its name on a good deed in a story that many know, above all on one of its own that
+/// is told of the player.
+fn fame(world: &World, gods: &Gods, wants: &mut Vec<Want>) {
+    let Some(tales) = &world.tales else { return };
+    let mut best: Option<(u32, usize, &Held, &Tale)> = None;
+    for held in &tales.held {
+        let Some(tale) = tales.get(held.tale) else {
+            continue;
+        };
+        let Some(facts) = tales.facts(tale) else {
+            continue;
+        };
+        let wanted = tale.telling.doer != Some(God::Rival) && facts.truly.is_some();
+        let good = leaves(facts.about) == Feeling::Trust;
+        let known = tales.knowing(held.seat);
+        if !wanted || !good || known * WELL_KNOWN < world.residents.len() {
+            continue;
+        }
+        let own = facts.truly == Some(God::Rival);
+        let score = if own { 400 } else { 250 };
+        if best.is_none_or(|b| (score, known) > (b.0, b.1)) {
+            best = Some((score, known, held, tale));
+        }
+    }
+    let Some((score, _, held, tale)) = best else {
+        return;
+    };
+    // Whoever knows it and is listened to most.
+    let grown =
+        world.residents.iter().copied().filter(|p| {
+            world.person(*p).occupation != Occupation::Child && tales.knows(*p, held.seat)
+        });
+    let grown: Vec<PersonId> = grown.collect();
+    let Some((person, _)) = ties::spokesman(world, &grown) else {
+        return;
+    };
+    let dream = Command::Dream {
+        person,
+        tale: TaleId {
+            home: world.homeland,
+            nth: held.tale,
+        },
+        slot: Slot::Doer,
+    };
+    let causes = [tale.event, gods.of(God::You).told.2];
+    want(wants, dream, score, &causes);
 }
 
 /// Fear for those who follow the player. Only where there are people and bread to

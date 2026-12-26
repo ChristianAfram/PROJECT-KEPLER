@@ -398,6 +398,7 @@ pub fn in_the_village(world: &World, blocks: &mut Vec<Block>) {
 fn waiting(wait: Option<Wait>) -> String {
     match wait {
         None => "Nothing stands in its way. They decide as the month ends.".into(),
+        Some(Wait::Shunned) => "It waits in vain: an old story here says it brings no luck.".into(),
         Some(Wait::Homes) => "It waits: burnt houses are built up first.".into(),
         Some(Wait::Work { kind, nth }) => format!(
             "It waits: the {}{} is being built.",

@@ -259,6 +259,8 @@ pub enum Wait {
     Hunger,
     /// The village is too small to keep up one work more: how many are missing.
     Hands { people: usize },
+    /// Children are brought up here on that it brings no luck.
+    Shunned,
     /// The treasury has to hold several times the price: how much is missing.
     Money { pence: i64 },
 }

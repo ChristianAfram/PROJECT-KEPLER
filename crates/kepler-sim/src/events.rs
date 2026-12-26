@@ -569,6 +569,11 @@ pub enum EventKind {
         command: Command,
         why: Refusal,
     },
+    /// The first dreamt how it was, but the village went by what the second says.
+    DreamPassedOver {
+        tale: TaleId,
+        slot: Slot,
+    },
 }
 
 /// What is left of something that ended.
@@ -587,6 +592,12 @@ pub enum Refusal {
     NoMyths,
     /// This version of the program cannot do it.
     NotYet,
+    /// Nobody grown of that number lives here.
+    NobodyThere,
+    /// That story, as it was, is not told here today.
+    NotTold,
+    /// It is told so already.
+    AlreadySo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

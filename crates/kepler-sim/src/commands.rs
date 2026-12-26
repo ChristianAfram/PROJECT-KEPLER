@@ -23,8 +23,8 @@ use crate::gods::{God, price};
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money, Water};
 use crate::life::Choice;
-use crate::people::{MAX, Occupation};
-use crate::systems::{fire, migration};
+use crate::people::{MAX, Occupation, Person};
+use crate::systems::{fire, migration, tales};
 use crate::tales::{Slot, TaleId};
 use crate::works::{Idea, Stage, WorkKind};
 use crate::world::{Regime, World};
@@ -403,10 +403,13 @@ fn heal(world: &mut World, id: PersonId, command: EventId) {
     }
 }
 
+fn is_grown(person: &Person) -> bool {
+    person.is_resident() && person.occupation != Occupation::Child
+}
+
 /// Give a grown resident the idea of a work, if the village can still have one.
 fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
-    let person = world.people.get(id.index());
-    let grown = person.is_some_and(|p| p.is_resident() && p.occupation != Occupation::Child);
+    let grown = world.people.get(id.index()).is_some_and(is_grown);
     let had = world
         .works
         .built
@@ -427,15 +430,28 @@ fn inspire(world: &mut World, id: PersonId, work: WorkKind, command: EventId) {
 
 /// Why nothing can come of a command here, whatever it costs. The older ones are
 /// taken as they always were.
-fn impossible(world: &World, command: Command) -> Option<Refusal> {
+fn impossible(world: &World, god: God, command: Command) -> Option<Refusal> {
     match command {
-        Command::Dream { .. }
-        | Command::Live { .. }
-        | Command::Choose { .. }
-        | Command::LeaveLife => Some(match world.tales {
-            None => Refusal::NoMyths,
-            Some(_) => Refusal::NotYet,
-        }),
+        Command::Dream { person, tale, slot } => {
+            let person = world.people.get(person.index());
+            if world.tales.is_none() {
+                Some(Refusal::NoMyths)
+            } else if !person.is_some_and(is_grown) {
+                Some(Refusal::NobodyThere)
+            } else {
+                match tales::dream_changes(world, god, tale, slot) {
+                    None => Some(Refusal::NotTold),
+                    Some(false) => Some(Refusal::AlreadySo),
+                    Some(true) => None,
+                }
+            }
+        }
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {
+            Some(match world.tales {
+                None => Refusal::NoMyths,
+                Some(_) => Refusal::NotYet,
+            })
+        }
         _ => None,
     }
 }
@@ -459,7 +475,7 @@ pub(crate) fn apply(world: &mut World, command: Command) -> EventId {
 pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[EventId]) -> EventId {
     let command = command.bounded();
     let (tick, price) = (world.tick, price(&command));
-    if let Some(why) = impossible(world, command) {
+    if let Some(why) = impossible(world, god, command) {
         return world.emit(EventKind::CommandRefused { command, why }, causes);
     }
     if let Some(gods) = &world.gods
@@ -531,11 +547,11 @@ pub(crate) fn act(world: &mut World, god: God, command: Command, causes: &[Event
         Command::Strike { at } => fire::strike(world, at, event),
         Command::Heal { person } => heal(world, person, event),
         Command::Inspire { person, work } => inspire(world, person, work, event),
+        Command::Dream { person, tale, slot } => {
+            tales::dream(world, god, person, tale, slot, event);
+        }
         // Refused above.
-        Command::Dream { .. }
-        | Command::Live { .. }
-        | Command::Choose { .. }
-        | Command::LeaveLife => {}
+        Command::Live { .. } | Command::Choose { .. } | Command::LeaveLife => {}
     }
     event
 }

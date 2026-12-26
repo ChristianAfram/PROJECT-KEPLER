@@ -301,6 +301,15 @@ pub fn stories(realm: &Realm, first: usize) -> String {
         .collect()
 }
 
+/// The stories of every land, each under its name.
+pub fn tales(realm: &Realm) -> String {
+    let told = |w| crate::told_tales(realm.lands(), w);
+    let lands = realm.lands().iter();
+    lands
+        .map(|w| format!("homeland: {}\n{}", w.homeland, told(w)))
+        .collect()
+}
+
 /// The gods in every land, each under its name.
 pub fn faith(realm: &Realm) -> String {
     let lands = realm.lands().iter();

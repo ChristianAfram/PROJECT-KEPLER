@@ -541,7 +541,7 @@ impl World {
         self.gods = Some(gods);
     }
 
-    fn here(&self, event: EventId) -> Far {
+    pub(crate) fn here(&self, event: EventId) -> Far {
         Far {
             land: self.homeland,
             event,

@@ -240,6 +240,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::TalesMerged { .. }
         | K::TeachingRenewed { .. }
         | K::TaleForgotten { .. }
+        | K::DreamPassedOver { .. }
         | K::Chosen { .. }
         | K::KeptCompany
         // Told by the shrine's ruin, if it comes to that.

@@ -26,6 +26,7 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 
 mod tales;
 
+pub(crate) use tales::hero_name;
 pub use tales::{root, told};
 
 /// One plain English sentence, no trailing full stop, no id or date.
@@ -500,6 +501,7 @@ fn sentence(world: &World, event: &Event) -> String {
         | EventKind::TeachingRenewed { .. }
         | EventKind::TeachingSplit { .. }
         | EventKind::TaleForgotten { .. }
+        | EventKind::DreamPassedOver { .. }
         | EventKind::RuinFound { .. } => tales::happened(world, event),
 
         EventKind::LifeTaken => format!("you began to live the life of {}", whose(world, event)),
@@ -533,6 +535,9 @@ fn sentence(world: &World, event: &Event) -> String {
             match why {
                 Refusal::NoMyths => "this world was founded without stories and lives",
                 Refusal::NotYet => "that cannot be done yet",
+                Refusal::NobodyThere => "nobody grown of that name lives here",
+                Refusal::NotTold => "that story is not told here today",
+                Refusal::AlreadySo => "it is told that way already",
             }
         ),
     }
@@ -1306,6 +1311,10 @@ mod tests {
                 taught: EventId(0),
             },
             EventKind::TaleForgotten { tale },
+            EventKind::DreamPassedOver {
+                tale,
+                slot: Slot::Doer,
+            },
             EventKind::RuinFound {
                 find: Find::Work(0),
                 read_as: About::Fever,

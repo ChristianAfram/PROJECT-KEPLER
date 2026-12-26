@@ -23,6 +23,9 @@
 //!   cites their arrival. So it takes many families, or lessons that point there
 //!   already.
 //!
+//! - Teachings. A story children are brought up on counts three for every step
+//!   towards the form it speaks for and against every step away from it, for as long
+//!   as it is renewed.
 //! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
 //!
 //! No rule asks for the homeland. Peoples differ because different things happen
@@ -37,6 +40,7 @@ use crate::gods::Verdict;
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::systems::{System, weather};
+use crate::tales::Moral;
 use crate::world::{BASE_PRICE, World};
 
 /// How long a lesson is remembered.
@@ -53,6 +57,12 @@ const HARD_FROST_C: f64 = -6.0;
 const PLENTIFUL_PERMILLE: i32 = 600;
 
 const FOUNDING: EventId = EventId(0);
+
+/// What newcomers who keep to a form count for it, and what a teaching does.
+const SHOWN_WEIGHS: i64 = 1;
+const TAUGHT_WEIGHS: i64 = 3;
+/// Most events named for what the last years speak for.
+const MOST_NAMED: usize = 3;
 
 /// Weight of one year of each lesson.
 type Reasons = &'static [(Lesson, i64)];
@@ -190,14 +200,38 @@ fn remember(world: &mut World, new: Memory) {
 /// A memory and what it counts for a step.
 type Weighed<'a> = (i64, &'a Memory);
 
-/// The way that newcomers showed, if that is what is remembered.
+/// The way that newcomers showed or a story teaches, if that is what is remembered.
 fn shown(world: &World, memory: &Memory) -> Option<Form> {
-    if memory.lesson != Lesson::Shown {
+    if !matches!(memory.lesson, Lesson::Shown | Lesson::Taught) {
         return None;
     }
-    match world.events.get(memory.event)?.kind {
-        EventKind::WayShown { form, .. } => Some(form),
-        _ => None,
+    let kind = &world.events.get(memory.event)?.kind;
+    match kind {
+        EventKind::WayShown { form, .. } => Some(*form),
+        _ => taught_form(world, kind),
+    }
+}
+
+/// The form that a teaching speaks for. One can also speak against a work.
+fn taught_form(world: &World, kind: &EventKind) -> Option<Form> {
+    let (EventKind::TaleTaught { tale }
+    | EventKind::TeachingRenewed { tale }
+    | EventKind::TeachingSplit { tale, .. }) = kind
+    else {
+        return None;
+    };
+    match world.tales.as_ref()?.get(tale.nth)?.telling.lesson {
+        Moral::Keep(form) => Some(form),
+        Moral::Nothing | Moral::Shun(_) => None,
+    }
+}
+
+/// What a form that was shown or taught counts for a step towards it.
+fn example(lesson: Lesson) -> i64 {
+    match lesson {
+        Lesson::Shown => SHOWN_WEIGHS,
+        Lesson::Taught => TAUGHT_WEIGHS,
+        _ => 0,
     }
 }
 
@@ -235,6 +269,13 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
             ..
         } => learn(Lesson::StockScarce, None),
         EventKind::WayShown { .. } => learn(Lesson::Shown, event.causes.first().copied()),
+        EventKind::TaleTaught { .. }
+        | EventKind::TeachingRenewed { .. }
+        | EventKind::TeachingSplit { .. }
+            if taught_form(world, &event.kind).is_some() =>
+        {
+            learn(Lesson::Taught, None)
+        }
         // What one house alone holds a god to is no lesson for the others.
         EventKind::Credited { verdict, .. } if event.people.is_empty() => learn(
             match verdict {
@@ -322,15 +363,22 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .collect();
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
-        let example = shown(world, m).is_some_and(|f| towards.contains(&f));
-        weight_of(m.lesson, because) + i64::from(example)
+        let leads_there = shown(world, m).is_some_and(|f| towards.contains(&f));
+        weight_of(m.lesson, because) + if leads_there { example(m.lesson) } else { 0 }
+    };
+    // A teaching holds people back from what leads away from it.
+    let holds_back = |towards: &[Form]| {
+        let taught = lived.iter().filter(|m| m.lesson == Lesson::Taught);
+        let forms = taught.filter_map(|m| shown(world, m));
+        let away = forms.filter(|f| f.kind() == kind && !towards.contains(f));
+        TAUGHT_WEIGHS * away.count() as i64
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
         let counted = lived.iter().map(|m| (speaks(m, because, towards), *m));
         let counted: Vec<_> = counted.filter(|(weight, _)| *weight > 0).collect();
         let speaks_for: i64 = counted.iter().map(|(weight, _)| weight).sum();
-        let excess = speaks_for - weight(&lived, against) - needs;
+        let excess = speaks_for - weight(&lived, against) - holds_back(towards) - needs;
         // The land alone changes nothing: something must have happened.
         let happened = counted.iter().any(|(_, m)| m.event != FOUNDING);
         if excess >= 0 && happened && best.as_ref().is_none_or(|b| excess > b.0) {
@@ -361,6 +409,109 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
     }
     let (_, to, counted) = best?;
     Some(turn(to, counted))
+}
+
+/// How much what is remembered speaks for a form over the one that is held, teachings
+/// aside.
+pub fn speaks_for(world: &World, form: Form) -> i64 {
+    Remembered::of(world).speaks_for(world, form)
+}
+
+/// What is remembered, counted once for many questions.
+struct Remembered {
+    years: [i64; Lesson::COUNT],
+    shown: Vec<Form>,
+}
+
+impl Remembered {
+    fn of(world: &World) -> Self {
+        let mut all = Self {
+            years: [0; Lesson::COUNT],
+            shown: Vec::new(),
+        };
+        for memory in &world.customs.memories {
+            all.years[memory.lesson as usize] += 1;
+            if memory.lesson == Lesson::Shown {
+                all.shown.extend(shown(world, memory));
+            }
+        }
+        all
+    }
+
+    fn speaks_for(&self, world: &World, form: Form) -> i64 {
+        let held = world.customs.form(form.kind());
+        if form == held {
+            return 0;
+        }
+        let (because, against) = reasons(form, held);
+        let sum = |reasons: Reasons| -> i64 {
+            let weights = reasons.iter().map(|(l, w)| self.years[*l as usize] * w);
+            weights.sum()
+        };
+        let shown = self.shown.iter().filter(|f| **f == form).count() as i64;
+        sum(because) - sum(against) + shown * SHOWN_WEIGHS
+    }
+}
+
+/// What speaks for one form and what for the other of the same kind.
+fn reasons(form: Form, held: Form) -> (Reasons, Reasons) {
+    match rule(form.kind()) {
+        Rule::Graded {
+            forms, up, down, ..
+        } => {
+            let at = |f| forms.iter().position(|g| *g == f);
+            if at(form) > at(held) {
+                (up, down)
+            } else {
+                (down, up)
+            }
+        }
+        Rule::Choice { forms, .. } => {
+            let of = |f| forms.iter().find(|(g, _)| *g == f).map_or(&[][..], |r| r.1);
+            (of(form), of(held))
+        }
+    }
+}
+
+/// What one memory counts for this form, less than nothing if against it.
+fn weight_for(world: &World, memory: &Memory, form: Form) -> i64 {
+    let held = world.customs.form(form.kind());
+    if form == held || memory.lesson == Lesson::Taught {
+        return 0;
+    }
+    let (because, against) = reasons(form, held);
+    let example = i64::from(shown(world, memory) == Some(form)) * example(memory.lesson);
+    weight_of(memory.lesson, because) - weight_of(memory.lesson, against) + example
+}
+
+/// The form of one of these kinds for which what is remembered speaks most, one step
+/// from what is held, how much, and the latest that does so.
+pub(crate) fn leaning(world: &World, kinds: &[CustomKind]) -> Option<(Form, i64, Vec<EventId>)> {
+    let remembered = Remembered::of(world);
+    let mut best: Option<(Form, i64)> = None;
+    for kind in kinds {
+        let held = world.customs.form(*kind);
+        let next: Vec<Form> = match rule(*kind) {
+            Rule::Graded { forms, .. } => {
+                let at = forms.iter().position(|f| *f == held)?;
+                let around = [at.checked_sub(1), Some(at + 1)].into_iter().flatten();
+                around.filter_map(|n| forms.get(n).copied()).collect()
+            }
+            Rule::Choice { forms, .. } => forms.iter().map(|(f, _)| *f).collect(),
+        };
+        for form in next {
+            let weight = remembered.speaks_for(world, form);
+            if weight > best.map_or(0, |b| b.1) {
+                best = Some((form, weight));
+            }
+        }
+    }
+    let (form, weight) = best?;
+    let latest = world.customs.memories.iter().rev();
+    // The land itself is no news.
+    let says_so = latest.filter(|m| m.event != FOUNDING && weight_for(world, m, form) > 0);
+    let because: Vec<EventId> = says_so.take(MOST_NAMED).map(|m| m.event).collect();
+    (!because.is_empty()).then_some((form, weight, because))
 }
 
 fn weight_of(lesson: Lesson, reasons: Reasons) -> i64 {

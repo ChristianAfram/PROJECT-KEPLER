@@ -547,6 +547,29 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
 }
 
 #[test]
+fn what_a_village_tells_can_be_read_and_dreamt_of() {
+    let dir = Dir::new("tales");
+    ok(&dir, "new --seed 1 --ties on --myths on");
+    ok(&dir, "run --years 2");
+    let told = ok(&dir, "tales");
+    assert!(told.starts_with("valley:t0, known to "), "{told}");
+    assert!(told.contains("lived, valley: e0 "), "{told}");
+    // Nobody has told it otherwise yet, and nobody tells one of the snow.
+    let said = ok(&dir, "do dream p1 valley:t0 when");
+    assert!(said.contains("told that way already"), "{said}");
+    let said = ok(&dir, "do dream p1 snow:t0 when");
+    assert!(said.contains("not told here"), "{said}");
+    assert!(ok(&dir, "why e0").contains("e0"));
+
+    ok(&dir, "new --seed 1 --land all --myths on --force");
+    ok(&dir, "run --years 2");
+    let told = ok(&dir, "tales");
+    assert_eq!(told.matches("stories told: ").count(), 4, "{told}");
+    ok(&dir, "new --seed 1 --force");
+    assert!(ok(&dir, "tales").contains("founded without stories"));
+}
+
+#[test]
 fn t4_stories_are_told_from_the_command_line() {
     let dir = Dir::new("stories");
     ok(&dir, "new --seed 1 --ties on");
