@@ -150,13 +150,14 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 75 | M7 geography: a round planet from a seed, gate W1 (`m7/planet`) | opus | high | done: W1 green on 20 seeds, run again by the orchestrator (7 of 7, 47 s); maps looked at |
 | 76 | M6 balance with gods and ties both on: every old gate green, judged over seeds 1 to 30 and not by ten lucky ones; a rival that does more than give grain; the first log comparison (B5 in `BLOCKERS.md`) | opus | high | running (`m6/both`) |
 | 77 | M6 viewer: ties on a page, feuds and stories, friends seen together (`m6/view`) | sonnet | medium | six review fixes and ties pages done (302 viewer tests, agent's run); second pass done (305 tests, agent's run), pictures looked at and good |
-| 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | running |
+| 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | done: 1.39 ms a village and year over the full E1 (1.72 before), 640 MB, same outcome as before by hash; wall time 1,344 s on two threads of a crowded machine, so E1 is still open until the orchestrator runs it on an idle one |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
 | 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | done: ways that grow by use and fade, boats, 8,590 to 12,816 places per planet, planet version 2; whole sim and CLI suite green in the agent's run |
 | 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | running |
 | 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | running |
 | 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
 | 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | running |
+| 88 | Belief, ties and lasting references in counted villages (`m7/belief`) | opus | high | running |
 | 84 | Design of 2.1 Ages: brief and gates (`docs/briefs/BRIEF_M8.md`) | opus | high | done and accepted; gates A1 to A7 are in `docs/GATES.md`; needs W2 and W6 merged and W3 measured. Belief as a mean in counted villages is built already in 2.0 |
 | 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`docs/briefs/BRIEF_M9.md`) | opus | high | done and accepted; gates Y1 to Y4 and S1 to S5 are in `docs/GATES.md` |
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
