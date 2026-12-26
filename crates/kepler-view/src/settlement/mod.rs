@@ -583,7 +583,6 @@ fn follow_life(
     mut smoking: ResMut<Smoking>,
     village: Res<Village>,
     forges: Query<&Forge>,
-    fumes: Query<&shrines::Fume>,
 ) {
     let world = timeline.world();
     let night = dark(Date::at(world.tick));
@@ -612,7 +611,6 @@ fn follow_life(
     let caught = fire::smouldering(&village.works, world.tick, |id| {
         world.events.get(id).map(|e| e.tick)
     });
-    smoking.0.extend(fumes.iter().map(|fume| fume.0));
     let valley = timeline.valley();
     for (plot, _) in caught {
         if let Some(&at) = valley.homes.get(plot as usize) {
@@ -723,6 +721,7 @@ impl Plugin for SettlementPlugin {
                             .or_else(hour_passed),
                     ),
                     smoke::drift,
+                    smoke::rise,
                 )
                     .chain()
                     .after(ReadVillage)

@@ -22,8 +22,8 @@ use kepler_sim::{
 };
 
 use super::super::{Selection, date_text, faith};
-use super::creed;
 use super::work::{self, Deed};
+use super::{bonds, creed};
 use crate::settlement::projects;
 
 /// Rows of a history built at first, and added by "show older".
@@ -46,6 +46,13 @@ pub enum Tone {
     Bad,
 }
 
+/// A part of a page that is shut until asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Family,
+    Life,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Series {
     Residents,
@@ -63,6 +70,14 @@ pub enum Block {
         lead: Option<String>,
         words: String,
         to: Selection,
+    },
+    /// One tie of a person: who, what they are to each other, and why.
+    Bond {
+        what: String,
+        name: String,
+        person: PersonId,
+        why: String,
+        event: EventId,
     },
     Fact {
         name: &'static str,
@@ -94,6 +109,9 @@ pub enum Block {
     },
     /// The "show older" button.
     More,
+    /// A heading that opens and shuts what follows it, up to `FoldEnd`.
+    Fold(Section, String),
+    FoldEnd,
     /// A row of buttons for what the page is of.
     Deeds(Vec<Deed>),
     /// The second press that a strike asks for, or not.
@@ -131,6 +149,10 @@ pub struct Index {
     /// By land: how much of its log is read for what events here led to there.
     seen_afar: [usize; 4],
     afar: HashMap<EventId, Vec<Far>>,
+    /// By god: when the village was told how its trust and fear had turned.
+    turned: [Vec<(Tick, i32, i32)>; 2],
+    /// What happened to each shrine, by its place in the list of shrines.
+    shrines: HashMap<u32, Vec<EventId>>,
 }
 
 impl Index {
@@ -154,6 +176,20 @@ impl Index {
             | EventKind::Command(Command::Strike { at: Mark::Work(at) }) = event.kind
             {
                 self.struck.entry(at).or_default().push(event.id);
+            }
+            match event.kind {
+                EventKind::VillageFaithTurned {
+                    god, trust, fear, ..
+                } => self.turned[god as usize].push((event.tick, trust, fear)),
+                EventKind::ShrineBegun { shrine, .. }
+                | EventKind::ShrineFinished { shrine, .. }
+                | EventKind::ShrineWorn { shrine, .. }
+                | EventKind::ShrineRuined { shrine, .. }
+                | EventKind::FeastHeld {
+                    shrine: Some(shrine),
+                    ..
+                } => self.shrines.entry(shrine).or_default().push(event.id),
+                _ => {}
             }
         }
         self.seen = events.len();
@@ -193,6 +229,15 @@ impl Index {
         all
     }
 
+    pub(super) fn turned(&self, god: God) -> &[(Tick, i32, i32)] {
+        &self.turned[god as usize]
+    }
+
+    /// Oldest first.
+    pub(super) fn shrine(&self, at: u32) -> &[EventId] {
+        self.shrines.get(&at).map_or(&[], Vec::as_slice)
+    }
+
     fn household(&self, id: HouseholdId) -> &[EventId] {
         self.households.get(&id).map_or(&[], Vec::as_slice)
     }
@@ -230,6 +275,9 @@ fn priced(world: &World, page: &mut Page) {
                     })
                     .collect();
                 (!costs.is_empty()).then(|| {
+                    if faith::gone(world) {
+                        return (faith::GONE.to_string(), true);
+                    }
                     let listed: Vec<String> = costs
                         .iter()
                         .map(|(words, price, _)| format!("{words} costs {price} favour"))
@@ -279,7 +327,7 @@ fn plain_page(
 ) -> Option<Page> {
     match selection {
         Selection::None => None,
-        Selection::Village => Some(village(world, realm)),
+        Selection::Village => Some(village(world, realm, index)),
         Selection::Person(id) => {
             let person = world.people.get(id.index())?;
             Some(person_page(world, realm, person, limit))
@@ -293,7 +341,7 @@ fn plain_page(
             Some(event_page(world, realm, index, event))
         }
         Selection::Work(at) => work::page(world, index, at, limit),
-        Selection::Shrine(at) => creed::shrine_page(world, at),
+        Selection::Shrine(at) => creed::shrine_page(world, index, at),
     }
 }
 
@@ -454,7 +502,7 @@ fn went_to(world: &World, id: HouseholdId, at: Tick) -> Option<Homeland> {
         })
 }
 
-fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
+pub(super) fn household_link(world: &World, id: HouseholdId, lead: Option<&str>) -> Block {
     let household = world.household(id);
     let state = match household.status {
         HouseholdStatus::Resident => count(household.members.len(), "person", "people"),
@@ -591,13 +639,20 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         Status::Dead { .. } => {}
     }
 
+    // With ties, who they are to others stands first and long lists are shut.
+    let bound = world.ties.is_some();
+    bonds::of_person(world, person, &mut blocks);
     creed::of_person(world, realm, person, &mut blocks);
     work::of_person(world, person, &mut blocks);
 
     blocks.push(Block::Heading("Household".into()));
     blocks.push(household_link(world, person.household, None));
 
-    blocks.push(Block::Heading("Family".into()));
+    blocks.push(if bound {
+        Block::Fold(Section::Family, "Family".into())
+    } else {
+        Block::Heading("Family".into())
+    });
     let family = family(world, realm, person.id);
     let before = blocks.len();
     if let Some((what, id)) = family.partner {
@@ -621,7 +676,12 @@ fn person_page(world: &World, realm: Option<&Realm>, person: &Person, limit: usi
         )));
     }
 
-    history(world, &mut blocks, world.events.history(person.id), limit);
+    if bound {
+        blocks.push(Block::FoldEnd);
+        bonds::their_life(world, person.id, limit, &mut blocks);
+    } else {
+        history(world, &mut blocks, world.events.history(person.id), limit);
+    }
     Page {
         title: person.name(),
         subtitle,
@@ -731,6 +791,8 @@ fn household_page(world: &World, index: &Index, id: HouseholdId, limit: usize) -
             }))
         }
     }
+
+    bonds::of_household(world, id, &mut blocks);
 
     if !household.members.is_empty() {
         blocks.push(Block::Heading("Members".into()));
@@ -851,7 +913,7 @@ fn on_the_road(realm: &Realm, here: Homeland, blocks: &mut Vec<Block>) {
     }
 }
 
-fn village(world: &World, realm: Option<&Realm>) -> Page {
+fn village(world: &World, realm: Option<&Realm>, index: &Index) -> Page {
     let economy = &world.economy;
     let water = &world.hydrology;
     let households = world.resident_households().count();
@@ -914,6 +976,8 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
     }
     blocks.push(Block::Deeds(vec![Deed::Strike(Mark::Store)]));
 
+    // What they believe is what the player plays for: above the long lists.
+    creed::of_village(world, index, &mut blocks);
     work::in_the_village(world, &mut blocks);
 
     if let Some(realm) = realm {
@@ -922,8 +986,6 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
 
     blocks.push(Block::Heading("Their ways".into()));
     blocks.extend(CustomKind::ALL.map(|kind| custom_link(world, kind)));
-
-    creed::of_village(world, &mut blocks);
 
     blocks.push(Block::Heading("Over the years".into()));
     if world.months.len() < 2 {

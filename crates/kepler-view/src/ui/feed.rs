@@ -16,7 +16,7 @@
 //! kept and [`PAGE`] built at a time. While the player is scrolled down or
 //! reading a chain the list holds still and offers the newer entries instead.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -24,10 +24,11 @@ use bevy::ui_widgets::{Activate, Button, ScrollArea, observe};
 use kepler_sim::clock::{DAY, Tick};
 use kepler_sim::events::{DeathReason, LeaveReason, StockBand};
 use kepler_sim::gods::{God, Verdict};
-use kepler_sim::{Event, EventId, EventKind, Far, World};
+use kepler_sim::{Command, Event, EventId, EventKind, Far, World};
 
 use super::faith;
 use super::look::{self, Bare, Icon, Tip, icon, on_picture};
+use super::stories::{Fresh, Herald, Want, Wanted};
 use super::{Active, Selection, Slot, button, date_text, label, theme};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::Leave;
@@ -41,6 +42,11 @@ const PAGE: usize = 40;
 const LATEST: usize = 4;
 /// Causes shown under a row before the middle of the chain is left out.
 const MAX_STEPS: usize = 6;
+/// The village thanks and blames all the time, and the rival gives often: the
+/// same thing is news again only after so long.
+const NEWS_QUIET: Tick = 180 * DAY;
+/// `HOLD_OUT` of `kepler_sim::systems::faith`, which is not public, percent.
+const GOOD_PART: usize = 20;
 /// Of those, how many come from the root end when the chain is cut.
 const ROOT_STEPS: usize = 2;
 
@@ -67,6 +73,9 @@ const FILTERS: [(Filter, &str); 5] = [
     (Filter::Player, "Player"),
 ];
 
+/// The dot of a story, unlike any event's.
+const STORY: Color = Color::srgb(0.40, 0.87, 0.80);
+
 /// The colour of the dot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
@@ -81,6 +90,8 @@ enum Tone {
     Player,
     /// What people make of the gods.
     Faith,
+    /// A story of people that went on.
+    Story,
 }
 
 impl Tone {
@@ -95,6 +106,7 @@ impl Tone {
             Self::Fire => FIRE,
             Self::Player => theme::INK,
             Self::Faith => faith::FAITH,
+            Self::Story => STORY,
         }
     }
 }
@@ -115,8 +127,29 @@ enum Group {
     Rebuilt,
     /// The village thanks or blames a god.
     Credited(God, Verdict),
+    /// The rival's gifts, which it makes often.
+    RivalGift(Gift),
     /// From beyond the map. A village hall draws more than one at a time.
     Caravans,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gift {
+    Grain,
+    Silver,
+    Rain,
+    Idea,
+}
+
+/// `None` for a deed that is news every time: it hurts somebody, or is rare.
+fn gift(command: &Command) -> Option<Gift> {
+    match command {
+        Command::GiftGrain { .. } => Some(Gift::Grain),
+        Command::GiftMoney { .. } => Some(Gift::Silver),
+        Command::Rain { .. } => Some(Gift::Rain),
+        Command::Inspire { .. } => Some(Gift::Idea),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,8 +226,12 @@ fn classify(kind: &EventKind) -> Option<Class> {
             Filter::People,
             Some(Group::Credited(*god, *verdict)),
         ),
-        K::RivalDeed(_)
-        | K::GodForgotten { .. }
+        K::RivalDeed(command) => class(
+            Tone::Faith,
+            Filter::People,
+            gift(command).map(Group::RivalGift),
+        ),
+        K::GodForgotten { .. }
         | K::VillageFaithTurned { .. }
         | K::FeastHeld { .. }
         | K::ShrineBegun { .. }
@@ -235,8 +272,6 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::OfferingMade { .. }
         | K::CameToBelieve { .. }
         | K::LostFaith { .. }
-        | K::Befriended
-        | K::IdeaPassedOver { .. }
         | K::TalesMerged { .. }
         | K::TeachingRenewed { .. }
         | K::TaleForgotten { .. }
@@ -245,7 +280,9 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::KeptCompany
         // Told by the shrine's ruin, if it comes to that.
         | K::ShrineWorn { .. }
-        | K::PowerRefused { .. } => None,
+        | K::PowerRefused { .. }
+        | K::Befriended
+        | K::IdeaPassedOver { .. } => None,
     }
 }
 
@@ -259,6 +296,8 @@ struct Row {
     people: usize,
     /// Told by a coarser model; never mixed with what was simulated.
     approximate: bool,
+    /// What a camp of a divided village credits to a god.
+    camp_of: Option<EventId>,
 }
 
 #[derive(Resource, Default)]
@@ -275,6 +314,8 @@ struct Feed {
     /// While held, the newest row on screen.
     anchor: Option<EventId>,
     built: Option<Built>,
+    /// The rows that tell of a story, by their event.
+    stories: BTreeMap<EventId, Fresh>,
     /// Only the latest news, until the player wants more or opens a row.
     folded: bool,
 }
@@ -287,21 +328,53 @@ struct Built {
 }
 
 impl Feed {
-    fn read<'a>(&mut self, events: impl Iterator<Item = &'a Event>) {
+    fn read<'a>(&mut self, events: impl Iterator<Item = &'a Event>, residents: usize) {
+        // So many of the village are news; it is the sim's line for a good part.
+        let good_part = (residents * GOOD_PART / 100).max(2);
         for event in events {
             self.seen += 1;
-            // What one person thinks is on their page.
-            let private = matches!(event.kind, EventKind::Credited { .. });
-            if private && !event.people.is_empty() {
+            if let EventKind::Credited { what, .. } = event.kind
+                && !event.people.is_empty()
+            {
+                // What one house thinks is on its page.
+                if event.people.len() >= good_part && !self.told_of(event, what) {
+                    let camp = Class {
+                        tone: Tone::Faith,
+                        topic: Filter::People,
+                        group: None,
+                    };
+                    self.add(event, camp, Some(what));
+                }
                 continue;
             }
-            if let Some(class) = classify(&event.kind) {
-                self.add(event, class);
+            if let Some(class) = classify(&event.kind)
+                && !self.said_lately(event, class)
+            {
+                self.add(event, class, None);
             }
         }
     }
 
-    fn add(&mut self, event: &Event, class: Class) {
+    /// Whether the other camp already has the row on this.
+    fn told_of(&self, event: &Event, what: EventId) -> bool {
+        let day = event.tick.div_euclid(DAY);
+        let recent = self.rows.iter().rev();
+        let mut today = recent.take_while(|row| row.tick.div_euclid(DAY) == day);
+        today.any(|row| row.camp_of == Some(what))
+    }
+
+    /// A credit or a gift that the feed told of on an earlier day, not long ago.
+    fn said_lately(&self, event: &Event, class: Class) -> bool {
+        let Some(group @ (Group::Credited(..) | Group::RivalGift(_))) = class.group else {
+            return false;
+        };
+        let today = event.tick.div_euclid(DAY);
+        let recent = self.rows.iter().rev();
+        let mut recent = recent.take_while(|row| event.tick - row.tick < NEWS_QUIET);
+        recent.any(|row| row.class.group == Some(group) && row.tick.div_euclid(DAY) != today)
+    }
+
+    fn add(&mut self, event: &Event, class: Class, camp_of: Option<EventId>) {
         let day = event.tick.div_euclid(DAY);
         if class.group.is_some()
             && let Some(row) = self
@@ -322,6 +395,7 @@ impl Feed {
             events: 1,
             people: event.people.len(),
             approximate: event.approximate,
+            camp_of,
         });
         // Nothing is dropped under the reader's eyes.
         while self.anchor.is_none() && self.open.is_none() && self.rows.len() > KEEP {
@@ -332,6 +406,33 @@ impl Feed {
                 .position(|row| row.class.tone != Tone::Player);
             self.rows.remove(oldest.unwrap_or(0));
         }
+    }
+
+    /// A row of its own for a story, at the newest event of the log that has
+    /// none.
+    fn tell(&mut self, world: &World, story: Fresh) {
+        let free = |id: &EventId| self.rows.binary_search_by_key(id, |r| r.first).is_err();
+        let newest = (0..world.events.len() as u32).rev().map(EventId);
+        let Some(event) = newest.filter(free).find_map(|id| world.events.get(id)) else {
+            return;
+        };
+        let at = self.rows.partition_point(|r| r.first < event.id);
+        let class = Class {
+            tone: Tone::Story,
+            topic: Filter::People,
+            group: None,
+        };
+        let row = Row {
+            first: event.id,
+            tick: event.tick,
+            class,
+            events: 1,
+            people: 0,
+            approximate: false,
+            camp_of: None,
+        };
+        self.rows.insert(at, row);
+        self.stories.insert(event.id, story);
     }
 
     /// Rows of the current filter, newest first.
@@ -456,6 +557,15 @@ fn group_text(group: Group, events: usize, heads: usize, place: &str) -> String 
             "{events} households, {}, returned to {place}",
             people(heads)
         ),
+        Group::RivalGift(gift) => {
+            let what = match gift {
+                Gift::Grain => "grain",
+                Gift::Silver => "silver",
+                Gift::Rain => "rain",
+                Gift::Idea => "ideas",
+            };
+            format!("the rival god sent {what} {events} times")
+        }
         Group::Credited(god, verdict) => {
             let did = match verdict {
                 Verdict::Thanks => "thanked",
@@ -474,7 +584,47 @@ fn sentence(world: &World, event: &Event) -> String {
     words
 }
 
+/// Both camps of a divided village in one line, if there are two.
+fn divided(world: &World, row: &Row) -> Option<String> {
+    let what = row.camp_of?;
+    let log = world.events.iter().skip(row.first.index());
+    let camps: Vec<(usize, God, Verdict)> = log
+        .take_while(|e| e.tick == row.tick)
+        .filter_map(|e| match e.kind {
+            EventKind::Credited {
+                what: of,
+                god,
+                verdict,
+                ..
+            } if of == what && !e.people.is_empty() => Some((e.people.len(), god, verdict)),
+            _ => None,
+        })
+        .collect();
+    let what = sentence(world, world.events.get(what)?);
+    (camps.len() > 1).then(|| divided_words(&camps, &what))
+}
+
+fn divided_words(camps: &[(usize, God, Verdict)], what: &str) -> String {
+    let said: Vec<String> = camps
+        .iter()
+        .map(|&(heads, god, verdict)| {
+            let did = match verdict {
+                Verdict::Thanks => "thanked",
+                Verdict::Blame => "blamed",
+            };
+            format!("{heads} {did} {}", faith::name(god))
+        })
+        .collect();
+    format!(
+        "The village was divided: {} for this: {what}",
+        said.join(", ")
+    )
+}
+
 fn row_text(world: &World, row: &Row) -> Option<String> {
+    if let Some(words) = divided(world, row) {
+        return Some(words);
+    }
     let place = world.homeland.profile().place;
     match row.class.group {
         Some(group) if row.events > 1 => {
@@ -763,10 +913,17 @@ fn open_row(
     rows: Query<&RowButton>,
     mut feed: ResMut<Feed>,
     mut selection: ResMut<Selection>,
+    wanted: Option<ResMut<Wanted>>,
 ) {
     let Ok(&RowButton(id)) = rows.get(click.entity) else {
         return;
     };
+    if let Some(story) = feed.stories.get(&id) {
+        if let Some(mut wanted) = wanted {
+            wanted.0.push(Want::Read(story.key));
+        }
+        return;
+    }
     *selection = if feed.turn(id) {
         Selection::Event(id)
     } else {
@@ -791,8 +948,15 @@ fn open_step(
     }
 }
 
-fn spawn_row(commands: &mut Commands, parent: Entity, world: &World, row: &Row) {
-    let Some(words) = row_text(world, row) else {
+fn spawn_row(
+    commands: &mut Commands,
+    parent: Entity,
+    world: &World,
+    row: &Row,
+    story: Option<&Fresh>,
+) {
+    let told = story.map(|s| format!("A story: {}", s.title));
+    let Some(words) = told.or_else(|| row_text(world, row)) else {
         return;
     };
     let id = row.first;
@@ -942,7 +1106,13 @@ fn spawn_why(commands: &mut Commands, parent: Entity, timeline: &Timeline, row: 
     }
 }
 
-fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built: &Built) {
+fn spawn_list(
+    commands: &mut Commands,
+    list: Entity,
+    timeline: &Timeline,
+    built: &Built,
+    stories: &BTreeMap<EventId, Fresh>,
+) {
     let world = timeline.world();
     if built.rows.is_empty() {
         spawn_note(commands, list, "Nothing of this kind lately.".into());
@@ -962,7 +1132,7 @@ fn spawn_list(commands: &mut Commands, list: Entity, timeline: &Timeline, built:
                 ChildOf(list),
             ));
         }
-        spawn_row(commands, list, world, row);
+        spawn_row(commands, list, world, row, stories.get(&row.first));
         if built.open == Some(row.first) {
             spawn_why(commands, list, timeline, row);
         }
@@ -984,9 +1154,20 @@ fn leave(mut feed: ResMut<Feed>, mut lists: Query<&mut ScrollPosition, With<List
     let filter = feed.filter;
     feed.choose(filter);
     feed.rows.clear();
+    feed.stories.clear();
     feed.seen = 0;
     feed.built = None;
     scroll_to_top(&mut lists);
+}
+
+/// Put the stories that the year's end brought into the news.
+fn announce(timeline: Res<Timeline>, mut herald: ResMut<Herald>, mut feed: ResMut<Feed>) {
+    if herald.0.is_empty() {
+        return;
+    }
+    for story in herald.0.drain(..) {
+        feed.tell(timeline.world(), story);
+    }
 }
 
 fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
@@ -997,7 +1178,7 @@ fn read(timeline: Res<Timeline>, mut feed: ResMut<Feed>) {
     }
     if events.len() > feed.seen {
         let seen = feed.seen;
-        feed.read(events.iter().skip(seen));
+        feed.read(events.iter().skip(seen), timeline.world().residents.len());
     }
 }
 
@@ -1054,7 +1235,7 @@ fn refresh(
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
-    spawn_list(&mut commands, list, &timeline, &view);
+    spawn_list(&mut commands, list, &timeline, &view, &feed.stories);
     feed.built = Some(view);
 }
 
@@ -1143,6 +1324,7 @@ impl Plugin for FeedPlugin {
             (
                 read.run_if(resource_changed::<Timeline>),
                 follow.run_if(resource_changed::<Selection>),
+                announce.run_if(resource_exists::<Herald>),
                 refresh,
                 (show_newer, mark_filter, light, fold),
             )
@@ -1160,14 +1342,14 @@ mod tests {
     use kepler_sim::Homeland;
     use kepler_sim::clock::YEAR;
     use kepler_sim::gods::Feeling;
-    use kepler_sim::{Command, Sim, Tradition, WithGods, WorkKind};
+    use kepler_sim::{Sim, Tradition, WithGods, WorkKind};
 
     fn fed(world: &World) -> Feed {
         let mut feed = Feed {
             limit: PAGE,
             ..default()
         };
-        feed.read(world.events.iter());
+        feed.read(world.events.iter(), world.residents.len());
         feed
     }
 
@@ -1432,7 +1614,7 @@ mod tests {
             event(7, DAY, EventKind::HouseRebuilt),
         ];
         let mut feed = Feed::default();
-        feed.read(events.iter());
+        feed.read(events.iter(), 200);
         let rows: Vec<_> = feed.rows.iter().map(|r| (r.events, r.class.tone)).collect();
         assert_eq!(
             rows,
@@ -1475,7 +1657,7 @@ mod tests {
         let mut far = 0;
         // In parts, because a feed keeps only its last rows.
         for event in world.events.iter() {
-            feed.read(std::iter::once(event));
+            feed.read(std::iter::once(event), world.residents.len());
             let Some(row) = feed.rows.back() else {
                 continue;
             };
@@ -1507,14 +1689,14 @@ mod tests {
         };
         event.kind = credit.clone();
         let mut feed = Feed::default();
-        feed.read([&event].into_iter());
+        feed.read([&event].into_iter(), 200);
         assert_eq!(feed.rows.len(), 1);
         assert_eq!(feed.rows[0].class.tone, Tone::Faith);
         assert_eq!(Tone::Faith.color(), faith::FAITH);
         // One person's thought is on their page only.
         let mut feed = Feed::default();
         event.people = vec![sim.world().residents[0]];
-        feed.read([&event].into_iter());
+        feed.read([&event].into_iter(), 200);
         assert!(feed.rows.is_empty());
         assert_eq!(feed.seen, 1);
 
@@ -1529,5 +1711,77 @@ mod tests {
         let group = Group::Credited(God::Rival, Verdict::Blame);
         let words = group_text(group, 3, 0, "");
         assert_eq!(words, "the village blamed the rival god for 3 things");
+    }
+
+    #[test]
+    fn faith_is_news_but_not_most_of_the_news() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(8 * YEAR);
+        let mut feed = Feed::default();
+        feed.read(sim.world().events.iter(), sim.world().residents.len());
+        let faith = |row: &&Row| row.class.tone == Tone::Faith;
+        let of_faith = feed.rows.iter().filter(faith).count();
+        assert!(of_faith > 0, "silence");
+        let all = feed.rows.len();
+        assert!(of_faith * 3 <= all, "{of_faith} of {all}");
+    }
+
+    #[test]
+    fn a_story_has_a_row_and_a_colour_of_its_own() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(YEAR);
+        let world = sim.world();
+        let mut feed = Feed::default();
+        feed.read(world.events.iter(), world.residents.len());
+        let rows = feed.rows.len();
+        let story = Fresh {
+            title: "Ada and Bo".into(),
+            key: EventId(0),
+        };
+        feed.tell(world, story.clone());
+        assert_eq!(feed.rows.len(), rows + 1);
+        let ascending = feed.rows.iter().map(|r| r.first).collect::<Vec<_>>();
+        assert!(ascending.windows(2).all(|w| w[0] < w[1]));
+        let row = feed
+            .rows
+            .iter()
+            .find(|r| feed.stories.contains_key(&r.first));
+        assert_eq!(row.expect("told").class.tone, Tone::Story);
+        assert_ne!(Tone::Story.color(), Tone::Faith.color());
+    }
+
+    #[test]
+    fn both_camps_of_a_divided_village_are_one_piece_of_news() {
+        let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let founding = sim.world().events.get(EventId(0)).expect("founding");
+        let camp = |n: u32, god, heads: usize| {
+            let mut event = founding.clone();
+            event.id = EventId(n);
+            event.people = sim.world().residents[..heads].to_vec();
+            event.kind = EventKind::Credited {
+                what: EventId(0),
+                god,
+                verdict: Verdict::Thanks,
+                right: true,
+            };
+            event
+        };
+        let split = [camp(1, God::You, 41), camp(2, God::Rival, 40)];
+        let mut feed = Feed::default();
+        feed.read(split.iter(), 200);
+        assert_eq!(feed.rows.len(), 1, "one row for both");
+        assert_eq!(feed.rows[0].class.tone, Tone::Faith);
+        // A house's view is not the village's news.
+        let mut feed = Feed::default();
+        feed.read([camp(1, God::You, 39)].iter(), 200);
+        assert!(feed.rows.is_empty());
+        let both = [
+            (41, God::You, Verdict::Thanks),
+            (27, God::Rival, Verdict::Blame),
+        ];
+        assert_eq!(
+            divided_words(&both, "Rain fell."),
+            "The village was divided: 41 thanked you, 27 blamed the rival god for this: Rain fell."
+        );
     }
 }

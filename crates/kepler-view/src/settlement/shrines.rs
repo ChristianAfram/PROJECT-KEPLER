@@ -1,10 +1,11 @@
 //! Shrines on their sites, and the people at them.
 //!
-//! Which shrines there are and how they stand comes from the sim, and so do who
-//! is at one, that something was offered and that a feast was held. How a shrine
-//! looks is decoration. The sim names no shrine for an offering, so it lies at
-//! the god's shrine of trust if that stands; who of the idle gathers for a feast
-//! the day after it is logged is decoration too.
+//! Which shrines there are and how they stand comes from the sim, and so does
+//! that people prayed, offered or held a feast, and how many. How a shrine looks
+//! is decoration. The sim sends nobody to a shrine and names none for an
+//! offering: whoever trusts the god enough to pray stands there on the morning of
+//! a prayer, the idle gather on the day of a feast, and offerings lie at the
+//! shrine of fear if that stands, as those who fear bring them.
 
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
@@ -126,7 +127,7 @@ impl Sanctuaries {
             .shrines
             .iter()
             .filter(of_god)
-            .min_by_key(|s| s.built_of);
+            .max_by_key(|s| s.built_of);
         if mine != Some(here) {
             return 0;
         }
@@ -184,7 +185,7 @@ pub fn mark(marks: &mut Marks, valley: &Valley, sanctuaries: &Sanctuaries, built
     }
 }
 
-/// Where somebody stands, and the way they look, east and north.
+/// Where somebody stands and the way they look, east and north.
 pub type Station = ([f32; 2], [f32; 2]);
 
 /// The `nth` station about a middle given in `frame`: the places of the shrine
@@ -520,6 +521,7 @@ pub(super) fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use kepler_sim::clock::HOUR;
     use kepler_sim::{Homeland, Sim, Tradition, WithGods};
 
     use super::*;
@@ -551,6 +553,7 @@ mod tests {
             last_visit: 0,
             begun_by: EventId(0),
             event: EventId(0),
+            parted: None,
         }
     }
 
@@ -581,11 +584,11 @@ mod tests {
                 stand(God::Rival, Feeling::Trust, Shape::Ruined),
             ],
             offered: vec![God::You, God::Rival, God::You],
-            feast: None,
+            ..default()
         };
-        assert_eq!([0, 1, 2].map(|n| all.offerings_at(n)), [0, 2, 0]);
-        all.shrines[1].shape = Shape::Ruined;
-        assert_eq!(all.offerings_at(0), 2);
+        assert_eq!([0, 1, 2].map(|n| all.offerings_at(n)), [2, 0, 0]);
+        all.shrines[0].shape = Shape::Ruined;
+        assert_eq!(all.offerings_at(1), 2);
     }
 
     #[test]
@@ -613,6 +616,35 @@ mod tests {
             assert!(seen.iter().all(|o| o.distance(spot) > 0.5), "{spot}");
             seen.push(spot);
         }
+    }
+
+    /// Nothing is set by hand: the gods are believed in, prayed to and built for
+    /// by the sim's own rules, and the sim sends people to their shrines.
+    #[test]
+    fn in_a_played_world_people_stand_at_a_shrine_on_a_day_of_prayer() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let valley = Valley::generate_in(Homeland::Valley, 7);
+        let mut seen = 0;
+        for _ in 0..8 * 360 {
+            sim.advance(DAY);
+            if sim.world().gods.as_ref().expect("gods").shrines.is_empty() {
+                continue;
+            }
+            // The evening of that day.
+            let mut later = sim.clone();
+            later.advance(21 * HOUR);
+            let evening = later.world();
+            let all = Sanctuaries::of(evening);
+            let at = gathering(evening, &valley, &all);
+            let there: Vec<&PersonId> = evening
+                .residents
+                .iter()
+                .filter(|id| matches!(evening.person(**id).place, Place::Shrine(_)))
+                .collect();
+            assert!(there.iter().all(|id| at.contains_key(id)));
+            seen = seen.max(there.len());
+        }
+        assert!(seen >= 5, "{seen} at prayer in eight years");
     }
 
     #[test]

@@ -1,8 +1,11 @@
 //! Shrines and feasts in worlds left to themselves. What they do when faith is set
 //! by hand is tested in `systems::shrines`, which alone can set it.
 
+mod common;
+
 use std::collections::BTreeMap;
 
+use common::Gated;
 use kepler_sim::clock::YEAR;
 use kepler_sim::gods::God;
 use kepler_sim::{EventKind, Homeland, Sim, Tradition, WithGods};
@@ -10,7 +13,7 @@ use kepler_sim::{EventKind, Homeland, Sim, Tradition, WithGods};
 #[test]
 fn every_shrine_and_feast_has_its_causes_and_no_god_is_feasted_twice_a_year() {
     let lived = |land: Homeland| {
-        let mut sim = Sim::found_among(land, 1, Tradition::Living, WithGods::On);
+        let mut sim = Sim::found_among(land, 1, Tradition::Living, WithGods::On).ordered();
         sim.advance_years(15);
         let world = sim.world();
         let mut feasted = BTreeMap::new();

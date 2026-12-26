@@ -42,6 +42,10 @@ const SETTLE_S: f64 = 8.0;
 const AIM: &str = "aim.";
 const READ: &str = "read";
 
+/// The keys of the chronicle, so that a page over it can hear them first.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Keyed;
+
 /// What a click or a key asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
@@ -193,7 +197,8 @@ fn chosen(here: &Here, aim: Aim) -> Option<Tick> {
 /// The world was taken back to `now`: nothing can have been read or chosen later.
 pub(crate) fn forget_after(notes: &mut Lines, now: Tick) {
     for (key, value) in notes.iter_mut() {
-        let dated = key == READ || key.starts_with(AIM);
+        let told = key == super::faith::TOLD_LOST;
+        let dated = told || key == READ || key.starts_with(AIM);
         if dated && value.parse::<Tick>().is_ok_and(|at| at > now) {
             *value = now.to_string();
         }
@@ -1165,6 +1170,7 @@ impl Plugin for ChroniclePlugin {
                 (
                     (keys, shield)
                         .chain()
+                        .in_set(Keyed)
                         .after(super::watch_pointer)
                         .before(Phase::Input)
                         .run_if(playing),

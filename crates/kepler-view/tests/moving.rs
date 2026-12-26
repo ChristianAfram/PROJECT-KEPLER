@@ -116,8 +116,9 @@ fn nothing_stays_behind(app: &mut App) {
             true
         })
         .count();
-    // The chimney smoke's puffs and the ring under the selection.
-    assert_eq!(unmarked, 441);
+    // The puffs of the chimney smoke and of the shrines' threads, and the ring
+    // under the selection.
+    assert_eq!(unmarked, 545);
 }
 
 #[test]

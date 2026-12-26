@@ -888,7 +888,7 @@ pub(crate) fn dream(
         elders.sort_by_key(|p| (world.person(*p).born, *p));
         elders.truncate(ELDERS_ASKED);
         let could: Vec<PersonId> = [person].into_iter().chain(elders).collect();
-        let (followed, tie) = ties::spokesman(world, &could).unwrap_or((person, None));
+        let (followed, tie) = ties::spokesman(world, &could).unwrap_or((person, Vec::new()));
         tales.known.learn(person, held.seat);
         if followed == person {
             let telling = dreamt(&facts, &before.telling, god, slot);

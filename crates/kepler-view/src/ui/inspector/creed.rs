@@ -2,14 +2,14 @@
 //! gods, how the village holds with them, and whether what is credited to them
 //! is so. Data only, like the rest of the pages.
 
-use kepler_sim::clock::MONTH;
+use kepler_sim::clock::{Date, MONTH, Tick};
 use kepler_sim::gods::{Faith, Feeling, God, Shrine, Verdict};
 use kepler_sim::people::Person;
 use kepler_sim::works::{SOUND, Stage, WHOLE};
-use kepler_sim::{Event, EventId, EventKind, Realm, World};
+use kepler_sim::{Event, EventId, EventKind, Far, Realm, World};
 
 use super::super::{date_text, faith};
-use super::pages::{Block, Page, Tone, event_link, far_link};
+use super::pages::{Block, Index, Page, Tone, event_link, far_link};
 
 /// Below this a feeling is not worth a word.
 const FELT: i32 = 100;
@@ -68,48 +68,83 @@ pub fn of_person(world: &World, realm: Option<&Realm>, person: &Person, blocks: 
                 continue;
             }
             shown = Some(why);
-            if why.land == world.homeland {
-                let event = world.events.get(why.event);
-                blocks.extend(event.map(|event| event_link(world, event)));
-            } else {
-                blocks.extend(realm.and_then(|realm| far_link(realm, why)));
+            blocks.extend(cited(world, realm, why));
+        }
+        let mut shown = None;
+        for feeling in [Feeling::Trust, Feeling::Fear] {
+            let Some((words, what)) = loss(first, god, &faith, feeling) else {
+                continue;
+            };
+            if shown != Some(what) {
+                shown = Some(what);
+                blocks.push(Block::Text(words, Tone::Ink));
+                blocks.extend(cited(world, realm, what));
             }
         }
     }
 }
 
+/// The way to an event of this land or of another.
+fn cited(world: &World, realm: Option<&Realm>, at: Far) -> Option<Block> {
+    if at.land == world.homeland {
+        let event = world.events.get(at.event)?;
+        Some(event_link(world, event))
+    } else {
+        far_link(realm?, at)
+    }
+}
+
+/// Why somebody believes less, if the sim knows: what took their belief away,
+/// or else what last lowered the feeling.
+fn loss(first: &str, god: God, faith: &Faith, feeling: Feeling) -> Option<(String, Far)> {
+    let of = faith::name(god);
+    let ended = faith.ended(feeling).map(|what| {
+        let out = match feeling {
+            Feeling::Trust => "trust",
+            Feeling::Fear => "fear",
+        };
+        (
+            format!("{first} no longer believes in {of} out of {out}, for this:"),
+            what,
+        )
+    });
+    ended.or_else(|| {
+        let did = match feeling {
+            Feeling::Trust => format!("trust in {of} was last shaken"),
+            Feeling::Fear => format!("fear of {of} was last eased"),
+        };
+        let what = faith.lost(feeling)?;
+        Some((format!("{first}'s {did} by this:"), what))
+    })
+}
+
 /// Trust and fear at the end of each month, from what the village was told had
-/// turned. Before the first telling it is taken to have stood as told then.
-fn course(world: &World, god: God, now: (i32, i32)) -> (Vec<f32>, Vec<f32>) {
-    let told: Vec<(i64, i32, i32)> = (0..world.events.len() as u32)
-        .filter_map(|n| world.events.get(EventId(n)))
-        .filter_map(|e| match e.kind {
-            EventKind::VillageFaithTurned {
-                god: of,
-                trust,
-                fear,
-                ..
-            } if of == god => Some((e.tick, trust, fear)),
-            _ => None,
-        })
-        .collect();
+/// turned, and the year it begins in. Nothing is drawn before the first
+/// telling: how things stood then is not known.
+fn course(world: &World, told: &[(Tick, i32, i32)], now: (i32, i32)) -> (Vec<f32>, Vec<f32>, i64) {
     let months = world.tick.div_euclid(MONTH) as i32;
     let mut trust = Vec::new();
     let mut fear = Vec::new();
+    let first = told.first().map_or(world.tick, |t| t.0);
+    let mut since = None;
     for month in (months - CHART_MONTHS).max(0)..months {
         let end = i64::from(month + 1) * MONTH;
+        if end < first {
+            continue;
+        }
+        since.get_or_insert(end);
         let last = told.iter().take_while(|t| t.0 <= end).last();
-        let level = last.or(told.first()).map_or(now, |t| (t.1, t.2));
+        let level = last.map_or(now, |t| (t.1, t.2));
         trust.push(level.0 as f32);
         fear.push(level.1 as f32);
     }
     trust.push(now.0 as f32);
     fear.push(now.1 as f32);
-    (trust, fear)
+    (trust, fear, Date::at(since.unwrap_or(world.tick)).year)
 }
 
 /// How the village stands with both gods, and how that moved.
-pub fn of_village(world: &World, blocks: &mut Vec<Block>) {
+pub fn of_village(world: &World, index: &Index, blocks: &mut Vec<Block>) {
     let Some(gods) = &world.gods else {
         return;
     };
@@ -125,9 +160,10 @@ pub fn of_village(world: &World, blocks: &mut Vec<Block>) {
             gods.believers(god)
         );
         blocks.push(Block::Text(words, Tone::Ink));
-        let (trust, fear) = course(world, god, now);
+        let (trust, fear, since) = course(world, index.turned(god), now);
         if trust.len() > 2 {
-            let caption = format!("Trust in {of} (green) and fear (red), up to 100%");
+            let caption =
+                format!("Trust in {of} (green) and fear (red) since year {since}, up to 100%");
             blocks.push(Block::FaithChart {
                 trust,
                 fear,
@@ -167,18 +203,40 @@ pub fn verdict(event: &Event, who: &str) -> Option<[Block; 2]> {
     ])
 }
 
-/// What happened to shrine `at`, newest first.
-fn story(world: &World, at: u32) -> impl Iterator<Item = EventId> {
-    let about = move |kind: &EventKind| match *kind {
-        EventKind::ShrineBegun { shrine, .. }
-        | EventKind::ShrineFinished { shrine, .. }
-        | EventKind::ShrineWorn { shrine, .. }
-        | EventKind::ShrineRuined { shrine, .. } => shrine == at,
-        EventKind::FeastHeld { shrine, .. } => shrine == Some(at),
-        _ => false,
+/// Why a ruin is one, as far as its history (oldest first) tells.
+fn fallen<'a>(
+    get: impl Fn(EventId) -> Option<&'a Event> + Copy,
+    history: &[EventId],
+    forgotten: bool,
+) -> &'static str {
+    if forgotten {
+        return "Its god is forgotten, and it fell. Nobody will raise it again.";
+    }
+    let events = history.iter().rev().filter_map(|id| get(*id));
+    let mut events = events.skip_while(|e| !matches!(e.kind, EventKind::ShrineRuined { .. }));
+    let Some(ruin) = events.next() else {
+        return "It lies in ruins.";
     };
-    let newest = (0..world.events.len() as u32).rev().map(EventId);
-    newest.filter(move |id| world.events.get(*id).is_some_and(|e| about(&e.kind)))
+    let finished = events
+        .find_map(|e| match e.kind {
+            EventKind::ShrineFinished { .. } => Some(true),
+            EventKind::ShrineBegun { .. } => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let hungry = ruin.causes.iter().any(|id| {
+        get(*id).is_some_and(|e| {
+            matches!(
+                e.kind,
+                EventKind::GranaryEmpty | EventKind::GranaryLow { .. }
+            )
+        })
+    });
+    match (finished, hungry) {
+        (true, _) => "Nobody came, and it fell. It may rise again on its stones.",
+        (false, true) => "Hunger stopped the work before it was done. It may be taken up again.",
+        (false, false) => "The work stood still and was given up. It may be taken up again.",
+    }
 }
 
 /// What a shrine is for, in words a new player needs once.
@@ -201,7 +259,7 @@ fn purpose(shrine: &Shrine) -> &'static str {
 
 const SHOWN_EVENTS: usize = 12;
 
-pub fn shrine_page(world: &World, at: u32) -> Option<Page> {
+pub fn shrine_page(world: &World, index: &Index, at: u32) -> Option<Page> {
     let shrine = world.gods.as_ref()?.shrines.get(at as usize)?;
     let of = faith::name(shrine.god);
     let title = format!("Shrine of {} to {of}", shrine.built_of.name());
@@ -234,9 +292,15 @@ pub fn shrine_page(world: &World, at: u32) -> Option<Page> {
                 tone: Tone::Ink,
             });
         }
-        Stage::Ruined => blocks.push(Block::Note(
-            "Nobody came, and it fell. It may rise again on its stones.".into(),
-        )),
+        Stage::Ruined => {
+            let forgotten = world
+                .gods
+                .as_ref()
+                .is_some_and(|g| g.of(shrine.god).lost.is_some());
+            let get = |id| world.events.get(id);
+            let why = fallen(get, index.shrine(at), forgotten);
+            blocks.push(Block::Note(why.into()));
+        }
     }
     if let Some(begun) = world.events.get(shrine.begun_by) {
         blocks.push(Block::Heading("Why it was begun".into()));
@@ -245,7 +309,7 @@ pub fn shrine_page(world: &World, at: u32) -> Option<Page> {
         blocks.extend(causes.filter_map(|id| Some(event_link(world, world.events.get(*id)?))));
     }
     blocks.push(Block::Heading("History".into()));
-    let events = story(world, at).take(SHOWN_EVENTS);
+    let events = index.shrine(at).iter().rev().take(SHOWN_EVENTS).copied();
     blocks.extend(events.filter_map(|id| Some(event_link(world, world.events.get(id)?))));
     Some(Page {
         title,
@@ -261,11 +325,95 @@ mod tests {
 
     use super::*;
 
+    fn read(world: &World) -> Index {
+        let mut index = Index::default();
+        index.update(&world.events);
+        index
+    }
+
+    #[test]
+    fn a_ruin_says_why_it_is_one() {
+        let (god, built_of) = (God::You, Feeling::Trust);
+        let shrine = 0;
+        let mut log: Vec<Event> = Vec::new();
+        let mut add = |kind: EventKind, causes: &[EventId]| {
+            let id = EventId(log.len() as u32);
+            log.push(Event {
+                id,
+                tick: 0,
+                kind,
+                causes: causes.to_vec(),
+                people: Vec::new(),
+                household: None,
+                approximate: false,
+            });
+            id
+        };
+        let ruin = EventKind::ShrineRuined {
+            shrine,
+            god,
+            built_of,
+        };
+        let hunger = add(EventKind::GranaryEmpty, &[]);
+        let begun = add(
+            EventKind::ShrineBegun {
+                shrine,
+                god,
+                built_of,
+            },
+            &[],
+        );
+        let starved = add(ruin.clone(), &[hunger, begun]);
+        let finished = add(
+            EventKind::ShrineFinished {
+                shrine,
+                god,
+                built_of,
+                days: 9,
+            },
+            &[begun],
+        );
+        let left = add(ruin, &[finished]);
+        let why = |history: &[EventId], forgotten| {
+            fallen(|id| log.get(id.0 as usize), history, forgotten)
+        };
+        assert!(why(&[begun, starved], false).starts_with("Hunger"));
+        assert!(why(&[begun, finished, left], false).starts_with("Nobody came"));
+        assert!(why(&[begun, finished, left], true).contains("forgotten"));
+    }
+
+    #[test]
+    fn the_chart_draws_nothing_before_the_first_thing_known() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        sim.advance(10 * kepler_sim::clock::YEAR);
+        let world = sim.world();
+        let now = world.gods.as_ref().expect("gods").mean(God::You);
+        let turned = |n: u32| {
+            let event = world.events.get(EventId(n))?;
+            let yours = matches!(
+                event.kind,
+                EventKind::VillageFaithTurned { god: God::You, .. }
+            );
+            yours.then_some(event)
+        };
+        let first = (0..world.events.len() as u32).find_map(turned);
+        let first = first.expect("nothing turned in ten years");
+        let (trust, fear, since) = course(world, read(world).turned(God::You), now);
+        let months = (world.tick - first.tick) / MONTH;
+        assert!(
+            (trust.len() as i64 - months - 1).abs() <= 1,
+            "{}",
+            trust.len()
+        );
+        assert_eq!(trust.len(), fear.len());
+        assert!(since >= Date::at(first.tick).year, "{since}");
+    }
+
     #[test]
     fn a_shrine_has_a_page_that_says_whose_it_is_and_how_it_stands() {
         let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
         let mut world = sim.world().clone();
-        assert!(shrine_page(&world, 0).is_none());
+        assert!(shrine_page(&world, &read(&world), 0).is_none());
         let gods = world.gods.as_mut().expect("gods");
         gods.shrines.push(Shrine {
             god: God::Rival,
@@ -279,8 +427,9 @@ mod tests {
             last_visit: 0,
             begun_by: EventId(0),
             event: EventId(0),
+            parted: None,
         });
-        let page = shrine_page(&world, 0).expect("a page");
+        let page = shrine_page(&world, &read(&world), 0).expect("a page");
         assert_eq!(page.title, "Shrine of fear to the rival god");
         assert_eq!(page.subtitle, "Being built");
         let built = |b: &Block| matches!(b, Block::Bar { permille: 250, .. });
@@ -314,11 +463,11 @@ mod tests {
         assert!(blocks.iter().any(|b| matches!(b, Block::Link { .. })));
 
         let mut village = Vec::new();
-        of_village(&world, &mut village);
+        of_village(&world, &read(&world), &mut village);
         assert!(village.len() >= 3);
         let without = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::Off);
         let mut none = Vec::new();
-        of_village(without.world(), &mut none);
+        of_village(without.world(), &read(without.world()), &mut none);
         of_person(without.world(), None, without.world().person(id), &mut none);
         assert!(none.is_empty());
     }
@@ -342,5 +491,34 @@ mod tests {
         let [who, truth] = verdict(&event, "the village").expect("a verdict");
         assert!(matches!(who, Block::Text(t, _) if t == "The village blames you for it."));
         assert!(matches!(truth, Block::Text(t, Tone::Bad) if t.starts_with("They are wrong")));
+    }
+
+    #[test]
+    fn who_lost_faith_is_told_what_took_it() {
+        let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let mut found = None;
+        for _ in 0..8 * 360 {
+            sim.advance(kepler_sim::clock::DAY);
+            let world = sim.world();
+            let gods = world.gods.as_ref().expect("gods");
+            found = world.residents.iter().find_map(|id| {
+                let faith = gods.faith(*id, God::You)?;
+                faith.ended(Feeling::Trust).map(|what| (*id, what))
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        let (id, what) = found.expect("nobody lost faith in eight years");
+        let world = sim.world();
+        let mut blocks = Vec::new();
+        of_person(world, None, world.person(id), &mut blocks);
+        let told = blocks.iter().position(|b| {
+            let words = "no longer believes in you out of trust";
+            matches!(b, Block::Text(t, _) if t.contains(words))
+        });
+        let told = told.expect("said why");
+        let link = world.events.get(what.event).map(|e| event_link(world, e));
+        assert_eq!(blocks.get(told + 1), link.as_ref());
     }
 }

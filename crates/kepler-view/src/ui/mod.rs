@@ -16,6 +16,7 @@ pub use look::label;
 pub mod actions;
 pub mod chart;
 pub mod chronicle;
+mod counsel;
 pub mod faith;
 pub mod feed;
 pub mod hints;
@@ -25,6 +26,7 @@ pub mod look;
 pub mod map;
 pub mod menu;
 mod place;
+mod stories;
 pub mod time;
 mod tools;
 
@@ -144,6 +146,8 @@ pub fn button(text: impl Into<String>) -> impl Bundle {
             padding: UiRect::axes(px(10), px(5)),
             border_radius: BorderRadius::all(px(7)),
             justify_content: JustifyContent::Center,
+            // A button made tall by its neighbours keeps its word in the middle.
+            align_items: AlignItems::Center,
             ..default()
         },
         BackgroundColor(theme::BUTTON),
@@ -298,6 +302,8 @@ impl Plugin for UiPlugin {
                 place::PlacePlugin,
                 tools::ToolsPlugin,
                 faith::FaithPlugin,
+                counsel::CounselPlugin,
+                stories::StoriesPlugin,
             ));
     }
 }
