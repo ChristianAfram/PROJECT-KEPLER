@@ -38,7 +38,9 @@ pub struct Worn {
     built: Option<usize>,
     /// What the works have done to the ground.
     works: Marks,
-    /// Counts what the works and shrines have changed, for what grows.
+    /// Streets with half their breadth, and yards, of what grew round the village.
+    city: (Vec<(Vec<Vec2>, f32)>, Vec<(Vec2, f32)>),
+    /// Counts what the works, the shrines and the city have changed, for what grows.
     pub revision: u32,
 }
 
@@ -66,6 +68,7 @@ impl Worn {
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
             works: Marks::default(),
+            city: Default::default(),
             revision: 0,
         };
         worn.draw(valley, 0);
@@ -169,6 +172,19 @@ impl Worn {
             });
         }
         self.works = works;
+        let city = std::mem::take(&mut self.city);
+        for (line, half) in &city.0 {
+            for pair in line.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                self.mark(LANE, a.min(b) - half, a.max(b) + half, |p| {
+                    half - plan::off_segment(p.into(), a.into(), b.into())
+                });
+            }
+        }
+        for &(at, r) in &city.1 {
+            self.mark(YARD, at - r, at + r, |p| r - p.distance(at));
+        }
+        self.city = city;
     }
 
     fn picture(&self) -> Image {
@@ -190,6 +206,17 @@ impl Worn {
     pub fn set_works(&mut self, works: Marks) {
         if self.works != works {
             self.works = works;
+            self.revision += 1;
+            self.built = None;
+        }
+    }
+
+    /// Take in the streets and yards round the village, for the next
+    /// [`Self::follow`].
+    pub fn set_city(&mut self, streets: Vec<(Vec<Vec2>, f32)>, yards: Vec<(Vec2, f32)>) {
+        let city = (streets, yards);
+        if self.city != city {
+            self.city = city;
             self.revision += 1;
             self.built = None;
         }

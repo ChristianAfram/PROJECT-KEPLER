@@ -1,0 +1,148 @@
+//! Gate C8, the picture: what is drawn of a settlement holds the numbers it was
+//! drawn from, near and far, and stays within what a graphics card can bear.
+
+mod made_up;
+
+use std::sync::Arc;
+
+use bevy::math::Vec3;
+use kepler_sim::growth::Growth;
+use kepler_sim::valley::Valley;
+use kepler_view::city::picture::Settlement;
+use kepler_view::city::pieces::{Piece, Use};
+use kepler_view::city::spread::spread;
+
+use made_up::Past;
+
+/// What the brief allows: houses drawn singly, triangles, bytes.
+const MOST_SINGLES: usize = 100_000;
+const MOST_TRIANGLES: usize = 2_200_000;
+const MOST_BYTES: usize = 60_000_000;
+
+fn last_year(past: &Past) -> u16 {
+    past.heads[past.heads.len() - 1].0
+}
+
+fn valley(past: &Past) -> Valley {
+    Valley::generate_in(past.land, past.seed)
+}
+
+/// Every history half-way and at its end.
+fn moments() -> Vec<(Arc<Past>, Growth)> {
+    let pasts = made_up::all().into_iter().map(Arc::new);
+    let both = pasts.flat_map(|past| {
+        let last = last_year(&past);
+        [last / 2, last].map(|year| (past.clone(), past.growth(year)))
+    });
+    both.collect()
+}
+
+fn count(pieces: &[Piece], used: Use) -> usize {
+    let of = pieces.iter().filter(|p| p.used == used && p.houses > 0);
+    of.map(|p| p.houses as usize).sum()
+}
+
+fn people(pieces: &[Piece]) -> u32 {
+    pieces.iter().map(|p| p.people).sum()
+}
+
+fn volume(pieces: &[Piece]) -> f32 {
+    let houses = pieces.iter().filter(|p| p.houses > 0);
+    houses.map(Piece::volume).sum()
+}
+
+#[test]
+fn city_c8_near_and_far_show_the_counted_houses_and_people() {
+    for (past, growth) in moments() {
+        let mut settlement = Settlement::default();
+        settlement.follow(&valley(&past), &growth, 0);
+        let picture = settlement.picture();
+        for (q, (drawn, grown)) in picture.parts.iter().zip(&growth.quarters).enumerate() {
+            let who = format!("{} {}: quarter {q}", past.name, growth.year);
+            for (which, pieces) in [("near", &drawn.near), ("far", &drawn.far)] {
+                let homes = count(pieces, Use::Home);
+                assert_eq!(homes, usize::from(grown.lived_in), "{who} {which}");
+                let empty = count(pieces, Use::Empty);
+                assert_eq!(empty, usize::from(grown.empty), "{who} {which}");
+                let ruins = count(pieces, Use::Ruin);
+                assert!(ruins <= usize::from(grown.fallen()), "{who} {which}");
+                let expected = if grown.lived_in > 0 { grown.heads } else { 0 };
+                assert_eq!(people(pieces), expected, "{who} {which}");
+                let nobody = |p: &Piece| p.used == Use::Home || p.people == 0;
+                assert!(pieces.iter().all(nobody), "{who}: light in an empty house");
+            }
+            let (near, far) = (volume(&drawn.near), volume(&drawn.far));
+            assert!((near - far).abs() <= 0.06 * near, "{who}: {near} and {far}");
+        }
+        assert!(picture.parts.len() == growth.quarters.len() + 1);
+    }
+}
+
+#[test]
+fn city_c8_the_picture_stays_within_its_budget() {
+    let past = made_up::mega();
+    let growth = past.growth(last_year(&past));
+    let mut settlement = Settlement::default();
+    settlement.follow(&valley(&past), &growth, 0);
+    let picture = settlement.picture();
+    let houses: usize = growth.quarters.iter().map(|q| usize::from(q.houses)).sum();
+    assert!(houses > 3 * MOST_SINGLES, "{houses}");
+    let mb = picture.bytes() as f32 / 1e6;
+    let mut worst = (0, 0);
+    for i in 0..15 {
+        for j in 0..15 {
+            for up in [40.0, 900.0] {
+                let [x, z] = [i, j].map(|v| (v as f32 - 7.0) * 700.0);
+                let (singles, triangles) = picture.seen_from(Vec3::new(x, up, z));
+                worst = (worst.0.max(singles), worst.1.max(triangles));
+            }
+        }
+    }
+    let far = picture.seen_from(Vec3::new(0.0, 10_000.0, 0.0));
+    println!(
+        "{houses} houses: {mb:.1} MB, {} batches, {} sheets; at worst {} single houses and {} triangles, {} from 10 km",
+        picture.batches.len(),
+        picture.sheets.len(),
+        worst.0,
+        worst.1,
+        far.1,
+    );
+    assert_eq!(far.0, 0, "single houses from 10 km");
+    assert!(worst.0 <= MOST_SINGLES, "{} single houses", worst.0);
+    assert!(worst.1.max(far.1) <= MOST_TRIANGLES, "{worst:?} {far:?}");
+    assert!(picture.bytes() <= MOST_BYTES, "{mb} MB");
+}
+
+#[test]
+fn city_c8_a_new_quarter_leaves_the_drawing_of_the_old_ones() {
+    let past = made_up::city();
+    let after = past.growth(last_year(&past));
+    let mut before = after.clone();
+    before.quarters.pop();
+    let valley = valley(&past);
+    let mut settlement = Settlement::default();
+    assert_eq!(
+        settlement.follow(&valley, &before, 0),
+        before.quarters.len()
+    );
+    let old = settlement.picture().parts;
+    assert_eq!(settlement.follow(&valley, &after, 0), 1);
+    let new = settlement.picture().parts;
+    for q in 0..before.quarters.len() {
+        assert!(Arc::ptr_eq(&old[q], &new[q]), "quarter {q} was drawn again");
+    }
+    assert_eq!(settlement.follow(&valley, &after, 0), 0);
+}
+
+#[test]
+fn city_c8_from_orbit_nobody_is_lost() {
+    for (past, growth) in moments() {
+        let cells = spread(&growth);
+        let heads: u32 = growth.quarters.iter().map(|q| q.heads).sum();
+        let light: f32 = cells.values().map(|c| c.light).sum();
+        assert!((light - heads as f32).abs() <= 0.001 * heads as f32 + 1.0);
+        let is_share = |v: f32| (0.0..=1.0).contains(&v);
+        assert!(cells.values().all(|c| is_share(c.grey)), "{}", past.name);
+        assert!(heads == 0 || cells.values().any(|c| c.grey > 0.0));
+    }
+}

@@ -16,6 +16,7 @@ use kepler_sim::works::Works;
 use super::ground::Snow;
 use super::{apart, hash, noise, smooth, woodland};
 use crate::bridge::{Phase, Timeline};
+use crate::city::view::Cleared;
 use crate::moving::{ArriveSet, OfLand, on_arrival};
 use crate::road::track as road;
 use crate::scans::Scans;
@@ -653,6 +654,7 @@ fn fell(
     timeline: Res<Timeline>,
     village: Res<Village>,
     sanctuaries: Option<Res<Sanctuaries>>,
+    city: Option<Res<Cleared>>,
     mut grown: ResMut<Grown>,
     mut woods: ResMut<Woods>,
     tiles: Query<(Entity, &Tile)>,
@@ -661,13 +663,18 @@ fn fell(
 ) {
     let valley = timeline.valley();
     let felled = cleared(valley, &village.works, sanctuaries.as_deref());
-    if felled == grown.felled {
+    let is_new = city.as_ref().is_some_and(|city| city.is_changed());
+    if felled == grown.felled && !is_new {
         return;
     }
+    let makes_way = |plant: &Plant| {
+        let at = space::to_valley(valley, plant.transform.translation);
+        city.as_ref().is_some_and(|city| city.is_open(at))
+    };
     let gone: Vec<bool> = grown
         .all
         .iter()
-        .map(|p| is_felled(valley, &felled, p))
+        .map(|p| is_felled(valley, &felled, p) || makes_way(p))
         .collect();
     let changed = || {
         let pairs = grown.all.iter().zip(gone.iter().zip(&grown.gone));
@@ -735,7 +742,9 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             fell.run_if(
-                resource_changed::<Village>.or_else(resource_exists_and_changed::<Sanctuaries>),
+                resource_changed::<Village>
+                    .or_else(resource_exists_and_changed::<Sanctuaries>)
+                    .or_else(resource_exists_and_changed::<Cleared>),
             )
             .after(ReadVillage)
             .in_set(Phase::Show),

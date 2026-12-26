@@ -23,11 +23,12 @@ use bevy::shader::ShaderRef;
 
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
+use crate::city::view::Cleared;
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
-use crate::settlement::plan::{Bridge, Square};
+use crate::settlement::plan::{self, Bridge, Square};
 use crate::space;
 use crate::worn::{self, Worn};
 
@@ -281,6 +282,7 @@ fn stream(
     worn: Res<Worn>,
     setting: Res<Setting>,
     meadow: Res<Meadow>,
+    city: Option<Res<Cleared>>,
     camera: Single<&Transform, With<MainCamera>>,
     mut patches: ResMut<Patches>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -344,7 +346,11 @@ fn stream(
                 mid,
                 size,
             );
-            let entity = patch::build(&site, tier, cell, share).map(|(mesh, bounds)| {
+            // Where the map of worn ground ends, streets are only known roughly.
+            let off_the_map = plan::distance(mid, valley.square) > worn::SPAN_M * 0.5;
+            let is_paved = off_the_map && city.as_ref().is_some_and(|city| city.is_built(mid));
+            let blades = (!is_paved).then(|| patch::build(&site, tier, cell, share));
+            let entity = blades.flatten().map(|(mesh, bounds)| {
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),

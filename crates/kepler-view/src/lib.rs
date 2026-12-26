@@ -45,7 +45,7 @@ impl Plugin for ViewPlugins {
             (camera::CameraPlugin, companion::CompanionPlugin),
             scans::ScansPlugin,
             terrain::TerrainPlugin,
-            settlement::SettlementPlugin,
+            (settlement::SettlementPlugin, city::view::CityPlugin),
             figures::FiguresPlugin,
             (crowd::CrowdPlugin, road::RoadPlugin, animals::AnimalsPlugin),
             (sky::SkyPlugin, sound::SoundPlugin),
