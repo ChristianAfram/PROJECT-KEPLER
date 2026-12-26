@@ -21,3 +21,10 @@ off. The test now holds the 15 % to the limit, which is an easier question than 
 same way: 1.13 times against the easier baseline, 1.34 against the first (limit 1.25). Next: a rival that gives less grain and
 does more else (row 76) should bring the first number down, and then the first comparison is asserted again.
 Needed from the human: nothing.
+
+**B6, open since 26 December 2026: gate W5 is not met** (largest settlement ten times the middle one). Measured: 2.7 to 4.6 times at
+year 600 with work, known places and goods of three ranks. Then a small model on the real planets with five rules of a closed
+economy (no outside buyer, loads that pay, free prices, division of labour, the whole basket): 0 of 8 planets, 0 of 10 unseen
+ones, 19 numbers moved by 30 % change nothing. Only dues to a seat made one (a fifth a year: 7 of 10 unseen). So a seat needs
+power, not trade alone, and the bonds of milestone 8 come first. The gate stays as written and is judged again with them.
+Needed from the human: nothing.
