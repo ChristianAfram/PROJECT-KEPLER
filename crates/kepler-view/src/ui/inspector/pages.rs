@@ -914,6 +914,8 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
     }
     blocks.push(Block::Deeds(vec![Deed::Strike(Mark::Store)]));
 
+    // What they believe is what the player plays for: above the long lists.
+    creed::of_village(world, &mut blocks);
     work::in_the_village(world, &mut blocks);
 
     if let Some(realm) = realm {
@@ -922,8 +924,6 @@ fn village(world: &World, realm: Option<&Realm>) -> Page {
 
     blocks.push(Block::Heading("Their ways".into()));
     blocks.extend(CustomKind::ALL.map(|kind| custom_link(world, kind)));
-
-    creed::of_village(world, &mut blocks);
 
     blocks.push(Block::Heading("Over the years".into()));
     if world.months.len() < 2 {

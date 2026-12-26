@@ -194,6 +194,8 @@ struct Choices {
     amounts: [u32; KINDS.len()],
     horizon: i64,
     open: bool,
+    /// Whether the amounts were cut down to the favour in hand.
+    fitted: bool,
 }
 
 impl Choices {
@@ -220,7 +222,48 @@ impl Default for Choices {
             amounts: KINDS.map(|kind| kind.limits().start),
             horizon: START_HORIZON,
             open: false,
+            fitted: false,
         }
+    }
+}
+
+/// The most of a power that `held` favour pays for, and no less than the
+/// smallest there is to have.
+fn affordable(kind: Kind, held: i64) -> u32 {
+    let Limits { min, max, step, .. } = kind.limits();
+    let paid = |amount: &u32| {
+        let amount = *amount;
+        let trial = Trial {
+            power: kind,
+            amount,
+        };
+        price(&trial.command()) <= held
+    };
+    let steps = (min..=max).step_by(step as usize).chain([max]);
+    steps.filter(paid).max().unwrap_or(min)
+}
+
+/// When the powers are unfolded, or the player looks at another land, offer
+/// what can be paid for. Without gods everything is offered as ever.
+fn fit_amounts(
+    timeline: Res<Timeline>,
+    mut choices: ResMut<Choices>,
+    mut before: Local<Option<u32>>,
+) {
+    let now = choices.open.then(|| timeline.visit());
+    if std::mem::replace(&mut *before, now) == now || now.is_none() {
+        return;
+    }
+    match faith::held(timeline.world()) {
+        Some(held) => {
+            choices.amounts = KINDS.map(|kind| affordable(kind, held));
+            choices.fitted = true;
+        }
+        None if choices.fitted => {
+            choices.amounts = KINDS.map(|kind| kind.limits().start);
+            choices.fitted = false;
+        }
+        None => {}
     }
 }
 
@@ -1029,6 +1072,7 @@ impl Plugin for ActionsPlugin {
                 (
                     (
                         give_way.run_if(resource_changed::<Selection>),
+                        fit_amounts,
                         show_choices.run_if(resource_changed::<Choices>),
                         show_prices.run_if(
                             resource_changed::<Choices>.or_else(resource_changed::<Timeline>),
@@ -1215,14 +1259,18 @@ mod tests {
             rain: false,
         };
         let sim = crate::bridge::world_among(Homeland::Valley, 7, moment, WithGods::On);
+        let held = faith::held(sim.world()).expect("gods");
         let mut timeline = Timeline::of(sim);
         timeline.set_speed(0);
         app.insert_resource(timeline);
-        app.world_mut().resource_mut::<Choices>().set_changed();
         app.update();
-        // Three years of drought cost 750, and there are 300.
+        // Three years of drought cost 750, far more than is in hand.
+        let drought = Kind::Drought as usize;
+        app.world_mut().resource_mut::<Choices>().amounts[drought] = 3;
+        app.update();
         assert!(says(&mut app, "750 favour"));
-        assert!(says(&mut app, "Costs 750 favour. You have 300: 450 short."));
+        let line = format!("Costs 750 favour. You have {held}: {} short.", 750 - held);
+        assert!(says(&mut app, &line), "{line}");
         let drought = buttons(&mut app, "Drought")[0];
         assert!(app.world().get::<Short>(drought).is_some(), "stands pale");
         let rain = buttons(&mut app, "Rain")[0];
@@ -1237,6 +1285,47 @@ mod tests {
         let world = app.world().resource::<Timeline>().world();
         let kind = &world.events.get(id).expect("logged").kind;
         assert!(matches!(kind, EventKind::PowerRefused { .. }), "{kind:?}");
+    }
+
+    #[test]
+    fn with_gods_the_powers_open_at_what_can_be_paid() {
+        let mut app = app();
+        let open = |app: &mut App| {
+            app.world_mut().resource_mut::<Choices>().open = false;
+            app.update();
+            app.world_mut().resource_mut::<Choices>().open = true;
+            app.update();
+            app.world().resource::<Choices>().amounts
+        };
+        let free = open(&mut app);
+        assert_eq!(free, KINDS.map(|kind| kind.limits().start));
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let sim = crate::bridge::world_among(Homeland::Valley, 7, moment, WithGods::On);
+        let held = faith::held(sim.world()).expect("gods");
+        app.insert_resource(Timeline::of(sim));
+        for (kind, amount) in KINDS.into_iter().zip(open(&mut app)) {
+            let Limits { min, max, step, .. } = kind.limits();
+            let dear = |amount| {
+                price(
+                    &Trial {
+                        power: kind,
+                        amount,
+                    }
+                    .command(),
+                ) > held
+            };
+            assert!((min..=max).contains(&amount));
+            assert!(amount == min || !dear(amount), "{kind:?} {amount}");
+            assert!(
+                amount + step > max || dear(amount + step),
+                "{kind:?} {amount}"
+            );
+        }
     }
 
     fn says(app: &mut App, words: &str) -> bool {
