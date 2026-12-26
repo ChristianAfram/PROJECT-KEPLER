@@ -14,7 +14,7 @@
 
 use std::f64::consts::TAU;
 
-use noise::{NoiseFn, Perlin};
+use noise::permutationtable::{NoiseHasher, PermutationTable};
 
 use crate::dice::Dice;
 use crate::gods::{Feeling, God};
@@ -275,7 +275,7 @@ impl Course {
     fn new(seed: u64) -> Self {
         let mut dice = Dice::new(seed, "valley-course", 0);
         let angle = dice.below(4) as f64 * TAU / 4.0 + dice.range(-0.4, 0.4);
-        let wander = perlin(&mut dice);
+        let wander = Noise::drawn(&mut dice);
         let sweep_m = dice.range(2_500.0, 6_000.0);
         let meander_m = dice.range(220.0, 520.0);
         let wavelength = dice.range(3_000.0, 4_800.0);
@@ -285,12 +285,12 @@ impl Course {
         let (mut v, mut axis) = (Vec::new(), Vec::new());
         for n in 0..count {
             let u = -REACH_M + n as f64 * RIVER_STEP_M;
-            let a = offset + sweep_m * wander.get([u / 34_000.0, 0.37]);
+            let a = offset + sweep_m * wander.at(u / 34_000.0, 0.37);
             // Uneven loops: drifting phase and strength.
-            let loops = meander_m * (1.0 + 1.3 * wander.get([u / 7_000.0, 5.3]));
-            let turn = TAU * u / wavelength + phase + 7.5 * wander.get([u / 6_000.0, 9.1]);
+            let loops = meander_m * (1.0 + 1.3 * wander.at(u / 7_000.0, 5.3));
+            let turn = TAU * u / wavelength + phase + 7.5 * wander.at(u / 6_000.0, 9.1);
             axis.push(a);
-            v.push(a + loops * turn.sin() + 900.0 * wander.get([u / 8_000.0, 13.7]));
+            v.push(a + loops * turn.sin() + 900.0 * wander.at(u / 8_000.0, 13.7));
         }
         let (sin, cos) = angle.sin_cos();
         Self {
@@ -376,16 +376,63 @@ impl Course {
     }
 }
 
-fn perlin(dice: &mut Dice) -> Perlin {
-    Perlin::new(dice.below(u32::MAX as usize) as u32)
+/// `noise::Perlin` in two dimensions, to the last bit. The land of every village that
+/// is founded asks it a million times, so it takes no step aside for the sake of a
+/// direction, of which any is as likely as the next.
+struct Noise([u8; 256]);
+
+impl Noise {
+    fn drawn(dice: &mut Dice) -> Self {
+        Self::new(dice.below(u32::MAX as usize) as u32)
+    }
+
+    fn new(seed: u32) -> Self {
+        let table = PermutationTable::new(seed);
+        Self(std::array::from_fn(|n| table.hash(&[n as isize]) as u8))
+    }
+
+    #[inline]
+    fn at(&self, x: f64, y: f64) -> f64 {
+        /// The greatest slope comes to one.
+        const SCALE: f64 = 2.0 / std::f64::consts::SQRT_2;
+        const SIGN: [f64; 2] = [1.0, -1.0];
+        // The corner below, which for a whole number that is not above zero is the
+        // one before it.
+        let corner = |c: f64| {
+            let whole = c as i32 - i32::from(c <= 0.0);
+            let far = c - f64::from(whole);
+            (whole as u8, far, ease(far.clamp(0.0, 1.0)))
+        };
+        let ((cx, dx, ex), (cy, dy, ey)) = (corner(x), corner(y));
+        let (west, east) = (self.0[cx as usize], self.0[cx.wrapping_add(1) as usize]);
+        let (south, north) = (cy, cy.wrapping_add(1));
+        let slope = |column: u8, row: u8, x: f64, y: f64| {
+            let way = self.0[(column ^ row) as usize];
+            SIGN[(way & 1) as usize] * x + SIGN[(way >> 1 & 1) as usize] * y
+        };
+        let (px, py) = (dx - 1.0, dy - 1.0);
+        let left = between(slope(west, south, dx, dy), slope(west, north, dx, py), ey);
+        let right = between(slope(east, south, px, dy), slope(east, north, px, py), ey);
+        (between(left, right, ex) * SCALE).clamp(-1.0, 1.0)
+    }
+}
+
+#[inline]
+fn ease(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline]
+fn between(a: f64, b: f64, share: f64) -> f64 {
+    b * share + a * (1.0 - share)
 }
 
 /// Summed octaves of noise, roughly in -1..1.
-fn fbm(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+fn fbm(noise: &Noise, x: f64, y: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         let shift = f64::from(o) * 17.31;
-        sum += amp * noise.get([x * freq + shift, y * freq - shift]);
+        sum += amp * noise.at(x * freq + shift, y * freq - shift);
         total += amp;
         amp *= 0.5;
         freq *= 2.03;
@@ -394,11 +441,11 @@ fn fbm(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
 }
 
 /// Sharp crests and rounded hollows, in 0..1.
-fn ridged(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+fn ridged(noise: &Noise, x: f64, y: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         let shift = f64::from(o) * 29.7;
-        let n = 1.0 - (1.5 * noise.get([x * freq + shift, y * freq + shift])).abs();
+        let n = 1.0 - (1.5 * noise.at(x * freq + shift, y * freq + shift)).abs();
         sum += amp * n.max(0.0).powi(2);
         total += amp;
         amp *= 0.5;
@@ -415,9 +462,9 @@ fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
 /// Heights, natural cover and each sample's distance to the river.
 fn terrain(seed: u64, course: &Course, ground: &Terrain) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
     let mut dice = Dice::new(seed, "valley-terrain", 0);
-    let shape = perlin(&mut dice);
-    let ridge = perlin(&mut dice);
-    let woods = perlin(&mut dice);
+    let shape = Noise::drawn(&mut dice);
+    let ridge = Noise::drawn(&mut dice);
+    let woods = Noise::drawn(&mut dice);
     let relief = dice.range(ground.relief.0, ground.relief.1);
     let drop = dice.range(BED_DROP_M.0, BED_DROP_M.1);
     let mouth = dice.range(MOUTH_M.0, MOUTH_M.1);
@@ -1008,6 +1055,22 @@ mod tests {
                 al < bh - 0.5 && bl < ah - 0.5
             })
         })
+    }
+
+    #[test]
+    fn the_noise_is_that_of_the_library() {
+        use noise::{NoiseFn, Perlin};
+        for seed in [0, 1, 7, 12_345, u32::MAX] {
+            let (own, theirs) = (Noise::new(seed), Perlin::new(seed));
+            let mut dice = Dice::new(u64::from(seed), "points", 0);
+            let whole = (-6..6).flat_map(|x| (-6..6).map(move |y| [x, y]));
+            let whole = whole.map(|p| p.map(|c| f64::from(c) / 2.0));
+            let drawn = (0..100_000).map(|_| [(); 2].map(|()| dice.range(-300.0, 300.0)));
+            for [x, y] in whole.chain(drawn) {
+                let (own, theirs) = (own.at(x, y), theirs.get([x, y]));
+                assert_eq!(own.to_bits(), theirs.to_bits(), "seed {seed}, {x} {y}");
+            }
+        }
     }
 
     #[test]
