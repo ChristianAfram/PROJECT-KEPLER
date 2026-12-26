@@ -682,14 +682,22 @@ struct Run {
     wrong: Vec<String>,
 }
 
+/// The first of the ten seeds: 1, or what the environment says, to see ten that nobody
+/// had in view when the rules were made.
+fn first_seed() -> u64 {
+    let given = std::env::var("KEPLER_FIRST_SEED").ok();
+    given.map_or(1, |s| s.parse().expect("a number"))
+}
+
 /// Those of all seeds, which gates W2 and W6 share.
 fn runs() -> &'static [Run] {
     static RUNS: OnceLock<Vec<Run>> = OnceLock::new();
     RUNS.get_or_init(|| {
-        let next = AtomicU64::new(1);
+        let first = first_seed();
+        let next = AtomicU64::new(first);
         let work = || {
             let seeds = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
-            let seeds = seeds.take_while(|s| *s <= W2_SEEDS);
+            let seeds = seeds.take_while(|s| *s < first + W2_SEEDS);
             seeds.map(found_villages).collect::<Vec<_>>()
         };
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
