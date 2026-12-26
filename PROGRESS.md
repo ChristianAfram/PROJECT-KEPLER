@@ -168,6 +168,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 93 | Realism round on the village: roofs, meadow, far trees, rain, night (`m6/look`) | sonnet | medium | running |
 | 94 | M6 independent review of ties, simulation and viewer (read only) | opus | medium | 19 findings, 7 before the merge: uncle and niece can marry, T2 credits temperament to ties, returned love told as unreturned, giving and dislike without cause, T5 not tested as written; sound in determinism, food, saves of 8, worlds without ties |
 | 95 | M6 the findings of row 94 (`m6/fix`) | opus | high | running |
+| 96 | M7 ground of the planet, second round (`m7/globe`) | sonnet | medium | done: mountains and snow accepted, 55 ms a square on a busy machine; the 5 km view is not (sand wedges with straight edges, no relief) |
+| 97 | M7 ground from 60 km down to 1 km, third round, one tier up (`m7/globe`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
