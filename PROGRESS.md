@@ -176,7 +176,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 101 | M6 stories bound by causes, but more of them (`m6/fix`) | opus | high | running |
 | 102 | M7 counted villages with gods and ties, faster (`m7/belief` 274e7ab) | opus | high | done, green without gods and ties; **2.27 ms a village and year, target 1.6 missed**, W3 then has 1.85 ms left of 2.4: answered by a third level counted by year of birth (ADR 0007, row 103). Ties are worked out only when somebody looks. Gods add 49 % people in the full model too |
 | 103 | M8b design: village to megacity, gates C1 to C9 (ADR 0007, `BRIEF_CITIES.md`) | opus | high | done: unwatched places counted by quarter (0.05 ms a village and year wanted); cities come from people without work who move, not from more land (toy model only) |
-| 104 | M8b the experiment that could sink it: three bands for hunger (`m8/quarters`) | opus | high | running |
+| 104 | M8b the experiment that could sink it: three bands for hunger (`m8/quarters`) | opus | high | **failed**: 5 of 12 lines (six bands 5 or 7), hunger deaths fall by 57 to 100 %; without bands 12 of 12, 40 lives of the full model run anew are identical. No averaged quarters |
+| 107 | M8b instead: homes that stand for many (weights, nothing averaged), measured before it is built | opus | high | running |
 | 105 | M8b four rules of growth with W5 (`m7/found`, package P3) | opus | high | after W6 |
 | 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | running |
 

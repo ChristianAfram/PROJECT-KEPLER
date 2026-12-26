@@ -186,6 +186,9 @@ planets 11 to 30, judged on 1 to 10. Terms are those of `docs/briefs/BRIEF_M8.md
 Written on 26 December 2026, before any code. Terms: `docs/briefs/BRIEF_CITIES.md`. Worlds of 10,000 sites; seeds 1 to 10 are for tuning, **11 to 20 are judged**, once per version. All numbers were proposed before anything was measured. Older gates stay as they are, G4 and W1 (works) for the lone valley.
 **Town** here: 2,000 heads, under half of hands in the fields, a third of the food from other settlements, all three for ten years running. A big farming village is none.
 
+**C1 failed on 26 December 2026** for quarters of three or six averaged bands, in the experiment made before building: hunger deaths fell by
+57 to 100 %. C1 and C2 stay here as failed for that design. Weighted homes are tried instead; their gates come beside these once measured.
+
 | Gate | Passes when | Command | Cheat or luck, closed by |
 |---|---|---|---|
 | C1 Quarters are true | 200 seeds a land, 100 years, against the stored lives of the **full** model: residents, births, hunger deaths: every mean within 10 %, every spread within 25 % (12 lines). After 1,000 years against `Counts`: residents within 10 %. | `kepler-cli bench --compare 200 --level quarters --years 100`; `--compare 50 --against counts --years 1000` | Tuning to the mean: the spread counts too. A stale table: it carries the hash of the model that made it, and ten seeds of it are run anew each time. |
