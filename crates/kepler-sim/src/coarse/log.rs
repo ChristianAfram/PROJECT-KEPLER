@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Lived;
 use super::found::Why;
+use super::moves::Draw;
 use crate::clock::{DAY, Tick};
 use crate::commands::Command;
 use crate::customs::{Form, Lesson};
@@ -161,6 +162,28 @@ pub enum Told {
         heads: u16,
         first: u32,
     },
+    /// Who had left went to live in another village.
+    WentTo {
+        village: SettlementId,
+        /// What there spoke for it, if one thing did.
+        called_by: Option<Cited>,
+        heads: u32,
+        draw: Draw,
+        /// What decided it, at home and there, see [`Draw::told`].
+        here: u32,
+        there: u32,
+    },
+    /// Came from another village to live here, numbered from `first` on.
+    CameFrom {
+        sent: Cited,
+        heads: u32,
+        first: u32,
+        draw: Draw,
+    },
+    /// Had left, found no better place and came home.
+    CameBack {
+        heads: u32,
+    },
     /// Sold to another village at so many pence a kilogram, the way included.
     LoadsSent {
         called_by: Cited,
@@ -248,7 +271,8 @@ impl Told {
     pub(crate) fn elsewhere(&self) -> Option<Cited> {
         match *self {
             Self::LoadsSent { called_by, .. } => Some(called_by),
-            Self::LoadsCame { sent, .. } => Some(sent),
+            Self::WentTo { called_by, .. } => called_by,
+            Self::LoadsCame { sent, .. } | Self::CameFrom { sent, .. } => Some(sent),
             _ => None,
         }
     }
@@ -383,6 +407,31 @@ impl Told {
             Self::WedHere { heads, .. } => format!(
                 "since the last count {} came from other villages to marry",
                 people(heads.into())
+            ),
+            Self::WentTo {
+                village,
+                heads,
+                draw,
+                here,
+                there,
+                ..
+            } => format!(
+                "{} who had left went to live in {village}, {}: {}",
+                people(heads),
+                draw.because(),
+                draw.told(here, there)
+            ),
+            Self::CameFrom {
+                sent, heads, draw, ..
+            } => format!(
+                "{} came from {} to live here, {}",
+                people(heads),
+                sent.home,
+                draw.because()
+            ),
+            Self::CameBack { heads } => format!(
+                "{} who had left found no better place and came home",
+                people(heads)
             ),
             Self::LoadsSent { called_by, kg, ask } => format!(
                 "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
@@ -553,6 +602,21 @@ impl Told {
             },
             Self::WedAway { heads },
             Self::WedHere { heads: 1, first },
+            Self::WentTo {
+                village: SettlementId(4),
+                called_by: Some(far),
+                heads: 3,
+                draw: Draw::Work,
+                here: 180,
+                there: 240,
+            },
+            Self::CameFrom {
+                sent: far,
+                heads: 3,
+                first,
+                draw: Draw::Kin,
+            },
+            Self::CameBack { heads: 3 },
             Self::LoadsSent {
                 called_by: far,
                 kg,
@@ -685,7 +749,10 @@ impl Log {
                 kept += 1;
             }
         }
-        assert!(kept > 0 || told.is_root(), "{told:?} has no cause");
+        assert!(
+            kept > 0 || told.is_root() || told.elsewhere().is_some(),
+            "{told:?} has no cause"
+        );
         if self.0.len() == self.0.capacity() {
             self.0.reserve_exact(ROOM);
         }

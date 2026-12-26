@@ -25,6 +25,7 @@ use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
 use crate::coarse::log::{Entry, Told};
 use crate::coarse::look::{Unwatched, told_favour};
+use crate::coarse::moves::{Draw, Prospect, Reason};
 use crate::coarse::wed::Seeker;
 use crate::coarse::{Counts, Hearths};
 use crate::commands::Command;
@@ -37,6 +38,7 @@ use crate::ledger::{Food, Money};
 use crate::locale::Locale;
 use crate::narrate;
 pub use crate::planet::SiteId;
+use crate::rules::Rules;
 use crate::sim::Sim;
 use crate::systems::economy::{self, Outlook};
 use crate::world::{StateHash, World};
@@ -385,6 +387,79 @@ impl Settlement {
         }
     }
 
+    /// Whether anybody who left is still on the road. Nobody is while somebody looks.
+    pub(crate) fn has_travellers(&self) -> bool {
+        self.counted().is_some_and(Counts::has_travellers)
+    }
+
+    pub(crate) fn travellers(&self) -> Vec<usize> {
+        self.counted().map_or(Vec::new(), Counts::travellers)
+    }
+
+    /// `None` where nobody can go now.
+    pub(crate) fn prospect(&self) -> Option<Prospect> {
+        let counts = self.counted().filter(|_| self.over.is_none())?;
+        Some(counts.prospect())
+    }
+
+    pub(crate) fn come_back(&mut self) {
+        if let Life::Coarse(far) = &mut self.life {
+            far.counts.come_back();
+        }
+    }
+
+    /// The one thing here that speaks for coming, if there is one.
+    pub(crate) fn why_come(&mut self, draw: Draw) -> Option<Cited> {
+        let why = self.counted()?.why_come(draw)?;
+        self.cite(why)
+    }
+
+    /// Homes that go short now, of a thousand. `None` where nobody lives.
+    pub(crate) fn short_permille(&self) -> Option<i64> {
+        if self.over.is_some() {
+            return None;
+        }
+        match &self.life {
+            Life::Coarse(far) => Some(far.counts.short_permille()),
+            Life::Full(sim) => {
+                let homes = || sim.world().resident_households();
+                let short = homes().filter(|h| h.short.is_some()).count();
+                Some((short * 1000 / homes().count().max(1)) as i64)
+            }
+        }
+    }
+
+    /// One of those on the road goes to live in another village. Also returns what tells
+    /// of it here.
+    pub(crate) fn send_on(
+        &mut self,
+        band: usize,
+        to: (SettlementId, Homeland),
+        why: &Reason,
+    ) -> Option<(Party, Option<Creed>, Cited)> {
+        let who = names(self.id, &self.life, &self.came, self.founded.as_deref());
+        let Life::Coarse(far) = &mut self.life else {
+            return None;
+        };
+        let (party, creed, event) = far.send_on(band, to, why, &who);
+        drop(who);
+        Some((party, creed, self.cite(event)?))
+    }
+
+    pub(crate) fn take_in_band(
+        &mut self,
+        party: Party,
+        creed: Option<&Creed>,
+        sent: Cited,
+        draw: Draw,
+    ) -> Option<Cited> {
+        let Life::Coarse(far) = &mut self.life else {
+            return None;
+        };
+        let event = far.counts.take_in_band(party, creed, sent, draw);
+        self.cite(event)
+    }
+
     pub(crate) fn wed_here(&mut self, party: Party, creed: Option<&Creed>, number: u32) {
         if let Life::Coarse(far) = &mut self.life {
             far.counts.wed_here(party, creed, number);
@@ -679,6 +754,8 @@ pub struct Settlements {
     orders: Vec<LoggedOrder>,
     /// By god: favour that is left over when it is shared out. `None` without gods.
     pot: Option<[i64; 2]>,
+    /// Rules on trial that whoever is counted lives by.
+    pub(crate) rules: Rules,
 }
 
 impl Settlements {
@@ -703,6 +780,7 @@ impl Settlements {
             all: sites.iter().enumerate().map(first).collect(),
             orders: Vec::new(),
             pot: (gods == WithGods::On).then_some([0; 2]),
+            rules: Rules::default(),
         }
     }
 
@@ -717,6 +795,7 @@ impl Settlements {
             all: first.collect(),
             orders: Vec::new(),
             pot: (gods == WithGods::On).then_some([0; 2]),
+            rules: Rules::default(),
         }
     }
 
@@ -953,11 +1032,15 @@ impl Settlements {
     }
 
     fn pass(&mut self, months: u32, rooms: &mut [Hearths]) {
+        let rules = self.rules;
         let waiting = Mutex::new(self.all.iter_mut().filter(|s| s.over.is_none()));
         std::thread::scope(|scope| {
             for room in rooms {
                 scope.spawn(|| {
                     while let Some(settlement) = next_of(&waiting) {
+                        if let Life::Coarse(far) = &mut settlement.life {
+                            far.counts.rules = rules;
+                        }
                         settlement.life.pass(months, room);
                     }
                 });

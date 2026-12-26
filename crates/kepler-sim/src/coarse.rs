@@ -27,6 +27,7 @@ pub mod found;
 mod homes;
 pub mod log;
 pub mod look;
+pub mod moves;
 mod numbers;
 pub mod sky;
 pub mod trade;
@@ -49,6 +50,7 @@ use crate::ids::{EventId, PersonId, Who};
 use crate::ledger::{Food, Money, Water};
 use crate::locale::Locale;
 use crate::people::{HouseholdStatus, Occupation, Sex};
+use crate::rules::Rules;
 use crate::works::{WorkKind, Works};
 use crate::world::{Land, StateHash, World};
 use belief::Belief;
@@ -242,8 +244,8 @@ struct Year {
 /// More mouths and fewer over the last three years, by the month.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Moves {
-    months: Vec<i16>,
-    now: i16,
+    months: Vec<i32>,
+    now: i32,
     arrival: Option<(EventId, Tick)>,
 }
 
@@ -251,11 +253,11 @@ impl Moves {
     const MONTHS: usize = 36;
 
     fn come(&mut self, heads: i64, _arrived: bool) {
-        self.now += heads as i16;
+        self.now += heads as i32;
     }
 
     fn gone(&mut self, heads: i64) {
-        self.now -= heads as i16;
+        self.now -= heads as i32;
     }
 
     fn close_month(&mut self) {
@@ -360,6 +362,9 @@ pub struct Counts {
 
     #[serde(skip)]
     pub(crate) loads: Loads,
+    /// Those of the whole planet, which hashes them.
+    #[serde(skip)]
+    pub(crate) rules: Rules,
     /// As in [`World::locale`].
     #[serde(skip)]
     locale: Option<Locale>,
@@ -514,6 +519,7 @@ impl Counts {
             hands: [0; 6],
             of_trade: [0; 6],
             loads: Loads::default(),
+            rules: Rules::default(),
             locale: world.locale,
             belief: None,
         };
@@ -962,7 +968,7 @@ fn moves_of(world: &World, origin: EventId) -> Moves {
     for (moved, sign) in all {
         let ago = month(moved) as usize;
         if ago < Moves::MONTHS {
-            months[Moves::MONTHS - 1 - ago] += sign * moved.amount as i16;
+            months[Moves::MONTHS - 1 - ago] += sign * moved.amount as i32;
         }
     }
     let arrived = |r: &&Recent| {

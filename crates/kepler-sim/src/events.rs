@@ -615,8 +615,9 @@ impl EventLog {
                 unique.push(*cause);
             }
         }
+        let elsewhere = || matches!(&kind, EventKind::Counted(t) if t.elsewhere().is_some());
         assert!(
-            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some(),
+            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some() || elsewhere(),
             "{kind:?} at {tick} has no cause"
         );
         let event = Event {

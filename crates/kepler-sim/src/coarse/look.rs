@@ -316,6 +316,11 @@ fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
         } if (first..first + u32::from(heads)).contains(&(number - UNSEEN)) => {
             Some((first, EventId(n)))
         }
+        Told::CameFrom { heads, first, .. }
+            if (first..first + heads).contains(&(number - UNSEEN)) =>
+        {
+            Some((first, EventId(n)))
+        }
         _ => None,
     })
 }
@@ -725,6 +730,9 @@ impl<'a> Look<'a> {
             | Told::Founders { .. }
             | Told::WedAway { .. }
             | Told::WedHere { .. }
+            | Told::WentTo { .. }
+            | Told::CameFrom { .. }
+            | Told::CameBack { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }

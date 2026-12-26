@@ -18,11 +18,13 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod moves;
 pub mod trade;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use self::moves::Moves;
 use self::trade::Trade;
 use crate::clock::{Tick, YEAR};
 use crate::coarse::Counts;
@@ -32,6 +34,7 @@ use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
+use crate::rules::Rules;
 use crate::settlements::{Cited, Order, Place, Settlement, Settlements, Settling};
 use crate::world::StateHash;
 
@@ -62,6 +65,7 @@ pub struct Continent {
     /// Who lives on which site.
     at: BTreeMap<SiteId, SettlementId>,
     trade: Trade,
+    moves: Moves,
 }
 
 impl Continent {
@@ -72,14 +76,21 @@ impl Continent {
 
     /// The same, with or without gods who live on what people believe.
     pub fn among(planet: Planet, gods: WithGods) -> Option<Self> {
+        Self::by(planet, gods, Rules::default())
+    }
+
+    /// The same, where people live by some of the rules on trial.
+    pub fn by(planet: Planet, gods: WithGods, rules: Rules) -> Option<Self> {
         let first = planet.first_sites()?;
         let mut ways = Ways::new(&planet);
         for site in &first {
             ways.settle(&planet, site.id, 0);
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
+        let mut villages = Settlements::first(planet.seed, &sites, gods);
+        villages.rules = rules;
         Some(Self {
-            villages: Settlements::first(planet.seed, &sites, gods),
+            villages,
             at: first
                 .iter()
                 .map(|s| s.id)
@@ -87,6 +98,7 @@ impl Continent {
                 .collect(),
             ways,
             trade: Trade::default(),
+            moves: Moves::default(),
             planet,
         })
     }
@@ -124,6 +136,11 @@ impl Continent {
         all.update(&self.villages.hash().0);
         all.update(&self.ways.hash().0);
         all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
+        let rules = self.villages.rules;
+        if rules != Rules::default() {
+            let more = postcard::to_stdvec(&(rules, &self.moves));
+            all.update(&more.expect("moves serialise"));
+        }
         StateHash(*all.finalize().as_bytes())
     }
 
@@ -137,6 +154,9 @@ impl Continent {
             self.villages.advance_months(1, threads);
             left -= 1;
             self.send_loads();
+            if self.villages.rules.moves {
+                self.find_places();
+            }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
                 self.turn_of_the_year(threads);
