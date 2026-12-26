@@ -72,7 +72,18 @@ impl Cells {
         let planet = &terrain.planet;
         let around = planet.sphere.around(sim(bent(dir, texel_km)));
         // Eased shares: no crease along the lines between cells.
-        let eased = around.map(|(c, s)| (c.index(), s * s * (3.0 - 2.0 * s)));
+        // Near by, the sea has no say in what the land beside it looks like, or
+        // every shore is a wedge of dry sand shaped like the cells.
+        let near = nearness(texel_km);
+        let eased = around.map(|(c, s)| {
+            let i = c.index();
+            let heard = if planet.sea[i] {
+                1.0 - 0.999 * near
+            } else {
+                1.0
+            };
+            (i, s * s * (3.0 - 2.0 * s) * heard + 1e-9)
+        });
         let total: f64 = eased.iter().map(|a| a.1).sum();
         let mean = |of: &dyn Fn(usize) -> f64| -> f64 {
             eased.iter().map(|(i, s)| of(*i) * s).sum::<f64>() / total
@@ -218,7 +229,7 @@ fn eroded(p: DVec3, texel_km: f64) -> (f64, f64) {
 
 /// Bends a direction, so that what follows the cells has no straight edges.
 fn bent(p: DVec3, texel_km: f64) -> DVec3 {
-    let most = if nearness(texel_km) > 0.5 { 2 } else { 5 };
+    let most = if nearness(texel_km) > 0.5 { 3 } else { 5 };
     let push = |salt| detail(p, 45.0, most, texel_km, salt);
     (p + DVec3::new(push(1), push(2), push(3)) * (13.0 / RADIUS_KM)).normalize()
 }
@@ -263,14 +274,13 @@ impl Land {
         // Where water ran once: winding threads that join and part.
         let mut bed = 0.0;
         if near > 0.0 && dry > 0.0 {
+            // Stretches, not loops: each thread shows only here and there.
             let line = |wave: f64, width: f64, salt: u64| {
-                let n = detail(dir, wave, 3, texel_km, salt).abs();
-                smooth(width + texel_km / wave, width * 0.3, n)
+                let n = detail(dir, wave, 5, finest, salt).abs();
+                let stretch = detail(dir, 0.7 * wave, 2, finest, salt + 9);
+                smooth(width + texel_km / wave, width * 0.3, n) * smooth(-0.05, 0.3, stretch)
             };
-            let main = line(34.0, 0.022, 74);
-            let side =
-                line(11.0, 0.020, 75) * smooth(0.2, 0.05, detail(dir, 34.0, 3, texel_km, 74).abs());
-            bed = main.max(0.7 * side) * dry * near;
+            bed = line(34.0, 0.014, 74).max(0.6 * line(11.0, 0.012, 75)) * dry * near;
         }
 
         let worn = far + (hill - 0.45) * 1.7 * near;
@@ -378,8 +388,8 @@ pub fn ground(land: &Land, steep: f64, banks: f64) -> (DVec3, f64) {
     desert *= 1.0 + 0.3 * land.dune - 0.08 * sea;
     // Dry river beds, pale silt with a darker edge.
     let edge = 4.0 * land.bed * (1.0 - land.bed);
-    desert = desert.lerp(rgb(0.36, 0.28, 0.17), 0.85 * land.bed);
-    desert *= 1.0 - 0.3 * edge;
+    desert = desert.lerp(rgb(0.30, 0.22, 0.13), 0.5 * land.bed);
+    desert *= 1.0 - 0.22 * edge;
 
     let steppe = rgb(0.20, 0.155, 0.075).lerp(rgb(0.13, 0.12, 0.05), smooth(-0.3, 0.3, middle));
     let grass = rgb(0.075, 0.105, 0.030).lerp(rgb(0.135, 0.135, 0.050), smooth(-0.25, 0.3, fine));

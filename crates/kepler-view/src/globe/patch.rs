@@ -449,14 +449,13 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
         let t: &Texel = &texels[k];
         t.dir * (RADIUS_KM + steep * t.surface / 1_000.0)
     };
-    // For the shading alone: the drawn hills, gone towards the water, or every
-    // shore would be shaded as a cliff.
+    // How far from the water a texel lies, 0..=1.
+    let inland = |k: usize| (to_water[k] / SPARE as f64).clamp(0.0, 1.0);
+    // For the shading alone: with the drawn hills.
     let worked = |k: usize| {
         let (t, land) = (&texels[k], &lands[k]);
-        let inland = (to_water[k] / SPARE as f64).clamp(0.0, 1.0);
-        let ridge = if t.wet { 0.0 } else { land.raised * inland };
-        let lift = STEEPER * t.surface * (1.0 - near * (1.0 - inland));
-        t.dir * (RADIUS_KM + (lift + ridge) / 1_000.0)
+        let ridge = if t.wet { 0.0 } else { land.raised * inland(k) };
+        t.dir * (RADIUS_KM + (STEEPER * t.surface + ridge) / 1_000.0)
     };
     for row in SPARE..SPARE + TEXELS {
         for column in SPARE..SPARE + TEXELS {
@@ -508,7 +507,10 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
             };
             let seen = ground.lerp(under, water.clamp(0.0, 1.0));
             albedo.extend([srgb(seen.x), srgb(seen.y), srgb(seen.z), byte(water)]);
-            let lean = cube::render(slope - here.dir) * (1.0 - water);
+            // Near by, level at the shore: a bank shaded as a wall draws a dark
+            // ragged line round every water.
+            let level = 1.0 - near * (1.0 - inland(k));
+            let lean = cube::render(slope - here.dir) * (1.0 - water) * level;
             // Over water the fourth byte tells the depth, over land how much
             // of a crest it is: snow lies in the hollows.
             let fourth = if here.wet {
