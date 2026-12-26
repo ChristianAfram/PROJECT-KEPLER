@@ -13,10 +13,12 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, observe};
+use kepler_sim::gods::price;
 use kepler_sim::save::DiffRow;
 use kepler_sim::world::MonthRow;
 
 use super::chart::{Series, line_chart, scale};
+use super::faith::{self, Short};
 use super::look::{Bare, Icon, Tip, icon, icon_button};
 use super::{Active, Selection, Slot, date_text, label, panel, theme};
 use crate::bridge::{Phase, Power as Kind, Timeline, Trial, WhatIf, WhatIfResult};
@@ -192,6 +194,8 @@ struct Choices {
     amounts: [u32; KINDS.len()],
     horizon: i64,
     open: bool,
+    /// Whether the amounts were cut down to the favour in hand.
+    fitted: bool,
 }
 
 impl Choices {
@@ -218,7 +222,48 @@ impl Default for Choices {
             amounts: KINDS.map(|kind| kind.limits().start),
             horizon: START_HORIZON,
             open: false,
+            fitted: false,
         }
+    }
+}
+
+/// The most of a power that `held` favour pays for, and no less than the
+/// smallest there is to have.
+fn affordable(kind: Kind, held: i64) -> u32 {
+    let Limits { min, max, step, .. } = kind.limits();
+    let paid = |amount: &u32| {
+        let amount = *amount;
+        let trial = Trial {
+            power: kind,
+            amount,
+        };
+        price(&trial.command()) <= held
+    };
+    let steps = (min..=max).step_by(step as usize).chain([max]);
+    steps.filter(paid).max().unwrap_or(min)
+}
+
+/// When the powers are unfolded, or the player looks at another land, offer
+/// what can be paid for. Without gods everything is offered as ever.
+fn fit_amounts(
+    timeline: Res<Timeline>,
+    mut choices: ResMut<Choices>,
+    mut before: Local<Option<u32>>,
+) {
+    let now = choices.open.then(|| timeline.visit());
+    if std::mem::replace(&mut *before, now) == now || now.is_none() {
+        return;
+    }
+    match faith::held(timeline.world()) {
+        Some(held) => {
+            choices.amounts = KINDS.map(|kind| affordable(kind, held));
+            choices.fitted = true;
+        }
+        None if choices.fitted => {
+            choices.amounts = KINDS.map(|kind| kind.limits().start);
+            choices.fitted = false;
+        }
+        None => {}
     }
 }
 
@@ -384,6 +429,19 @@ struct AboutText;
 #[derive(Component)]
 struct KindButton(Kind);
 
+/// The price under a power's name, and the line about the chosen one.
+#[derive(Component)]
+struct PriceText(Kind);
+
+#[derive(Component)]
+struct CostText;
+
+#[derive(Component)]
+struct DoButton;
+
+#[derive(Component)]
+struct TryButton;
+
 #[derive(Component)]
 struct HorizonButton(i64);
 
@@ -488,7 +546,7 @@ fn spawn_kinds(commands: &mut Commands, body: Entity) {
     for kinds in ROWS {
         let line = commands.spawn((row(6.0), ChildOf(body))).id();
         for kind in kinds {
-            commands.spawn((
+            let button = commands.spawn((
                 Button,
                 Hovered::default(),
                 KindButton(kind),
@@ -512,6 +570,17 @@ fn spawn_kinds(commands: &mut Commands, body: Entity) {
                 }),
                 ChildOf(line),
             ));
+            let button = button.id();
+            // One level down, so that the shared button paint leaves it alone.
+            commands.spawn((
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                PriceText(kind),
+                children![words("", theme::SMALL, theme::SOFT)],
+                ChildOf(button),
+            ));
         }
     }
 }
@@ -525,6 +594,15 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
             ..default()
         },
         children![(AboutText, label("", theme::SMALL, theme::INK))],
+        ChildOf(body),
+    ));
+    commands.spawn((
+        CostText,
+        label("", theme::SMALL, theme::QUIET),
+        Node {
+            display: Display::None,
+            ..default()
+        },
         ChildOf(body),
     ));
     let line = commands.spawn((row(6.0), ChildOf(body))).id();
@@ -543,12 +621,16 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
     commands.spawn((small_button("+", 22.0), step(true), ChildOf(stepper)));
     commands.spawn((
         small_button("Do it", 60.0),
+        DoButton,
         observe(
             |_: On<Activate>,
              choices: Res<Choices>,
              mut timeline: ResMut<Timeline>,
              mut what_if: ResMut<WhatIf>,
              mut selection: ResMut<Selection>| {
+                if faith::gone(timeline.world()) {
+                    return;
+                }
                 what_if.clear();
                 *selection = Selection::Event(timeline.command(choices.trial().command()));
             },
@@ -557,12 +639,17 @@ fn spawn_chosen(commands: &mut Commands, body: Entity) {
     ));
     commands.spawn((
         small_button("What if?", 74.0),
+        TryButton,
         observe(
             |_: On<Activate>,
              choices: Res<Choices>,
              timeline: Res<Timeline>,
              mut what_if: ResMut<WhatIf>| {
-                what_if.start(&timeline, choices.trial(), choices.horizon);
+                // A copy would refuse it too, and show no difference.
+                let trial = choices.trial();
+                if faith::short(timeline.world(), &trial.command()).is_none() {
+                    what_if.start(&timeline, trial, choices.horizon);
+                }
             },
         ),
         ChildOf(line),
@@ -863,6 +950,63 @@ fn spawn_result(
 
 // ---- running ----------------------------------------------------------------
 
+/// The prices of the powers, and which of them there is too little favour for.
+fn show_prices(
+    mut commands: Commands,
+    choices: Res<Choices>,
+    timeline: Res<Timeline>,
+    kinds: Query<(Entity, &KindButton)>,
+    mut prices: Query<(&PriceText, &mut Node, &Children), Without<CostText>>,
+    mut costs: Query<(&mut Node, &mut Text, &mut TextColor), With<CostText>>,
+    mut texts: Query<(&mut Text, &mut TextColor), Without<CostText>>,
+    buttons: Query<Entity, Or<(With<DoButton>, With<TryButton>)>>,
+) {
+    let world = timeline.world();
+    let gods = world.gods.is_some();
+    let shown = if gods { Display::Flex } else { Display::None };
+    let command = |kind: Kind| {
+        let amount = choices.amounts[kind as usize];
+        Trial {
+            power: kind,
+            amount,
+        }
+        .command()
+    };
+    let mut pale = |entity: Entity, short: bool| {
+        if short {
+            commands.entity(entity).insert(Short);
+        } else {
+            commands.entity(entity).remove::<Short>();
+        }
+    };
+    for (price_of, mut node, children) in &mut prices {
+        node.display = shown;
+        let short = faith::short(world, &command(price_of.0)).is_some();
+        let mut lines = texts.iter_many_mut(children);
+        while let Some(Ok((mut text, mut color))) = lines.fetch_next() {
+            text.0 = match (gods, faith::gone(world)) {
+                (true, false) => format!("{} favour", price(&command(price_of.0))),
+                (true, true) => "gone".into(),
+                (false, _) => String::new(),
+            };
+            color.0 = if short { theme::BAD } else { theme::SOFT };
+        }
+    }
+    for (entity, button) in &kinds {
+        pale(entity, faith::short(world, &command(button.0)).is_some());
+    }
+    let chosen = command(choices.chosen);
+    for entity in &buttons {
+        pale(entity, faith::short(world, &chosen).is_some());
+    }
+    for (mut node, mut text, mut color) in &mut costs {
+        node.display = shown;
+        let (words, short) = faith::cost_line(world, &chosen).unwrap_or_default();
+        text.0 = words;
+        color.0 = if short { theme::BAD } else { theme::QUIET };
+    }
+}
+
 fn show_choices(
     mut commands: Commands,
     choices: Res<Choices>,
@@ -932,7 +1076,11 @@ impl Plugin for ActionsPlugin {
                 (
                     (
                         give_way.run_if(resource_changed::<Selection>),
+                        fit_amounts,
                         show_choices.run_if(resource_changed::<Choices>),
+                        show_prices.run_if(
+                            resource_changed::<Choices>.or_else(resource_changed::<Timeline>),
+                        ),
                     )
                         .chain(),
                     show_result.run_if(resource_changed::<WhatIf>),
@@ -947,7 +1095,7 @@ impl Plugin for ActionsPlugin {
 mod tests {
     use super::*;
     use crate::bridge::{BridgePlugin, world_at};
-    use kepler_sim::Command;
+    use kepler_sim::{Command, EventKind, Homeland, WithGods};
 
     fn app() -> App {
         let mut app = App::new();
@@ -1102,5 +1250,122 @@ mod tests {
             ..a
         };
         assert!(verdict(5, a, fuller).contains("as many residents as if left alone"));
+    }
+
+    #[test]
+    fn with_gods_the_powers_show_their_price_and_what_is_short() {
+        let mut app = app();
+        assert!(!says(&mut app, "favour"), "free without gods");
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let sim = crate::bridge::world_among(Homeland::Valley, 7, moment, WithGods::On);
+        let held = faith::held(sim.world()).expect("gods");
+        let mut timeline = Timeline::of(sim);
+        timeline.set_speed(0);
+        app.insert_resource(timeline);
+        app.update();
+        // Three years of drought cost 750, far more than is in hand.
+        let drought = Kind::Drought as usize;
+        app.world_mut().resource_mut::<Choices>().amounts[drought] = 3;
+        app.update();
+        assert!(says(&mut app, "750 favour"));
+        let line = format!("Costs 750 favour. You have {held}: {} short.", 750 - held);
+        assert!(says(&mut app, &line), "{line}");
+        let drought = buttons(&mut app, "Drought")[0];
+        assert!(app.world().get::<Short>(drought).is_some(), "stands pale");
+        let rain = buttons(&mut app, "Rain")[0];
+        assert!(app.world().get::<Short>(rain).is_none());
+
+        click(&mut app, "What if?", 0);
+        assert!(!app.world().resource::<WhatIf>().is_running());
+        click(&mut app, "Do it", 0);
+        let Selection::Event(id) = *app.world().resource::<Selection>() else {
+            panic!("the refusal is shown");
+        };
+        let world = app.world().resource::<Timeline>().world();
+        let kind = &world.events.get(id).expect("logged").kind;
+        assert!(matches!(kind, EventKind::PowerRefused { .. }), "{kind:?}");
+    }
+
+    #[test]
+    fn a_forgotten_god_has_no_powers_left_and_is_told_why() {
+        let mut app = app();
+        // Lived through by the sim alone: in this world you are forgotten in
+        // year 21 if you never act.
+        let mut realm = kepler_sim::Realm::found_among(
+            5,
+            kepler_sim::Tradition::Living,
+            kepler_sim::Roads::Open,
+            WithGods::On,
+        );
+        realm.advance_on(4, 22 * kepler_sim::clock::YEAR);
+        crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 1);
+        app.update();
+        let mut timeline = app.world_mut().resource_mut::<Timeline>();
+        timeline.set_speed(0);
+        assert!(faith::gone(timeline.world()), "not forgotten");
+        app.update();
+        assert!(says(&mut app, faith::GONE));
+        assert!(says(&mut app, "gone"));
+        for name in ["Rain", "Drought"] {
+            let button = buttons(&mut app, name)[0];
+            assert!(app.world().get::<Short>(button).is_some(), "{name}");
+        }
+        let before = hash(&app);
+        click(&mut app, "Do it", 0);
+        click(&mut app, "What if?", 0);
+        assert!(!app.world().resource::<WhatIf>().is_running());
+        assert_eq!(hash(&app), before);
+    }
+
+    #[test]
+    fn with_gods_the_powers_open_at_what_can_be_paid() {
+        let mut app = app();
+        let open = |app: &mut App| {
+            app.world_mut().resource_mut::<Choices>().open = false;
+            app.update();
+            app.world_mut().resource_mut::<Choices>().open = true;
+            app.update();
+            app.world().resource::<Choices>().amounts
+        };
+        let free = open(&mut app);
+        assert_eq!(free, KINDS.map(|kind| kind.limits().start));
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let sim = crate::bridge::world_among(Homeland::Valley, 7, moment, WithGods::On);
+        let held = faith::held(sim.world()).expect("gods");
+        app.insert_resource(Timeline::of(sim));
+        for (kind, amount) in KINDS.into_iter().zip(open(&mut app)) {
+            let Limits { min, max, step, .. } = kind.limits();
+            let dear = |amount| {
+                price(
+                    &Trial {
+                        power: kind,
+                        amount,
+                    }
+                    .command(),
+                ) > held
+            };
+            assert!((min..=max).contains(&amount));
+            assert!(amount == min || !dear(amount), "{kind:?} {amount}");
+            assert!(
+                amount + step > max || dear(amount + step),
+                "{kind:?} {amount}"
+            );
+        }
+    }
+
+    fn says(app: &mut App, words: &str) -> bool {
+        let world = app.world_mut();
+        let mut texts = world.query::<&Text>();
+        texts.iter(world).any(|t| t.0.contains(words))
     }
 }

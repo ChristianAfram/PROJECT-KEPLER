@@ -797,6 +797,12 @@ fn unlike(game: &mut Game, what: Do) {
             world.resource_mut::<Menu>().draft.land = other;
         }
         Do::Past(past) => world.resource_mut::<Menu>().draft.past = 1 - past.min(1),
+        Do::Gods(gods) => {
+            world.resource_mut::<Menu>().draft.gods = match gods {
+                WithGods::On => WithGods::Off,
+                WithGods::Off => WithGods::On,
+            };
+        }
         Do::Picture(quality) => {
             let other = [None, Some(Quality::Low)];
             let other = other.into_iter().find(|q| *q != quality).unwrap();
@@ -934,5 +940,25 @@ fn nothing_is_played_on_once_the_world_is_being_left() {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(game.screen(), Screen::Title);
+    }
+}
+
+#[test]
+fn a_new_world_has_gods_unless_the_player_says_no() {
+    for (wish, gods) in [(None, true), (Some(WithGods::Off), false)] {
+        let mut game = Game::on(Screen::Title);
+        game.press(Do::NewWorld);
+        assert!(game.texts().contains("Powers cost favour"), "yes at first");
+        if let Some(wish) = wish {
+            game.press(Do::Gods(wish));
+            assert!(game.texts().contains("your powers are free"));
+        }
+        game.press(Do::Found);
+        game.settle();
+        assert_eq!(game.screen(), Screen::Playing);
+        let timeline = game.app.world().resource::<Timeline>();
+        let realm = timeline.realm().expect("four lands");
+        assert_eq!(realm.has_gods(), gods);
+        assert_eq!(timeline.world().gods.is_some(), gods);
     }
 }

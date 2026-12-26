@@ -1,5 +1,7 @@
-//! Chimney smoke: soft wisps that rise, lean with the wind, spread and thin.
-//! Which chimneys smoke is the sim's matter, see [`Smoking`].
+//! Smoke: soft wisps that rise, lean with the wind, spread and thin. Which
+//! chimneys smoke is the sim's matter, see [`Smoking`]. The kept fires of a
+//! shrine send up a thinner thread of their own, which by night takes its
+//! colour from the fire below and not from the lamps about it.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -13,7 +15,10 @@ use bevy::render::render_resource::{
     TextureDimension, TextureFormat,
 };
 
+use super::dark;
 use super::mesh::{hash, noise};
+use super::shrines::Fume;
+use crate::bridge::Timeline;
 use crate::camera::MainCamera;
 
 const PER_CHIMNEY: usize = 11;
@@ -27,12 +32,44 @@ const WIND: Vec3 = Vec3::new(6.5, 0.0, -2.2);
 const FADE: [f32; 6] = [0.30, 0.46, 0.36, 0.25, 0.15, 0.06];
 const PUFF_PX: usize = 64;
 
+/// A god has two shrines, and each may send up one thread.
+const MAX_THREADS: usize = 4;
+const PER_THREAD: usize = 26;
+const THREAD_LIFE_S: f32 = 7.0;
+const THREAD_RISE_M: f32 = 5.0;
+/// Colour and cover by age. By night the foot is warm from the fire and the
+/// rest goes out into the dark.
+const BY_NIGHT: [[f32; 4]; 6] = [
+    [0.95, 0.55, 0.26, 0.55],
+    [0.72, 0.42, 0.28, 0.50],
+    [0.46, 0.34, 0.30, 0.40],
+    [0.34, 0.32, 0.33, 0.28],
+    [0.28, 0.28, 0.31, 0.17],
+    [0.24, 0.24, 0.28, 0.07],
+];
+const BY_DAY: [[f32; 4]; 6] = [
+    [0.50, 0.49, 0.48, 0.45],
+    [0.58, 0.58, 0.58, 0.52],
+    [0.66, 0.66, 0.67, 0.42],
+    [0.70, 0.70, 0.72, 0.30],
+    [0.72, 0.72, 0.74, 0.18],
+    [0.74, 0.74, 0.76, 0.08],
+];
+
 /// Chimney tops that smoke right now, in render space.
 #[derive(Resource, Default)]
 pub struct Smoking(pub Vec<Vec3>);
 
 #[derive(Component)]
 pub struct Wisp(usize);
+
+/// A wisp of a shrine's fire.
+#[derive(Component)]
+pub struct Strand(usize);
+
+/// By day and by night, each by age.
+#[derive(Resource)]
+pub struct Threads([Vec<Handle<StandardMaterial>>; 2]);
 
 /// Bevy 0.20.1 lights see-through things by the normals of what is behind them
 /// once a normal prepass runs, and nothing sound is there behind smoke: it came
@@ -114,6 +151,7 @@ pub fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Smoke>>,
+    mut plain: ResMut<Assets<StandardMaterial>>,
 ) {
     let picture = images.add(puffs());
     let ages = FADE.map(|alpha| {
@@ -144,6 +182,31 @@ pub fn setup(
         ));
     }
     commands.insert_resource(Ages(ages.to_vec()));
+    let threads = [BY_DAY, BY_NIGHT].map(|colours| {
+        let each = colours.map(|[r, g, b, a]| {
+            plain.add(StandardMaterial {
+                base_color: Color::srgba(r, g, b, a),
+                base_color_texture: Some(picture.clone()),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })
+        });
+        each.to_vec()
+    });
+    for i in 0..MAX_THREADS * PER_THREAD {
+        commands.spawn((
+            Strand(i),
+            Mesh3d(cards[(i * 7 + i / 3) % 4].clone()),
+            MeshMaterial3d(threads[0][0].clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+            Visibility::Hidden,
+        ));
+    }
+    commands.insert_resource(Threads(threads));
 }
 
 /// Where a wisp is in its life: offset from the chimney top and width.
@@ -188,6 +251,55 @@ pub fn drift(
         at.rotation = camera.rotation * Quat::from_rotation_z(turn);
         at.scale = Vec3::new(width * 1.2, width * 0.85, 1.0);
         let wanted = &ages.0[((age * FADE.len() as f32) as usize).min(FADE.len() - 1)];
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
+        }
+    }
+}
+
+/// Where a wisp of a thread is: offset from the fire, and width.
+fn strand(age: f32, own: f32, t: f32) -> (Vec3, f32) {
+    let sway = Vec3::new(
+        noise(t * 0.5 + own * 2.0, age * 4.0),
+        0.0,
+        noise(age * 4.0, t * 0.45 + own * 3.0),
+    ) * (0.9 * age);
+    let lean = WIND * (0.35 * age * age);
+    let up = Vec3::Y * (THREAD_RISE_M * age.powf(0.85));
+    (up + lean + sway, 0.2 + 0.95 * age * (0.85 + 0.3 * own))
+}
+
+pub fn rise(
+    time: Res<Time>,
+    timeline: Res<Timeline>,
+    threads: Res<Threads>,
+    fumes: Query<&Fume>,
+    camera: Single<&Transform, (With<MainCamera>, Without<Strand>)>,
+    mut strands: Query<(
+        &Strand,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    let t = time.elapsed_secs();
+    let fires: Vec<Vec3> = fumes.iter().map(|fume| fume.0).collect();
+    let by_age = &threads.0[usize::from(dark(timeline.date()))];
+    for (wisp, mut at, mut visible, mut material) in &mut strands {
+        let thread = wisp.0 / PER_THREAD;
+        let Some(&foot) = fires.get(thread) else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visible.set_if_neq(Visibility::Inherited);
+        let step = (wisp.0 % PER_THREAD) as f32 / PER_THREAD as f32;
+        let age = (t / THREAD_LIFE_S + step + thread as f32 * 0.29).fract();
+        let own = hash(wisp.0 as i32, 11);
+        let (offset, width) = strand(age, own, t);
+        at.translation = foot + offset;
+        at.rotation = camera.rotation * Quat::from_rotation_z((own - 0.5) * 1.2);
+        at.scale = Vec3::new(width, width * 1.8, 1.0);
+        let wanted = &by_age[((age * by_age.len() as f32) as usize).min(by_age.len() - 1)];
         if material.0 != *wanted {
             material.0 = wanted.clone();
         }

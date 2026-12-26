@@ -79,6 +79,8 @@ pub enum Place {
     Pasture,
     /// Where the village is building, or rebuilding a house.
     Site,
+    /// At a shrine, by its index in [`crate::gods::Gods::shrines`].
+    Shrine(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,7 @@ pub enum Activity {
     Playing,
     /// Talking on the square.
     Socialising,
+    Praying,
 }
 
 pub const MAX: i32 = 1000;

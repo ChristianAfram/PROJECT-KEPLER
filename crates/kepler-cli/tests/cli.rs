@@ -506,7 +506,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     ok(&dir, "run --years 1");
 
     let told = ok(&dir, "do strike store");
-    assert!(told.contains("The player struck the store"), "{told}");
+    assert!(told.contains("You struck the store"), "{told}");
     assert!(told.contains("of the common store burned"), "{told}");
     let told = ok(&dir, "do strike home:0");
     assert!(told.contains("Lightning struck the house"), "{told}");
@@ -514,7 +514,7 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     assert_eq!(ok(&dir, "do strike work:99").lines().count(), 1);
     assert_eq!(ok(&dir, "do heal p99999").lines().count(), 1);
     let told = ok(&dir, "do heal p0");
-    assert!(told.contains("The player healed"), "{told}");
+    assert!(told.contains("You healed"), "{told}");
     let told = ok(&dir, "do inspire p0 mill");
     assert!(told.contains("the idea of a mill"), "{told}");
     assert!(told.contains("wants the village to have a mill"), "{told}");
@@ -544,4 +544,37 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
     for land in ["valley", "desert", "woods", "snow"] {
         assert!(works.contains(&format!("homeland: {land}")), "{works}");
     }
+}
+
+#[test]
+fn b1_favour_is_shown_and_spent_from_the_command_line() {
+    let dir = Dir::new("b1");
+    ok(&dir, "new --seed 7 --gods on");
+    let status = ok(&dir, "status");
+    assert!(
+        status.contains("favour:         you 300, rival 300\n"),
+        "{status}"
+    );
+    assert!(status.contains("believers:      you "), "{status}");
+    assert!(ok(&dir, "do heal p3").contains("You healed "));
+    assert!(ok(&dir, "status").contains("you 260, rival 300"));
+    let refused = ok(&dir, "do gift-grain 60");
+    assert!(
+        refused.contains("had only 260 of the 480 favour that it takes for 60 t of grain"),
+        "{refused}"
+    );
+    let told = ok(&dir, "faith");
+    assert!(told.contains("you: 260 favour, "), "{told}");
+    assert!(told.contains("rival: 300 favour, "), "{told}");
+    assert_eq!(ok(&dir, "events --kind power-paid").lines().count(), 1);
+    assert_eq!(ok(&dir, "events --kind power-refused").lines().count(), 1);
+
+    ok(&dir, "new --seed 7 --land all --gods on --force");
+    assert!(ok(&dir, "status").contains("you 300 favour and "));
+    assert!(ok(&dir, "faith").contains("homeland: snow\nyou: 300 favour"));
+    assert!(ok(&dir, "status --land snow").contains("you 300, rival 300"));
+
+    ok(&dir, "new --seed 7 --force");
+    assert!(!ok(&dir, "status").contains("favour"));
+    assert_eq!(ok(&dir, "faith"), "this world was founded without gods\n");
 }

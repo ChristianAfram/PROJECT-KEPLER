@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Tick;
 use crate::commands::{Command, Mark};
 use crate::customs::{CustomKind, Form, Lesson};
+use crate::gods::{Feeling, God, Verdict};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::Food;
@@ -17,7 +18,7 @@ use crate::works::WorkKind;
 use crate::world::{Regime, RiverBand, SoilBand};
 
 /// An event in the log of one of several lands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Far {
     pub land: Homeland,
     pub event: EventId,
@@ -358,6 +359,111 @@ pub enum EventKind {
     },
     /// The player gave them back their health.
     Healed,
+
+    // Gods. Only in a world that has them, see [`crate::gods`]. An event with
+    // `favour` moves exactly that much, and nothing else moves any.
+    /// A god came with the founders, and with some favour.
+    GodCame {
+        god: God,
+        favour: i64,
+    },
+    /// Favour out: what a power cost. Its cause is the `Command` or `RivalDeed`.
+    PowerPaid {
+        god: God,
+        favour: i64,
+    },
+    /// A power that a god had too little favour for. Nothing came of it. A root if
+    /// it was the player's.
+    PowerRefused {
+        god: God,
+        command: Command,
+        price: i64,
+        held: i64,
+    },
+    /// The rival used a power. What it brings cites this, as it cites the `Command`
+    /// of the player. Its causes are what moved the rival, and never none.
+    RivalDeed(Command),
+    /// Favour in: `heads` people prayed. Of the whole village at most one a week and
+    /// god, or the log would hold little else.
+    Prayed {
+        god: God,
+        heads: i32,
+        favour: i64,
+    },
+    /// Favour in: `heads` people gave thanks. The first cause is what for.
+    Thanked {
+        god: God,
+        heads: i32,
+        favour: i64,
+    },
+    /// Favour in: a household gave of its own food.
+    OfferingMade {
+        god: God,
+        grams: i64,
+        favour: i64,
+    },
+    /// People hold that this god is behind `what`, which is also the first cause.
+    /// Those named in the event, or if nobody is the whole village.
+    Credited {
+        what: EventId,
+        god: God,
+        verdict: Verdict,
+        /// Whether it is so, by the log. No person knows this.
+        right: bool,
+    },
+    /// Somebody's trust or fear, whichever it was, grew to belief.
+    CameToBelieve {
+        god: God,
+        feeling: Feeling,
+    },
+    /// Somebody turned away from this god, and neither trusts nor fears it enough.
+    LostFaith {
+        god: God,
+    },
+    /// How the village as a whole holds with a god has moved since it was last told.
+    /// Means over all residents, permille.
+    VillageFaithTurned {
+        god: God,
+        trust: i32,
+        fear: i32,
+        believers: i32,
+    },
+    /// `shrine` is the index in [`crate::gods::Gods::shrines`].
+    ShrineBegun {
+        shrine: u32,
+        god: God,
+        built_of: Feeling,
+    },
+    ShrineFinished {
+        shrine: u32,
+        god: God,
+        built_of: Feeling,
+        /// Since it was begun.
+        days: i32,
+    },
+    /// Hardly anybody comes, and it shows.
+    ShrineWorn {
+        shrine: u32,
+        god: God,
+        built_of: Feeling,
+    },
+    ShrineRuined {
+        shrine: u32,
+        god: God,
+        built_of: Feeling,
+    },
+    /// The village feasted for a god, on food from the common store.
+    FeastHeld {
+        god: God,
+        heads: i32,
+        grams: i64,
+        /// Where, if a shrine of that god stands.
+        shrine: Option<u32>,
+    },
+    /// Nobody has believed in this god for a year, in any land. It has lost.
+    GodForgotten {
+        god: God,
+    },
 }
 
 impl EventKind {
@@ -365,8 +471,34 @@ impl EventKind {
     pub fn may_be_root(&self) -> bool {
         matches!(
             self,
-            Self::Founding | Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
+            Self::Founding
+                | Self::Command(_)
+                | Self::PowerRefused { god: God::You, .. }
+                | Self::WeatherTurned { .. }
+                | Self::HeavyRain { .. }
         )
+    }
+
+    /// The favour this moved, and whose: more than nothing if the god got it, less if
+    /// it paid.
+    pub fn favour(&self) -> Option<(God, i64)> {
+        match self {
+            Self::GodCame { god, favour }
+            | Self::Prayed { god, favour, .. }
+            | Self::Thanked { god, favour, .. }
+            | Self::OfferingMade { god, favour, .. } => Some((*god, *favour)),
+            Self::PowerPaid { god, favour } => Some((*god, -favour)),
+            _ => None,
+        }
+    }
+
+    /// The power that was used, and by which god. A refused one is no deed.
+    pub fn deed(&self) -> Option<(God, Command)> {
+        match self {
+            Self::Command(command) => Some((God::You, *command)),
+            Self::RivalDeed(command) => Some((God::Rival, *command)),
+            _ => None,
+        }
     }
 
     /// The cause that lies in another land, if there is one.
@@ -386,12 +518,22 @@ impl EventKind {
         Some(Far { land, event })
     }
 
-    /// Weather and the player: what gate G6 calls an ultimate cause.
+    /// Weather, the player and the rival: what gate G6 calls an ultimate cause.
     pub fn is_outside_force(&self) -> bool {
         matches!(
             self,
-            Self::Command(_) | Self::WeatherTurned { .. } | Self::HeavyRain { .. }
+            Self::Command(_)
+                | Self::RivalDeed(_)
+                | Self::PowerRefused { god: God::You, .. }
+                | Self::WeatherTurned { .. }
+                | Self::HeavyRain { .. }
         )
+    }
+
+    /// Whether a chain of causes that looks for an end stops here. What moved the
+    /// rival is in the log, but the choice was its own.
+    pub(crate) fn ends_chain(&self, is_end: fn(&Self) -> bool, has_causes: bool) -> bool {
+        is_end(self) && (!has_causes || matches!(self, Self::RivalDeed(_)))
     }
 }
 
@@ -546,7 +688,7 @@ impl EventLog {
         // The chain so far, and which of its causes each link tries next.
         let mut chain = vec![(start, 0)];
         while let Some((event, next)) = chain.last_mut() {
-            if is_end(&event.kind) && event.causes.is_empty() {
+            if event.kind.ends_chain(is_end, !event.causes.is_empty()) {
                 return Some(chain.iter().map(|(e, _)| e.id).collect());
             }
             let Some(cause) = event.causes.get(*next) else {

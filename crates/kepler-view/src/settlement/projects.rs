@@ -136,6 +136,11 @@ pub struct Yard {
 }
 
 impl Yard {
+    /// The ground round `half` of `frame`.
+    pub(super) fn round(frame: Transform, half: Vec2) -> Self {
+        Self { frame, half }
+    }
+
     /// A place along the front and sides, `t` in 0..1, and the way to the
     /// building from it, east and north.
     pub fn spot(&self, valley: &Valley, t: f32) -> ([f32; 2], [f32; 2]) {
@@ -525,7 +530,7 @@ fn setup(
     });
 }
 
-fn range(end: (f32, f32)) -> VisibilityRange {
+pub(super) fn range(end: (f32, f32)) -> VisibilityRange {
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: end.0..end.1,
@@ -533,7 +538,7 @@ fn range(end: (f32, f32)) -> VisibilityRange {
     }
 }
 
-fn beyond(start: (f32, f32)) -> VisibilityRange {
+pub(super) fn beyond(start: (f32, f32)) -> VisibilityRange {
     VisibilityRange {
         start_margin: start.0..start.1,
         end_margin: 1e6..1e6,

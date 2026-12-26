@@ -471,8 +471,11 @@ impl World {
     }
 
     /// Household that left at this tick and took no road: what it carries is
-    /// gone with it.
-    pub(crate) fn go_beyond(&mut self, home: HouseholdId) {
+    /// gone with it, and so are its people from the lists of the gods.
+    pub(crate) fn go_beyond(&mut self, home: HouseholdId, event: EventId) {
+        for p in self.household(home).members.clone() {
+            self.part_with(p, event);
+        }
         self.food
             .transfer(Food::Pantry(home), Food::CarriedOut, i64::MAX);
     }
@@ -599,7 +602,7 @@ impl World {
         };
         let event = self.emit_household(kind, &[], home);
         self.unpack(home, journey, event);
-        self.go_beyond(home);
+        self.go_beyond(home, event);
         event
     }
 

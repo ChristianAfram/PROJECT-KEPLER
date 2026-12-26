@@ -16,6 +16,7 @@ pub use look::label;
 pub mod actions;
 pub mod chart;
 pub mod chronicle;
+pub mod faith;
 pub mod feed;
 pub mod hints;
 pub mod inspector;
@@ -39,6 +40,8 @@ pub enum Selection {
     Event(EventId),
     /// Something the village built: its place in `Works::built`.
     Work(u32),
+    /// A shrine: its place in `Gods::shrines`.
+    Shrine(u32),
 }
 
 /// True while the pointer is over a panel, so the world must ignore it.
@@ -141,6 +144,8 @@ pub fn button(text: impl Into<String>) -> impl Bundle {
             padding: UiRect::axes(px(10), px(5)),
             border_radius: BorderRadius::all(px(7)),
             justify_content: JustifyContent::Center,
+            // A button made tall by its neighbours keeps its word in the middle.
+            align_items: AlignItems::Center,
             ..default()
         },
         BackgroundColor(theme::BUTTON),
@@ -294,6 +299,7 @@ impl Plugin for UiPlugin {
                 hints::HintsPlugin,
                 place::PlacePlugin,
                 tools::ToolsPlugin,
+                faith::FaithPlugin,
             ));
     }
 }
