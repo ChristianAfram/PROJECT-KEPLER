@@ -1,7 +1,7 @@
 # Progress
 
-**Milestone:** 0 to 4 are done (version 1.1). Now two tracks of `docs/PLAN.md`: version 1.2 Faith (`kepler/m5`, gates B1 to B7) and the test of the planet engine (`kepler/engine`, gates E1 to E4).
-**Next action:** on `kepler/m5` the orchestrator writes `gods.rs` and `faith.rs` (types, events, commands, ledger, save version 8), then hands out blame, rival, shrines and pages. On `kepler/engine` one agent writes `coarse.rs` against E1 and E2. No release in between: everything is published at once at the end (the human, 25 December 2026). PR #9 (1.1) is merged.
+**Milestone:** 0 to 4 are done (version 1.1, on `main`). Under way at the same time: 5 Faith (`kepler/m5`), 6 Blood (`m6/both`, `m6/view2`), 7 World (`kepler/engine`, `m7/*`), 9 Myth (`m9/tales`). The plan is `docs/PLAN.md`, the briefs are in `docs/briefs/`.
+**Next action:** merge the viewer and these docs into `kepler/m5` once its tests and the check of the review fixes are green, run B1 to B7, open its PR. Then `m6/both` with `m6/view2` (T1 to T5 and the old gates with gods and ties on), then milestone 7. No release in between: everything is published at once at the end (the human, 25 December 2026).
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -153,14 +153,16 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 78 | Planet engine: memory layout for 1.5 ms or less, `Settlements` as home of milestone 7 (`kepler/engine`) | opus | high | done: 1.39 ms a village and year over the full E1 (1.72 before), 640 MB, same outcome as before by hash; wall time 1,344 s on two threads of a crowded machine, so E1 is still open until the orchestrator runs it on an idle one |
 | 79 | M5 independent review (simulation, viewer, chronicle) | opus | medium | 15 findings, 3 must fix: lost faith cited the opposite reason, "wrongly" was sometimes false, the end screen came back; sent to rows 67 and 77 |
 | 80 | M7 ways between settlements, harbours, poorer places, climate of a site (`m7/planet`) | opus | high | done: ways that grow by use and fade, boats, 8,590 to 12,816 places per planet, planet version 2; whole sim and CLI suite green in the agent's run |
-| 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | running |
+| 81 | M7 viewer: the planet from orbit (`m7/globe`) | sonnet | medium | first form done: the orbit view is accepted from its pictures (304 viewer tests, agent's run); the ground from 5 to 200 km and the speed of a close view (0.2 to 0.35 s a square) are not good enough, second round running |
 | 82 | M7 founding: a world of counted villages on the planet, W2, then loads and roads (W6), towns (W5) (`m7/found` = `m7/planet` + `kepler/engine`) | opus | high | running |
 | 83 | M5 second review: belief, rival and shrines since the first (read only) | opus | medium | 13 findings, 4 must fix: thanks counted twice, thanks worth more than the deed cost, prayers and children citing false reasons; no fault in determinism, saves or books |
-| 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | running |
+| 87 | M5 the findings of row 83, and tests that catch them (`m5/fix`) | opus | high | done: 12 of 12 fixed, B2 to B5 green in the agent's run (rival ahead in 17 of 40, 13 before two ranges of its character were changed), log +52 % against the player's deeds only (was +61 %); merged into `kepler/m5` (b02a7ba), the orchestrator's own run is under way |
 | 88 | Belief, ties and lasting references in counted villages (`m7/belief`) | opus | high | running |
 | 84 | Design of 2.1 Ages: brief and gates (`docs/briefs/BRIEF_M8.md`) | opus | high | done and accepted; gates A1 to A7 are in `docs/GATES.md`; needs W2 and W6 merged and W3 measured. Belief as a mean in counted villages is built already in 2.0 |
 | 85 | Design of 2.3 Myth and 3.0 Flesh and stars: brief and gates (`docs/briefs/BRIEF_M9.md`) | opus | high | done and accepted; gates Y1 to Y4 and S1 to S5 are in `docs/GATES.md` |
 | 86 | M6 viewer on the finished belief system, teaches what the balance turned out to be (`m6/view2`) | sonnet | medium | running |
+| 89 | M5 check of the fixes of row 87 (read only) | opus | medium | running |
+| 90 | M9 stub for tales and lives, then R1 Tales: gates Y1 and Y2 in the four lands (`m9/tales`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
