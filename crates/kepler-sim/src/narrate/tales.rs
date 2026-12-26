@@ -297,17 +297,17 @@ fn changed(world: &World, id: TaleId, slot: Slot) -> String {
     };
     let value = |told| value(world, facts.about, told, slot);
     let says = match slot {
-        Slot::Doer => "that behind it was",
-        Slot::Hero => "the name of",
-        Slot::Number => "that it befell",
-        Slot::When => "that it was",
-        Slot::Place => "that it happened",
-        Slot::Lesson => "that",
+        Slot::Doer => "now has it that behind it was",
+        Slot::Hero => "now names",
+        Slot::Number => "now has it that it befell",
+        Slot::When => "now has it that it was",
+        Slot::Place => "now has it that it happened",
+        Slot::Lesson => "now teaches",
     };
     let (story, new) = (story_of(world, id), value(&now.telling));
     match value(&before.telling).as_str() {
-        "nobody" | "nothing" => format!("{story} now has it {says} {new}"),
-        old => format!("{story} now has it {says} {new}, and no longer {old}"),
+        "nobody" | "nothing" => format!("{story} {says} {new}"),
+        old => format!("{story} {says} {new}, and no longer {old}"),
     }
 }
 
