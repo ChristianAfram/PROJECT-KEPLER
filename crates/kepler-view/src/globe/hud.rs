@@ -82,7 +82,9 @@ fn loading(
     mut waited: Query<&mut Text, With<Waited>>,
 ) {
     // The first squares are wanted too; later ones arrive unnoticed.
-    let done = world.is_some() && (settled.0 || !overlay.is_empty());
+    // The planet of a world on disk is shown before its villages are read.
+    let read = many.as_ref().is_some_and(|m| m.is_being_read());
+    let done = world.is_some() && (settled.0 || read || !overlay.is_empty());
     if done {
         for entity in &shown {
             commands.entity(entity).despawn();
@@ -96,6 +98,8 @@ fn loading(
         let year = kepler_sim::clock::Date::at(many.snapshot.tick).year;
         let words = if many.snapshot.tick > 0 {
             format!("The villages have reached year {year}")
+        } else if read {
+            "Bringing back the land and its villages".to_string()
         } else {
             "Making a new land and its first four villages".to_string()
         };
@@ -596,7 +600,7 @@ fn steer(
     mut watched: ResMut<Watched>,
 ) {
     if acts.escape() {
-        // A world of many is left by its button: it is not kept.
+        // A world of many is left by its button.
         if many.is_some() {
             watched.0 = None;
         } else if chosen.0.is_some() {

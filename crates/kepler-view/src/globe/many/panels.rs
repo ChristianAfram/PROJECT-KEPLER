@@ -4,10 +4,11 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, observe};
-use kepler_sim::clock::{Date, Tick};
+use kepler_sim::clock::{Date, Tick, YEAR};
 use kepler_sim::homeland::Homeland;
 
 use super::draw::colour;
+use super::kept::Keeping;
 use super::living::{Pace, Page, Snapshot, Village};
 use super::runner::{Ask, Many};
 use super::{Night, Watched, visit};
@@ -24,8 +25,8 @@ use crate::ui::{Active, button, date_text, label, panel, theme};
 const NEWS_SHOWN: usize = 6;
 /// Daughters named on a page before the rest are only counted.
 const DAUGHTERS_SHOWN: usize = 8;
-/// Causes told on a page.
-const CAUSES_SHOWN: usize = 5;
+/// Causes or events told on a page under one heading.
+const LINES_SHOWN: usize = 6;
 const PAGE_WIDTH: f32 = 340.0;
 
 /// The words of the controls of time, their pace, key and what they do.
@@ -55,10 +56,15 @@ pub const PACES: [(&str, Pace, Act, &str); 5] = [
 #[derive(Component)]
 struct Head;
 
+/// In the place of the head while the villages are being read.
+#[derive(Component)]
+struct Reading;
+
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Line {
     Date,
     Numbers,
+    Kept,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -77,16 +83,23 @@ pub struct Card {
     daughters: usize,
     causes: usize,
     over: bool,
+    /// The latest of the great events.
+    great: Option<Tick>,
+    has_left: bool,
 }
 
 #[derive(Component)]
 struct Heads;
 
 #[derive(Component)]
-struct Curve(usize);
+struct Curve(i64);
 
 #[derive(Component)]
 struct Span;
+
+/// Who left for where.
+#[derive(Component)]
+struct Left;
 
 /// The pace to take up again after a pause.
 #[derive(Resource)]
@@ -125,6 +138,16 @@ pub fn numbers(snapshot: &Snapshot) -> String {
     words
 }
 
+/// How it stands with the file, in the words of the menu.
+pub fn kept_words(keeping: &Keeping) -> String {
+    match keeping {
+        Keeping::Not => "This world is not kept".into(),
+        Keeping::Until(None) => "Not saved yet".into(),
+        Keeping::Until(Some(tick)) => format!("Saved in year {}", year(*tick)),
+        Keeping::Failed => "It could not be saved".into(),
+    }
+}
+
 pub fn people_of(origin: Homeland) -> String {
     // The profile's word comes with its article: "the valley".
     format!("People of {}", origin.profile().place)
@@ -157,8 +180,36 @@ fn set_up(
     many: Option<Res<Many>>,
     world: Option<Res<Atlas>>,
     head: Query<(), With<Head>>,
+    reading: Query<Entity, With<Reading>>,
 ) {
-    let ready = many.is_some_and(|m| m.snapshot.ready);
+    let ready = many.as_ref().is_some_and(|m| m.snapshot.ready);
+    // Its planet is there first.
+    if many.is_some_and(|m| m.is_being_read()) && world.is_some() && reading.is_empty() {
+        commands.spawn((
+            OfGlobe,
+            Reading,
+            corner(Node {
+                left: px(16),
+                top: px(14),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                padding: UiRect::axes(px(14), px(8)),
+                border_radius: BorderRadius::all(px(10)),
+                ..default()
+            }),
+            BackgroundColor(theme::PANEL.with_alpha(0.72)),
+            GlobalZIndex(25),
+            children![
+                capitals("A world of many", theme::TITLE, theme::INK),
+                label("Bringing back its villages", theme::BODY, theme::SOFT),
+            ],
+        ));
+    }
+    if ready {
+        for entity in &reading {
+            commands.entity(entity).despawn();
+        }
+    }
     if !ready || world.is_none() || !head.is_empty() {
         return;
     }
@@ -182,6 +233,7 @@ fn set_up(
             capitals("A world of many", theme::TITLE, theme::INK),
             (Line::Date, label("", theme::BODY, theme::ACTIVE)),
             (Line::Numbers, label("", theme::SMALL, theme::SOFT)),
+            (Line::Kept, label("", theme::SMALL, theme::QUIET)),
         ],
     ));
 
@@ -381,6 +433,7 @@ fn tell(
         let words = match line {
             Line::Date => date_text(snapshot.tick),
             Line::Numbers => numbers(snapshot),
+            Line::Kept => kept_words(&snapshot.keeping),
         };
         if text.0 != words {
             text.0 = words;
@@ -576,6 +629,10 @@ fn build(
         label(people_of(village.origin), theme::SMALL, theme::QUIET),
         ChildOf(card),
     ));
+    for (name, until) in &page.once {
+        let words = format!("Called {name} until year {}", year(*until));
+        commands.spawn((label(words, theme::SMALL, theme::QUIET), ChildOf(card)));
+    }
     commands.spawn((
         Heads,
         label(heads_words(village), theme::TITLE, theme::INK),
@@ -634,9 +691,9 @@ fn build(
             ));
         }
     }
-    commands.spawn((heading("People, as watched"), ChildOf(card)));
+    commands.spawn((heading("People"), ChildOf(card)));
     let curve = commands
-        .spawn((Curve(page.history.len()), Node::default(), ChildOf(card)))
+        .spawn((Curve(snapshot.tick / YEAR), Node::default(), ChildOf(card)))
         .id();
     draw_curve(commands, images, curve, village, page);
     commands.spawn((
@@ -650,6 +707,7 @@ fn build(
     ));
     for (words, chain) in [
         ("How it came to be", &page.causes),
+        ("What it remembers", &page.great),
         ("Why it was left", &page.end),
     ] {
         // A first village's founding says no more than stands above.
@@ -657,7 +715,7 @@ fn build(
             continue;
         }
         commands.spawn((heading(words), ChildOf(card)));
-        for (tick, sentence) in chain.iter().take(CAUSES_SHOWN) {
+        for (tick, sentence) in chain.iter().take(LINES_SHOWN) {
             commands.spawn((
                 Node {
                     column_gap: px(8),
@@ -683,6 +741,13 @@ fn build(
                 ],
             ));
         }
+    }
+    if let Some(left) = &page.left {
+        commands.spawn((
+            Left,
+            label(left.clone(), theme::SMALL, theme::QUIET),
+            ChildOf(card),
+        ));
     }
     let at = village.at;
     commands.spawn((
@@ -734,6 +799,7 @@ fn page(
     cards: Query<(Entity, &Card)>,
     mut heads: Query<&mut Text, (With<Heads>, Without<Span>)>,
     mut spans: Query<&mut Text, (With<Span>, Without<Heads>)>,
+    mut left: Query<&mut Text, (With<Left>, Without<Heads>, Without<Span>)>,
     mut curves: Query<(Entity, &mut Curve)>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
@@ -762,6 +828,8 @@ fn page(
         daughters: page.daughters.len(),
         causes: page.causes.len() + page.end.len(),
         over: village.over.is_some(),
+        great: page.great.iter().map(|g| g.0).max(),
+        has_left: page.left.is_some(),
     };
     if cards.iter().all(|(_, card)| *card != key) {
         for (entity, _) in &cards {
@@ -782,9 +850,16 @@ fn page(
             text.0 = words;
         }
     }
+    for mut text in &mut left {
+        if let Some(words) = page.left.as_ref().filter(|w| **w != text.0) {
+            text.0 = words.clone();
+        }
+    }
     for (entity, mut curve) in &mut curves {
-        if curve.0 != page.history.len() {
-            curve.0 = page.history.len();
+        // Long ago there is not a point for every year.
+        let years = snapshot.tick / YEAR;
+        if curve.0 != years {
+            curve.0 = years;
             draw_curve(&mut commands, &mut images, entity, village, page);
         }
     }

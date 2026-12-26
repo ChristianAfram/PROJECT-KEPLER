@@ -7,14 +7,17 @@
 //!
 //! Every world is one file `NAME.kepler`, the same as the command line's. Beside
 //! it lie `NAME.card`, what the menu shows without reading the world, and
-//! `NAME.kepler.bak`, the save before the last.
+//! `NAME.kepler.bak`, the save before the last. A world of many villages is a file
+//! `NAME.many` with the same beside it; it is lived and written by a thread of its own,
+//! see [`crate::globe::many::kept`].
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
@@ -25,12 +28,15 @@ use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
 use kepler_sim::{Homeland, Realm, Roads, Tradition, WithGods};
 
 use super::{Held, THREADS, Timeline};
+use crate::globe::many::Many;
+use crate::globe::many::kept::{self, Keeper, Told, is_many};
 use crate::notebook::{self, Lines};
 use crate::screen::Screen;
 use crate::settings::Settings;
 use crate::ui::chronicle;
 
 const ENDING: &str = "kepler";
+pub(crate) const ENDING_OF_MANY: &str = "many";
 const NOTE: &str = "note.";
 /// Years of history a new world may have before the player sees it.
 pub const PASTS: [i64; 4] = [0, 5, 20, 50];
@@ -44,6 +50,8 @@ pub struct Card {
     pub shown: Homeland,
     pub tick: Tick,
     pub people: usize,
+    /// In a world of many: where anybody lives.
+    pub villages: Option<u32>,
     /// Real time of the save, seconds since 1970.
     pub saved: u64,
     /// What others keep with this world, see [`Here::notes`].
@@ -67,6 +75,9 @@ impl Card {
         ] {
             lines.insert(key.into(), value);
         }
+        if let Some(villages) = self.villages {
+            lines.insert("villages".into(), villages.to_string());
+        }
         lines
     }
 
@@ -77,6 +88,7 @@ impl Card {
             shown: lines.get("shown")?.parse().ok()?,
             tick: lines.get("tick")?.parse().ok()?,
             people: lines.get("people")?.parse().ok()?,
+            villages: lines.get("villages").and_then(|v| v.parse().ok()),
             saved: lines.get("saved")?.parse().ok()?,
             notes: lines
                 .iter()
@@ -95,6 +107,26 @@ pub struct Entry {
     /// `None` for a world of the command line, or whose card is lost.
     pub card: Option<Card>,
     pub has_backup: bool,
+}
+
+/// What the menu shows of a world of many.
+pub(crate) fn keep_card_of_many(
+    path: &Path,
+    name: &str,
+    about: &kepler_sim::continent::keep::Card,
+) -> std::io::Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let card = Card {
+        name: name.into(),
+        seed: about.seed,
+        shown: Homeland::default(),
+        tick: about.tick,
+        people: usize::try_from(about.people).unwrap_or(0),
+        villages: Some(about.living),
+        saved: now.map_or(0, |d| d.as_secs()),
+        notes: Lines::new(),
+    };
+    notebook::write(&card_of(path), &card.lines())
 }
 
 /// The world being played. Without a path nobody keeps it, like the one behind
@@ -186,6 +218,8 @@ pub struct Worlds {
     pub saves: u32,
     /// The file the last of them wrote.
     last: Option<PathBuf>,
+    /// What the threads of worlds of many say of their files.
+    many: (Sender<Told>, Mutex<Receiver<Told>>),
 }
 
 impl Default for Worlds {
@@ -196,8 +230,10 @@ impl Default for Worlds {
 
 impl Worlds {
     pub fn at(folder: PathBuf) -> Self {
+        let (tell, told) = channel();
         Self {
             folder,
+            many: (tell, Mutex::new(told)),
             opening: None,
             ready: None,
             saving: None,
@@ -222,7 +258,7 @@ impl Worlds {
         };
         let mut entries: Vec<_> = files
             .filter_map(|file| Some(file.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|e| e == ENDING))
+            .filter(|path| path.extension().is_some_and(|e| e == ENDING) || is_many(path))
             // What a broken-off save leaves behind starts with a dot.
             .filter(|path| !file_name(path).starts_with('.'))
             .map(|path| {
@@ -296,6 +332,61 @@ impl Worlds {
                 },
             })
         });
+    }
+
+    /// A new world of many, kept from the start.
+    pub fn found_many(&self, seed: u64, name: &str) -> Many {
+        let path = self.folder.join(format!(
+            "{}.{ENDING_OF_MANY}",
+            free_name(&self.folder, &file_stem(name))
+        ));
+        Many::found(seed, self.keeper(path, tidy(name)))
+    }
+
+    /// The world of many in this file. If it cannot be read, the failure is told like
+    /// any other.
+    pub fn open_many(&mut self, path: &Path) -> Many {
+        self.failure = None;
+        self.refused = false;
+        let lines = notebook::read(&card_of(path)).unwrap_or_default();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = Card::from_lines(&lines).map_or(stem.into(), |c| c.name);
+        Many::open(self.keeper(path.to_path_buf(), name))
+    }
+
+    fn keeper(&self, path: PathBuf, name: String) -> Keeper {
+        let every = Duration::from_secs(60 * u64::from(Settings::default().autosave_min));
+        Keeper::new(path, name, every, self.many.0.clone())
+    }
+
+    /// Put the save before the last in the place of a damaged one, which is put aside.
+    pub fn restore_many(&mut self, path: &Path) -> bool {
+        let restored = restore(path);
+        self.failure = restored.as_ref().err().map(Failure::new);
+        restored.is_ok()
+    }
+
+    /// Whether a world of many could not be opened.
+    pub(crate) fn hear_of_many(&mut self) -> bool {
+        let mut not_opened = false;
+        let told = self.many.1.get_mut();
+        for told in told.unwrap_or_else(PoisonError::into_inner).try_iter() {
+            match told {
+                Told::Saved(path) => {
+                    self.saves += 1;
+                    self.last = Some(path);
+                }
+                Told::NotSaved(words) => self.failure = Some(Failure::new(words)),
+                Told::NotOpened(path, words) => {
+                    not_opened = true;
+                    self.failure = Some(Failure {
+                        words,
+                        backup_of: backup_of(&path).exists().then_some(path),
+                    });
+                }
+            }
+        }
+        not_opened
     }
 
     /// Open a world from a file.
@@ -390,14 +481,23 @@ impl Worlds {
 
     /// Put a world aside: out of the list, into the folder `removed`.
     pub fn remove(&mut self, entry: &Entry) -> std::io::Result<()> {
+        // One just left may still be written, and would come back.
+        if is_many(&entry.path) {
+            kept::join(Some(&entry.path));
+        }
         let aside = self.folder.join("removed");
         fs::create_dir_all(&aside)?;
         let stem = entry.path.file_stem().unwrap_or_default().to_os_string();
         let stem = free_name(&aside, &stem.to_string_lossy());
+        let ending = if is_many(&entry.path) {
+            ENDING_OF_MANY
+        } else {
+            ENDING
+        };
         for (from, ending) in [
-            (backup_of(&entry.path), "kepler.bak"),
-            (card_of(&entry.path), "card"),
-            (entry.path.clone(), ENDING),
+            (backup_of(&entry.path), format!("{ending}.bak")),
+            (card_of(&entry.path), "card".into()),
+            (entry.path.clone(), ending.into()),
         ] {
             if from.exists() {
                 fs::rename(from, aside.join(format!("{stem}.{ending}")))?;
@@ -473,6 +573,7 @@ impl Snapshot {
             shown: worlds[self.shown].homeland,
             tick: worlds[0].tick,
             people: worlds.iter().map(|w| w.residents.len()).sum(),
+            villages: None,
             saved: now.map_or(0, |d| d.as_secs()),
             notes: self.notes.clone(),
         }
@@ -614,7 +715,7 @@ fn file_name(path: &Path) -> String {
         .into()
 }
 
-fn with_ending(path: &Path, ending: &str) -> PathBuf {
+pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut name = OsString::from(path.as_os_str());
     name.push(ending);
     name.into()
@@ -658,7 +759,7 @@ fn file_stem(name: &str) -> String {
 /// `stem`, or with the first number that is not taken in `folder`.
 fn free_name(folder: &Path, stem: &str) -> String {
     let taken = |name: &str| {
-        [ENDING, "kepler.bak"]
+        [ENDING, "kepler.bak", ENDING_OF_MANY, "many.bak"]
             .iter()
             .any(|ending| folder.join(format!("{name}.{ending}")).exists())
     };
@@ -677,8 +778,19 @@ fn collect(
     mut worlds: ResMut<Worlds>,
     timeline: Res<Timeline>,
     here: Res<Here>,
+    screen: Option<ResMut<Screen>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let w = worlds.bypass_change_detection();
+    let saves = w.saves;
+    if w.hear_of_many()
+        && let Some(mut screen) = screen
+    {
+        screen.set_if_neq(Screen::Title);
+    }
+    if w.saves != saves {
+        worlds.set_changed();
+    }
     let w = worlds.bypass_change_detection();
     if let Some(done) = w
         .opening

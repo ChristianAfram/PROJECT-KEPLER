@@ -993,4 +993,28 @@ fn the_title_begins_a_world_of_many_apart_from_the_valley() {
             .world()
             .contains_resource::<crate::globe::many::Many>()
     );
+    // Left before it stood, and yet the title offers to go on with it.
+    game.app
+        .world_mut()
+        .remove_resource::<crate::globe::many::Many>();
+    game.app.insert_resource(Screen::Title);
+    let mut waited = 0;
+    while !game.texts().contains("Continue: ") {
+        waited += 1;
+        assert!(waited < 12_000, "it is not on the title");
+        std::thread::sleep(Duration::from_millis(10));
+        game.update();
+    }
+    let entry = game.worlds().list().remove(0);
+    let name = entry.name.clone();
+    assert!(game.texts().contains(&format!("Continue: {name}")));
+    assert_eq!(entry.card.and_then(|c| c.villages), Some(4));
+    game.press(Do::Worlds);
+    assert!(game.texts().contains("4 villages, "));
+    game.key(KeyCode::Escape);
+    game.press(Do::Continue);
+    game.settle();
+    assert_eq!(game.screen(), Screen::Planet);
+    let many = game.app.world().resource::<crate::globe::many::Many>();
+    assert!(many.planet.is_some(), "that of the file");
 }

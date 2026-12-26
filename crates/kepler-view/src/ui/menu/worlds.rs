@@ -117,8 +117,13 @@ pub(super) fn since(seconds: u64) -> String {
 fn about(entry: &Entry, now: u64) -> String {
     match &entry.card {
         Some(card) => format!(
-            "{}, {} people, saved {}",
+            "{}, {}{} people, saved {}",
             date_text(card.tick),
+            match card.villages {
+                Some(1) => "a village, ".into(),
+                Some(villages) => format!("{villages} villages, "),
+                None => String::new(),
+            },
             card.people,
             since(now.saturating_sub(card.saved))
         ),

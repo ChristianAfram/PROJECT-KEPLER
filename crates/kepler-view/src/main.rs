@@ -7,13 +7,14 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
+use kepler_sim::continent::keep::Card;
 use kepler_sim::{Homeland, WithGods};
-use kepler_view::bridge::worlds::install_file;
+use kepler_view::bridge::worlds::{Worlds, install_file};
 use kepler_view::bridge::{Moment, install, install_realm, realm_among, world_among};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::globe::Start;
-use kepler_view::globe::many::{Many, Night};
+use kepler_view::globe::many::{Many, Night, kept};
 use kepler_view::quality::{Quality, Setting};
 use kepler_view::screen::Screen;
 use kepler_view::settings;
@@ -24,7 +25,8 @@ use kepler_view::ui::Selection;
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Play the world in this file, of the viewer or of the command line.
+    /// Play the world in this file, of the viewer or of the command line; a world
+    /// of many villages ends in `.many`.
     #[arg(long, conflicts_with_all = ["seed", "alone", "years"])]
     world: Option<PathBuf>,
     /// Look at the planet of the world's seed from orbit.
@@ -35,7 +37,7 @@ struct Args {
     #[arg(long, conflicts_with_all = ["title", "planet"])]
     many: Option<u32>,
     /// Look at the world of many by night.
-    #[arg(long, requires = "many")]
+    #[arg(long)]
     night: bool,
     /// Where the eye starts over the planet: latitude, longitude, height in
     /// kilometres, and if wished the heading and the tilt in degrees.
@@ -240,7 +242,8 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    if let Some(path) = &args.world {
+    let of_many = args.world.as_ref().filter(|path| kept::is_many(path));
+    if let Some(path) = args.world.as_ref().filter(|_| of_many.is_none()) {
         if let Err(why) = install_file(&mut app, path, args.speed) {
             eprintln!("{}: {why}", path.display());
             return AppExit::error();
@@ -255,11 +258,25 @@ fn main() -> AppExit {
     settings::install(&mut app, unattended);
     if title {
         app.insert_resource(Screen::Title);
-    } else if args.planet || args.many.is_some() {
+    } else if args.planet || args.many.is_some() || of_many.is_some() {
         app.insert_resource(Screen::Planet);
     }
-    if let Some(years) = args.many {
-        let mut many = Many::start(args.seed, years);
+    let many = match (of_many, args.many) {
+        (Some(path), _) => {
+            if let Err(why) = Card::read(path).and_then(|card| card.can_be_opened()) {
+                eprintln!("{}: {why}", path.display());
+                return AppExit::error();
+            }
+            // Its reports come to the program's own list of worlds.
+            let mut worlds = Worlds::default();
+            let many = worlds.open_many(path);
+            app.insert_resource(worlds);
+            Some(many)
+        }
+        (None, Some(years)) => Some(Many::start(args.seed, years)),
+        (None, None) => None,
+    };
+    if let Some(mut many) = many {
         if unattended {
             many.wait();
         }
@@ -274,18 +291,23 @@ fn main() -> AppExit {
     let kept = kept.and_then(|settings| settings.quality);
     app.insert_resource(Setting::new(quality.map_or(kept, Choice::fixed)));
     app.insert_resource(Tour(args.visit));
-    app.add_plugins(
-        DefaultPlugins
-            .set(window)
-            .set(render)
-            .set(kepler_view::scans::asset_plugin()),
-    )
-    .insert_resource(Rig::at(view))
-    .insert_resource(Capture {
-        frames: args.frames,
-        shot: args.shot,
-    })
-    .insert_resource(selection)
-    .add_plugins(kepler_view::ViewPlugins)
-    .run()
+    let end = app
+        .add_plugins(
+            DefaultPlugins
+                .set(window)
+                .set(render)
+                .set(kepler_view::scans::asset_plugin()),
+        )
+        .insert_resource(Rig::at(view))
+        .insert_resource(Capture {
+            frames: args.frames,
+            shot: args.shot,
+        })
+        .insert_resource(selection)
+        .add_plugins(kepler_view::ViewPlugins)
+        .run();
+    // What was being watched is written before the program is gone.
+    drop(app);
+    kept::wait_for_all();
+    end
 }

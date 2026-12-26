@@ -17,9 +17,12 @@ use kepler_sim::clock::{DAY, HOUR, YEAR};
 use super::camera::{GlobeView, LENS, Orbit};
 use super::{Atlas, GlobeCamera, Hour, LAYER, OfGlobe, Start, lod, up};
 use crate::bridge::Phase;
+use crate::settings::Settings;
 
 pub mod draw;
+pub mod kept;
 pub mod living;
+mod news;
 mod panels;
 pub mod runner;
 
@@ -136,6 +139,22 @@ fn adopt(
         if let (Some(orbit), Some(v)) = (orbit.as_mut(), snapshot.villages.get(village as usize)) {
             visit(orbit, v.at);
         }
+    }
+}
+
+/// Tell the thread how often the player wants worlds saved.
+fn save_every(many: Option<Res<Many>>, settings: Option<Res<Settings>>) {
+    if let (Some(many), Some(settings)) = (many, settings)
+        && (many.is_added() || settings.is_changed())
+    {
+        many.ask(Ask::SaveEvery(settings.autosave_min));
+    }
+}
+
+/// When the program ends the world is let go, so that its thread writes it.
+fn let_go(mut commands: Commands, mut ends: MessageReader<AppExit>) {
+    if ends.read().next().is_some() {
+        commands.remove_resource::<Many>();
     }
 }
 
@@ -274,7 +293,8 @@ impl Plugin for ManyPlugin {
                 )
                     .in_set(Phase::Show),
             )
-            .add_systems(Update, watch.after(Phase::Show))
+            .add_systems(Update, (watch.after(Phase::Show), save_every))
+            .add_systems(Last, let_go)
             .add_plugins(panels::PanelsPlugin);
     }
 }

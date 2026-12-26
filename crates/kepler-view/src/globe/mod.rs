@@ -218,7 +218,7 @@ fn open_close(
         }
         commands.remove_resource::<Scene>();
         commands.remove_resource::<Atlas>();
-        // A world of many is not kept: its thread ends with it.
+        // The thread of a world of many writes it to disk, and ends.
         commands.remove_resource::<many::Many>();
         if let Some(mut watched) = watched {
             watched.0 = None;
@@ -285,7 +285,10 @@ fn prepare(
     };
     let seed = match &many {
         // The thread says which planet its villages found room on.
-        Some(many) if many.snapshot.villages.is_empty() => return,
+        Some(many) if many.snapshot.villages.is_empty() => match many.planet {
+            Some(seed) => seed,
+            None => return,
+        },
         Some(many) => many.snapshot.seed,
         None => timeline.as_ref().map_or(7, |t| t.seed()),
     };
