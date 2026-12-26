@@ -393,6 +393,58 @@ fn a_story_is_put_in_its_own_words_and_answered() {
 }
 
 #[test]
+fn what_is_personal_comes_first_on_at_most_five_lines() {
+    let mut app = game(village());
+    let who = somebody(world(&app));
+    take_up(&mut app, who);
+    for person in page::roster(world(&app), who) {
+        app.world_mut()
+            .resource_mut::<Life>()
+            .wanted
+            .push(Do::Person(person));
+        steps(&mut app, 3);
+        let panel = page::page(life(&app), world(&app)).panel.expect("open");
+        let lines = panel.rows.len() + usize::from(panel.more > 0);
+        assert!(lines <= AT_ONCE, "{:?}", panel.rows);
+        // The lines that open a list come last, and none of their own kind
+        // stands beside them.
+        let mut groups = 0;
+        for row in &panel.rows {
+            match row.what {
+                Do::Group(_) => groups += 1,
+                Do::Choose(choice, _) if words::Group::of(choice).is_none() => {
+                    assert_eq!(groups, 0, "{:?}", panel.rows);
+                }
+                _ => {}
+            }
+        }
+        let group = panel.rows.iter().find_map(|r| match r.what {
+            Do::Group(g) => Some(g),
+            _ => None,
+        });
+        if let Some(group) = group {
+            app.world_mut()
+                .resource_mut::<Life>()
+                .wanted
+                .push(Do::Group(group));
+            steps(&mut app, 3);
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(life(&app).open, Some(person), "Escape leads back");
+            let back = page::page(life(&app), world(&app)).panel.expect("open");
+            assert!(!back.within);
+        }
+    }
+    let long =
+        "in year 3 at the river, many went hungry; Ada Holm died of it; the rival god sent it";
+    let short = words::cut(long).expect("cut");
+    assert!(
+        short.chars().count() <= 75 && short.ends_with('\u{2026}'),
+        "{short}"
+    );
+    assert_eq!(words::cut("Ask Ada to marry you"), None);
+}
+
+#[test]
 fn courting_is_never_offered_to_or_by_anybody_under_18() {
     let sim = village();
     let world = sim.world();

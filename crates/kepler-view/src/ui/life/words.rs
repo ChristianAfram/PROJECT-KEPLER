@@ -4,7 +4,7 @@
 //! given that the simulation did not give.
 
 use kepler_sim::clock::{Date, HOUR, Season, Tick};
-use kepler_sim::events::{DeathReason, EventKind};
+use kepler_sim::events::{DeathReason, EventKind, Reason};
 use kepler_sim::life::{self, Choice, Evening, LIVED_FROM, Larder, Met, Open, Relation};
 use kepler_sim::narrate;
 use kepler_sim::people::{Occupation, Sex, Status};
@@ -95,6 +95,46 @@ impl Names<'_> {
         }
     }
 
+    /// What weighed most, as the simulation logged it with the answer. `asked`
+    /// is who answered.
+    fn why(&self, asked: PersonId, choice: Choice, reason: Reason) -> String {
+        let person = self.world.person(asked);
+        let (she, her, herself) = match person.sex {
+            Sex::Female => ("She", "her", "she"),
+            Sex::Male => ("He", "his", "he"),
+        };
+        let them = match person.sex {
+            Sex::Female => "her",
+            Sex::Male => "him",
+        };
+        match reason {
+            Reason::Unmoved => {
+                format!("Nothing about the two of you tipped it: {herself} simply chose so.")
+            }
+            Reason::Feud => format!("Your house and {her} house are at feud."),
+            Reason::Likes => format!("{she} is fond of you."),
+            Reason::Dislikes => format!("{she} does not care for you."),
+            Reason::LovesAnother => format!("{} heart is with somebody else.", capital(her)),
+            Reason::Proud => format!("{she} is too proud to be easily asked."),
+            Reason::Generous => format!("{she} is open-handed by nature."),
+            Reason::NoRoom => match choice {
+                Choice::Trade(t) => {
+                    format!("There are {} enough already.", trades(t))
+                }
+                _ => "There is no room for it.".into(),
+            },
+            Reason::Regarded => "People here think well of you.".into(),
+            Reason::LittleRegard => "Your word does not carry far here.".into(),
+            Reason::AskedAgain => format!("You have asked {them} often of late."),
+            Reason::Restless => format!("{she} was restless already."),
+            Reason::Trouble => format!("{} house has been struggling.", capital(her)),
+            Reason::Refused => "One of you had made it clear it would not be.".into(),
+            Reason::Promised => "One of you is promised to somebody else.".into(),
+            Reason::TooStubborn => format!("{she} is too stubborn to make peace."),
+            Reason::HouseStays => format!("{} house has decided to stay.", capital(her)),
+        }
+    }
+
     /// What became of a choice, from what was logged by it: the events since its
     /// command was given. `None` if none of them is about it.
     pub fn answer<'e>(
@@ -109,8 +149,12 @@ impl Names<'_> {
                 EventKind::CommandRefused { why, .. } => {
                     return Some(format!("Nothing came of it: {}.", why.words()));
                 }
-                EventKind::Answered { yes: granted, .. } => {
-                    let who = event.people.first().map(|p| self.person(*p));
+                EventKind::Answered {
+                    yes: granted,
+                    reason,
+                    ..
+                } => {
+                    let who = event.people.first().map(|p| (*p, *reason));
                     let list = if *granted { &mut yes } else { &mut no };
                     list.extend(who);
                 }
@@ -123,21 +167,32 @@ impl Names<'_> {
         }
         let whom = to.map_or_else(|| "them".into(), |p| self.person(p));
         if !yes.is_empty() || !no.is_empty() {
-            return Some(match choice {
+            let named = |all: &[(PersonId, Reason)]| {
+                listed(&all.iter().map(|a| self.person(a.0)).collect::<Vec<_>>())
+            };
+            let said = match choice {
                 Choice::LeadOut => {
-                    let come = (!yes.is_empty()).then(|| format!("{} will come.", listed(&yes)));
-                    let stay = (!no.is_empty()).then(|| format!("{} said no.", listed(&no)));
-                    let both: Vec<String> = come.into_iter().chain(stay).collect();
-                    both.join(" ")
+                    let come = (!yes.is_empty()).then(|| format!("{} will come.", named(&yes)));
+                    let stay = no.iter().map(|&(p, why)| {
+                        let why = self.why(p, choice, why);
+                        format!("{} said no. {why}", self.person(p))
+                    });
+                    let all: Vec<String> = come.into_iter().chain(stay).collect();
+                    return Some(all.join(" "));
                 }
-                Choice::Tell { .. } if yes.is_empty() => format!("{whom} would not have it so."),
-                Choice::Tell { .. } => format!("{whom} will tell it your way now."),
                 _ if yes.is_empty() => format!("{whom} said no."),
+                Choice::Tell { .. } => format!("{whom} will tell it your way now."),
                 Choice::Court(_) => format!("{whom} said yes. You are promised to each other."),
                 Choice::Trade(t) => format!("{whom} agreed to teach you {}.", to_learn(t)),
                 Choice::Forgive(_) => format!("{whom} took your hand. There is peace."),
                 Choice::SpeakForWork(work) => format!("{whom} will back {}.", a_work(work)),
                 _ => format!("{whom} agreed to stand by you."),
+            };
+            let first = yes.first().or(no.first());
+            let why = first.map(|&(p, why)| self.why(p, choice, why));
+            return Some(match why {
+                Some(why) => format!("{said} {why}"),
+                None => said,
             });
         }
         Some(match choice {
@@ -153,6 +208,24 @@ impl Names<'_> {
             Choice::LeadOut => "Nobody there was ready to leave with you.".into(),
             _ => "It is done.".into(),
         })
+    }
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    let first = chars.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(chars).collect()
+}
+
+fn trades(trade: Occupation) -> &'static str {
+    match trade {
+        Occupation::Farmer => "farmers",
+        Occupation::Woodcutter => "woodcutters",
+        Occupation::Crafter => "crafters",
+        Occupation::Hunter => "hunters",
+        Occupation::Fisher => "fishers",
+        Occupation::Herder => "herders",
+        Occupation::Child | Occupation::Elder => "hands",
     }
 }
 
@@ -234,24 +307,70 @@ pub fn about(met: &Met) -> String {
     line
 }
 
+/// Kinds of choice that are many, and open a short list of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Tales,
+    Works,
+    Customs,
+}
+
+impl Group {
+    pub const ALL: [Self; 3] = [Self::Tales, Self::Works, Self::Customs];
+
+    pub fn of(choice: Choice) -> Option<Self> {
+        match choice {
+            Choice::Tell { .. } => Some(Self::Tales),
+            Choice::SpeakForWork(_) => Some(Self::Works),
+            Choice::SpeakForCustom(_) => Some(Self::Customs),
+            _ => None,
+        }
+    }
+
+    /// The one line that opens them.
+    pub fn line(self, whom: &str) -> String {
+        match self {
+            Self::Tales => format!("Tell {whom} a story \u{2026}"),
+            Self::Works => format!("Ask {whom} to back a building \u{2026}"),
+            Self::Customs => "Speak about how the village lives \u{2026}".into(),
+        }
+    }
+}
+
+/// What is personal comes first: help, quarrel, court, peace, then the rest.
 fn weight(choice: Choice) -> u8 {
     match choice {
-        Choice::Court(_) => 0,
-        Choice::Trade(_) => 1,
-        Choice::Give(_) => 2,
-        Choice::Tell { change: None, .. } => 3,
-        Choice::Forgive(_) => 3,
-        Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) => 4,
-        Choice::Refuse(_) => 5,
-        Choice::Deny(_) => 6,
-        Choice::Quarrel(_) => 7,
-        Choice::Stay => 8,
-        Choice::Go => 9,
-        Choice::LeadOut => 10,
-        Choice::Pray(_) => 11,
-        Choice::TurnAway(_) => 12,
+        Choice::Give(_) => 0,
+        Choice::Deny(_) => 1,
+        Choice::Quarrel(_) => 2,
+        Choice::Court(_) => 3,
+        Choice::Refuse(_) => 4,
+        Choice::Forgive(_) => 5,
+        Choice::Trade(_) => 6,
+        Choice::Stay => 7,
+        Choice::Go => 8,
+        Choice::LeadOut => 9,
+        Choice::Pray(_) => 10,
+        Choice::TurnAway(_) => 11,
+        Choice::Tell { change: None, .. } => 12,
         Choice::Tell { .. } => 13,
+        Choice::SpeakForWork(_) => 14,
+        Choice::SpeakForCustom(_) => 15,
     }
+}
+
+/// The most of a long sentence that is shown until it is looked at: two lines.
+const TWO_LINES: usize = 74;
+
+/// A long sentence cut at a word, `None` if it fits.
+pub fn cut(words: &str) -> Option<String> {
+    let (end, _) = words.char_indices().nth(TWO_LINES)?;
+    let head = &words[..end];
+    let head = head.rfind(' ').map_or(head, |at| &head[..at]);
+    Some(format!(
+        "{}\u{2026}",
+        head.trim_end_matches([',', ';', ':'])
+    ))
 }
 
 /// What concerns nobody who stands there in particular.

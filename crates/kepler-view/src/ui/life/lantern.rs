@@ -1,0 +1,86 @@
+//! A lantern on a post in the middle of an evening, once the light goes. It is the
+//! viewer's (`approximate`): it lights faces without turning night into day.
+
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+
+use crate::bridge::Timeline;
+use crate::crowd::Gathering;
+use crate::space;
+
+/// Below this height of the sun, as the upward part of the way to it, it is lit.
+const DUSK: f32 = 0.16;
+const POST_M: f32 = 2.1;
+const LUMENS: f32 = 45_000.0;
+const RANGE_M: f32 = 14.0;
+/// The light of the flame behind its panes.
+const FLAME: LinearRgba = LinearRgba::rgb(5.0, 2.4, 0.6);
+
+#[derive(Component)]
+pub(super) struct Lantern;
+
+pub(super) fn light(
+    mut commands: Commands,
+    timeline: Res<Timeline>,
+    gathering: Option<Res<Gathering>>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+    standing: Query<Entity, With<Lantern>>,
+) {
+    let Some(gathering) = gathering.filter(|g| g.is_changed()) else {
+        return;
+    };
+    for entity in &standing {
+        commands.entity(entity).despawn();
+    }
+    let (Some(circle), Some(mut meshes), Some(mut materials)) =
+        (gathering.0.as_ref(), meshes, materials)
+    else {
+        return;
+    };
+    let sun = crate::sky::sun_direction(timeline.world().tick as f64);
+    if sun.y > DUSK {
+        return;
+    }
+    let foot = space::ground(timeline.valley(), circle.middle);
+    let wood = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.16, 0.11, 0.07),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    let pane = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.9, 0.7, 0.4),
+        emissive: FLAME,
+        ..default()
+    });
+    let lantern = commands
+        .spawn((
+            Lantern,
+            Transform::from_translation(foot),
+            Visibility::default(),
+        ))
+        .id();
+    let mut part = |size: Vec3, height: f32, material: &Handle<StandardMaterial>| {
+        commands.spawn((
+            Mesh3d(meshes.add(Cuboid::from_size(size))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(0.0, height, 0.0),
+            NotShadowCaster,
+            ChildOf(lantern),
+        ));
+    };
+    part(Vec3::new(0.09, POST_M, 0.09), POST_M / 2.0, &wood);
+    part(Vec3::new(0.18, 0.26, 0.18), POST_M + 0.13, &pane);
+    part(Vec3::new(0.26, 0.05, 0.26), POST_M + 0.29, &wood);
+    commands.spawn((
+        PointLight {
+            color: Color::srgb(1.0, 0.68, 0.38),
+            intensity: LUMENS,
+            range: RANGE_M,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.0, POST_M + 0.15, 0.0),
+        ChildOf(lantern),
+    ));
+}

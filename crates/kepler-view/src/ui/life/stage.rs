@@ -20,16 +20,19 @@ const AROUND: u32 = 24;
 const RING_M: f32 = 3.0;
 
 /// How far behind the middle, and to its side, whoever is lived in stands.
-const MINE_BACK_M: f32 = 2.4;
-const MINE_SIDE_M: f32 = 2.3;
-/// The others: most in a row, between two of them, from row to row, and where the
-/// first row is.
-const IN_ROW: usize = 6;
-const APART_M: f32 = 1.35;
-const ROW_M: f32 = 1.7;
-const FIRST_ROW_M: f32 = 1.2;
-/// How far the ends of a row come forward, to close the group.
-const BOW: f32 = 0.09;
+const MINE_BACK_M: f32 = 2.2;
+const MINE_SIDE_M: f32 = 2.6;
+/// The others stand in a loose half circle about the middle, turned to whoever is
+/// lived in: its radius, how much farther the next one is, and the most on one.
+const RADIUS_M: f32 = 2.6;
+const NEXT_M: f32 = 1.4;
+const ON_ONE: usize = 6;
+/// Where the half circle begins and ends, radians from straight ahead, the eye's
+/// left first. The left end stops short, so that nobody stands behind me.
+const FROM: f32 = -1.15;
+const TO: f32 = 1.75;
+/// How far from the circle somebody may stand.
+const LOOSE_M: f32 = 0.35;
 
 /// A place and the way to face there, east and north.
 pub(crate) type Stand = ([f32; 2], [f32; 2]);
@@ -96,13 +99,16 @@ pub(crate) fn arrange(
     let right = Vec2::new(ahead.y, -ahead.x);
     let mine = middle - ahead * MINE_BACK_M - right * MINE_SIDE_M;
     let mut all = BTreeMap::from([(me, (mine.to_array(), ahead.to_array()))]);
-    for (row, of_row) in others.chunks(IN_ROW).enumerate() {
-        // Every other row stands in the gaps of the one before.
-        let shift = if row % 2 == 1 { 0.5 } else { 0.0 };
-        for (n, who) in of_row.iter().enumerate() {
-            let side = (n as f32 - (of_row.len() - 1) as f32 / 2.0 + shift) * APART_M;
-            let deep = FIRST_ROW_M + row as f32 * ROW_M - side * side * BOW;
-            let at = middle + ahead * deep + right * side;
+    for (ring, of_ring) in others.chunks(ON_ONE).enumerate() {
+        // Every other half circle stands in the gaps of the one before.
+        let shift = if ring % 2 == 1 { 0.5 } else { 0.0 };
+        let step = (TO - FROM) / of_ring.len() as f32;
+        for (n, who) in of_ring.iter().enumerate() {
+            let angle = FROM + (n as f32 + 0.5 + shift * 0.6) * step;
+            // The same person always a little off in the same way.
+            let loose = ((who.0 * 37) % 11) as f32 / 10.0 - 0.5;
+            let out = RADIUS_M + ring as f32 * NEXT_M + 2.0 * LOOSE_M * loose;
+            let at = middle + (ahead * angle.cos() + right * angle.sin()) * out;
             let facing = (mine - at).normalize_or(-ahead);
             all.insert(*who, (at.to_array(), facing.to_array()));
         }
@@ -135,5 +141,12 @@ mod tests {
         }
         let mine = all[&PersonId(0)].0[0];
         assert!(others.iter().all(|p| all[p].0[0] > mine), "beyond me");
+        for (at, facing) in others.iter().map(|p| all[p]) {
+            let to_me = Vec2::from(all[&PersonId(0)].0) - Vec2::from(at);
+            assert!(
+                to_me.normalize().dot(Vec2::from(facing)) > 0.99,
+                "turned to me"
+            );
+        }
     }
 }

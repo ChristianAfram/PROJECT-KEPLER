@@ -59,6 +59,9 @@ struct Args {
     /// And choose the first of those sentences.
     #[arg(long, requires = "open")]
     choose: bool,
+    /// Open the stories, to show or choose one.
+    #[arg(long, requires = "open")]
+    story: bool,
     /// Instead of an evening, live on until that person has died.
     #[arg(long, requires = "live", conflicts_with = "open")]
     to_death: bool,
@@ -247,6 +250,7 @@ fn main() -> AppExit {
             live,
             open: args.open,
             choose: args.choose,
+            story: args.story,
             to_death: args.to_death,
         };
         if let Err(why) = pose(&mut app, wish) {

@@ -1,10 +1,10 @@
 //! What stands on screen in a life, as data. Everything here is made of what the
 //! person knows and of what stands open this evening.
 
-use kepler_sim::life::{self, Met, Standing};
+use kepler_sim::life::{self, Met, Open, Standing};
 use kepler_sim::{PersonId, World};
 
-use super::words::{self, Names};
+use super::words::{self, Group, Names};
 use super::{AT_ONCE, Do, Life, Stage};
 
 /// The line across the top.
@@ -23,6 +23,8 @@ pub(super) struct Strip {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Row {
     pub words: String,
+    /// All of it, where `words` is cut short.
+    pub full: Option<String>,
     pub time: String,
     pub what: Do,
 }
@@ -35,6 +37,10 @@ pub(super) struct Panel {
     pub rows: Vec<Row>,
     /// How many more there are behind these.
     pub more: usize,
+    /// The rows are those of one group, and there is a way back.
+    pub within: bool,
+    /// The story that was told, above the answer to it.
+    pub recall: Option<String>,
     /// A sentence in place of the rows: an answer, or that there is nothing.
     pub said: Option<String>,
 }
@@ -160,6 +166,8 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
         about,
         rows: Vec::new(),
         more: 0,
+        within: false,
+        recall: life.recall.clone(),
         said: life.said.clone(),
     };
     if panel.said.is_some() {
@@ -174,20 +182,62 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
         });
         return Some(panel);
     }
-    let pages = all.len().div_ceil(AT_ONCE);
-    let from = (life.page % pages) * AT_ONCE;
     let names = Names { world };
-    panel.rows = all
-        .iter()
-        .skip(from)
-        .take(AT_ONCE)
-        .map(|o| Row {
-            words: names.choice(o.choice, o.to),
+    let row = |o: &Open| {
+        let full = names.choice(o.choice, o.to);
+        let short = words::cut(&full);
+        Row {
             time: words::minutes(o.minutes),
             what: Do::Choose(o.choice, o.to),
-        })
-        .collect();
-    panel.more = all.len() - panel.rows.len();
+            full: short.is_some().then(|| full.clone()),
+            words: short.unwrap_or(full),
+        }
+    };
+    let inside = |group| move |o: &&&Open| Group::of(o.choice) == group;
+    let rows: Vec<Row> = match life.group {
+        Some(group) => {
+            panel.within = true;
+            all.iter()
+                .filter(inside(Some(group)))
+                .map(|o| row(o))
+                .collect()
+        }
+        None => {
+            let own = all.iter().filter(inside(None)).map(|o| row(o));
+            let groups = Group::ALL.into_iter().filter_map(|group| {
+                let mut of_it = all.iter().filter(inside(Some(group)));
+                let first = of_it.next()?;
+                // One alone needs no list of its own.
+                Some(match of_it.next() {
+                    None => row(first),
+                    Some(_) => Row {
+                        words: group.line(&world.person(open).given),
+                        full: None,
+                        time: String::new(),
+                        what: Do::Group(group),
+                    },
+                })
+            });
+            own.chain(groups).collect()
+        }
+    };
+    // At most so many lines, the one that leads on included.
+    let at_once = if rows.len() > AT_ONCE {
+        AT_ONCE - 1
+    } else {
+        AT_ONCE
+    };
+    let pages = rows.len().div_ceil(at_once).max(1);
+    let from = (life.page % pages) * at_once;
+    let total = rows.len();
+    panel.rows = rows.into_iter().skip(from).take(at_once).collect();
+    panel.more = total - panel.rows.len();
+    if life.keyed
+        && let Some(row) = panel.rows.get_mut(life.row)
+        && let Some(full) = row.full.take()
+    {
+        row.words = full;
+    }
     Some(panel)
 }
 

@@ -21,7 +21,7 @@ use kepler_sim::people::Status;
 use kepler_sim::realm::Found;
 use kepler_sim::{Command, PersonId, World};
 
-use self::words::Names;
+use self::words::{Group, Names};
 use super::{PointerOnUi, Selection};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig, View};
@@ -32,6 +32,7 @@ use crate::moving::{Moving, Travel};
 use crate::screen::{Screen, playing};
 use crate::space;
 
+mod lantern;
 mod page;
 pub mod pose;
 mod stage;
@@ -93,6 +94,9 @@ pub enum Do {
     /// Open what is open with somebody, or with oneself.
     Person(PersonId),
     Choose(Choice, Option<PersonId>),
+    /// Open the short list of one group, or leave it.
+    Group(Group),
+    Back,
     More,
     Close,
     Pass,
@@ -117,6 +121,11 @@ pub struct Life {
     open: Option<PersonId>,
     page: usize,
     row: usize,
+    group: Option<Group>,
+    /// The keys have moved the mark among the sentences.
+    keyed: bool,
+    /// The story that was just told.
+    recall: Option<String>,
     /// What came of the last thing chosen.
     said: Option<String>,
     leaving: bool,
@@ -142,6 +151,7 @@ impl Life {
     fn close(&mut self) {
         (self.open, self.said, self.leaving) = (None, None, false);
         (self.page, self.row) = (0, 0);
+        (self.group, self.recall, self.keyed) = (None, None, false);
     }
 }
 
@@ -424,6 +434,14 @@ fn act(mut life: ResMut<Life>, mut timeline: ResMut<Timeline>, screen: Option<Re
                 }
             }
             Do::Choose(choice, to) => {
+                // A story is said in the words it has now.
+                let told = matches!(choice, Choice::Tell { .. }).then(|| {
+                    let names = Names {
+                        world: timeline.world(),
+                    };
+                    names.choice(choice, to)
+                });
+                life.recall = told;
                 let before = timeline.world().events.len();
                 timeline.command(Command::Choose { choice });
                 let world = timeline.world();
@@ -434,6 +452,14 @@ fn act(mut life: ResMut<Life>, mut timeline: ResMut<Timeline>, screen: Option<Re
                 (life.page, life.row) = (0, 0);
             }
             Do::More => (life.page, life.row) = (life.page + 1, 0),
+            Do::Group(group) => {
+                life.group = Some(group);
+                (life.page, life.row) = (0, 0);
+            }
+            Do::Back => {
+                life.group = None;
+                (life.page, life.row) = (0, 0);
+            }
             Do::Close => life.close(),
             Do::Pass => {
                 let may = matches!(life.stage, Stage::Evening);
@@ -551,13 +577,15 @@ fn key(
     ];
     if life.open.is_some() {
         if has(&[Escape, Backspace]) {
-            return Some(Some(Do::Close));
+            let within = life.group.is_some() && life.said.is_none();
+            return Some(Some(if within { Do::Back } else { Do::Close }));
         }
         if let Some(n) = digits.iter().position(|d| has(d)) {
             return Some(buttons.rows.get(n).copied());
         }
         if has(&[ArrowUp, ArrowDown, Tab]) {
             life.row = turn(life.row, buttons.rows.len());
+            life.keyed = true;
             return Some(None);
         }
         if has(&[ArrowLeft, ArrowRight]) {
@@ -650,7 +678,7 @@ impl Plugin for LifePlugin {
             )
             .add_systems(
                 Update,
-                (watch, view::build, view::tag)
+                (watch, lantern::light, view::build, view::unfold, view::tag)
                     .chain()
                     .in_set(Phase::Show)
                     .run_if(resource_exists::<Timeline>),

@@ -17,11 +17,13 @@ use crate::ui::look::{Appear, Bare, Icon, Tip, capitals, icon_button, on_picture
 use crate::ui::{Active, Afloat, label, theme};
 
 const PANEL_WIDTH: f32 = 372.0;
-const SHEET_WIDTH: f32 = 560.0;
+const SHEET_WIDTH: f32 = 720.0;
 /// Above the god's hidden panels, below the menus.
 const LAYER: i32 = 20;
+/// Names that fit on one line.
+const MOST_IN_A_LINE: usize = 10;
 /// Above the head of whom the name is for, metres at true size.
-const HEAD_M: f32 = 1.82;
+const HEAD_M: f32 = 1.72;
 
 /// Everything built here.
 #[derive(Component)]
@@ -236,7 +238,12 @@ fn spawn_people(commands: &mut Commands, root: Entity, page: &Page) {
         .spawn((
             Node {
                 flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
+                // Only a crowd needs a second line.
+                flex_wrap: if page.people.len() > MOST_IN_A_LINE {
+                    FlexWrap::Wrap
+                } else {
+                    FlexWrap::NoWrap
+                },
                 justify_content: JustifyContent::Center,
                 max_width: percent(78),
                 padding: UiRect::axes(px(8), px(6)),
@@ -303,6 +310,16 @@ fn spawn_panel(commands: &mut Commands, root: Entity, panel: &Panel, chosen: usi
         ChildOf(body),
     ));
     commands.spawn((thread(PANEL_WIDTH - 40.0, false), ChildOf(body)));
+    if panel.within && panel.said.is_none() {
+        let line = commands.spawn((row(4.0), ChildOf(body))).id();
+        word_button(commands, line, "Back", Some("Esc"), Do::Back);
+    }
+    if let (Some(told), Some(_)) = (&panel.recall, &panel.said) {
+        commands.spawn((
+            label(told.as_str(), theme::BODY, theme::SOFT),
+            ChildOf(body),
+        ));
+    }
     if let Some(said) = &panel.said {
         commands.spawn((
             label(said.as_str(), theme::TITLE, theme::INK),
@@ -337,9 +354,16 @@ fn spawn_panel(commands: &mut Commands, root: Entity, panel: &Panel, chosen: usi
             ))
             .id();
         marked(commands, button, at == chosen);
+        button
     };
     for (at, row) in panel.rows.iter().enumerate() {
-        sentence(commands, at, &row.words, &row.time, row.what);
+        let button = sentence(commands, at, &row.words, &row.time, row.what);
+        if let Some(full) = &row.full {
+            commands.entity(button).insert(Unfold {
+                short: row.words.clone(),
+                full: full.clone(),
+            });
+        }
     }
     if panel.more > 0 {
         let words = format!("Something else ({} more)", panel.more);
@@ -484,6 +508,26 @@ pub(super) fn build(
         spawn_page(&mut commands, page, keys.as_deref());
     }
     *last = now;
+}
+
+/// A sentence that is cut short until the pointer rests on it.
+#[derive(Component)]
+pub(super) struct Unfold {
+    short: String,
+    full: String,
+}
+
+pub(super) fn unfold(
+    rows: Query<(&Unfold, &Hovered, &Children), Changed<Hovered>>,
+    mut texts: Query<&mut Text>,
+) {
+    for (row, hovered, children) in &rows {
+        let words = if hovered.get() { &row.full } else { &row.short };
+        // The number stands first, then the sentence.
+        if let Some(mut text) = children.get(1).and_then(|c| texts.get_mut(*c).ok()) {
+            text.0.clone_from(words);
+        }
+    }
 }
 
 /// Keep the name over the head it belongs to.
