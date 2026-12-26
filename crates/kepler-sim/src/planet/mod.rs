@@ -25,7 +25,7 @@ pub use ground::{Course, Ground};
 pub use life::Plants;
 pub use sites::{Reason, Reasons, Site, SiteId};
 pub use sphere::{CellId, Dir, RADIUS_KM, Sphere};
-pub use surface::{Spot, Wet};
+pub use surface::{Sampler, Spot, Wet};
 pub use travel::Journey;
 pub use water::{Flow, Lake};
 

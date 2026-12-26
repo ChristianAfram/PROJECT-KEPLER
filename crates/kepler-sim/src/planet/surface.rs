@@ -360,6 +360,39 @@ impl Planet {
     }
 }
 
+/// `Planet::spot` for one who asks very often: every river's way and every
+/// cell's neighbouring rivers are worked out once and kept.
+pub struct Sampler {
+    /// By the cell the river leaves.
+    reaches: Vec<Option<Reach>>,
+    /// The cells whose rivers come near each cell.
+    near: Vec<Vec<CellId>>,
+}
+
+impl Sampler {
+    pub fn new(planet: &Planet) -> Self {
+        let cells = || planet.sphere.cells();
+        Self {
+            reaches: cells()
+                .map(|c| planet.has_water(c).then(|| planet.reach(c)).flatten())
+                .collect(),
+            near: cells().map(|c| planet.sources_near(c)).collect(),
+        }
+    }
+
+    /// The river's way out of a cell, where one runs that never dries.
+    pub fn reach(&self, from: CellId) -> Option<&Reach> {
+        self.reaches[from.index()].as_ref()
+    }
+
+    /// Exactly what `planet.spot(p)` says, of the planet this was made from.
+    pub fn spot(&self, planet: &Planet, p: Dir) -> Spot {
+        let near = &self.near[planet.sphere.cell_at(p).index()];
+        let reaches: Vec<&Reach> = near.iter().filter_map(|c| self.reach(*c)).collect();
+        planet.spot_among(p, &reaches)
+    }
+}
+
 /// Straight distance on the unit sphere.
 fn chord(a: Dir, b: Dir) -> f64 {
     let off = sub(a, b);
@@ -384,4 +417,38 @@ fn nearest_on(way: &[(Dir, f64)], p: Dir) -> (f64, f64) {
         sum += weight * (high + (low - high) * t);
     }
     (best.sqrt() * RADIUS_KM * 1_000.0, sum / weights)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sampler_says_what_spot_says() {
+        let planet = Planet::new(7);
+        let sampler = Sampler::new(&planet);
+        let (mut asked, mut rivers) = (0, 0);
+        let mut ask = |p: Dir| {
+            let (a, b) = (planet.spot(p), sampler.spot(&planet, p));
+            assert_eq!(a.wet, b.wet, "at {p:?}");
+            assert_eq!(a.height.to_bits(), b.height.to_bits(), "at {p:?}");
+            assert_eq!(a.surface.to_bits(), b.surface.to_bits(), "at {p:?}");
+            asked += 1;
+            rivers += usize::from(a.wet == Wet::River);
+        };
+        // All over the sphere, and on and beside the rivers.
+        for k in 0..3_000 {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / 3_000.0;
+            let turn = 2.399_963 * f64::from(k);
+            let r = (1.0 - z * z).sqrt();
+            ask([r * turn.cos(), r * turn.sin(), z]);
+        }
+        let runs = planet.sphere.cells().filter_map(|c| sampler.reach(c));
+        for (k, reach) in runs.step_by(5).enumerate() {
+            let p = reach.way[k % reach.way.len()].0;
+            ask(p);
+            ask(unit(add(p, [0.000_4, -0.000_3, 0.000_2])));
+        }
+        assert!(asked > 4_000 && rivers > 200, "{asked} {rivers}");
+    }
 }

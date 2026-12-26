@@ -11,7 +11,7 @@
 use bevy::math::{DVec3, Vec3};
 use kepler_sim::planet::{Flow, RADIUS_KM, Wet};
 
-use super::colour::{self, Land};
+use super::colour::{self, Cells, Land};
 use super::cube::{self, Key, sim};
 use super::data::{River, Terrain};
 
@@ -168,30 +168,151 @@ struct Stroke {
     banks: f32,
 }
 
-/// With one texel to spare on every side, for slopes and soft shores.
-const WIDE: usize = TEXELS + 2;
+/// Texels to spare on every side, for slopes and shores.
+const SPARE: usize = 4;
+const WIDE: usize = TEXELS + 2 * SPARE;
+/// The cells are asked every so many texels, the land every other one.
+const APART: usize = 4;
+/// Under this texel size, kilometres, the sim's ground is asked at the mesh's
+/// vertices alone and read between them; farther off at every other texel.
+const FINE_KM: f64 = 0.12;
+
+/// Where a column or row of the widened net lies, as a share of the patch.
+fn share(k: usize) -> f64 {
+    (k as f64 - SPARE as f64) / (TEXELS - 1) as f64
+}
 
 fn sample(terrain: &Terrain, key: Key, heights: &[f64]) -> Vec<Texel> {
     let valleys = key.level >= VALLEYS_FROM;
-    let mut out = Vec::with_capacity(WIDE * WIDE);
+    let ask = |column: usize, row: usize| {
+        let (u, v) = (share(column), share(row));
+        let d = key.dir(u, v);
+        let spot = terrain.planet.relief(sim(d));
+        Texel {
+            dir: d,
+            surface: spot.surface,
+            depth: (spot.surface - spot.height).max(0.0),
+            wet: spot.wet != Wet::Dry,
+        }
+    };
+    let mut out = vec![Texel::default(); WIDE * WIDE];
+    let fine = key.side_km() / (TEXELS - 1) as f64 <= FINE_KM;
+    let step = if fine { APART } else { 2 };
+    for row in (0..WIDE).step_by(step) {
+        for column in (0..WIDE).step_by(step) {
+            out[row * WIDE + column] = ask(column, row);
+        }
+    }
+    // Between four that agree the ground is read, at a shore it is asked.
     for row in 0..WIDE {
         for column in 0..WIDE {
-            let share = |k: usize| (k as f64 - 1.0) / (TEXELS - 1) as f64;
-            let (u, v) = (share(column), share(row));
-            let d = key.dir(u, v);
-            let spot = terrain.planet.relief(sim(d));
-            let wet = spot.wet != Wet::Dry;
-            let mut surface = spot.surface;
-            // Where the mesh follows a valley, the shading follows the mesh.
-            if valleys && !wet && terrain.by_a_river(d) {
-                surface = mesh_height(heights, u, v) * 1_000.0;
+            let (dx, dy) = (column % step, row % step);
+            if dx == 0 && dy == 0 {
+                continue;
             }
-            out.push(Texel {
-                dir: d,
-                surface,
-                depth: (spot.surface - spot.height).max(0.0),
-                wet,
-            });
+            let rows = [row - dy, (row - dy + step).min(WIDE - 1)];
+            let columns = [column - dx, (column - dx + step).min(WIDE - 1)];
+            let four = [0, 1, 2, 3].map(|k| out[rows[k / 2] * WIDE + columns[k % 2]]);
+            let wet = four[0].wet;
+            out[row * WIDE + column] = if four.iter().all(|t| t.wet == wet) {
+                let (s, t) = (dx as f64 / step as f64, dy as f64 / step as f64);
+                let read = |of: fn(&Texel) -> f64| {
+                    let low = of(&four[0]) * (1.0 - s) + of(&four[1]) * s;
+                    let high = of(&four[2]) * (1.0 - s) + of(&four[3]) * s;
+                    low * (1.0 - t) + high * t
+                };
+                Texel {
+                    dir: key.dir(share(column), share(row)),
+                    surface: read(|t| t.surface),
+                    depth: read(|t| t.depth),
+                    wet,
+                }
+            } else {
+                ask(column, row)
+            };
+        }
+    }
+    // Where the mesh follows a valley, the shading follows the mesh.
+    if valleys {
+        for row in 0..WIDE {
+            for column in 0..WIDE {
+                let t = &mut out[row * WIDE + column];
+                if !t.wet && terrain.by_a_river(t.dir) {
+                    t.surface = mesh_height(heights, share(column), share(row)) * 1_000.0;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The cells' word for every texel of the widened net.
+fn cells(terrain: &Terrain, key: Key, texel_km: f64) -> impl Fn(usize, usize) -> Cells {
+    let nodes = (WIDE - 1) / APART + 1;
+    let net: Vec<Cells> = (0..nodes * nodes)
+        .map(|k| {
+            let d = key.dir(share(APART * (k % nodes)), share(APART * (k / nodes)));
+            Cells::at(terrain, d, texel_km)
+        })
+        .collect();
+    move |column, row| {
+        let low = |k: usize| (k / APART).min(nodes - 2);
+        let (i, j) = (low(column), low(row));
+        let part = |k: usize, low: usize| (k - APART * low) as f64 / APART as f64;
+        let (s, t) = (part(column, i), part(row, j));
+        let at = |i: usize, j: usize| &net[j * nodes + i];
+        let near = at(i, j).towards(at(i + 1, j), s);
+        near.towards(&at(i, j + 1).towards(at(i + 1, j + 1), s), t)
+    }
+}
+
+/// The land of every texel: asked at every other one, read between.
+fn lands(texels: &[Texel], cells: &impl Fn(usize, usize) -> Cells, texel_km: f64) -> Vec<Land> {
+    let nodes = WIDE.div_ceil(2);
+    let net: Vec<Land> = (0..nodes * nodes)
+        .map(|k| {
+            let (column, row) = (2 * (k % nodes), 2 * (k / nodes));
+            let t = &texels[row * WIDE + column];
+            Land::at(&cells(column, row), t.dir, t.surface, texel_km)
+        })
+        .collect();
+    (0..WIDE * WIDE)
+        .map(|k| {
+            let (column, row) = (k % WIDE, k / WIDE);
+            let at = |c: usize, r: usize| &net[r / 2 * nodes + c / 2];
+            let (dx, dy) = (column % 2, row % 2);
+            let t = &texels[k];
+            // Of four the two opposite are enough for one in their middle.
+            at(column - dx, row - dy).between(at(column + dx, row + dy), t.dir, t.surface)
+        })
+        .collect()
+}
+
+/// Texels from each texel to the nearest that is `wanted`, up to the spare.
+fn away(texels: &[Texel], wanted: bool) -> Vec<f64> {
+    let mut out: Vec<f64> = texels
+        .iter()
+        .map(|t| if t.wet == wanted { 0.0 } else { SPARE as f64 })
+        .collect();
+    let mut sweep = |k: usize, column: usize, row: usize, way: isize| {
+        let mut best = out[k];
+        for (dx, dy, cost) in [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.414), (1, -1, 1.414)] {
+            let x = column as isize + way * dx;
+            let y = row as isize + way * dy;
+            if (0..WIDE as isize).contains(&x) && (0..WIDE as isize).contains(&y) {
+                best = best.min(out[y as usize * WIDE + x as usize] + cost);
+            }
+        }
+        out[k] = best;
+    };
+    for row in 0..WIDE {
+        for column in 0..WIDE {
+            sweep(row * WIDE + column, column, row, 1);
+        }
+    }
+    for row in (0..WIDE).rev() {
+        for column in (0..WIDE).rev() {
+            sweep(row * WIDE + column, column, row, -1);
         }
     }
     out
@@ -255,6 +376,7 @@ fn stroke_of(river: &River, texel_km: f64) -> Option<Brush> {
         return None;
     }
     let width = river.width_km();
+    let least = least * (1.0 + 0.7 * colour::nearness(texel_km));
     let drawn = width.max(least * texel_km);
     let strength = firm + (1.0 - firm) * (width / drawn);
     Some(Brush {
@@ -313,38 +435,46 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
     let texels = sample(terrain, key, heights);
     let strokes = strokes(terrain, key);
     let texel_km = key.side_km() / (TEXELS - 1) as f64;
+    let near = colour::nearness(texel_km);
     let bytes = TEXELS * TEXELS * 4;
     let (mut albedo, mut normal, mut climate) = (
         Vec::with_capacity(bytes),
         Vec::with_capacity(bytes),
         Vec::with_capacity(bytes),
     );
+    let cells = cells(terrain, key, texel_km);
+    let lands = lands(&texels, &cells, texel_km);
+    let (to_water, to_land) = (away(&texels, true), away(&texels, false));
     let raised = |k: usize, steep: f64| {
         let t: &Texel = &texels[k];
         t.dir * (RADIUS_KM + steep * t.surface / 1_000.0)
     };
-    let lands: Vec<Land> = texels
-        .iter()
-        .map(|t| Land::at(terrain, t.dir, t.surface, texel_km))
-        .collect();
-    // For the shading alone: ridges and gullies on dry ground.
+    // For the shading alone: the drawn hills, gone towards the water, or every
+    // shore would be shaded as a cliff.
     let worked = |k: usize| {
         let (t, land) = (&texels[k], &lands[k]);
-        let ridge = if t.wet {
-            0.0
-        } else {
-            land.ridges * land.relief_m
-        };
-        t.dir * (RADIUS_KM + (STEEPER * t.surface + ridge) / 1_000.0)
+        let inland = (to_water[k] / SPARE as f64).clamp(0.0, 1.0);
+        let ridge = if t.wet { 0.0 } else { land.raised * inland };
+        let lift = STEEPER * t.surface * (1.0 - near * (1.0 - inland));
+        t.dir * (RADIUS_KM + (lift + ridge) / 1_000.0)
     };
-    for row in 1..=TEXELS {
-        for column in 1..=TEXELS {
+    for row in SPARE..SPARE + TEXELS {
+        for column in SPARE..SPARE + TEXELS {
             let k = row * WIDE + column;
             let here = texels[k];
             let across = worked(k + 1) - worked(k - 1);
             let up = worked(k + WIDE) - worked(k - WIDE);
             let slope = across.cross(up).normalize();
-            let rise = |a: usize, b: usize| (texels[a].surface - texels[b].surface) / 1_000.0;
+            // A dry texel's steepness is that of the land: the water's level
+            // beside it would call every shore a cliff.
+            let level = |k: usize| {
+                if texels[k].wet && !here.wet {
+                    here.surface
+                } else {
+                    texels[k].surface
+                }
+            };
+            let rise = |a: usize, b: usize| (level(a) - level(b)) / 1_000.0;
             let span = (raised(k + 1, 0.0) - raised(k - 1, 0.0)).length();
             let steep = rise(k + 1, k - 1).hypot(rise(k + WIDE, k - WIDE)) / span;
             // Three by three, the middle heaviest: a shore without stairs.
@@ -354,26 +484,43 @@ fn paint(terrain: &Terrain, key: Key, heights: &[f64]) -> (Vec<u8>, Vec<u8>, Vec
                 let line = [at - 1, at, at + 1].map(|i| f64::from(u8::from(texels[i].wet)));
                 wet += weight * (line[0] + 2.0 * line[1] + line[2]) / 16.0;
             }
-            let stroke = strokes[(row - 1) * TEXELS + column - 1];
+            let stroke = strokes[(row - SPARE) * TEXELS + column - SPARE];
             let land = &lands[k];
             let water = wet.max(f64::from(stroke.water));
-            let ground = colour::ground(land, steep, f64::from(stroke.banks));
+            // Steep faces of the drawn hills show their rock too.
+            let face = (slope.cross(here.dir).length() - 0.12).max(0.0) * 0.45 * near;
+            let (mut ground, wood) = colour::ground(land, steep + face, f64::from(stroke.banks));
+            // A beach some hundred metres wide, not everywhere the same.
+            let beach_km = 0.12 + 0.3 * (land.sandy + land.stony).abs().min(1.0);
+            let beach_km = beach_km.max(0.8 * texel_km);
+            let beach = near * (1.0 - (to_water[k] - 0.5) * texel_km / beach_km).clamp(0.0, 1.0);
+            if beach > 0.0 && !here.wet {
+                ground = ground.lerp(colour::shore(land, steep), beach);
+            }
             let depth = if here.wet { here.depth } else { 0.0 };
             // A shore belongs to the sea or lake beside it, not to a river.
             let under = if here.wet || wet > f64::from(stroke.water) {
-                colour::water(depth, here.dir, texel_km)
+                let off = (to_land[k] - 0.5).max(0.0) * texel_km;
+                let far = if to_land[k] >= SPARE as f64 { 1e3 } else { off };
+                colour::water(depth, far, here.dir, texel_km)
             } else {
                 colour::river(land)
             };
             let seen = ground.lerp(under, water.clamp(0.0, 1.0));
             albedo.extend([srgb(seen.x), srgb(seen.y), srgb(seen.z), byte(water)]);
             let lean = cube::render(slope - here.dir) * (1.0 - water);
-            let deep = (depth / 400.0).clamp(0.0, 1.0).sqrt();
+            // Over water the fourth byte tells the depth, over land how much
+            // of a crest it is: snow lies in the hollows.
+            let fourth = if here.wet {
+                (depth / 400.0).clamp(0.0, 1.0).sqrt()
+            } else {
+                land.exposed - 0.25 * wood * near * (land.exposed - 0.5)
+            };
             normal.extend([
                 byte(0.5 + lean.x),
                 byte(0.5 + lean.y),
                 byte(0.5 + lean.z),
-                byte(deep),
+                byte(fourth),
             ]);
             climate.extend(land.warmth.map(|t| byte((t + 40.0) / 80.0)));
         }

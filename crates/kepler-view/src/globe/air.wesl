@@ -61,7 +61,9 @@ fn sunlight(at: vec3<f32>) -> vec3<f32> {
     let mu = dot(at, sun_way()) / length(at);
     let air = AIR * (AIR_H * mass(radius, AIR_H, mu));
     let haze = HAZE * 1.1 * HAZE_H * mass(radius, HAZE_H, mu);
-    return exp(-(air + vec3<f32>(haze)));
+    // A low sun reddens what it lights a little more than the air alone would.
+    let low = mix(vec3<f32>(1.0, 0.74, 0.54), vec3<f32>(1.0), smoothstep(-0.02, 0.3, mu));
+    return exp(-(air + vec3<f32>(haze))) * low;
 }
 
 struct Sum {
@@ -160,10 +162,13 @@ fn develop(colour: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return max(clamp(curve, vec3<f32>(0.0), vec3<f32>(1.0)) + grain / 700.0, vec3<f32>(0.0));
 }
 
+// By whole numbers: fractions of large ones run into stripes.
 fn hash3(p: vec3<f32>) -> f32 {
-    var q = fract(p * 0.1031);
-    q += dot(q, q.zyx + 31.32);
-    return fract((q.x + q.y) * q.z);
+    let q = bitcast<vec3<u32>>(vec3<i32>(p));
+    var h = (q.x * 0x8da6b343u) ^ (q.y * 0xd8163841u) ^ (q.z * 0xcb1ab31fu);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
 fn noise3(p: vec3<f32>) -> f32 {

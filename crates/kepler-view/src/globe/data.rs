@@ -1,12 +1,12 @@
-//! The planet as the pictures ask for it: `Planet::spot` near rivers, where it
-//! cuts their valleys, and the much cheaper `Planet::relief` everywhere else,
+//! The planet as the pictures ask for it: `spot` near rivers, where it
+//! cuts their valleys (through the `Sampler`, which keeps the rivers), and the much cheaper `Planet::relief` everywhere else,
 //! where the two are the same.
 
 use std::sync::Arc;
 
 use bevy::math::DVec3;
 use kepler_sim::planet::water::width_m;
-use kepler_sim::planet::{Flow, Planet, RADIUS_KM, Spot};
+use kepler_sim::planet::{Flow, Planet, RADIUS_KM, Sampler, Spot};
 
 use super::cube::sim;
 
@@ -34,16 +34,16 @@ pub struct Terrain {
     pub rivers: Vec<River>,
     /// The rivers whose valleys may reach into each cell.
     near: Vec<Vec<u32>>,
+    sampler: Sampler,
 }
 
 impl Terrain {
     pub fn new(planet: Arc<Planet>) -> Self {
         let sphere = &planet.sphere;
-        let running = |c| planet.is_land(c) && planet.flow_at(c) > Flow::Wash;
+        let sampler = Sampler::new(&planet);
         let rivers: Vec<River> = sphere
             .cells()
-            .filter(|c| running(*c))
-            .filter_map(|c| planet.reach(c))
+            .filter_map(|c| sampler.reach(c))
             .map(|reach| {
                 let way: Vec<DVec3> = reach.way.iter().map(|p| DVec3::from(p.0)).collect();
                 let middle = way[way.len() / 2];
@@ -82,6 +82,7 @@ impl Terrain {
             planet,
             rivers,
             near,
+            sampler,
         }
     }
 
@@ -99,7 +100,7 @@ impl Terrain {
     /// is for seeing from far off, where they are narrower than a pixel.
     pub fn spot(&self, p: DVec3, valleys: bool) -> Spot {
         if valleys && self.by_a_river(p) {
-            self.planet.spot(sim(p))
+            self.sampler.spot(&self.planet, sim(p))
         } else {
             self.planet.relief(sim(p))
         }

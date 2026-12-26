@@ -56,3 +56,48 @@ pub fn smooth(from: f64, to: f64, x: f64) -> f64 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// The twelve ways to the middle of a cube's edges.
+const EDGES: [[f64; 3]; 12] = [
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [1.0, -1.0, 0.0],
+    [-1.0, -1.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [-1.0, 0.0, 1.0],
+    [1.0, 0.0, -1.0],
+    [-1.0, 0.0, -1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0],
+];
+
+/// Gradient noise and how it slopes.
+pub fn sloped(p: DVec3, salt: u64) -> (f64, DVec3) {
+    let low = p.floor();
+    let f = p - low;
+    let [x, y, z] = [low.x as i64, low.y as i64, low.z as i64];
+    let fade = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let turn = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let (mut value, mut slope) = (0.0, DVec3::ZERO);
+    for corner in 0..8i64 {
+        let [dx, dy, dz] = [corner & 1, (corner >> 1) & 1, corner >> 2];
+        let h = lattice(x + dx, y + dy, z + dz, salt);
+        let g = DVec3::from(EDGES[(h % 12) as usize]);
+        let v = g.dot(f - DVec3::new(dx as f64, dy as f64, dz as f64));
+        let share = |d: i64, fade: f64, turn: f64| {
+            if d == 1 {
+                (fade, turn)
+            } else {
+                (1.0 - fade, -turn)
+            }
+        };
+        let (a, da) = share(dx, fade.x, turn.x);
+        let (b, db) = share(dy, fade.y, turn.y);
+        let (c, dc) = share(dz, fade.z, turn.z);
+        value += a * b * c * v;
+        slope += g * (a * b * c) + DVec3::new(da * b * c, a * db * c, a * b * dc) * v;
+    }
+    (value, slope)
+}

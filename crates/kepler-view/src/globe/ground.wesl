@@ -74,7 +74,17 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let warm = dot(warmth, ground.season);
     let steep = 1.0 - dot(normal, up);
     let ragged = grain(in.world, 34.0, pixel);
-    let lying = smoothstep(0.5, -4.5, warm + 4.0 * ragged + 3.0 * fine - 45.0 * steep);
+    // Close enough to see it, snow is blown off the crests and the steep faces
+    // and stays in the hollows.
+    let close = smoothstep(1.6, 0.6, pixel);
+    let exposed = (lean.a - 0.5) * (1.0 - water) * close;
+    let patchy = grain(in.world + vec3<f32>(13.0), 5.0, pixel);
+    var lying = smoothstep(
+        0.5,
+        -4.5,
+        warm + 4.0 * ragged + 3.0 * fine - 45.0 * steep + 15.0 * exposed + 4.0 * patchy * close,
+    );
+    lying *= 1.0 - 0.9 * close * smoothstep(0.035, 0.11, steep + 0.02 * patchy);
     let ice = smoothstep(-3.5, -9.0, warm + 7.0 * ragged + 3.0 * fine) * water;
     let snow = lying * (1.0 - water);
     let drifts = grain(in.world, 150.0, pixel);
