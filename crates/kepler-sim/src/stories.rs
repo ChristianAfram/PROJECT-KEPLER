@@ -1171,10 +1171,10 @@ impl<'a> Teller<'a> {
         if age < 1 {
             return person.name();
         }
+        let years = if age == 1 { "year" } else { "years" };
         if age < 14
             && let Some(parent) = self.child_of_whom(p).filter(|q| self.met.contains(q))
         {
-            let years = if age == 1 { "year" } else { "years" };
             let parent = &self.world.person(parent).given;
             return format!(
                 "{}, {age} {years} old and child of {parent},",
@@ -1185,8 +1185,8 @@ impl<'a> Teller<'a> {
         let temper = ties.and_then(|t| t.nature(p).traits().next());
         let temper = temper.filter(|_| age >= 14);
         match temper.map(Trait::name) {
-            Some(temper) => format!("{}, {temper} and {age} years old,", person.name()),
-            None => format!("{}, {age} years old,", person.name()),
+            Some(temper) => format!("{}, {temper} and {age} {years} old,", person.name()),
+            None => format!("{}, {age} {years} old,", person.name()),
         }
     }
 
@@ -1753,6 +1753,17 @@ mod tests {
             "{}",
             told[0].text()
         );
+    }
+
+    #[test]
+    fn a_child_of_one_is_one_year_old() {
+        let mut world = village();
+        let child = PersonId(0);
+        world.people[child.index()].born = 0;
+        let (tick, hungry) = (YEAR + MONTH, EventKind::WentHungry);
+        let hungry = log(&mut world, tick, hungry, &[EventId(0)], &[child]);
+        let told = told(&world, &[child], &[hungry]);
+        assert!(told.contains(", 1 year old,"), "{told}");
     }
 
     /// The last sentence of a story of these events.
