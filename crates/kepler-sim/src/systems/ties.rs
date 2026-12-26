@@ -494,11 +494,18 @@ impl Village<'_> {
             && !has(a, TieKind::Friend)
             && !has(b, TieKind::Friend);
         if may_love && !(loves(a) && loves(b)) {
-            let returned = !loves(a) && !loves(b);
-            let (from, to) = if loves(a) { (b, a) } else { (a, b) };
+            let (from, to, waited) = if loves(a) {
+                (b, a, there)
+            } else {
+                (a, b, back)
+            };
+            // Whoever is loved by the one they come to love loves happily.
+            let waited = (waited.kind == TieKind::Love).then_some(waited.why);
+            let returned = waited.is_some() || !loves(to);
+            let causes: Vec<EventId> = [why].into_iter().chain(waited).chain([there.met]).collect();
             let event = self.log(EventKind::FellInLove { returned }, &causes, [from, to]);
             self.ties.name(from, to, TieKind::Love, event, now);
-            if returned {
+            if returned && waited.is_none() {
                 self.ties.name(to, from, TieKind::Love, event, now);
             }
         } else if befriend {
@@ -1106,6 +1113,55 @@ mod tests {
         let ties = world.ties.as_mut().expect("bound");
         ties.natures[could[3].index()] = Nature::of(&[Trait::Restless]);
         assert_eq!(goer(&world, &could, could[1]), could[3]);
+    }
+
+    /// Two grown people of the village who could marry, and somebody who could marry
+    /// the first of them as well.
+    fn could_marry(v: &Village) -> [PersonId; 3] {
+        let world = &*v.world;
+        let free = |p: &&PersonId| demography::may_marry(world, world.person(**p));
+        let free: Vec<PersonId> = world.residents.iter().filter(free).copied().collect();
+        let suits = |a: PersonId, b: PersonId| {
+            demography::may_love(world, world.person(a), world.person(b))
+        };
+        let found = free.iter().find_map(|a| {
+            let mut others = free.iter().copied().filter(|b| suits(*a, *b));
+            Some([*a, others.next()?, others.next()?])
+        });
+        found.expect("three who are free")
+    }
+
+    #[test]
+    fn who_comes_to_love_the_one_who_loves_them_is_loved_back() {
+        with(&mut village(), |v| {
+            let [a, b, other] = could_marry(v);
+            // B loves somebody and A loves B. Then the other is gone.
+            v.warm(b, other, LOVE_AT, EventId(0));
+            v.warm(a, b, LOVE_AT, EventId(0));
+            let kind = |v: &Village| {
+                let last = v.world.events.iter().last().expect("logged");
+                (last.kind.clone(), last.people.clone(), last.causes.clone())
+            };
+            let returned = false;
+            let (first, who, _) = kind(v);
+            assert_eq!(
+                (first, who),
+                (EventKind::FellInLove { returned }, vec![a, b])
+            );
+            let first = v.ties.get(a, b).expect("known").why;
+            v.ties
+                .name(b, other, TieKind::Known, EventId(0), v.world.tick);
+            v.warm(a, b, 10, EventId(1));
+            let returned = true;
+            let (second, who, causes) = kind(v);
+            assert_eq!(
+                (second, who),
+                (EventKind::FellInLove { returned }, vec![b, a])
+            );
+            assert!(causes.contains(&first), "{causes:?}");
+            let kinds = [(a, b), (b, a)].map(|(x, y)| v.ties.get(x, y).expect("known").kind);
+            assert_eq!(kinds, [TieKind::Love; 2]);
+        });
     }
 
     /// A child who marries across a feud ends it, unless a stubborn parent casts
