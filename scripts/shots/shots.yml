@@ -52,7 +52,7 @@ jobs:
           compression-level: 0
       - id: parts
         run: |
-          n=$(grep -c . shots.txt); p=$(( n < 8 ? n : 8 ))
+          n=$(grep -c . shots.txt); p=$(( n < 4 ? n : 4 ))
           echo "parts=$(seq -s, 0 $((p-1)) | sed 's/.*/[&]/')" >> "$GITHUB_OUTPUT"
 
   shoot:
@@ -79,7 +79,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           mkdir -p programs pictures && tar -C programs -xzf programs.tgz
-          n=$(grep -c . shots.txt); p=$(( n < 8 ? n : 8 )); i=0
+          n=$(grep -c . shots.txt); p=$(( n < 4 ? n : 4 )); i=0
           while read -r name words; do
             [ -n "$name" ] || continue
             if [ $(( i++ % p )) -ne "$PART" ]; then continue; fi

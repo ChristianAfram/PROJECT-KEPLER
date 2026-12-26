@@ -21,5 +21,8 @@ One viewer at a time on the machine, or the kernel kills them (15 GB for everybo
 ## Pictures by GitHub (13 minutes for any number up to about 40, nothing runs here)
 `/home/user/wt/shots.sh <set> <list>` from your worktree, in the background (`scripts/shots/` in the repository). Each line of the list: `name options of kepler-view`,
 or `name @example words {out}`. It takes the worktree as it is, committed or not, pushes it to a branch `shots/<set>` that is thrown away, builds once, takes all pictures side by side in
-up to eight jobs and brings `<name>.png` and `<name>.log` to the scratchpad. One set at a time per name; a new push stops the old one. Build errors are printed. Use it for every picture
+up to four jobs and brings `<name>.png` and `<name>.log` to the scratchpad. One set at a time per name; a new push stops the old one. Build errors are printed. Use it for every picture
 that is not a quick look; put before, after, all hours and lands in one list.
+
+## Twenty jobs at once is all GitHub gives us
+Push when a step is done, not after every commit; a series of more than four jobs sets `max-parallel: 5`; at most eight pictures a list unless it is the last one.
