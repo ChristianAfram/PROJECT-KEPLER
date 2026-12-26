@@ -53,6 +53,8 @@ pub struct Levers {
     pub mirror_steps: u32,
     /// Steps through air that may hold sun shafts; 0 is none.
     pub shaft_steps: u32,
+    /// Whether the lens blurs what is out of focus close by.
+    pub lens: bool,
     /// Share of the full reach of the grass tiers.
     pub grass_reach: f32,
 }
@@ -71,6 +73,7 @@ const TABLE: [Levers; 4] = [
         adapts: false,
         mirror_steps: 0,
         shaft_steps: 0,
+        lens: false,
         grass_reach: 0.7,
     },
     Levers {
@@ -84,6 +87,7 @@ const TABLE: [Levers; 4] = [
         adapts: true,
         mirror_steps: 12,
         shaft_steps: 0,
+        lens: false,
         grass_reach: 0.85,
     },
     Levers {
@@ -97,6 +101,7 @@ const TABLE: [Levers; 4] = [
         adapts: true,
         mirror_steps: 16,
         shaft_steps: 16,
+        lens: true,
         grass_reach: 1.0,
     },
     Levers {
@@ -110,6 +115,7 @@ const TABLE: [Levers; 4] = [
         adapts: true,
         mirror_steps: 28,
         shaft_steps: 40,
+        lens: true,
         grass_reach: 1.0,
     },
 ];
@@ -680,6 +686,7 @@ mod tests {
             assert!(low.adapts <= high.adapts);
             assert!(low.mirror_steps <= high.mirror_steps);
             assert!(low.shaft_steps <= high.shaft_steps);
+            assert!(low.lens <= high.lens);
             assert!(low.grass_reach <= high.grass_reach);
         }
     }

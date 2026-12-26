@@ -18,6 +18,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::light::ShadowFilteringMethod;
 use bevy::pbr::{AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion};
 use bevy::post_process::bloom::Bloom;
+use bevy::post_process::dof::DepthOfField;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use kepler_sim::valley::{SIZE_M, Valley};
@@ -75,6 +76,13 @@ const POINTED: f32 = 1.5;
 /// How high the eye climbs over a house, and how far from its walls it starts.
 const ROOF_M: f32 = 9.5;
 const ROOF_EDGE_M: f32 = 4.0;
+/// Nearer than this to what is looked at, the lens throws the rest a little out
+/// of focus; it does so as a real one would, so beyond this no one could tell.
+const FOCUS_M: f32 = 20.0;
+const F_STOPS: f32 = 2.0;
+/// The widest a point is blurred, pixels, and from where on all is equally far.
+const BLUR_PX: f32 = 7.0;
+const BLUR_FAR_M: f32 = 400.0;
 /// Light bleeding about bright things, and how much the picture is sharpened.
 const BLOOM: f32 = 0.06;
 const SHARPEN: f32 = 0.35;
@@ -409,6 +417,41 @@ fn equip(
     }
 }
 
+/// How the lens is focused from this far away, if it blurs anything at all.
+fn focused(distance: f32) -> Option<DepthOfField> {
+    (distance < FOCUS_M).then(|| DepthOfField {
+        focal_distance: distance,
+        aperture_f_stops: F_STOPS,
+        max_circle_of_confusion_diameter: BLUR_PX,
+        max_depth: BLUR_FAR_M,
+        ..default()
+    })
+}
+
+fn focus(
+    mut commands: Commands,
+    setting: Res<Setting>,
+    rig: Res<Rig>,
+    camera: Single<(Entity, Option<&mut DepthOfField>), With<MainCamera>>,
+) {
+    let (camera, lens) = camera.into_inner();
+    let wanted = focused(rig.distance()).filter(|_| setting.levers().lens);
+    match (wanted, lens) {
+        (Some(wanted), Some(mut lens)) => {
+            if lens.focal_distance != wanted.focal_distance {
+                *lens = wanted;
+            }
+        }
+        (Some(wanted), None) => {
+            commands.entity(camera).insert(wanted);
+        }
+        (None, Some(_)) => {
+            commands.entity(camera).remove::<DepthOfField>();
+        }
+        (None, None) => {}
+    }
+}
+
 /// The point of the level through the focus that the pointer is on, if it is
 /// near enough to zoom in on.
 fn pointed(
@@ -640,7 +683,7 @@ impl Plugin for CameraPlugin {
                 Update,
                 (
                     steer.in_set(Phase::Input),
-                    (place, equip).in_set(Phase::Show),
+                    (place, equip, focus.after(place)).in_set(Phase::Show),
                 ),
             );
     }
