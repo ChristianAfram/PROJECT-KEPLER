@@ -1,7 +1,7 @@
 //! The thread the world of many lives on. The picture never waits for it: it
 //! leaves its latest [`Snapshot`] in a slot and takes what it is asked.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -83,6 +83,17 @@ impl Many {
         true
     }
 
+    /// Stand until the years asked for have passed: for an unattended run,
+    /// whose first frame is to show them.
+    pub fn wait(&mut self) {
+        while !(self.take() && self.snapshot.ready) {
+            if self.asks.send(Ask::Pace(Pace::Paused)).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Put a snapshot where the thread would, for tests.
     #[cfg(test)]
     pub fn leave(&self, snapshot: Snapshot) {
@@ -99,6 +110,13 @@ fn show(slot: &Slot, snapshot: Snapshot) {
     drop(old);
 }
 
+fn heed(living: &mut Living, ask: Ask) {
+    match ask {
+        Ask::Pace(pace) => living.set_pace(pace),
+        Ask::Watch(village) => living.watched = village,
+    }
+}
+
 fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
     // One is left to the picture.
     let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
@@ -111,12 +129,13 @@ fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
         if year % 25 == 0 && year < years {
             show(slot, living.snapshot(false));
         }
-        // Nobody left to tell.
-        if matches!(
-            asked.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Disconnected)
-        ) {
-            return;
+        // What is asked meanwhile is kept; nobody left to tell ends it.
+        loop {
+            match asked.try_recv() {
+                Ok(ask) => heed(&mut living, ask),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
         }
     }
     if years > 0 {
@@ -143,10 +162,7 @@ fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot) {
         let asked_something = ask.is_some();
         let rested = living.pace == Pace::Paused;
         while let Some(this) = ask {
-            match this {
-                Ask::Pace(pace) => living.set_pace(pace),
-                Ask::Watch(village) => living.watched = village,
-            }
+            heed(&mut living, this);
             ask = asked.try_recv().ok();
         }
         let now = Instant::now();

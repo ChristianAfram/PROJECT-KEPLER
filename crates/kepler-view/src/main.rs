@@ -259,7 +259,11 @@ fn main() -> AppExit {
         app.insert_resource(Screen::Planet);
     }
     if let Some(years) = args.many {
-        app.insert_resource(Many::start(args.seed, years));
+        let mut many = Many::start(args.seed, years);
+        if unattended {
+            many.wait();
+        }
+        app.insert_resource(many);
         app.insert_resource(Night(args.night));
     }
     app.insert_resource(Start {

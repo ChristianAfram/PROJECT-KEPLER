@@ -278,7 +278,7 @@ pub fn way_look(grade: Grade, height_km: f64) -> (f32, f32) {
 
 /// Radius of a village's mark, pixels.
 pub fn radius(people: u32, height_km: f64) -> f32 {
-    let near = (1.25 - 0.16 * (height_km / 200.0).ln()).clamp(0.72, 1.5) as f32;
+    let near = (1.25 - 0.2 * (height_km / 200.0).ln()).clamp(0.6, 1.5) as f32;
     (1.9 + 0.2 * (people as f32).sqrt()).min(8.0) * near
 }
 

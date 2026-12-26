@@ -310,6 +310,8 @@ fn a_thousand_villages_cost_the_picture_under_two_milliseconds() {
 #[test]
 fn the_thread_runs_on_its_own_and_does_as_asked() {
     let mut many = Many::start(7, 2);
+    // Asked while the years still pass: not to be lost.
+    many.ask(Ask::Watch(Some(1)));
     let wait = |many: &mut Many, done: &dyn Fn(&Snapshot) -> bool| {
         let start = Instant::now();
         while !done(&many.snapshot) {
@@ -320,6 +322,8 @@ fn the_thread_runs_on_its_own_and_does_as_asked() {
     };
     wait(&mut many, &|s| s.ready);
     assert_eq!(many.snapshot.tick, 2 * YEAR, "the years asked for");
+    let page = many.snapshot.page.as_ref();
+    assert_eq!(page.map(|p| p.village), Some(1));
     many.ask(Ask::Watch(Some(0)));
     wait(&mut many, &|s| s.page.is_some());
     many.ask(Ask::Pace(Pace::Decade));
