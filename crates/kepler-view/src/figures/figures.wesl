@@ -540,14 +540,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         rough = 0.35;
     }
 
+    colour *= mix(0.40, 1.0, shade);
     pbr.N = normal;
     pbr.material.base_color = vec4(colour, 1.0);
     pbr.material.perceptual_roughness = rough;
     pbr.material.reflectance = vec3(shine);
     pbr.material.metallic = 0.0;
     // The baked shade and the one found on the screen are of the same folds: the darker counts, once.
-    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, vec3(mix(0.35, 1.0, shade)));
-    pbr.specular_occlusion = min(pbr.specular_occlusion, mix(0.15, 1.0, shade));
+    pbr.diffuse_occlusion *= mix(0.35, 1.0, shade);
+    pbr.specular_occlusion *= mix(0.15, 1.0, shade);
 
     var lit = apply_pbr_lighting(pbr);
     // The sun again: through ears, nostrils, linen and hair, softly round every
