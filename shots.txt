@@ -1,0 +1,8 @@
+ye_valley_eve --years 5 --month 7 --hour 19 --at -62,76 --turn 70 --distance 16 --pitch 7 --quality high
+ye_desert_eve --land desert --years 5 --month 6 --hour 19 --at -28,65 --turn 55 --distance 16 --pitch 7 --quality high
+ye_woods_eve --land woods --years 5 --month 6 --hour 19 --at 34,61 --turn 0 --distance 16 --pitch 7 --quality high
+ye_snow_eve --land snow --years 5 --month 7 --hour 19 --at 0,71 --turn 32 --distance 16 --pitch 7 --quality high
+ye_sq20 --years 19 --month 6 --hour 12 --distance 60 --gods off --quality high
+ye_sq60 --years 59 --month 6 --hour 12 --distance 60 --gods off --quality high
+ye_empty --land woods --years 39 --month 6 --hour 11 --at 34,61 --turn 357 --distance 18 --pitch 7 --gods off --quality high
+ye_top20 --years 19 --month 6 --hour 11 --distance 170 --pitch 50 --gods off --quality high
