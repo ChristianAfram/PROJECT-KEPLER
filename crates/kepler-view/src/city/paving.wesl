@@ -203,8 +203,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 s.slope *= 1.0 - filth;
                 if walk == 0.0 && is_way {
                     // The kennel down the middle, and the earth of the yards over the edge.
-                    let kennel = smoothstep(0.38, 0.12, across + 0.25 * rag) * step(1.6, half);
-                    s.colour *= 1.0 - 0.45 * kennel;
+                    let kennel = smoothstep(0.55, 0.0, across + 0.15 * rag) * step(1.6, half);
+                    s.colour *= 1.0 - 0.22 * kennel;
                     low += 0.30 * kennel;
                     let edge = smoothstep(0.75, 0.05, into + 1.3 * rag);
                     s.colour = mix(s.colour, vec3(0.155, 0.118, 0.080) * (0.8 + 0.4 * blotch), edge * 0.85);
@@ -280,17 +280,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if far > 0.0 { s.colour = mix(s.colour, crowns(s.colour, at, f, worn), far); }
     }
 
-    let lies = smoothstep(0.0, 0.35, season.snow * 1.5 - 1.4 * (detail(at, 1.7, f) - 0.5) - 0.3
-        - 0.5 * f32(is_way) * smoothstep(0.0, 1.0, into));
+    // Trodden where people go, and thin over whatever sticks out of it.
+    let trodden = f32(is_way) * smoothstep(0.0, 1.0, into);
+    let drifts = 0.5 * detail(at, 7.0, f) + 0.3 * detail(at, 0.9, f) + 0.2 * detail(at, 0.25, f);
+    let lies = smoothstep(0.0, 0.8, season.snow * 2.2 - 0.9 * drifts - 0.75 * trodden);
     let snow = lies * smoothstep(0.0, 0.1, season.snow);
-    s.colour = mix(s.colour * (1.0 - 0.3 * season.wet), vec3(0.80, 0.81, 0.83), snow);
-    s.rough = mix(s.rough, 0.45, season.wet * 0.6 * (1.0 - snow));
+    s.colour = mix(s.colour * (1.0 - 0.35 * smoothstep(0.0, 0.4, season.wet)), vec3(0.80, 0.81, 0.83), snow);
+    s.rough = mix(s.rough, 0.38, smoothstep(0.0, 0.4, season.wet) * (1.0 - snow));
 
     // Puddles, in ruts, gutters and where stones have sunk.
     let holds_water = kind != GRASS && kind != FIELD && kind != RAIL;
-    let hollow = detail(at + 31.0, 2.6, f) * 0.6 + detail(at + 7.0, 9.0, f) * 0.4 + low;
-    let pool = select(0.0, smoothstep(0.66, 0.74, hollow - 0.2 * (1.0 - season.wet))
-        * smoothstep(0.25, 0.7, season.wet) * (1.0 - snow), holds_water);
+    let hollow = detail(at + 31.0, 1.5, f) * 0.55 + detail(at + 7.0, 5.0, f) * 0.45 + low;
+    let pool = select(0.0, smoothstep(0.71, 0.77, hollow - 0.10 * (1.0 - season.wet))
+        * smoothstep(0.03, 0.3, season.wet) * (1.0 - snow), holds_water);
     s.colour *= 1.0 - 0.6 * pool;
     s.rough = mix(s.rough, 0.07, pool);
     s.slope *= 1.0 - pool;
@@ -310,8 +312,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let lit = 9.0 / (9.0 + dot(to, to));
         let glow = mix(lit, 0.33, smoothstep(3.0, 14.0, f));
         // Seen from afar the lamps themselves count for more than what they light.
-        let bright = 0.55 + 2.2 * smoothstep(0.6, 8.0, f);
-        pbr.material.emissive = vec4(LAMPLIGHT * (s.colour + 0.06 * smoothstep(0.6, 8.0, f)) * glow * bright * lamps * hour.dark, 0.0);
+        let afar = smoothstep(0.6, 8.0, f);
+        // Strings of lights, brightest on the main streets.
+        let beads = mix(0.45, 1.6, hash(vec2(floor(in.uv.x / 78.0), floor(half * 9.0))));
+        let bright = mix(0.55, 7.0 * beads * select(1.0, 2.0, half > 4.5), afar);
+        pbr.material.emissive = vec4(LAMPLIGHT * (s.colour + 0.06 * afar) * glow * bright * lamps * hour.dark, 0.0);
     }
 
     var out: FragmentOutput;

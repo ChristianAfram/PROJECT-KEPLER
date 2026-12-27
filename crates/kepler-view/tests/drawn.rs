@@ -9,7 +9,7 @@ use bevy::math::Vec3;
 use kepler_sim::growth::Growth;
 use kepler_sim::valley::Valley;
 use kepler_view::city::picture::Settlement;
-use kepler_view::city::pieces::{Piece, Use};
+use kepler_view::city::pieces::{Piece, Use, burning};
 use kepler_view::city::spread::spread;
 
 use made_up::Past;
@@ -83,6 +83,27 @@ fn city_c8_near_and_far_show_the_counted_houses_and_people() {
             assert_eq!(people(&drawn.wide), people(&drawn.near), "{}", past.name);
         }
         assert!(picture.parts.len() == growth.quarters.len() + 1);
+    }
+}
+
+#[test]
+fn city_c8_as_many_lamps_burn_as_the_counted_people_have() {
+    const AWAKE: f32 = 0.4;
+    for (past, growth) in moments() {
+        let mut settlement = Settlement::default();
+        settlement.follow(&valley(&past), &growth, 0);
+        for (drawn, grown) in settlement.picture().parts.iter().zip(&growth.quarters) {
+            let heads = if grown.lived_in > 0 { grown.heads } else { 0 };
+            let expected = heads as f32 * AWAKE / 2.0;
+            for pieces in [&drawn.near, &drawn.far, &drawn.wide] {
+                let lamps = burning(pieces, AWAKE);
+                let off = (lamps - expected).abs();
+                assert!(off <= 0.001 * expected + 0.01, "{}: {lamps}", past.name);
+                assert!(burning(pieces, 0.0) == 0.0);
+            }
+            let is_busy = drawn.streets.iter().any(|road| road.busy > 0.0);
+            assert!(heads > 0 || !is_busy, "{}: people of nowhere", past.name);
+        }
     }
 }
 

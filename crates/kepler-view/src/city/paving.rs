@@ -73,6 +73,11 @@ pub fn over(site: &Site, at: P, up: f32) -> Vec3 {
     Vec3::new(at.x as f32, height as f32 + up, -at.y as f32)
 }
 
+/// How far a way of this rank lies above the ground.
+pub fn lift(rank: u8) -> f32 {
+    LIFT_M + STEP_M * f32::from(rank + 1)
+}
+
 impl Paving {
     fn point(&mut self, site: &Site, at: P, up: f32, uv: [f32; 2], half: f32, lay: &Lay) -> u32 {
         self.at.push(over(site, at, up).to_array());
@@ -97,7 +102,7 @@ impl Paving {
         if line.at.len() < 2 || line.len() < 0.5 {
             return;
         }
-        let up = LIFT_M + STEP_M * f32::from(rank + 1);
+        let up = lift(rank);
         let n = line.at.len();
         let mut last: Option<[u32; 2]> = None;
         for i in 0..n {

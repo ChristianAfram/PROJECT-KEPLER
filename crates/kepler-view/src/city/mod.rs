@@ -6,11 +6,14 @@
 //! card takes, and [`view`] keeps it on screen. [`spread`] is all that is left of it
 //! from orbit.
 
+pub mod clutter;
 pub mod draw;
 pub mod faces;
 pub mod geo;
+pub mod lights;
 pub mod looks;
 pub mod lots;
+pub mod passers;
 pub mod paving;
 pub mod picture;
 pub mod pieces;

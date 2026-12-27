@@ -35,6 +35,8 @@ const PATHS_M: f64 = 450.0;
 const PATH_POINTS: usize = 24;
 /// Side of the squares that say where something is built, metres.
 const CELL_M: f64 = 16.0;
+/// No ploughland as near as this to a house that stands by itself, metres.
+const CROFT_M: f64 = 40.0;
 /// How boldly houses of one street are drawn as one.
 struct Merging {
     /// Most houses in one, and how far it may reach, metres.
@@ -117,6 +119,55 @@ impl Cells {
     }
 }
 
+/// A street as those see it who are on it.
+#[derive(Clone, Debug)]
+pub struct Road {
+    /// Its middle line, and half its width.
+    pub line: Vec<P>,
+    pub half: f64,
+    /// 0 is dark, 1 a lamp at every corner.
+    pub lamps: f32,
+    /// People on a metre of it in the middle of the day.
+    pub busy: f32,
+    /// Share of them who pull a cart.
+    pub carts: f32,
+    /// How far its paving lies above the ground, metres.
+    pub up: f32,
+}
+
+impl Road {
+    fn len(&self) -> f64 {
+        self.line.windows(2).map(|s| s[0].to(s[1])).sum()
+    }
+
+    /// Whether any of it lies this near to a point.
+    pub fn is_near(&self, at: P, metres: f64) -> bool {
+        self.line
+            .windows(2)
+            .any(|s| super::geo::off(at, s[0], s[1]) < metres)
+    }
+}
+
+/// Share of the people who are out in the streets in the middle of the day, and
+/// the most who find room on a metre of street.
+const OUT: f64 = 0.05;
+const THRONG: f64 = 0.45;
+/// How many times as busy the main streets are.
+const MAIN: f64 = 3.5;
+/// Share of the people in a street who pull a cart, there and where most is
+/// brought in, with so many loads a year.
+const CARTS: f64 = 0.03;
+const MOST_CARTS: f64 = 0.15;
+const MANY_LOADS: f64 = 1_500.0;
+/// Ways across the old square: how far from its middle, metres, and up.
+const ACROSS_M: [f64; 4] = [8.0, 12.0, 16.0, 20.0];
+const SQUARE_M: f64 = 25.0;
+const SQUARE_UP_M: f32 = 0.2;
+
+fn busy(people: f64, metres: f64) -> f32 {
+    (OUT * people / metres.max(50.0)).min(THRONG) as f32
+}
+
 /// What is seen of one part of a settlement.
 #[derive(Clone, Default)]
 pub struct Drawn {
@@ -136,8 +187,9 @@ pub struct Drawn {
     pub smoke: Vec<Vec3>,
     /// Ways that no quarter owns and people of this one go.
     pub shared: BTreeSet<u32>,
-    /// Streets, middle line and half their width, for what grows beside them.
-    pub streets: Vec<(Vec<P>, f64)>,
+    /// For what grows beside them, who walks there and what lights them.
+    pub streets: Vec<Road>,
+    pub squares: Vec<Road>,
     /// Feet of the houses, and how far each reaches.
     pub feet: Vec<(P, f64)>,
 }
@@ -153,7 +205,14 @@ impl Drawn {
             return;
         };
         self.sheet(at).way(site, line, half, rank, lay);
-        self.streets.push((line.to_vec(), half));
+        self.streets.push(Road {
+            line: line.to_vec(),
+            half,
+            lamps: lay.lamps,
+            busy: 0.0,
+            carts: CARTS as f32,
+            up: super::paving::lift(rank),
+        });
     }
 
     /// A way that is drawn only near by.
@@ -426,6 +485,14 @@ pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
         .collect();
 
     pave(city, growth, q, &states, &mut out);
+    let metres = out.streets.iter().map(Road::len).sum();
+    let people = stands
+        .iter()
+        .map(|(_, piece)| f64::from(piece.people))
+        .sum();
+    for street in &mut out.streets {
+        street.busy = busy(people, metres);
+    }
     gardens(city, q, &states, &stands, &mut out);
     let halls = city.halls(q).iter().take(usize::from(grown.halls));
     for (i, slab) in halls.enumerate() {
@@ -827,6 +894,15 @@ fn farmland(city: &City, growth: &Growth, face: &Face, out: &mut Drawn) {
     if middle.len() > farmed || site.is_wood(middle, farmed) || city.is_hill(middle) {
         return;
     }
+    // The founders' houses stand in the meadow of the village.
+    let is_croft = |lot: &Lot| {
+        let is_loose = city.blocks(0).get(lot.block as usize).is_none();
+        let at = lot.slab.at;
+        is_loose && face.away(at) < CROFT_M && (face.holds(at) || face.nearest_edge(at).1 < CROFT_M)
+    };
+    if city.lots(0).iter().any(is_croft) {
+        return;
+    }
     // Woods that reach in keep their trees; the terrain shows them.
     let wooded = face.at.iter().filter(|at| site.is_wood(**at, farmed));
     if 3 * wooded.count() > face.at.len() {
@@ -882,6 +958,10 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
         ..country
     };
     let street = looks::street(land, now);
+    let people = quarters.iter().flat_map(|q| &q.near);
+    let people: f64 = people.map(|piece| f64::from(piece.people)).sum();
+    let metres = quarters.iter().flat_map(|q| &q.streets);
+    let crowd = MAIN * f64::from(busy(people, metres.map(Road::len).sum()));
     for (i, way) in city.ground.ways.iter().enumerate() {
         let number = i as u32;
         let is_way = matches!(way.kind, Kind::Lane | Kind::Arm);
@@ -896,7 +976,7 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
         let (half, outside) = match arm {
             Some(arm) if arm.left != NEVER => (1.0, None),
             Some(arm) => {
-                let busy = (f64::from(arm.loads) / 1_500.0).min(1.0);
+                let busy = (f64::from(arm.loads) / MANY_LOADS).min(1.0);
                 let paved = if now >= Era::Rail { 1.6 } else { 0.0 };
                 (1.7 + 1.7 * busy + paved, Some(&country))
             }
@@ -924,6 +1004,12 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
             if kind {
                 let wide = if main { 5.2 } else { 3.6 };
                 out.way(site, part, wide, rank, &street);
+                if let Some(road) = out.streets.last_mut() {
+                    road.busy = crowd.min(THRONG) as f32;
+                    let loads = arm.map_or(0.0, |arm| f64::from(arm.loads));
+                    let brought = (loads / MANY_LOADS).min(1.0);
+                    road.carts = (CARTS + (MOST_CARTS - CARTS) * brought) as f32;
+                }
             } else if half > 1.5 {
                 out.way(site, part, half, rank, outside);
             } else {
@@ -952,6 +1038,7 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
         }
     }
     square(site, land, now, &mut out);
+    out.squares = across(crowd, street.lamps);
     for (i, way) in city.arms.iter().enumerate() {
         if growth.arms[i].by == By::Rail && *way != BORDER {
             rail(site, &city.ground.ways[*way as usize].line, reach, &mut out);
@@ -961,6 +1048,24 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
         set_apart(city, growth, apart, &street, &mut out);
     }
     out
+}
+
+/// How people cross the old square and where they stand on it.
+fn across(crowd: f64, lamps: f32) -> Vec<Road> {
+    let turned = |(i, off): (usize, &f64)| {
+        let along = P::polar(i as f64 * 0.8 + 0.3, 1.0);
+        let half = (SQUARE_M * SQUARE_M - off * off).sqrt();
+        let side = along.left() * *off;
+        Road {
+            line: vec![side - along * half, side + along * half],
+            half: 3.0,
+            lamps,
+            busy: (1.5 * crowd).min(THRONG) as f32,
+            carts: CARTS as f32,
+            up: super::paving::lift(0) + SQUARE_UP_M,
+        }
+    };
+    ACROSS_M.iter().enumerate().map(turned).collect()
 }
 
 /// The old square, once it is paved; until then the terrain shows it as it is.
@@ -976,7 +1081,7 @@ fn square(site: &Site, land: Homeland, now: Era, out: &mut Drawn) {
         .collect();
     let lay = looks::street(land, now.min(Era::Rail));
     out.sheet(p(0.0, 0.0))
-        .ground(site, &rim, p(1.0, 0.0), 0.2, &lay);
+        .ground(site, &rim, p(1.0, 0.0), SQUARE_UP_M, &lay);
 }
 
 fn rail(site: &Site, line: &[P], reach: f64, out: &mut Drawn) {

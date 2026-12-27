@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use clap::Parser;
-use kepler_sim::WithGods;
+use kepler_sim::{Homeland, WithGods};
 use kepler_view::bridge::{Moment, install, world_among};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::Capture;
@@ -46,6 +46,9 @@ struct Args {
     turn: f32,
     #[arg(long, default_value_t = 35.0)]
     pitch: f32,
+    /// Set the same history in another land: desert, woods or snow.
+    #[arg(long)]
+    land: Option<Homeland>,
     /// Wait for a day of rain.
     #[arg(long)]
     rain: bool,
@@ -55,10 +58,14 @@ struct Args {
 
 fn main() -> AppExit {
     let args = Args::parse();
-    let Some(past) = made_up::all().into_iter().find(|p| p.name == args.past) else {
+    let Some(mut past) = made_up::all().into_iter().find(|p| p.name == args.past) else {
         eprintln!("no history is called {}", args.past);
         return AppExit::error();
     };
+    if let Some(land) = args.land {
+        past.land = land;
+        past = made_up::at_water(past);
+    }
     let growth = past.growth(args.year);
     let moment = Moment {
         years: 0,
@@ -101,5 +108,16 @@ fn main() -> AppExit {
             shot: Some(args.shot),
         })
         .add_plugins(kepler_view::ViewPlugins)
+        .add_systems(PostUpdate, hide)
         .run()
+}
+
+/// The strip counts the villagers of the world behind the picture, not the people
+/// of the made history: nothing is said rather than something wrong.
+fn hide(mut roots: Query<&mut Node, Without<ChildOf>>) {
+    for mut root in &mut roots {
+        if root.display != Display::None {
+            root.display = Display::None;
+        }
+    }
 }

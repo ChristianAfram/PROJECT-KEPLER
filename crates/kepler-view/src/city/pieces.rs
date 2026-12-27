@@ -135,6 +135,17 @@ impl Default for Piece {
     }
 }
 
+/// People who are in and awake to one lamp; as in `city.wesl`.
+const TO_A_LAMP: f32 = 2.0;
+
+/// Lamps behind the windows of these houses when this share of all is awake.
+pub fn burning(pieces: &[Piece], awake: f32) -> f32 {
+    let homes = pieces.iter().filter(|piece| piece.used == Use::Home);
+    homes
+        .map(|piece| piece.people as f32 * awake / TO_A_LAMP)
+        .sum()
+}
+
 /// Two numbers of 0 to `most` in one.
 fn pair(a: f32, b: f32, most: f32) -> u32 {
     let part = |v: f32| ((v / most).clamp(0.0, 1.0) * 65_535.0).round() as u32;
