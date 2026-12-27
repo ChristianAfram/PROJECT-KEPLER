@@ -54,7 +54,7 @@ use crate::customs::CustomKind;
 use crate::events::{EventKind, Find};
 use crate::gods::{Feeling, God, did};
 use crate::homeland::Homeland;
-use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ids::{EventId, PersonId};
 use crate::people::Status;
 use crate::systems::System;
 use crate::tales::{
@@ -131,14 +131,14 @@ impl System for TalesSystem {
             return;
         };
         let news = news::since(world, tales.heard);
-        tell_at_home(world, &mut tales);
+        let listening = tell_at_home(world, &mut tales);
         if !world.residents.is_empty() {
             change_some(world, &mut tales);
             run_together(world, &mut tales);
             tell_of(world, &mut tales, news);
             find(world, &mut tales);
             explain(world, &mut tales);
-            teach(world, &mut tales);
+            teach(world, &mut tales, listening);
         }
         tales.heard = world.events.len();
         world.tales = Some(tales);
@@ -148,11 +148,14 @@ impl System for TalesSystem {
 // ---- who knows it ----------------------------------------------------------
 
 fn listeners(world: &World) -> impl Iterator<Item = PersonId> {
-    let old_enough = |p: &PersonId| world.person(*p).age(world.tick) >= LISTENS_AT;
+    // Asked of everybody every year, so without counting anybody's years.
+    let born_by = world.tick - Tick::from(LISTENS_AT) * YEAR;
+    let old_enough = move |p: &PersonId| world.person(*p).born <= born_by;
     world.residents.iter().copied().filter(old_enough)
 }
 
-fn tell_at_home(world: &mut World, tales: &mut Tales) {
+/// Returns how many are old enough to know a story.
+fn tell_at_home(world: &mut World, tales: &mut Tales) -> usize {
     let now = world.tick;
     // Whoever came back still knows what they knew.
     for (p, known) in std::mem::take(&mut tales.away) {
@@ -182,9 +185,8 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) {
             }
         }
     }
-    let listeners: Vec<(PersonId, HouseholdId)> = listeners(world)
-        .map(|p| (p, world.person(p).household))
-        .collect();
+    let mut listeners = Vec::with_capacity(world.residents.len());
+    listeners.extend(self::listeners(world).map(|p| (p, world.person(p).household)));
     let mut homes = vec![0_u8; world.households.len()];
     let mut heads = [0_u32; MOST_HELD];
     for (p, home) in &listeners {
@@ -235,6 +237,7 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) {
             forget(world, tales, held.seat, last);
         }
     }
+    listeners.len()
 }
 
 fn god_in(tales: &Tales, held: &Held) -> Option<God> {
@@ -649,11 +652,10 @@ fn explain(world: &mut World, tales: &mut Tales) {
 
 // ---- teaching --------------------------------------------------------------
 
-fn teach(world: &mut World, tales: &mut Tales) {
+fn teach(world: &mut World, tales: &mut Tales, listening: usize) {
     let Some(gods) = &world.gods else { return };
     let standing = gods.shrines.iter().filter(|s| s.stands());
     let shrines: Vec<(God, EventId)> = standing.map(|s| (s.god, s.event)).collect();
-    let all = listeners(world).count();
     let still = |held: &Held| {
         let last = held.taught.and_then(|e| world.events.get(e));
         last.is_some_and(|e| world.tick - e.tick < RENEWED)
@@ -687,7 +689,7 @@ fn teach(world: &mut World, tales: &mut Tales) {
         } else {
             shrine.filter(|_| at_shrines < MOST_TAUGHT).map(Some)
         };
-        let most = tales.knowing(held.seat) * 100 >= all * TAUGHT_AT;
+        let most = tales.knowing(held.seat) * 100 >= listening * TAUGHT_AT;
         let room = !taught.iter().any(|t| same_matter(*t, tale));
         let teachable = most && room && tale.telling.lesson != Moral::Nothing;
         let Some(shrine) = place.filter(|_| teachable) else {
@@ -1046,8 +1048,7 @@ mod tests {
 
     use super::*;
     use crate::customs::{Custom, Form, Lesson, Memory, Tradition};
-    use crate::events::Far;
-    use crate::gods::{Faith, WithGods};
+    use crate::gods::WithGods;
     use crate::life::Choice;
     use crate::sim::Sim;
     use crate::tales::{Named, WithMyths};
@@ -1331,27 +1332,21 @@ mod tests {
     fn whom_people_blame_depends_on_the_village() {
         let mut plain = world(0);
         told(&mut plain, About::Hunger, Moral::Keep(Form::PoorHelped));
-        let everybody = plain.residents.clone();
         let blamed = |world: &World, about| {
             let tales = world.tales.as_ref().unwrap();
             let told = tales.get(tales.held[0].tale).unwrap().telling;
             behind_it(world, about, &told).map(|b| b.0)
         };
-        let gods = plain.gods.as_mut().unwrap();
-        let why = Far {
-            land: Homeland::Valley,
-            event: EventId(0),
+        let feared = |world: &mut World, fear| {
+            let gods = world.gods.as_mut().unwrap();
+            gods.standing[God::You as usize].told = (0, 0, EventId(0));
+            gods.standing[God::Rival as usize].told = (0, fear, EventId(0));
         };
-        let nothing = Faith::new(0, 0, why);
-        let afraid = Faith::new(0, 900, why);
-        gods.faith
-            .extend(everybody.iter().map(|p| (*p, [nothing; 2])));
+        feared(&mut plain, 0);
         assert_eq!(blamed(&plain, About::Hunger), Some(Doer::Luck));
 
         let mut godly = plain.clone();
-        let gods = godly.gods.as_mut().unwrap();
-        gods.faith
-            .extend(everybody.iter().map(|p| (*p, [nothing, afraid])));
+        feared(&mut godly, 900);
         let rival = Some(Doer::God(God::Rival));
         assert_eq!(blamed(&godly, About::Hunger), rival);
         assert_ne!(blamed(&godly, About::Gift), rival, "nobody trusts it");
@@ -1359,21 +1354,14 @@ mod tests {
         // They fed their poor once.
         let mut ashamed = plain.clone();
         ashamed.customs.held[CustomKind::Sharing as usize].since = 1;
-        let gods = ashamed.gods.as_mut().unwrap();
-        let some = everybody.iter().take(everybody.len() / 4);
-        gods.faith.extend(some.map(|p| (*p, [nothing, afraid])));
+        feared(&mut ashamed, 200);
         assert_eq!(blamed(&ashamed, About::Hunger), Some(Doer::Ourselves));
 
-        let mut angry = plain.clone();
-        let hated = everybody[0];
-        let home = angry.person(hated).household;
-        let ties = angry.ties.as_mut().unwrap();
-        for p in &everybody[1..] {
-            ties.add(*p, hated, -1000, EventId(0), 0);
-        }
-        ties.feuds.push(Feud {
-            heads: [everybody[1], hated],
-            first: [everybody[1], hated],
+        let heads = [plain.residents[0], plain.residents[9]];
+        let home = plain.person(heads[0]).household;
+        plain.ties.as_mut().unwrap().feuds.push(Feud {
+            heads,
+            first: heads,
             since: 0,
             began: EventId(0),
             latest: EventId(0),
@@ -1383,7 +1371,8 @@ mod tests {
             land: Homeland::Valley,
             who: Named::House(home),
         };
-        assert_eq!(blamed(&angry, About::Hunger), Some(Doer::Somebody(who)));
+        assert_eq!(blamed(&plain, About::Hunger), Some(Doer::Somebody(who)));
+        assert_ne!(blamed(&plain, About::Gift), Some(Doer::Somebody(who)));
     }
 
     /// The least of many tries, so that a busy machine does not count.

@@ -7,9 +7,9 @@ use super::{before_all, leaves};
 use crate::clock::{Date, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::events::EventKind;
-use crate::gods::{BELIEVES, Faith, Feeling, God};
+use crate::gods::{BELIEVES, Feeling, God};
 use crate::ids::{EventId, PersonId};
-use crate::people::{HouseholdStatus, Status};
+use crate::people::{HouseholdStatus, MAX, Status};
 use crate::systems::customs::{leaning, speaks_for};
 use crate::tales::{
     About, Crowd, Doer, Facts, Held, Hero, Moral, Named, Scene, Slot, Spot, Tale, Tales, Telling,
@@ -176,11 +176,8 @@ fn was_born_later(world: &World, who: PersonId, when: When) -> bool {
 
 // ---- doer ------------------------------------------------------------------
 
-/// Share of the village, percent, from which on it holds something of its own.
+/// Share of the village, percent, that has to hold to a god for it to be theirs.
 const HOLDS: usize = 33;
-/// Share that has to hold to no god before it is said to have been luck. It weighs half,
-/// for nobody has much to tell of luck.
-const SOME: usize = 10;
 /// What gods and luck count for in what is plainly the work of people, percent.
 const IN_OUR_WORK: usize = 33;
 /// What an open feud counts for: people sooner blame somebody than luck.
@@ -233,43 +230,36 @@ pub fn behind_it(world: &World, about: About, told: &Telling) -> Option<(Doer, E
 
 type Weighed = (usize, Doer, EventId);
 
-/// The god whom most here trust or fear, or luck, by those who hold to no god.
+/// The god whom the village trusts or fears most, by what was last told of it, or luck
+/// if it holds to none.
 fn gods_behind(world: &World, feeling: Feeling) -> Option<Weighed> {
     let gods = world.gods.as_ref()?;
-    let (mut heads, mut godless) = ([0; 2], 0);
-    // One pass, for a village is large.
-    for faith in gods.faith.values() {
-        for (heads, faith) in heads.iter_mut().zip(faith) {
-            *heads += usize::from(faith.of(feeling) >= BELIEVES);
-        }
-        godless += usize::from(!faith.iter().any(Faith::believes));
+    let known = || God::ALL.into_iter().map(|g| (g, gods.of(g)));
+    let known = || known().filter(|(_, s)| s.lost.is_none());
+    let of = |told: (i32, i32, EventId)| match feeling {
+        Feeling::Trust => told.0,
+        Feeling::Fear => told.1,
+    };
+    let most = known().reduce(|a, b| if of(b.1.told) > of(a.1.told) { b } else { a });
+    if let Some((god, standing)) = most.filter(|(_, s)| of(s.told) >= BELIEVES) {
+        let weight = of(standing.told) * 100 / MAX;
+        return Some((weight as usize, Doer::God(god), standing.told.2));
     }
-    let share = |heads: usize| heads * 100 / world.residents.len().max(1);
-    let known = God::ALL.into_iter().filter(|g| gods.of(*g).lost.is_none());
-    let shares = known.map(|g| (share(heads[g as usize]), g));
-    let most = shares.reduce(|a, b| if b.0 > a.0 { b } else { a });
-    if let Some((share, god)) = most.filter(|m| m.0 >= HOLDS) {
-        return Some((share, Doer::God(god), gods.of(god).told.2));
-    }
-    // What last moved the village in its faith.
+    let strongest = known().map(|(_, s)| s.told.0.max(s.told.1)).max();
+    let strongest = strongest.unwrap_or(0);
+    // Nobody has much to tell of luck, so it weighs half.
+    let weight = (MAX - strongest) * 100 / MAX / 2;
     let last = God::ALL.map(|g| gods.of(g).told.2).into_iter().max()?;
-    (share(godless) >= SOME).then_some((share(godless) / 2, Doer::Luck, last))
+    (strongest < BELIEVES).then_some((weight as usize, Doer::Luck, last))
 }
 
-/// Of the two houses at feud since last, the one with fewer people behind it.
+/// The house that began the latest feud that is still open, wherever it lives now.
 fn at_feud(world: &World, feeling: Feeling) -> Option<Weighed> {
     let ties = world.ties.as_ref().filter(|_| feeling == Feeling::Fear)?;
-    let here = |p: &PersonId| world.person(*p).is_resident();
-    let mut open = ties.feuds.iter().rev();
-    let feud = open.find(|f| f.is_open() && f.heads.iter().all(here))?;
-    let behind = |p: PersonId| -> i32 {
-        let theirs = ties.all().iter().filter(|t| t.to == p);
-        theirs.map(|t| t.warmth).sum()
-    };
-    let alone = feud.heads.into_iter().min_by_key(|p| (behind(*p), *p))?;
+    let feud = ties.feuds.iter().rev().find(|f| f.is_open())?;
     let who = Doer::Somebody(Hero {
         land: world.homeland,
-        who: Named::House(world.person(alone).household),
+        who: Named::House(world.person(feud.heads[0]).household),
     });
     Some((A_FEUD, who, feud.latest))
 }
@@ -397,8 +387,9 @@ pub(super) fn great_name(
 // ---- number and when -------------------------------------------------------
 
 /// How many it befell, as those tell it who were not there. If the like of it has
-/// happened since, as many as then, for that is what they have seen. Else fewer if it
-/// has a name in it, for then it is the story of that one, and more if it has none.
+/// happened since, as many as then, for that is what they have seen. Else more if it was
+/// the doing of somebody great, but fewer if it has a name in it, for then it is the
+/// story of that one, and if nobody is to blame but they themselves.
 fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(Crowd, EventId)> {
     let now = tales.get(held.tale)?.telling;
     let everybody_saw = matches!(
@@ -418,9 +409,10 @@ fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(
     if let Some((number, event)) = like {
         return (number != now.number).then_some((number, event));
     }
+    let great = matches!(now.doer, Some(Doer::God(_) | Doer::Somebody(_)));
     let number = match now.hero {
-        Some(_) => now.number.fewer(),
-        None => now.number.more(),
+        None if great => now.number.more(),
+        _ => now.number.fewer(),
     };
     // A day that everybody saw was never that of one alone.
     let number = number.filter(|n| *n != Crowd::One || !everybody_saw)?;
@@ -519,11 +511,7 @@ fn told_there(world: &World, about: About, tale: &Tale) -> Option<(Spot, Vec<Eve
         };
         (spot, rest.event)
     };
-    // What was given was given at the store, whoever gave it.
-    let found = match about {
-        About::Gift => ruin.or_else(work).or_else(shrine),
-        _ => ruin.or_else(shrine).or_else(work),
-    };
+    let found = ruin.or_else(shrine).or_else(work);
     let (spot, why) = found.unwrap_or_else(meeting);
     (spot != place.spot).then(|| (spot, vec![why]))
 }

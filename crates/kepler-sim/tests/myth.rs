@@ -598,7 +598,8 @@ fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
             }
             if matches!(slot, Slot::Doer | Slot::Lesson) {
                 if !could_be(world, facts, before, after, slot) {
-                    let what = format!("{tale}: {slot:?} is not what the village holds");
+                    let told = &after.telling;
+                    let what = format!("{tale}: {slot:?} is not what the village holds: {told:?}");
                     counted.wrong.push(what);
                 }
                 let others = lands.iter().filter(|w| w.homeland != world.homeland);
