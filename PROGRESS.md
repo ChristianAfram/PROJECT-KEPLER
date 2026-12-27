@@ -198,6 +198,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 123 | Light, air, reflections (`m7/light` cd5ce1e) | opus | high | **accepted from pictures**; probes, exposure, mirrors, mist; faces in shade still too dark (baked shade counted twice in `figures.wesl`, passed to the people agent); 60 fps and memory `needs-human` |
 | 124 | The ground of a lived-in village: square, yards, wear (`m7/yards`) | opus | high | running |
 | 125 | M8b weighted homes (`m8/quarters` 949a614) | opus | high | C2w **met** (10 million people 15 times a village, 0.68 MB; the agent's numbers). C1w **not met**: 12 of 12 lines over 100 years, valley hunger in the last century after 1,000 years +18.4 % (15). Cause: deaths in lumps teach the custom of sharing less often. Next: finer rows for homes in need by a rule fixed beforehand; that line judged on 150 seeds instead of 40; seeds 151 to 300 untouched |
+| 126 | Trees, second round (`m7/trees` 6cf6f5b) | sonnet | medium | much better (willow, hedges accepted), oak and poplar not: leaves too large, crowns small and thin; 431,000 triangles, +1.2 MB. Two rounds done, so one tier up |
+| 127 | Trees, third round: leaf sizes, tall crowns, winter twigs, the other lands | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
