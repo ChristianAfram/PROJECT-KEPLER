@@ -4,15 +4,17 @@
 //! is one ground and no seam.
 //!
 //! The valley is the truth. Its hills and its river come from its homeland and its
-//! number, not from the globe; the planet knows only that a river passes by. So the
-//! ring turns about the site until the planet's river comes in and goes out where the
-//! valley's does, and everything else in it turns along.
+//! number, not from the globe; the planet knows only that a river passes by. So in the
+//! ring the river leaves the planet's course and comes to the valley's by a few bends,
+//! and what the planet had there instead is gone.
 //!
-//! `approximate`: all of the ring. Lesser streams end in it, and where no river of the
-//! planet passes the site, the valley's rises and ends there. About 7 of 100 sites.
+//! `approximate`: all of the ring. Each end of the valley's river takes the nearer end
+//! of the planet's, so it may run the other way there. A river that only passes by keeps
+//! its course and is given the valley's; lesser streams join what is nearest. Where the
+//! planet has none, the valley's begins and ends as a brook.
 
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_3, PI, TAU};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy::math::{DVec2, DVec3};
@@ -35,71 +37,41 @@ const SOFT_KM: f64 = 0.6;
 /// Points of a river's way that is bent lie so close, kilometres.
 const STEP_KM: f64 = 0.12;
 /// The valley's river at a middling level, kilometres; see `terrain::river`.
-const WIDTH_KM: f64 = 0.05;
+const WIDTH_KM: f64 = 0.062;
 /// The valley's floor stands at least this much above any water beside it, metres.
 const DRY_M: f64 = 2.0;
 /// Land beside water rises to this above it before it is bent, metres.
 const SHORE_M: f64 = 1.0;
 const CELL_KM: f64 = SIZE_M as f64 / 1_000.0 / (GRID - 1) as f64;
 
-/// How the ring turns, by angles counter-clockwise from east: where the planet's river
-/// crosses the valley's rim, and by how much it is turned there.
+/// A river of the planet closer to the valley than this runs through it.
+const THROUGH_KM: f64 = 0.3;
+/// How far a bend in the ring strays, and how long it is, kilometres.
+const STRAY_KM: f64 = 0.42;
+const BEND_KM: f64 = 2.1;
+
+/// From one angle to another the short way.
+fn sweep(from: f64, to: f64) -> f64 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// Where the valley's river goes on beyond its radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Twist {
-    None,
-    One(f64),
-    Two([(f64, f64); 2]),
+enum Onward {
+    /// Along the planet's river, up or down it.
+    Up,
+    Down,
+    /// Into the sea or a lake, or to where the planet's river has its end.
+    Mouth,
+    /// Nowhere: a brook.
+    Brook,
 }
 
-fn turns(a: f64) -> f64 {
-    a.rem_euclid(TAU)
-}
-
-impl Twist {
-    /// `of` the planet's river `to` the valley's: where they come in and go out.
-    fn new(of: [Option<f64>; 2], to: [Option<f64>; 2]) -> Self {
-        let near = |a: f64| turns(a + PI) - PI;
-        let pairs = [0, 1].map(|k| of[k].zip(to[k]));
-        match pairs {
-            [Some((a, x)), Some((b, y))] => {
-                let first = near(x - a);
-                let second = first + turns(y - x) - turns(b - a);
-                // Both may go once round the other way, if that is less in all.
-                let least = [0.0, TAU, -TAU].into_iter().min_by(|p, q| {
-                    let most = |t: f64| (first + t).abs().max((second + t).abs());
-                    most(*p).total_cmp(&most(*q))
-                });
-                let more = least.unwrap_or(0.0);
-                Self::Two([(a, first + more), (b, second + more)])
-            }
-            [Some((a, x)), None] | [None, Some((a, x))] => Self::One(near(x - a)),
-            [None, None] => Self::None,
-        }
-    }
-
-    /// Where the planet's angle comes to lie, with so much of the turn made; or back.
-    fn turn(self, angle: f64, share: f64, back: bool) -> f64 {
-        match self {
-            Self::None => angle,
-            Self::One(by) if back => angle - share * by,
-            Self::One(by) => angle + share * by,
-            Self::Two([(a, by_a), (b, by_b)]) => {
-                let (mut from, mut to) = ([a, b], [a + share * by_a, b + share * by_b]);
-                let mut arc = turns(b - a);
-                let mut other = arc + share * (by_b - by_a);
-                if back {
-                    std::mem::swap(&mut from, &mut to);
-                    std::mem::swap(&mut arc, &mut other);
-                }
-                let along = turns(angle - from[0]);
-                if along <= arc {
-                    to[0] + along * other / arc
-                } else {
-                    to[0] + other + (along - arc) * (TAU - other) / (TAU - arc)
-                }
-            }
-        }
-    }
+/// From the valley's rim outwards.
+#[derive(Clone, Debug)]
+struct Join {
+    way: Vec<DVec2>,
+    onward: Onward,
 }
 
 /// The valley of one site, laid on the planet.
@@ -119,13 +91,18 @@ pub struct Dale {
     wood: Vec<f32>,
     side: usize,
     corner: DVec2,
-    twist: Twist,
+    /// The sites next to this one, whose ring may begin before this one's ends.
+    others: Vec<DVec3>,
     /// Which of the planet's rivers is the valley's, all of its pieces.
     main: Vec<u32>,
     /// The valley's river from where it comes in to where it goes out, kilometres.
     pub river: Vec<DVec2>,
-    /// Beyond that, where the planet has none that goes on: up and down.
-    stubs: [Vec<DVec2>; 2],
+    /// Beyond that: up and down.
+    joins: [Join; 2],
+    /// Whether the planet's river only passes and keeps its course.
+    passes: bool,
+    /// Streams of the planet led from the rim to the river, and its other pieces.
+    lesser: Vec<(u32, Vec<DVec2>)>,
     flow: Flow,
 }
 
@@ -205,13 +182,19 @@ impl Dale {
             wood,
             side,
             corner: low * CELL_KM - square,
-            twist: Twist::None,
+            others: Vec::new(),
             main: Vec::new(),
             river: Vec::new(),
-            stubs: [Vec::new(), Vec::new()],
+            joins: [(); 2].map(|()| Join {
+                way: Vec::new(),
+                onward: Onward::Brook,
+            }),
+            passes: false,
+            lesser: Vec::new(),
             flow: Flow::Stream,
         };
         dale.base = dale.level(terrain);
+        dale.others = terrain.beside(site);
 
         let own: Vec<DVec2> = valley
             .river
@@ -230,29 +213,215 @@ impl Dale {
         dale.river.push(along(&own, last));
 
         let (main, course) = dale.course(terrain, rim);
-        let theirs = crossings(&course, radius).unwrap_or([None; 2]);
         dale.flow = main
             .iter()
             .map(|k| terrain.rivers[*k as usize].flow)
             .max()
             .unwrap_or(Flow::Stream);
         dale.main = main;
-        let of = theirs.map(|at| at.map(|at| angle(along(&course, at))));
-        let to = ends.map(|at| at.map(|at| angle(along(&own, at))));
-        dale.twist = Twist::new(of, to);
-        if of[0].is_none() {
-            let before = own.iter().take(first.ceil() as usize).rev();
-            let mut stub = vec![along(&own, first)];
-            stub.extend(before.take_while(|p| p.length() < rim));
-            stub.reverse();
-            dale.stubs[0] = stub;
-        }
-        if of[1].is_none() {
-            let after = own.iter().skip(last.floor() as usize + 1);
-            dale.stubs[1].push(along(&own, last));
-            dale.stubs[1].extend(after.take_while(|p| p.length() < rim));
-        }
+        // As the valley's own map has it, if nothing better is found.
+        let before = own.iter().take(first.ceil() as usize).rev();
+        let after = own.iter().skip(last.floor() as usize + 1);
+        let within = |p: &&DVec2| p.length() < rim;
+        dale.joins[0].way.push(dale.river[0]);
+        dale.joins[0].way.extend(before.take_while(within));
+        dale.joins[1].way.push(dale.river[dale.river.len() - 1]);
+        dale.joins[1].way.extend(after.take_while(within));
+        dale.join(&close(&course, STEP_KM));
+        dale.end_in_water(terrain);
+        dale.gather(terrain);
         dale
+    }
+
+    /// Whether a point is this valley's to bend.
+    fn has(&self, p: DVec2) -> bool {
+        // Measured as `Round::lie` does it, so that both draw one border.
+        let d = self.place(p);
+        let far = d.distance(self.middle);
+        far * RADIUS_KM < self.rim && self.others.iter().all(|o| d.distance(*o) > far)
+    }
+
+    /// Between a point that is not this valley's and one that is: where that changes.
+    fn border(&self, mut out: DVec2, mut inner: DVec2) -> DVec2 {
+        for _ in 0..40 {
+            let between = out.midpoint(inner);
+            if self.has(between) {
+                inner = between;
+            } else {
+                out = between;
+            }
+        }
+        out
+    }
+
+    /// Lead both ends of the valley's river to the planet's course.
+    fn join(&mut self, course: &[DVec2]) {
+        let inside = |p: &DVec2| self.has(*p);
+        let (Some(first), Some(last)) = (
+            course.iter().position(inside),
+            course.iter().rposition(inside),
+        ) else {
+            return;
+        };
+        let own = [0, 1].map(|end| {
+            let line = &self.river;
+            let (at, before) = [(0, 1), (line.len() - 1, line.len() - 2)][end];
+            (line[at], line[at] - line[before])
+        });
+        let nearest = course[first..=last].iter().map(|p| p.length());
+        if nearest.fold(f64::MAX, f64::min) > self.radius + THROUGH_KM {
+            self.passes = true;
+            // To where it is nearest; rather as a stream that runs into it.
+            let mut best = (f64::MAX, 0, first);
+            for (end, (from, _)) in own.iter().enumerate() {
+                for (k, p) in course.iter().enumerate().take(last).skip(first.max(1)) {
+                    let round = sweep(angle(*from), angle(*p)) * p.length();
+                    let far = round.hypot(p.length() - from.length());
+                    let far = far + if end == 0 { RING_KM } else { 0.0 };
+                    if far < best.0 && self.has(*p) {
+                        best = (far, end, k);
+                    }
+                }
+            }
+            let (far, end, k) = best;
+            if far < f64::MAX {
+                let down = (course[(k + 1).min(course.len() - 1)] - course[k - 1]).normalize();
+                let along = if end == 0 { -down } else { down };
+                let to = course[k];
+                let (from, way) = own[end];
+                self.joins[end] = Join {
+                    way: self.bend(from, way, to, to.normalize() + 0.7 * along),
+                    onward: [Onward::Up, Onward::Down][end],
+                };
+            }
+            return;
+        }
+        // Where it comes in and goes out, each with its way outwards.
+        let far = |p: DVec2| p.length() > self.radius + THROUGH_KM;
+        let into = match first.checked_sub(1) {
+            Some(out) => {
+                let to = self.border(course[out], course[first]);
+                Some((to, course[out] - course[first], Onward::Up))
+            }
+            None => far(course[0]).then(|| (course[0], course[0], Onward::Mouth)),
+        };
+        let out = match course.get(last + 1) {
+            Some(next) => {
+                let to = self.border(*next, course[last]);
+                Some((to, *next - course[last], Onward::Down))
+            }
+            None => far(course[last]).then(|| (course[last], course[last], Onward::Mouth)),
+        };
+        let turn = |end: usize, to: &Option<(DVec2, DVec2, Onward)>| {
+            to.map_or(0.0, |to| sweep(angle(own[end].0), angle(to.0)).powi(2))
+        };
+        let straight = turn(0, &into) + turn(1, &out);
+        let crossed = turn(1, &into) + turn(0, &out);
+        let ends = if crossed < straight {
+            [out, into]
+        } else {
+            [into, out]
+        };
+        for (end, to) in ends.into_iter().enumerate() {
+            let Some((to, way_there, onward)) = to else {
+                continue;
+            };
+            let way = self.bend(own[end].0, own[end].1, to, way_there);
+            self.joins[end] = Join { way, onward };
+        }
+    }
+
+    /// A river's way about the valley, from one point and direction to another, both
+    /// outwards.
+    fn bend(&self, from: DVec2, way: DVec2, to: DVec2, way_there: DVec2) -> Vec<DVec2> {
+        let (near, far, turn) = (from.length(), to.length(), sweep(angle(from), angle(to)));
+        let long = from.distance(to).max(0.5 * (near + far) * turn.abs());
+        let slopes = [(from, way), (to, way_there)].map(|(at, way)| {
+            let way = way.normalize_or(at.normalize()) * 0.9 * long;
+            let out = at.normalize();
+            DVec2::new(way.dot(out), way.dot(out.perp()) / at.length())
+        });
+        let steps = (1.4 * long / STEP_KM).ceil().max(2.0) as usize;
+        let mut line: Vec<DVec2> = (0..=steps)
+            .map(|k| {
+                let t = k as f64 / steps as f64;
+                let (t2, t3) = (t * t, t * t * t);
+                let at = DVec2::new(far - near, turn) * (3.0 * t2 - 2.0 * t3)
+                    + slopes[0] * (t3 - 2.0 * t2 + t)
+                    + slopes[1] * (t3 - t2);
+                let least = smooth(0.0, 0.2, t) * smooth(0.0, 0.2, 1.0 - t);
+                let out = |r: f64| r.max(self.radius + 0.25 * least).min(self.rim.max(far));
+                let p = DVec2::from_angle(angle(from) + at.y) * out(near + at.x);
+                // It winds as rivers do, the less the shorter its way.
+                let wind =
+                    [61, 67].map(|salt| rough(self.place(p) * (RADIUS_KM / BEND_KM), 2, salt));
+                let stray = STRAY_KM.min(0.12 * long) * (PI * t).sin().powi(2);
+                let p = p + DVec2::from(wind) * 2.0 * stray;
+                p.normalize() * out(p.length())
+            })
+            .collect();
+        line[0] = from;
+        line[steps] = to;
+        line
+    }
+
+    /// A river that comes to the sea has got there.
+    fn end_in_water(&mut self, terrain: &Terrain) {
+        let wet = |p: &DVec2| {
+            let (height, level) = terrain.bare(self.place(*p));
+            level.is_some_and(|l| height < l)
+        };
+        let rest = [0, 1].map(|end| {
+            let join = &self.joins[end];
+            let first = join.way.iter().position(wet)?;
+            let last = join.way.iter().rposition(wet)?;
+            Some((first, join.way[last..].to_vec()))
+        });
+        for (end, rest) in rest.into_iter().enumerate() {
+            let Some((first, rest)) = rest else { continue };
+            let join = &mut self.joins[end];
+            join.way.truncate(first + 1);
+            // The planet's own goes on beyond the water.
+            if matches!(join.onward, Onward::Up | Onward::Down) && rest.len() > 1 {
+                self.lesser.push((self.main[0], rest));
+            }
+            join.onward = Onward::Mouth;
+        }
+    }
+
+    /// Lead the lesser streams that come into the ring to the river.
+    fn gather(&mut self, terrain: &Terrain) {
+        if self.passes {
+            return;
+        }
+        let river: Vec<DVec2> = self.joins.iter().flat_map(|j| j.way.clone()).collect();
+        let mut near: Vec<u32> = Vec::new();
+        for k in 0..12 {
+            let turn = DVec2::from_angle(f64::from(k) * TAU / 12.0);
+            near.extend(terrain.rivers_at(self.place(turn * self.rim)));
+        }
+        near.sort_unstable();
+        near.dedup();
+        for k in near.into_iter().filter(|k| !self.main.contains(k)) {
+            let way = close(&self.way(&terrain.rivers[k as usize]), STEP_KM);
+            if !self.has(way[way.len() - 1]) {
+                continue;
+            }
+            let Some(out) = way.iter().rposition(|p| !self.has(*p)) else {
+                continue;
+            };
+            let from = self.border(way[out], way[out + 1]);
+            let far = |p: &DVec2| {
+                let round = sweep(angle(*p), angle(from));
+                let far = (round * from.length()).hypot(p.length() - from.length());
+                (round.abs() < FRAC_PI_3).then_some((far, *p))
+            };
+            let to = river.iter().filter_map(far);
+            if let Some((_, to)) = to.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                let led = self.bend(to, to, from, way[out] - way[out + 1]);
+                self.lesser.push((k, led));
+            }
+        }
     }
 
     /// Where the planet has the site, but the valley's floor above any water there.
@@ -363,8 +532,11 @@ impl Dale {
             });
             far.fold(f64::MAX, f64::min)
         };
-        let passing = near.iter().filter(|k| nearest(k) < 0.9 * self.radius);
         let size = |k: u32| terrain.rivers[k as usize].m3_s;
+        // One that comes through is the valley's before one that only passes.
+        let through = near.iter().any(|k| nearest(k) < 0.9 * self.radius);
+        let most = if through { 0.9 * self.radius } else { self.rim };
+        let passing = near.iter().filter(|k| nearest(k) < most);
         let Some(first) = passing
             .copied()
             .max_by(|a, b| size(*a).total_cmp(&size(*b)))
@@ -406,20 +578,6 @@ impl Dale {
         river.way.iter().map(|p| self.local(*p)).collect()
     }
 
-    /// How far the ring has turned here, 0 at the rim.
-    fn share(&self, p: DVec2, clear: f64) -> f64 {
-        self.hold(p.length()) * clear
-    }
-
-    /// Where a point of the planet comes to lie, or `back` from there.
-    fn turned(&self, p: DVec2, clear: f64, back: bool) -> DVec2 {
-        let share = self.share(p, clear);
-        if share <= 0.0 || self.twist == Twist::None {
-            return p;
-        }
-        DVec2::from_angle(self.twist.turn(angle(p), share, back)) * p.length()
-    }
-
     /// The valley as its own scene draws it: the simulation's within the radius, and
     /// beyond it the planet to the edge of the map, falling away as the planet does.
     ///
@@ -449,30 +607,36 @@ impl Dale {
             }
         }
         let (_, course) = self.course(terrain, 1.5 * f64::from(SIZE_M) / 1_000.0);
-        let ends = crossings(&course, self.radius).unwrap_or([None; 2]);
-        let bend = |part: &[DVec2]| -> Vec<DVec2> {
-            // The ring draws a way out to several times its length.
-            let fine = close(part, STEP_KM / 6.0);
-            let bent = fine
-                .iter()
-                .map(|p| self.turned(*p, round.clearance(self, *p), false));
-            let mut out: Vec<DVec2> = Vec::new();
-            for p in bent {
-                if out.last().is_none_or(|l| l.distance(p) >= STEP_KM) {
-                    out.push(p);
-                }
+        // From the rim along the planet's.
+        let onward = |join: &Join| -> Vec<DVec2> {
+            let Some(from) = join.way.last() else {
+                return Vec::new();
+            };
+            let off = |k: &usize| {
+                let (a, ab) = (course[*k], course[*k + 1] - course[*k]);
+                let t = (*from - a).dot(ab) / ab.length_squared().max(1e-18);
+                (a + ab * t.clamp(0.0, 1.0)).distance(*from)
+            };
+            let pieces = 0..course.len().saturating_sub(1);
+            let Some(k) = pieces.min_by(|a, b| off(a).total_cmp(&off(b))) else {
+                return Vec::new();
+            };
+            match join.onward {
+                Onward::Up => course[..=k].iter().rev().copied().collect(),
+                Onward::Down => course[k + 1..].to_vec(),
+                Onward::Mouth | Onward::Brook => Vec::new(),
             }
-            out
         };
-        let mut line = match ends[0] {
-            Some(at) => bend(&course[..=at as usize]),
-            None => self.stubs[0].clone(),
-        };
+        let [mut line, down] = [0, 1].map(|end| {
+            let mut line = self.joins[end].way[1..].to_vec();
+            let mut more: Vec<DVec2> = line.last().copied().into_iter().collect();
+            more.extend(onward(&self.joins[end]));
+            line.extend(close(&more, STEP_KM).into_iter().skip(1));
+            line
+        });
+        line.reverse();
         line.extend(&self.river);
-        match ends[1] {
-            Some(at) => line.extend(bend(&course[at.ceil() as usize..])),
-            None => line.extend(&self.stubs[1]),
-        }
+        line.extend(down);
         let edge = f64::from(SIZE_M) / 1_000.0;
         let on_map = |p: &DVec2| p.min_element() >= 0.0 && p.max_element() <= edge;
         // From the village both ways to where it leaves the map.
@@ -514,13 +678,12 @@ pub struct Round<'a> {
     dales: Vec<Arc<Dale>>,
 }
 
-/// Of one point: which valley has it, how much of it, and the point of the planet that
-/// comes to lie there.
+/// Of one point: which valley has it, and how much of it.
 struct Lie<'a> {
     dale: &'a Dale,
     p: DVec2,
     hold: f64,
-    planet: DVec3,
+    d: DVec3,
 }
 
 impl<'a> Round<'a> {
@@ -556,8 +719,8 @@ impl<'a> Round<'a> {
         Some(Lie {
             dale,
             p,
-            hold: dale.share(p, clear),
-            planet: dale.place(dale.turned(p, clear, true)),
+            hold: dale.hold(p.length()) * clear,
+            d,
         })
     }
 
@@ -589,7 +752,7 @@ impl<'a> Round<'a> {
     /// What is dry on the planet stays dry where a valley bends it down: the planet
     /// knows its waters by the cell, and a flood would end at a cell's edge.
     fn laid(&self, lie: &Lie) -> (f64, Option<f64>) {
-        let (height, level) = self.terrain.bare(lie.planet);
+        let (height, level) = self.terrain.bare(lie.d);
         let own = mix(height, lie.dale.height(lie.p), lie.hold);
         let least = level.filter(|l| height >= *l);
         let least = least.map_or(f64::MIN, |l| l + (height - l).min(SHORE_M));
@@ -602,7 +765,7 @@ impl<'a> Round<'a> {
             None => self.terrain.broad(d),
             Some(lie) if lie.hold >= 1.0 => lie.dale.height(lie.p),
             Some(lie) => {
-                let planet = self.terrain.broad(lie.planet);
+                let planet = self.terrain.broad(lie.d);
                 mix(planet, lie.dale.height(lie.p), lie.hold)
             }
         }
@@ -611,7 +774,7 @@ impl<'a> Round<'a> {
     pub fn by_a_river(&self, d: DVec3) -> bool {
         match self.lie(d) {
             None => self.terrain.by_a_river(d),
-            Some(lie) => lie.hold < 1.0 && self.terrain.by_a_river(lie.planet),
+            Some(lie) => lie.hold < 1.0 && self.terrain.by_a_river(lie.d),
         }
     }
 
@@ -629,7 +792,7 @@ impl<'a> Round<'a> {
             return dry(own);
         }
         let (height, level) = self.laid(&lie);
-        let there = self.terrain.spot(lie.planet, valleys);
+        let there = self.terrain.spot(lie.d, valleys);
         match level {
             // A bank at a river's mouth is dry though it lies under the sea's level.
             Some(level) if height < level && matches!(there.wet, Wet::Sea | Wet::Lake) => Spot {
@@ -639,11 +802,17 @@ impl<'a> Round<'a> {
             },
             _ => {
                 // The bed of a river that is cut, else the ground.
-                let ground = match there.wet {
+                let dug = match there.wet {
                     Wet::Sea | Wet::Lake => there.height,
                     Wet::Dry | Wet::River => there.surface,
                 };
-                let ground = mix(ground, own, lie.hold);
+                // The valley of a river that has left it is filled up.
+                let left = if lie.dale.passes {
+                    0.0
+                } else {
+                    smooth(0.0, 0.35, lie.hold)
+                };
+                let ground = mix(mix(dug, height, left), own, lie.hold);
                 let bed = there.wet == Wet::River;
                 dry(level.map_or(ground, |l| if bed { ground } else { ground.max(l) }))
             }
@@ -699,21 +868,30 @@ impl<'a> Round<'a> {
         for dale in &self.dales {
             let place = |line: &[DVec2]| line.iter().map(|p| dale.place(*p)).collect();
             let (narrow, m3_s) = dale.breadth(self.terrain);
-            let [up, down] = &dale.stubs;
             let own = River::new(dale.flow, m3_s, place(&dale.river), narrow);
             out.push(own);
-            for stub in [up, down] {
-                for pair in stub.windows(2) {
-                    let thin = narrow * dale.hold(pair[0].midpoint(pair[1]).length());
-                    out.push(River::new(dale.flow, m3_s, place(pair), thin));
+            for join in &dale.joins {
+                let brook = join.onward == Onward::Brook;
+                for part in thinned(&join.way) {
+                    let hold = dale.hold(part[part.len() / 2].length());
+                    let thin = if brook {
+                        narrow * hold
+                    } else {
+                        mix(1.0, narrow, hold)
+                    };
+                    out.push(River::new(dale.flow, m3_s, place(part), thin));
                 }
+            }
+            for (k, way) in &dale.lesser {
+                let of = &self.terrain.rivers[*k as usize];
+                out.push(River::new(of.flow, of.m3_s, place(way), 1.0));
             }
         }
         out.retain(|r| r.way.len() > 1 && near(r, 1.5 + r.width_km()));
         out
     }
 
-    /// One of the planet's rivers, led round the ring to where the valley has it.
+    /// One of the planet's rivers, as far as the valleys leave it its course.
     fn led(&self, k: u32, river: &River, out: &mut Vec<River>) {
         let mut way: Vec<DVec3> = Vec::new();
         let mut last = 1.0;
@@ -724,48 +902,78 @@ impl<'a> Round<'a> {
                 out.push(River::new(river.flow, river.m3_s, whole, thin));
             }
         };
-        for pair in river.way.windows(2) {
-            let parts = (pair[0].distance(pair[1]) * RADIUS_KM / STEP_KM)
-                .ceil()
-                .max(1.0);
-            for part in 0..=parts as usize {
-                if part == 0 && !way.is_empty() {
-                    continue;
-                }
-                let d = pair[0].lerp(pair[1], part as f64 / parts).normalize();
-                let Some(lie) = self.lie(d) else {
-                    if last != 1.0 {
-                        put(&mut way, last);
-                        last = 1.0;
-                    }
-                    way.push(d);
-                    continue;
+        let mut before: Option<(DVec3, Option<&Dale>)> = None;
+        for d in close_by(&river.way) {
+            let lie = self.lie(d);
+            let leads = lie
+                .as_ref()
+                .map(|lie| lie.dale)
+                .filter(|dale| dale.leads(k));
+            // It goes to the very border, where a valley takes it over or gives it back.
+            if let Some((other, led)) = before
+                && led.map(|dale| dale.site) != leads.map(|dale| dale.site)
+            {
+                let border = |dale: &Dale, out: DVec3, inner: DVec3| {
+                    dale.place(dale.border(dale.local(out), dale.local(inner)))
                 };
-                let hold = lie.hold;
-                if lie.p.length() < lie.dale.radius {
+                way.extend(led.map(|dale| border(dale, d, other)));
+                if let Some(dale) = leads {
+                    way.push(border(dale, other, d));
                     put(&mut way, last);
                     way.clear();
-                    continue;
                 }
-                let thin = if lie.dale.main.contains(&k) {
-                    mix(1.0, lie.dale.breadth(self.terrain).0, hold)
-                } else {
-                    // One that is not the valley's ends before it.
-                    1.0 - hold
-                };
-                let clear = self.clearance(lie.dale, lie.p);
-                way.push(lie.dale.place(lie.dale.turned(lie.p, clear, false)));
-                if (thin - last).abs() > 0.08 {
-                    put(&mut way, thin);
-                    last = thin;
-                }
+            }
+            before = Some((d, leads));
+            if leads.is_some() {
+                continue;
+            }
+            // One that is not the valley's ends before it.
+            let thin = match &lie {
+                Some(lie) if !lie.dale.main.contains(&k) => 1.0 - lie.hold,
+                _ => 1.0,
+            };
+            if lie.is_some_and(|lie| lie.p.length() < lie.dale.radius) {
+                put(&mut way, last);
+                way.clear();
+                continue;
+            }
+            way.push(d);
+            if (thin - last).abs() > 0.08 {
+                put(&mut way, thin);
+                last = thin;
             }
         }
         put(&mut way, last);
     }
 }
 
+/// A line in short parts that meet, each of which has one width.
+fn thinned(line: &[DVec2]) -> impl Iterator<Item = &[DVec2]> {
+    (0..line.len().saturating_sub(1))
+        .step_by(4)
+        .map(|k| &line[k..(k + 5).min(line.len())])
+}
+
+/// The points of a river's way and some between them.
+fn close_by(way: &[DVec3]) -> Vec<DVec3> {
+    let mut out: Vec<DVec3> = Vec::new();
+    for pair in way.windows(2) {
+        let parts = (pair[0].distance(pair[1]) * RADIUS_KM / STEP_KM)
+            .ceil()
+            .max(1.0);
+        let between = (0..parts as usize).map(|k| pair[0].lerp(pair[1], k as f64 / parts));
+        out.extend(between.map(DVec3::normalize));
+    }
+    out.extend(way.last());
+    out
+}
+
 impl Dale {
+    /// Whether this valley has another way for that river of the planet.
+    fn leads(&self, k: u32) -> bool {
+        !self.passes && (self.main.contains(&k) || self.lesser.iter().any(|l| l.0 == k))
+    }
+
     /// By how much the planet's river is narrowed to be the valley's, and its water.
     fn breadth(&self, terrain: &Terrain) -> (f64, f64) {
         let sizes = self.main.iter().map(|k| terrain.rivers[*k as usize].m3_s);

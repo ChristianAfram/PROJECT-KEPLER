@@ -179,6 +179,15 @@ impl Terrain {
         self.planet.all_sites().iter().filter(near)
     }
 
+    /// The places whose rings may overlap with this one's.
+    pub fn beside(&self, site: &Site) -> Vec<DVec3> {
+        let middle = DVec3::from(site.place);
+        let others = self
+            .sites(middle, 2.2 * VILLAGE_KM)
+            .filter(|s| s.id != site.id);
+        others.map(|s| s.place.into()).collect()
+    }
+
     /// The number from which the valley of a place is made.
     pub fn seed_of(&self, site: SiteId) -> u64 {
         if self.first.contains(&site) {
