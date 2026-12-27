@@ -515,8 +515,12 @@ pub enum FeudEnd {
     Hardship,
     /// One helped the other in need.
     Gift,
-    /// Nobody of one of the houses is left in the village.
+    /// Nobody grown of one of the houses is left in the village.
     HouseEnded,
+    /// There were some left, but nobody took it up.
+    NotTakenUp,
+    /// Who carried it came under one roof with another feud: a house has only one.
+    LetGo,
 }
 
 impl EventKind {
@@ -694,6 +698,25 @@ impl EventLog {
             }
             self.by_person[p.index()].push(event.id);
         }
+    }
+
+    /// Take over at most `most` of the events of `whole` that this log, an earlier copy
+    /// of it, does not have yet. Whether it has them all then.
+    pub(crate) fn follow(&mut self, whole: &EventLog, most: usize) -> bool {
+        let last = self.events.last();
+        if last != last.and_then(|e| whole.get(e.id)) {
+            // A copy of something else.
+            *self = Self::default();
+        }
+        for event in whole.events.iter().skip(self.len()).take(most) {
+            self.index(event);
+            self.events.push(event.clone());
+        }
+        let is_all = self.len() == whole.len();
+        if is_all {
+            self.chain = whole.chain;
+        }
+        is_all
     }
 
     /// Rebuild what serde skipped. Must follow every deserialisation.

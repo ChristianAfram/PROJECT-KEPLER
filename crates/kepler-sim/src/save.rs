@@ -922,7 +922,7 @@ fn works_are_possible(world: &World) -> bool {
                 Mark::Work(index) => (index as usize) < works.built.len(),
                 Mark::Store => true,
             },
-            EventKind::StoreBurned { grams } => grams > 0,
+            EventKind::StoreBurned { grams } | EventKind::FoodShared { grams } => grams > 0,
             EventKind::FeudBegan { with }
             | EventKind::FeudTakenUp { with }
             | EventKind::FeudEnded { with, .. } => with.index() < world.households.len(),
@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn a_fire_that_cannot_have_been_is_refused() {
         type Forgery = fn(&mut World);
-        let forgeries: [Forgery; 4] = [
+        let forgeries: [Forgery; 5] = [
             |w| {
                 w.works.burnt.push(Burnt {
                     plot: 0,
@@ -1597,6 +1597,7 @@ mod tests {
                 )
             },
             |w| forged(w, EventKind::StoreBurned { grams: -1 }),
+            |w| forged(w, EventKind::FoodShared { grams: 0 }),
         ];
         for (i, forge) in forgeries.iter().enumerate() {
             let mut archive = Archive::new(busy());

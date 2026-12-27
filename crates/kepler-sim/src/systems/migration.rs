@@ -38,7 +38,8 @@
 //! - Where people have ties, one household a month at most comes home to somebody it is
 //!   close to (`come_home`), once the store is Ample again and nobody here lacks work.
 //!   It asks for no plenty beyond that, and cites the tie too, the store, and if want of
-//!   work drove it out the latest `WorkReturned` since.
+//!   work drove it out the latest `WorkReturned` since, without which it does not come.
+//!   Nobody comes back in the hour in which they left.
 //! - By custom strangers are sent for (these chances rise, and the custom is
 //!   among the causes) or turned away; those who left may always come back.
 //! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
@@ -464,30 +465,31 @@ fn come_home(world: &mut World, dice: &mut Dice) {
     }
     let homes = away(world).filter_map(|(_, home)| {
         let left = left_event(world, home)?;
-        let reason = match world.events.get(left)?.kind {
+        let (reason, work) = match world.events.get(left)?.kind {
             EventKind::Left {
                 reason: LeaveReason::Hunger,
-            } => ArriveReason::Plenty,
+            } => (ArriveReason::Plenty, None),
+            // Not before there is work again for somebody who had none.
             EventKind::Left {
                 reason: LeaveReason::NoWork,
-            } => ArriveReason::Work,
+            } => {
+                let since = world.events.iter().rev().take_while(|e| e.id > left);
+                let mut since = since.filter(|e| e.kind == EventKind::WorkReturned);
+                (ArriveReason::Work, Some(since.next()?.id))
+            }
             _ => return None,
         };
         let tie = ties::calls_home(world, world.household(home))?;
-        Some((tie, home, left, reason))
+        Some((tie, home, left, reason, work))
     });
     let dearest = homes.max_by_key(|(tie, home, ..)| (tie.warmth, std::cmp::Reverse(*home)));
-    if let Some((tie, home, left, reason)) = dearest
+    if let Some((tie, home, left, reason, work)) = dearest
         && dice.chance(HOMECOMING * at_peace(world))
     {
         // What was looked at: that the store is full, and for who found no work that
-        // everybody here has some. Land that lies idle draws strangers, not them.
+        // others here found some. Land that lies idle draws strangers, not them.
         let mut causes = arrival_causes(world, ArriveReason::Plenty);
-        if reason == ArriveReason::Work {
-            let since = world.events.iter().rev().take_while(|e| e.id > left);
-            let mut since = since.filter(|e| e.kind == EventKind::WorkReturned);
-            causes.extend(since.next().map(|e| e.id));
-        }
+        causes.extend(work);
         causes.extend([left, tie.why]);
         // No free plot: they stay away.
         world.come_back(home, reason, &causes);
@@ -633,8 +635,12 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
 
 /// The households that might still come back, and since when they have been gone.
 fn away(world: &World) -> impl Iterator<Item = (Tick, HouseholdId)> {
-    world.households.iter().filter_map(|h| match h.status {
-        HouseholdStatus::Away { since } if world.tick - since <= MAX_AWAY => {
+    // Who has only just gone is not asked back at once. Worlds without ties do so, to
+    // stay as they were.
+    let latest = world.tick - Tick::from(world.ties.is_some());
+    let gone = move |since: Tick| (world.tick - MAX_AWAY..=latest).contains(&since);
+    world.households.iter().filter_map(move |h| match h.status {
+        HouseholdStatus::Away { since } if gone(since) => {
             let grown = |p: &PersonId| world.person(*p).age(world.tick) >= ADULT_AGE;
             h.members.iter().any(grown).then_some((since, h.id))
         }
@@ -1107,6 +1113,10 @@ mod tests {
         let members = w.household(home).members.clone();
         let left = w.depart(&members, LeaveReason::NoWork, &origin);
         w.agriculture.labour_lost = vec![idle];
+        // Work that came before they went is none they could come back to.
+        for _ in 0..48 {
+            assert!(month(&mut w).is_empty());
+        }
         let works = w.emit_household(EventKind::WorkReturned, &origin, HouseholdId(3));
         let come: Vec<Event> = (0..48).flat_map(|_| month(&mut w)).collect();
         let reason = ArriveReason::Work;
@@ -1118,6 +1128,16 @@ mod tests {
             assert!(causes.contains(&cited), "{causes:?}");
         }
         assert!(!causes.contains(&idle), "{causes:?}");
+    }
+
+    #[test]
+    fn nobody_is_asked_back_in_the_hour_in_which_they_left() {
+        let (mut w, [home, _], _) = kin(1);
+        let members = w.household(home).members.clone();
+        w.depart(&members, LeaveReason::Hunger, &[EventId(0)]);
+        assert_eq!(longest_away(&w), None);
+        w.tick += 1;
+        assert_eq!(longest_away(&w).map(|(h, _)| h), Some(home));
     }
 
     #[test]

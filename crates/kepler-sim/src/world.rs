@@ -381,6 +381,54 @@ pub(crate) fn note_cause(list: &mut Vec<EventId>, cause: EventId) {
 impl World {
     // ---- reading -----------------------------------------------------------
 
+    /// A copy without the log, which is most of a world.
+    pub fn without_log(&self) -> World {
+        World {
+            seed: self.seed,
+            homeland: self.homeland,
+            tick: self.tick,
+            land: self.land,
+            weather: self.weather.clone(),
+            hydrology: self.hydrology.clone(),
+            agriculture: self.agriculture.clone(),
+            livings: self.livings.clone(),
+            economy: self.economy.clone(),
+            customs: self.customs.clone(),
+            people: self.people.clone(),
+            households: self.households.clone(),
+            holders: self.holders.clone(),
+            residents: self.residents.clone(),
+            food: self.food.clone(),
+            water: self.water.clone(),
+            money: self.money.clone(),
+            census: self.census.clone(),
+            commands: self.commands.clone(),
+            months: self.months.clone(),
+            tally: self.tally,
+            events: EventLog::default(),
+            powers: self.powers.clone(),
+            works: self.works.clone(),
+            gods: self.gods.clone(),
+            ties: self.ties.clone(),
+            on_a_road: self.on_a_road,
+            locale: self.locale,
+        }
+    }
+
+    /// Bring a copy up to date, with at most `most` events of the log at a time, and
+    /// say whether it is. The log only grows, so what a copy has of it stays.
+    pub fn bring_up_to_date(&self, copy: &mut World, most: usize) -> bool {
+        if !copy.events.follow(&self.events, most) {
+            return false;
+        }
+        let events = std::mem::take(&mut copy.events);
+        *copy = World {
+            events,
+            ..self.without_log()
+        };
+        true
+    }
+
     pub fn person(&self, id: PersonId) -> &Person {
         &self.people[id.index()]
     }
@@ -1162,13 +1210,13 @@ impl World {
             let born = &mut self.people[p.index()].born;
             *born = (*born).min(self.tick - GROWN);
         }
-        // The old and other kin may live under the same roof.
         for p in others {
+            // Not everybody else in the house is a child of the two.
             let Person { mother, father, .. } = self.person(p);
             let parents = couple
                 .iter()
                 .filter(|c| [*mother, *father].contains(&Some(**c)));
-            let youngest = parents.map(|p| self.person(*p).born).max();
+            let youngest = parents.map(|c| self.person(*c).born).max();
             let born = &mut self.people[p.index()].born;
             *born = youngest.map_or(*born, |y| (*born).max(y + GROWN));
         }
@@ -1433,6 +1481,48 @@ mod tests {
     use super::*;
     use crate::commands::Command;
     use crate::sim::Sim;
+
+    #[test]
+    fn who_comes_married_came_to_it_grown() {
+        let mut world = Sim::new(1).world().clone();
+        let child = world.people.iter().find(|p| {
+            let parents = [p.mother, p.father].into_iter().flatten();
+            parents.count() == 2
+        });
+        let child = child.expect("a family").clone();
+        let (home, wife) = (child.household, child.mother.expect("both"));
+        let husband = child.father.expect("both");
+        // An old lodger under their roof is no child of theirs.
+        let mut lodger = world.residents.iter().copied();
+        let lodger = lodger.rfind(|p| world.person(*p).household != home);
+        let lodger = lodger.expect("a neighbour");
+        world.households[home.index()].members.push(lodger);
+        for (p, age) in [(wife, 20), (husband, 17), (child.id, 2), (lodger, 57)] {
+            world.people[p.index()].born = -age * YEAR;
+        }
+        world.wed_grown(home);
+        let ages = [wife, husband, child.id, lodger].map(|p| world.person(p).age(0));
+        assert_eq!(ages, [20, 19, 0, 57]);
+    }
+
+    #[test]
+    fn a_copy_follows_the_world_piece_by_piece() {
+        let mut sim = crate::Sim::new(1).with_ties(crate::Bonds::On);
+        let mut copy = sim.world().without_log();
+        assert!(copy.events.is_empty());
+        for _ in 0..2 {
+            sim.advance_years(1);
+            let all = sim.world().events.len() - copy.events.len();
+            let pieces = (1..).take_while(|_| !sim.world().bring_up_to_date(&mut copy, 50));
+            assert_eq!(pieces.count(), all.div_ceil(50) - 1);
+            assert_eq!((&copy, copy.hash()), (sim.world(), sim.world().hash()));
+        }
+        // A copy of another world is none of this one.
+        let mut other = crate::Sim::new(2);
+        other.advance_years(1);
+        while !other.world().bring_up_to_date(&mut copy, 1_000) {}
+        assert_eq!(&copy, other.world());
+    }
 
     #[test]
     fn the_last_holder_of_every_plot_is_remembered() {

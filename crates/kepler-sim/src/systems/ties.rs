@@ -35,7 +35,7 @@
 //!   none. It ends by a wedding between the houses, unless a stubborn parent casts the
 //!   child out instead; by hunger or fire that struck both; by help in need; when who
 //!   carries it moves into a house that has another; and when nobody is left to carry
-//!   it. The stubborn accept neither help nor a common hardship as a reason.
+//!   it, or nobody who is left takes it up. The stubborn accept neither help nor a common hardship as a reason.
 //! - Fading. What nothing renews fades by two points a month.
 //!
 //! `approximate`: a feud is no violence. Who sleeps at another's after a fire is told
@@ -665,14 +665,14 @@ impl Village<'_> {
             self.ties.add(*guest, host, SHELTERED, event.id, now);
             self.ties.add(host, *guest, FEEDING, event.id, now);
         }
-        self.one_feud(home, event, [FeudEnd::Gift, FeudEnd::HouseEnded]);
+        self.one_feud(home, event, FeudEnd::Gift);
     }
 
     /// People have moved in together. Enemies under one roof make peace, and who comes
     /// into a house that has a feud lets go of theirs.
-    fn one_feud(&mut self, home: HouseholdId, event: &Event, [own, other]: [FeudEnd; 2]) {
+    fn one_feud(&mut self, home: HouseholdId, event: &Event, under_one_roof: FeudEnd) {
         while let Some(n) = self.ties.feud_between(self.world, home, home) {
-            self.make_peace(n, own, &[event.id]);
+            self.make_peace(n, under_one_roof, &[event.id]);
         }
         let feuds = self.ties.feuds.iter().enumerate();
         let mut of_house: Vec<(bool, usize)> = Vec::new();
@@ -683,7 +683,7 @@ impl Village<'_> {
         }
         of_house.sort_unstable();
         for (_, n) in of_house.into_iter().skip(1) {
-            self.make_peace(n, other, &[event.id]);
+            self.make_peace(n, FeudEnd::LetGo, &[event.id]);
         }
     }
 
@@ -1114,7 +1114,7 @@ impl Village<'_> {
         if let Some(n) = across {
             self.wed_across(n, a, b, event.id);
         }
-        self.one_feud(home, event, [FeudEnd::Marriage; 2]);
+        self.one_feud(home, event, FeudEnd::Marriage);
     }
 
     /// Whether somebody is of the family of who carries a feud.
@@ -1212,6 +1212,14 @@ impl Village<'_> {
         nearest.map(|(_, p)| p)
     }
 
+    /// Whether anybody grown of the house or the close kin of who is gone lives here.
+    fn leaves_anybody(&self, gone: PersonId) -> bool {
+        self.world.residents.iter().any(|p| {
+            let near = self.house(*p) == self.house(gone) || self.is_of(gone, *p);
+            *p != gone && self.age(*p) >= GROWN && near
+        })
+    }
+
     /// Somebody died or left. Their heir takes up the feud they carried.
     fn pass_on(&mut self, gone: PersonId, why: EventId) {
         let carried = |f: &Feud| f.is_open() && f.heads.contains(&gone);
@@ -1224,7 +1232,12 @@ impl Village<'_> {
             let other = heads[1 - side];
             let heir = self.heir(gone, other, n);
             let Some(heir) = heir else {
-                self.make_peace(n, FeudEnd::HouseEnded, &[why]);
+                let end = if self.leaves_anybody(gone) {
+                    FeudEnd::NotTakenUp
+                } else {
+                    FeudEnd::HouseEnded
+                };
+                self.make_peace(n, end, &[why]);
                 continue;
             };
             let now = self.world.tick;
@@ -1523,6 +1536,14 @@ mod tests {
         });
     }
 
+    fn how_it_ended(v: &Village, feud: usize) -> FeudEnd {
+        let ended = v.ties.feuds[feud].ended.expect("over");
+        match v.world.events.get(ended).expect("logged").kind {
+            EventKind::FeudEnded { by, .. } => by,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_house_has_one_feud_at_a_time() {
         with(&mut village(), |v| {
@@ -1540,12 +1561,18 @@ mod tests {
             let married = v.world.events.get(married).expect("logged").clone();
             v.wedding(&married);
             assert_eq!(open(v), [true, false]);
+            assert_eq!(
+                how_it_ended(v, 1),
+                FeudEnd::LetGo,
+                "no wedding between them"
+            );
             // A marries C, with whom they are at feud, and neither parent minds.
             v.world.people[c.index()].household = homes[0];
             let married = v.log(EventKind::Married, &[EventId(0)], [b, c]);
             let married = v.world.events.get(married).expect("logged").clone();
             v.wedding(&married);
             assert_eq!(open(v), [false, false]);
+            assert_eq!(how_it_ended(v, 0), FeudEnd::Marriage);
         });
     }
 
@@ -1567,6 +1594,14 @@ mod tests {
             v.pass_on(parent, EventId(0));
             let open = [0, 1].map(|n: usize| v.ties.feuds[n].is_open());
             assert_eq!(open, [false, true]);
+            assert_eq!(how_it_ended(v, 0), FeudEnd::NotTakenUp, "the heir lives");
+            // The heir dies too, and with them the last of the house.
+            for p in v.world.household(v.house(heir)).members.clone() {
+                v.world.people[p.index()].household = homes[1];
+            }
+            v.world.residents.retain(|p| *p == other || *p == one);
+            v.pass_on(heir, EventId(0));
+            assert_eq!(how_it_ended(v, 1), FeudEnd::HouseEnded);
         });
     }
 

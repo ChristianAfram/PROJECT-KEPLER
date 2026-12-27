@@ -9,6 +9,7 @@ use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::customs::Tradition;
 use kepler_sim::events::{self, FeudEnd};
 use kepler_sim::gods::{Beliefs, Feeling, God};
+use kepler_sim::narrate;
 use kepler_sim::road::Identity;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::stories::{FEWEST, LEAST_SPAN, MOST, Story, StoryKind, life_of, stories, ties_of};
@@ -44,6 +45,8 @@ struct Century {
     /// Who courted, loved or married at the end of some month and must not.
     unfit: BTreeSet<String>,
     couples: usize,
+    /// Endings of feuds and homecomings that are told otherwise than they were.
+    untrue: Vec<String>,
 }
 
 impl Century {
@@ -89,10 +92,13 @@ fn centuries() -> &'static [Century] {
             let mut sim = Sim::found(land, seed).with_ties(Bonds::On);
             let (mut wrong, mut looked_at) = (Vec::new(), 0);
             let (mut unfit, mut couples, mut heard) = (BTreeSet::new(), 0, 0);
+            let mut untrue = Vec::new();
             for month in 1..=YEARS * YEAR / MONTH {
                 sim.advance(MONTH);
                 let world = sim.world();
                 couples += look_at_couples(world, heard, &mut unfit);
+                let news = world.events.iter().skip(heard);
+                untrue.extend(news.filter_map(|e| what_is_untrue(world, e)));
                 heard = world.events.len();
                 if month % (LOOK_EVERY * YEAR / MONTH) != 0 {
                     continue;
@@ -115,6 +121,7 @@ fn centuries() -> &'static [Century] {
                 looked_at,
                 unfit,
                 couples,
+                untrue,
             }
         })
     })
@@ -212,6 +219,65 @@ fn look_at_couples(world: &World, heard: usize, unfit: &mut BTreeSet<String>) ->
         }
     }
     seen
+}
+
+/// What an ending of a feud or a homecoming of the last month claims and was not so.
+fn what_is_untrue(world: &World, event: &Event) -> Option<String> {
+    let causes = || event.causes.iter().filter_map(|c| world.events.get(*c));
+    let wrong = match event.kind {
+        EventKind::FeudEnded { by, .. } => {
+            let [x, y] = event.people[..] else {
+                panic!("{event:?}");
+            };
+            match by {
+                FeudEnd::Marriage => {
+                    let of = |head: PersonId, p: PersonId| {
+                        let home = |p: PersonId| world.person(p).household;
+                        head == p || are_kin(world, head, p) || home(head) == home(p)
+                    };
+                    let mut weddings = causes().filter(|c| c.kind == EventKind::Married);
+                    let between = weddings.any(|w| {
+                        let [a, b] = w.people[..] else { return false };
+                        of(x, a) && of(y, b) || of(x, b) && of(y, a)
+                    });
+                    (!between).then_some("no wedding between these houses")
+                }
+                FeudEnd::HouseEnded => {
+                    let after = event.tick + 1;
+                    let gone = [x, y].into_iter().filter(|p| !lived_here(world, *p, after));
+                    let left = |p: PersonId| {
+                        let mut all = world.people.iter();
+                        all.any(|q| {
+                            let grown = q.age(event.tick) >= 14 && are_kin(world, p, q.id);
+                            p != q.id && grown && lived_here(world, q.id, after)
+                        })
+                    };
+                    let mut gone = gone.peekable();
+                    let ended = gone.peek().is_some() && gone.any(|p| !left(p));
+                    (!ended).then_some("somebody was left")
+                }
+                _ => None,
+            }
+        }
+        EventKind::Returned { .. } => {
+            // Another house may have left that day, whose land lies idle now.
+            let own = |c: &&Event| c.household == event.household;
+            let left = causes().filter(|c| matches!(c.kind, EventKind::Left { .. }));
+            let mut left = left.filter(own);
+            left.any(|l| l.tick >= event.tick)
+                .then_some("called home as they left")
+        }
+        _ => None,
+    };
+    let at = || format!("{:?} seed {}", world.homeland, world.seed);
+    wrong.map(|what| format!("{}: {what}: {}", at(), narrate::describe(world, event)))
+}
+
+#[test]
+fn feuds_end_and_people_come_home_as_it_is_told() {
+    let untrue: Vec<&String> = centuries().iter().flat_map(|run| &run.untrue).collect();
+    let some = &untrue[..untrue.len().min(8)];
+    assert!(untrue.is_empty(), "{}: {some:#?}", untrue.len());
 }
 
 /// The rule without exception: only two grown people of 18 to 45, free and no close
@@ -507,7 +573,7 @@ fn strangers_keep_the_temper_they_were_born_with() {
 #[test]
 fn t3_feuds_are_inherited_and_end() {
     let (mut inherit, mut begun, mut ended) = (0, 0, 0);
-    let mut ways = [0; 4];
+    let mut ways = [0; 6];
     for run in centuries() {
         let world = run.world();
         let dead = |p: PersonId, by: Tick| {
@@ -538,13 +604,10 @@ fn t3_feuds_are_inherited_and_end() {
                         k,
                         EventKind::FoodShared { .. } | EventKind::Sheltered | EventKind::TakenIn
                     ),
-                    FeudEnd::HouseEnded => {
-                        // Or who carried it was taken into a house that has another.
-                        matches!(
-                            k,
-                            EventKind::Died { .. } | EventKind::Left { .. } | EventKind::TakenIn
-                        )
+                    FeudEnd::HouseEnded | FeudEnd::NotTakenUp => {
+                        matches!(k, EventKind::Died { .. } | EventKind::Left { .. })
                     }
+                    FeudEnd::LetGo => matches!(k, EventKind::Married | EventKind::TakenIn),
                 };
                 assert!(causes.any(|c| fits(&c.kind)), "{}: {end:?}", run.at());
                 assert!(end.causes.contains(&feud.latest), "{}: {end:?}", run.at());
@@ -559,8 +622,8 @@ fn t3_feuds_are_inherited_and_end() {
         );
     }
     println!(
-        "{inherit} of 40 runs; {ended} of {begun} feuds ended: by marriage, hardship, gift and \
-         the end of a house {ways:?}"
+        "{inherit} of 40 runs; {ended} of {begun} feuds ended: by marriage, hardship, gift, \
+         the end of a house, not taken up, let go {ways:?}"
     );
     assert!(inherit >= RUNS_THAT_INHERIT, "in {inherit} runs");
     assert!(ended * 2 >= begun, "{ended} of {begun} ended");
