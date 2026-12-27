@@ -114,6 +114,18 @@ fn lay(layer: i32, at: vec2<f32>, metres: f32, colour: vec3<f32>, bump: f32) -> 
 }
 
 @if(!PREPASS_PIPELINE)
+// Beds in rows a pace apart: dug earth, and on it single plants, some missing.
+fn bed(uv: vec2<f32>, at: vec2<f32>, f: f32, dice: f32) -> vec3<f32> {
+    let earth = vec3(0.105, 0.080, 0.056) * (0.75 + 0.5 * detail(at, 0.35, f));
+    let q = vec2(uv.x / 0.9, uv.y / 0.45);
+    let plant = vec2(hash(floor(q)), hash(floor(q) + 31.0));
+    let middle = fract(q) - 0.5 - 0.2 * (plant - 0.5);
+    let leaf = 1.0 - smoothstep(0.12, 0.42, length(middle * vec2(1.0, 0.5)) + 0.35 * (detail(at, 0.12, f) - 0.5));
+    let grown = step(dice * 0.6, plant.y) * leaf;
+    let green = vec3(0.072, 0.092, 0.036) * season.tint * (0.7 + 0.6 * plant.x);
+    return mix(mix(earth, green, grown * 0.85), vec3(0.092, 0.084, 0.048), smoothstep(0.12, 0.4, f));
+}
+
 fn grass_of(at: vec2<f32>, f: f32) -> vec3<f32> {
     let broad = breadth(at);
     let aerial = mix(textureSample(colours, repeat, at / NEAR_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN,
@@ -202,7 +214,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let walk = clamp(half * 0.27, 0.0, 2.4) * step(2.6, half) * step(0.3, share);
             let on_walk = select(0.0, clamp((walk - into) / max(px.y, 0.005) + 0.5, 0.0, 1.0), is_way);
             if kind == TAR {
-                s = lay(SOIL_SCAN, at, 2.0, tint * (0.88 + 0.24 * blotch), 0.12);
+                s = lay(SOIL_SCAN, at, 0.9, tint * (0.88 + 0.24 * blotch), 0.12);
+                // Rolled: far more even than the soil whose grain it borrows.
+                s.colour = mix(s.colour, tint * (0.88 + 0.24 * blotch), 0.6);
                 s.rough = 0.82;
                 // Patches where the street was dug up, and a line down its middle.
                 s.colour *= 1.0 - 0.25 * step(0.72, noise(floor(in.uv / vec2(3.5, 1.6)) + 0.5)) * (1.0 - smoothstep(0.3, 1.0, f));
@@ -226,7 +240,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                     s.slope *= 1.0 - edge;
                 }
             }
-            let slabs = vec3(0.265, 0.255, 0.235) * (0.86 + 0.28 * blotch);
+            let slabs = vec3(0.205, 0.195, 0.176) * (0.80 + 0.36 * blotch)
+                * (0.86 + 0.28 * hash(vec2(floor(in.uv.x / 1.1 + 0.5), sign(in.uv.y) + 7.0)));
             let joints = 1.0 - 0.25 * (1.0 - smoothstep(0.02, 0.05, abs(fract(in.uv.x / 1.1) - 0.5) * 1.1)) * (1.0 - smoothstep(0.02, 0.2, f));
             s.colour = mix(s.colour, slabs * joints, on_walk);
             s.slope *= 1.0 - on_walk;
@@ -234,19 +249,43 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             s.colour = mix(s.colour, vec3(0.13, 0.125, 0.115), kerb * 0.8);
         }
         case YARD: {
-            // Grass where nobody goes, earth where all go, in no order.
-            let green = smoothstep(-0.16, 0.16, share - 0.5 + 1.7 * (blotch - 0.5) * (1.0 - abs(share - 0.5)));
-            s = lay(PATH_SCAN, at, 2.7, tint * (0.80 + 0.40 * detail(at, 9.0, f)), 0.6);
-            // Beds, dug in strips along the block.
-            let plot = floor(in.uv / vec2(11.0, 9.0));
-            let beds = step(hash(plot + 5.0), 0.22) * smoothstep(0.3, 0.7, share + 0.2);
-            let row = 0.5 + 0.5 * sin(in.uv.x * 6.28 / 0.9);
-            let bed = mix(vec3(0.115, 0.080, 0.050), vec3(0.075, 0.115, 0.036) * season.tint,
-                          step(0.45, hash(plot + 9.0)) * smoothstep(0.35, 0.6, row));
-            let grass = grass_of(at, f);
-            s.colour = mix(s.colour, grass, green);
-            s.slope *= 1.0 - green;
-            s.colour = mix(s.colour, mix(bed, vec3(0.095, 0.092, 0.045), smoothstep(0.15, 0.5, f)), beds * 0.8);
+            let wide = detail(at, 9.0, f);
+            s = lay(PATH_SCAN, at, 2.7, tint * (0.80 + 0.40 * wide), 0.6);
+            if lamps > 0.0 {
+                // Yards wall to wall, each with its own use: dug, paved, grown over,
+                // or trodden bare. Their edges wander, as nobody measured them.
+                let q = in.uv + 1.3 * vec2(rag, detail(at.yx, 1.7, f) - 0.5);
+                let row = floor(q.y / 9.5);
+                let plot = vec2(floor(q.x / 7.5 + 0.37 * row), row);
+                let dice = vec2(hash(plot + 5.0), hash(plot + 23.0));
+                s.colour *= 0.78 + 0.40 * dice.y;
+                let filth = smoothstep(0.50, 0.80, detail(at + 71.0, 4.0, f));
+                s.colour = mix(s.colour, vec3(0.085, 0.072, 0.056), 0.6 * filth);
+                low = 0.16 * filth;
+                if dice.x < lamps {
+                    let old = 0.55 * smoothstep(0.50, 0.72, detail(at + 5.0, 1.9, f)) + 0.25 * filth;
+                    let flags = lay(COBBLE_SCAN, at, 2.6, vec3(0.150, 0.138, 0.120) * (0.74 + 0.5 * dice.y), 0.8);
+                    s.colour = mix(flags.colour, s.colour, old);
+                    s.slope = mix(flags.slope, s.slope, old);
+                    s.rough = 0.8;
+                } else if dice.x > 1.0 - share {
+                    // Thin, and gone where they walk.
+                    let bald = smoothstep(0.42, 0.62, blotch + 0.25 * rag);
+                    s.colour = mix(grass_of(at, f) * 0.85, s.colour, bald);
+                    s.slope *= bald;
+                } else if dice.x > 0.93 - share {
+                    s.colour = mix(s.colour, bed(in.uv, at, f, dice.y), 0.9);
+                }
+            } else {
+                // Grass where nobody goes, earth where all go, in no order.
+                let green = smoothstep(-0.16, 0.16, share - 0.5 + 1.7 * (blotch - 0.5) * (1.0 - abs(share - 0.5)));
+                // Beds, dug in strips along the block.
+                let plot = floor(in.uv / vec2(11.0, 9.0));
+                let beds = step(hash(plot + 5.0), 0.12) * smoothstep(0.3, 0.7, share + 0.2);
+                s.colour = mix(s.colour, grass_of(at, f), green);
+                s.slope *= 1.0 - green;
+                s.colour = mix(s.colour, bed(in.uv, at, f, hash(plot + 9.0)), beds * 0.8);
+            }
             worn = 0.45 * share;
         }
         case GRASS: {
@@ -326,9 +365,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = s.rough;
     pbr.material.metallic = 0.0;
     pbr.material.reflectance = vec3(0.3);
+    // It is drawn a little nearer than it lies, so it must not look for shadows from
+    // under its own surface: that speckles it.
+    pbr.world_position = vec4(world + vec3(0.0, 0.03 + 0.0015 * min(away, 100.0), 0.0), 1.0);
 
     // Lamps on both sides by turns, and each with its pool of light.
-    if lamps > 0.0 && hour.dark > 0.0 {
+    if is_way && lamps > 0.0 && hour.dark > 0.0 {
         let nth = floor(in.uv.x / LAMPS_M);
         let side = select(-1.0, 1.0, fract(nth * 0.5) > 0.25);
         let to = vec2((fract(in.uv.x / LAMPS_M) - 0.5) * LAMPS_M, in.uv.y - side * max(half - 1.0, 0.0));

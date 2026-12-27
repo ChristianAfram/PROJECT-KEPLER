@@ -23,7 +23,7 @@ mod cottage;
 mod desert;
 mod fire;
 mod lands;
-mod mesh;
+pub(crate) mod mesh;
 pub mod plan;
 pub mod projects;
 pub(crate) mod props;
@@ -149,9 +149,10 @@ struct Dwelling {
     burnt: bool,
 }
 
+/// One house of the village.
 #[derive(Component)]
-struct Home {
-    plot: usize,
+pub(crate) struct Home {
+    pub(crate) plot: usize,
     shown: Dwelling,
     near: Entity,
     far: Entity,

@@ -15,13 +15,13 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use bevy::prelude::*;
 use kepler_sim::Homeland;
-use kepler_sim::growth::{By, Era, Growth, MarkKind, NEVER};
+use kepler_sim::growth::{By, Era, Grown, Growth, MarkKind, NEVER};
 
-use super::faces::{BORDER, Face, Kind, Owner};
+use super::faces::{BORDER, Face, Kind, Owner, Way};
 use super::geo::{Line, Luck, P, Slab, number, p, turn};
 use super::looks::{self, look, paint};
 use super::lots::{self, Fabric, Lot};
-use super::paving::{Floor, Lay, Paving, over};
+use super::paving::{End, Floor, Lay, Paving, over};
 use super::pieces::{Cover, Kind as Built, Piece, Shape, Skin, Use};
 use super::plan::{Apart, City, House, Site, State};
 use super::woods;
@@ -72,6 +72,8 @@ const SIDES: Merging = Merging {
 const FARMLAND_M: f64 = 2_600.0;
 /// Years in which walls and roofs wear to their worst.
 const WORN_YEARS: f32 = 260.0;
+/// Half a line of washing, metres.
+pub const WASHING_M: f64 = 2.6;
 /// From these on a quarter is more than a few farms, houses.
 const HOUSES_WITH_A_GREEN: u16 = 40;
 
@@ -159,6 +161,10 @@ const MAIN: f64 = 3.5;
 const CARTS: f64 = 0.03;
 const MOST_CARTS: f64 = 0.15;
 const MANY_LOADS: f64 = 1_500.0;
+/// Half of the paving of a main way, metres, and how many streets that end at each other
+/// lie each a little higher than the one before.
+const MAIN_M: f64 = 5.2;
+const OVER_OLDER: u8 = 3;
 /// Ways across the old square: how far from its middle, metres, and up.
 const ACROSS_M: [f64; 4] = [8.0, 12.0, 16.0, 20.0];
 const SQUARE_M: f64 = 25.0;
@@ -195,6 +201,14 @@ pub struct Drawn {
     pub squares: Vec<Road>,
     /// Feet of the houses, and how far each reaches.
     pub feet: Vec<(P, f64)>,
+    /// Houses of the founders that somebody else drew until they were rebuilt.
+    pub rebuilt: Vec<usize>,
+    /// Blocks with houses all round, where nothing is left of the meadow.
+    pub closed: Cells,
+    /// Fields of a town so old that nothing is left of those of its village.
+    pub tilled: Cells,
+    /// Where washing hangs, and which way the line runs.
+    pub washing: Vec<(Vec3, f32)>,
 }
 
 impl Drawn {
@@ -204,10 +218,22 @@ impl Drawn {
     }
 
     fn way(&mut self, site: &Site, line: &[P], half: f64, rank: u8, lay: &Lay) {
+        self.street(site, line, (half, [End::Square; 2]), f32::from(rank), lay);
+    }
+
+    /// The same, for one that may begin or end by itself.
+    fn street(
+        &mut self,
+        site: &Site,
+        line: &[P],
+        (half, ends): (f64, [End; 2]),
+        rank: f32,
+        lay: &Lay,
+    ) {
         let Some(&at) = line.get(line.len() / 2) else {
             return;
         };
-        self.sheet(at).way(site, line, half, rank, lay);
+        self.sheet(at).way(site, line, (half, ends), rank, lay);
         self.streets.push(Road {
             line: line.to_vec(),
             half,
@@ -227,7 +253,13 @@ impl Drawn {
             let at = line[(from + to) / 2];
             let key = [at.x, at.y].map(|v| (v / PATHS_M).floor() as i32);
             let sheet = self.paths.entry((key[0], key[1])).or_default();
-            sheet.way(site, &line[from..to], half, rank, lay);
+            sheet.way(
+                site,
+                &line[from..to],
+                (half, [End::Square; 2]),
+                f32::from(rank),
+                lay,
+            );
         }
     }
 
@@ -288,9 +320,18 @@ fn tree(site: &Site, at: P, size: f64, name: u64) -> Piece {
 }
 
 /// A house as a piece.
-fn piece(city: &City, lot: &Lot, house: &House, state: State, name: u64, years: f32) -> Piece {
+fn piece(
+    city: &City,
+    (lot, house, state): (&Lot, &House, State),
+    grown: &Grown,
+    name: u64,
+    years: f32,
+) -> Piece {
     let throw = dice(&[name, 7]);
-    let look = look(city.site.land, house.era, house.roof, house.floors, throw);
+    let mut look = look(city.site.land, house.era, house.roof, house.floors, throw);
+    if grown.era > Era::Wood {
+        look = looks::without_thatch(look, throw[2]);
+    }
     let half = Vec2::new(house.size[0], house.size[1]) * 0.5;
     let under = if look.shape == Shape::Gable {
         half.x
@@ -442,7 +483,7 @@ fn mass(lots: &[Lot], stands: &[(usize, Piece)], of: &[usize]) -> Piece {
 }
 
 /// Draws one quarter. `shown` of its first houses are drawn by somebody else, who
-/// knows the people in them by name.
+/// knows the people in them by name, for as long as they are the founders' own.
 pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
     let mut out = Drawn::default();
     let grown = &growth.quarters[q];
@@ -470,8 +511,12 @@ pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
             }
             continue;
         }
-        if n >= shown {
-            let piece = piece(city, lot, &house, *state, name, years(house.era));
+        let is_rebuilt = house.era > Era::Wood;
+        if n < shown && is_rebuilt {
+            out.rebuilt.push(n);
+        }
+        if n >= shown || is_rebuilt {
+            let piece = piece(city, (lot, &house, *state), grown, name, years(house.era));
             stands.push((n, piece));
         }
     }
@@ -496,7 +541,7 @@ pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
     for street in &mut out.streets {
         street.busy = busy(people, metres);
     }
-    gardens(city, q, &states, &stands, &mut out);
+    gardens(city, (q, grown), &states, &stands, &mut out);
     let halls = city.halls(q).iter().take(usize::from(grown.halls));
     for (i, slab) in halls.enumerate() {
         hall(site, slab, number(&[q as u64, i as u64, 71]), &mut out);
@@ -510,8 +555,7 @@ fn is_kept(state: State) -> bool {
 }
 
 /// The era a quarter's streets were last laid in.
-fn street_era(growth: &Growth, q: usize) -> Era {
-    let grown = &growth.quarters[q];
+fn street_era(grown: &Grown) -> Era {
     if grown.renewed > 128 || grown.era == grown.first {
         grown.era
     } else {
@@ -545,18 +589,56 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
             }
         }
     }
-    let era = street_era(growth, q);
+    let era = street_era(grown);
     let alive = f32::from(grown.lived_in) / f32::from(grown.houses.max(1));
     let mut lay = looks::street(land, era);
     lay.lamps *= alive;
-    for w in &used {
-        let way = city.way(q, *w);
-        let half = if era == Era::Wood {
+    let broad = |way: &Way| {
+        if era == Era::Wood {
             way.half.min(2.4) - 0.6
         } else {
             way.half - 0.5
-        };
-        out.way(site, &way.line, half, 1, &lay);
+        }
+    };
+    for w in &used {
+        let way = city.way(q, *w);
+        let half = broad(way);
+        let line = Line::new(way.line.to_vec());
+        let long = line.len();
+        // It ends at the gutter of the street it leads to, over the pavement there.
+        // At the end of another it goes round the corner.
+        let mut cut = [0.0; 2];
+        let mut ends = [End::Round; 2];
+        for (i, other) in way.ends.into_iter().enumerate() {
+            let at = line.point(long * i as f64);
+            if other == BORDER {
+                continue;
+            }
+            let is_own = other >= first_own;
+            let other = city.way(q, other);
+            let theirs = broad(other).min(if is_own { f64::MAX } else { MAIN_M });
+            let theirs_at = [other.line.first(), other.line.last()];
+            let is_corner = theirs_at
+                .into_iter()
+                .flatten()
+                .any(|end| end.to(at) < other.half);
+            if !is_corner {
+                ends[i] = End::Square;
+                // Without a pavement there is dirt along its edge to be crossed.
+                let gutter = theirs - super::paving::walk(theirs, &lay).max(1.5) - 0.1;
+                cut[i] = gutter.clamp(0.0, 0.3 * long);
+            }
+        }
+        // Younger ones over older ones, by a hair.
+        let mut steps = 0;
+        let mut older = *w;
+        while steps < OVER_OLDER && older != BORDER && older >= first_own {
+            older = city.way(q, older).ends[0];
+            steps += 1;
+        }
+        let part = line.part(cut[0], long - cut[1]);
+        let rank = 1.0 + 0.35 * f32::from(steps);
+        out.street(site, &part, (half, ends), rank, &lay);
     }
     let trail = Lay {
         share: 0.9,
@@ -568,7 +650,14 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
 
     let mut houses = vec![[0u32; 2]; city.blocks(q).len()];
     for (lot, state) in lots.iter().zip(states) {
-        if let Some(count) = houses.get_mut(lot.block as usize) {
+        let block = if lot.block == u32::MAX && era > Era::Wood {
+            // The founders' houses are older than the blocks they came to lie in.
+            let holds = |b: &lots::Block| b.face.holds(lot.slab.at);
+            city.blocks(q).iter().position(holds)
+        } else {
+            Some(lot.block as usize)
+        };
+        if let Some(count) = block.and_then(|i| houses.get_mut(i)) {
             count[0] += 1;
             count[1] += u32::from(is_kept(*state));
         }
@@ -578,7 +667,7 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
     } else {
         [0.42, 0.37, 0.28]
     };
-    let yard = |share: f32| Lay {
+    let yard = |share: f32, paved: f32| Lay {
         floor: Floor::Yard,
         tint: paint(earth),
         share: if land == Homeland::Desert {
@@ -586,7 +675,7 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
         } else {
             share
         },
-        lamps: 0.0,
+        lamps: paved,
     };
     let grass = Lay {
         floor: Floor::Grass,
@@ -619,20 +708,41 @@ fn pave(city: &City, growth: &Growth, q: usize, states: &[State], out: &mut Draw
             }
             lots::Use::Houses(fabric) => {
                 let dense = (f64::from(built) * 700.0 / face.area).min(1.0) as f32;
+                let is_closed = kept > 0 && is_closed(fabric, dense, era);
+                if is_closed {
+                    out.closed.add_face(face);
+                }
                 let green = match fabric {
+                    Fabric::Old if is_closed => 0.34 - 0.16 * dense,
                     Fabric::Old => 0.62 - 0.3 * dense,
-                    Fabric::Courts => 0.12,
-                    Fabric::Rows => 0.45,
-                    Fabric::Terraces => 0.42,
-                    Fabric::Tenements => 0.32,
+                    Fabric::Courts => 0.08,
+                    Fabric::Rows => 0.24,
+                    Fabric::Terraces => 0.28,
+                    Fabric::Tenements => 0.14,
                     Fabric::Slabs => 0.75,
                     Fabric::Villas => 0.72,
                 };
-                yard(if kept == 0 { 0.97 } else { green })
+                let paved = match fabric {
+                    _ if !is_closed => 0.0,
+                    Fabric::Tenements => 0.7,
+                    _ if era >= Era::Brick => 0.42,
+                    _ => 0.18,
+                };
+                yard(if kept == 0 { 0.97 } else { green }, paved)
             }
         };
         out.cells.add_face(face);
         out.ground(site, face, 0.0, &lay);
+    }
+}
+
+/// Whether houses stand so near to each other round a block that its middle is
+/// yards and no longer gardens.
+fn is_closed(fabric: Fabric, dense: f32, era: Era) -> bool {
+    match fabric {
+        Fabric::Villas | Fabric::Slabs => false,
+        Fabric::Old => era >= Era::Brick || era == Era::Stone && dense > 0.4,
+        _ => true,
     }
 }
 
@@ -684,50 +794,284 @@ impl Taken {
     }
 }
 
-/// Sheds, fences and piles of wood behind the houses of an old quarter.
-fn yard(site: &Site, lot: &Lot, block: &Face, name: u64, taken: &mut Taken, out: &mut Drawn) {
+/// What a yard is fenced with, and what its sheds are built of.
+struct Fencing {
+    skin: Skin,
+    cover: Cover,
+    /// Colour in the light, and that of the roofs.
+    tint: [f32; 3],
+    roof: [f32; 3],
+    high: (f64, f64),
+}
+
+fn fencing(land: Homeland, era: Era) -> Fencing {
+    let planks = Fencing {
+        skin: Skin::Planks,
+        cover: Cover::Shingles,
+        tint: [0.38, 0.32, 0.25],
+        roof: [0.34, 0.29, 0.24],
+        high: (1.35, 1.8),
+    };
+    match (land, era) {
+        (Homeland::Desert, _) => Fencing {
+            skin: Skin::Mud,
+            cover: Cover::Mud,
+            tint: [0.64, 0.53, 0.38],
+            roof: [0.60, 0.50, 0.37],
+            high: (1.9, 2.4),
+        },
+        (_, Era::Wood) => planks,
+        (Homeland::Woods | Homeland::Snow, Era::Stone | Era::Brick) => planks,
+        (_, Era::Stone) => Fencing {
+            skin: Skin::Rubble,
+            cover: Cover::Tiles,
+            tint: [0.50, 0.47, 0.42],
+            roof: [0.52, 0.31, 0.21],
+            high: (1.5, 2.0),
+        },
+        _ => Fencing {
+            skin: Skin::Brick,
+            cover: Cover::Slate,
+            tint: [0.47, 0.29, 0.22],
+            roof: [0.30, 0.31, 0.33],
+            high: (1.7, 2.2),
+        },
+    }
+}
+
+/// Longest piece of a yard's wall, the least and the widest gap between houses it
+/// closes, and the gap from which on carts go in, metres.
+const WALL_M: f64 = 22.0;
+const GAP_M: (f64, f64) = (2.2, 48.0);
+const GATE_M: f64 = 7.0;
+/// How wide a gate is, and the steps in which a street is looked along.
+const OPEN_M: f64 = 3.0;
+const LOOK_M: f64 = 0.7;
+/// From the line of the houses to a wall that stands between them, and how far
+/// back a house still counts as standing at the street: none is walled in.
+const BEHIND_M: f64 = 0.45;
+const DEEP_M: f64 = 12.0;
+
+/// One look at the side of a street: on which edge of the block and how far along,
+/// and how far back the next house stands there, if any does.
+struct Look {
+    edge: usize,
+    far: f64,
+    house: Option<f64>,
+}
+
+/// Walls between the houses along the streets of a block, in line with their
+/// fronts, with a gate where the gap is wide.
+fn enclose(
+    city: &City,
+    (q, block): (usize, &lots::Block),
+    fencing: &Fencing,
+    taken: &Taken,
+    out: &mut Drawn,
+) {
+    let (site, face) = (&*city.site, &block.face);
+    let edges: Vec<(P, P, u32)> = face.edges().collect();
+    if block.only.is_some() || edges.is_empty() {
+        return;
+    }
+    // Round the block from where one street ends and the next begins.
+    let n = edges.len();
+    let start = (0..n).find(|i| edges[*i].2 != edges[(i + n - 1) % n].2);
+    let round: Vec<usize> = (0..n).map(|i| (i + start.unwrap_or(0)) % n).collect();
+    let at = |i: usize, far: f64, back: f64| {
+        let (a, b, way) = edges[i];
+        let along = (b - a).unit();
+        let inside = city.way(q, way).half + BEHIND_M + back;
+        (a + along * far + along.left() * inside, along)
+    };
+    let is_free = |i: usize, far: f64, (from, to): (f64, f64)| {
+        let (at, along) = at(i, far, (from + to) / 2.0);
+        let half = p(LOOK_M / 2.0, (to - from) / 2.0);
+        taken.is_free(&Slab { at, along, half }, None)
+    };
+    let house = |i: usize, far: f64| {
+        if is_free(i, far, (0.0, DEEP_M)) {
+            return None;
+        }
+        let mut steps = (0..DEEP_M as u32).map(f64::from);
+        steps.find(|back| !is_free(i, far, (*back, back + 1.0)))
+    };
+    // Not out on the next street, which may be the broader one.
+    let is_off_the_others = |here: P, own: u32| {
+        edges.iter().all(|(a, b, way)| {
+            let is_other = *way != own && *way != BORDER;
+            !is_other || super::geo::off(here, *a, *b) > city.way(q, *way).half + BEHIND_M
+        })
+    };
+    for street in round.chunk_by(|a, b| edges[*a].2 == edges[*b].2) {
+        if edges[street[0]].2 == BORDER {
+            continue;
+        }
+        let mut looks: Vec<Look> = Vec::new();
+        for &edge in street {
+            let steps = (edges[edge].0.to(edges[edge].1) / LOOK_M) as usize;
+            for step in 0..steps {
+                let far = (step as f64 + 0.5) * LOOK_M;
+                let (here, _) = at(edge, far, 0.0);
+                if face.holds(here) && is_off_the_others(here, edges[edge].2) {
+                    let house = house(edge, far);
+                    looks.push(Look { edge, far, house });
+                }
+            }
+        }
+        let mut done = 0;
+        for run in looks.chunk_by(|a, b| a.house.is_some() == b.house.is_some()) {
+            let from = done;
+            done += run.len();
+            let sides = [
+                from.checked_sub(1).and_then(|i| looks[i].house),
+                looks.get(done).and_then(|look| look.house),
+            ];
+            let long = run.len() as f64 * LOOK_M;
+            let back = sides.into_iter().flatten().reduce(f64::min);
+            let Some(back) = back.filter(|_| run[0].house.is_none()) else {
+                continue;
+            };
+            if long < GAP_M.0 || long > GAP_M.1 {
+                continue;
+            }
+            let name = number(&[face.name, run[0].edge as u64, from as u64]);
+            let mut luck = Luck::of(&[name]);
+            let has_gate = long > GATE_M && luck.unit() < 0.75;
+            let gate = luck.range(0.15, 0.85) * (long - OPEN_M);
+            let gate = (gate / LOOK_M) as usize..((gate + OPEN_M) / LOOK_M) as usize;
+            let high = luck.range(fencing.high.0, fencing.high.1);
+            let tint = paint(fencing.tint) * luck.range(0.8, 1.1) as f32;
+            let stays: Vec<&Look> = run
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !(has_gate && gate.contains(i)))
+                .map(|(_, look)| look)
+                .collect();
+            let is_next =
+                |a: &&Look, b: &&Look| a.edge == b.edge && (b.far - a.far).abs() < 1.5 * LOOK_M;
+            for piece in stays.chunk_by(|a, b| is_next(a, b)) {
+                let ends = [piece[0].far, piece[piece.len() - 1].far];
+                let parts = ((ends[1] - ends[0]) / WALL_M).ceil().max(1.0);
+                let half = (ends[1] - ends[0] + LOOK_M) / parts / 2.0;
+                for k in 0..parts as u64 {
+                    let far = ends[0] - LOOK_M / 2.0 + half * (2.0 * k as f64 + 1.0);
+                    let (at, along) = at(piece[0].edge, far, back);
+                    let slab = Slab {
+                        at,
+                        along,
+                        half: p(half + 0.1, 0.14),
+                    };
+                    out.yards.push(Piece {
+                        wall: high as f32,
+                        skin: fencing.skin,
+                        cover: Cover::Tar,
+                        seed: name as u32,
+                        roof: paint([0.44, 0.41, 0.37]),
+                        paint: tint,
+                        age: 0.8,
+                        ..slab_piece(site, &slab, 0.0)
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Shares of the houses with a shed behind, a wall to the neighbour, firewood and
+/// a line for the washing.
+struct Behind {
+    shed: f64,
+    wall: f64,
+    wood: f64,
+    line: f64,
+}
+
+fn behind(fabric: Fabric) -> Behind {
+    let [shed, wall, wood, line] = match fabric {
+        Fabric::Old => [0.50, 0.32, 0.3, 0.22],
+        Fabric::Courts => [0.10, 0.0, 0.10, 0.12],
+        Fabric::Rows => [0.22, 0.08, 0.03, 0.12],
+        Fabric::Terraces => [0.09, 0.05, 0.0, 0.10],
+        Fabric::Tenements => [0.35, 0.0, 0.0, 0.5],
+        Fabric::Slabs | Fabric::Villas => [0.0; 4],
+    };
+    Behind {
+        shed,
+        wall,
+        wood,
+        line,
+    }
+}
+
+/// Sheds, fences, piles of wood and washing behind a house.
+fn yard(
+    site: &Site,
+    (lot, fabric, lives): (&Lot, Fabric, bool),
+    (block, fencing): (&Face, &Fencing),
+    name: u64,
+    taken: &mut Taken,
+    out: &mut Drawn,
+) {
+    let many = behind(fabric);
+    let is_old = fabric == Fabric::Old;
     let mut luck = Luck::of(&[name, 5]);
     let (back, along) = (-P::polar(lot.facing, 1.0), lot.slab.along);
     let old_wood = |luck: &mut Luck| {
         let grey = luck.unit() as f32;
         paint([0.40 - 0.06 * grey, 0.33 - 0.02 * grey, 0.25 + 0.02 * grey])
     };
-    let mut put = |slab: Slab, wall: f32, rise: f32, tone: Vec3, seed: u64| {
-        if !taken.is_free(&slab, Some(block)) {
-            return;
-        }
-        taken.add(slab);
-        out.yards.push(Piece {
-            wall,
-            rise,
-            skin: Skin::Planks,
-            cover: Cover::Shingles,
-            shape: if rise > 0.0 {
-                Shape::Along
-            } else {
-                Shape::Flat
-            },
-            seed: seed as u32,
-            roof: tone * 0.8,
-            paint: tone,
-            age: 0.7,
-            ..slab_piece(site, &slab, 0.0)
-        });
-    };
-    if luck.unit() < 0.55 {
+    let mut put =
+        |slab: Slab, wall: f32, rise: f32, (skin, tone, roof): (Skin, Vec3, Vec3), seed: u64| {
+            if !taken.is_free(&slab, Some(block)) {
+                return;
+            }
+            taken.add(slab);
+            out.yards.push(Piece {
+                wall,
+                rise,
+                skin,
+                cover: if skin == Skin::Planks {
+                    Cover::Shingles
+                } else {
+                    fencing.cover
+                },
+                shape: if rise > 0.0 {
+                    Shape::Along
+                } else {
+                    Shape::Flat
+                },
+                seed: seed as u32,
+                roof,
+                paint: tone,
+                age: 0.7,
+                ..slab_piece(site, &slab, 0.0)
+            });
+        };
+    if luck.unit() < many.shed {
         let half = p(luck.range(1.5, 2.8), luck.range(1.2, 1.9));
+        let half = if is_old { half } else { half * 0.75 };
         let far = lot.slab.half.y + half.y + luck.range(3.0, 7.5);
         let at = lot.slab.at + back * far + along * (luck.sway(0.8) * lot.slab.half.x);
-        let turned = (along.angle() + luck.sway(0.1), 1.0);
+        let turned = (
+            along.angle() + if is_old { luck.sway(0.1) } else { 0.0 },
+            1.0,
+        );
         let shed = Slab {
             at,
             along: P::polar(turned.0, turned.1),
             half,
         };
-        let tone = old_wood(&mut luck);
-        put(shed, luck.range(1.9, 2.4) as f32, 0.9, tone, name);
+        let look = if luck.unit() < 0.5 {
+            let tone = old_wood(&mut luck);
+            (Skin::Planks, tone, tone * 0.8)
+        } else {
+            let tone = paint(fencing.tint) * luck.range(0.75, 1.05) as f32;
+            (fencing.skin, tone, paint(fencing.roof))
+        };
+        put(shed, luck.range(1.9, 2.4) as f32, 0.9, look, name);
     }
-    if luck.unit() < 0.4 {
+    if luck.unit() < many.wood {
         // Firewood, stacked against the back wall.
         let half = p(luck.range(0.8, 1.7), 0.35);
         let at = lot.slab.at
@@ -738,30 +1082,54 @@ fn yard(site: &Site, lot: &Lot, block: &Face, name: u64, taken: &mut Taken, out:
             Slab { at, along, half },
             luck.range(0.8, 1.5) as f32,
             0.0,
-            tone,
+            (Skin::Planks, tone, tone * 0.8),
             name >> 8,
         );
     }
     for side in [-1.0, 1.0] {
-        if luck.unit() < 0.5 {
+        if luck.unit() < many.wall {
             // From the corner of the house to the end of the yard, in lengths.
-            let tone = old_wood(&mut luck);
-            for i in 0..3 {
+            let look = if is_old && fencing.skin == Skin::Planks {
+                (Skin::Planks, old_wood(&mut luck))
+            } else {
+                (fencing.skin, paint(fencing.tint) * 0.9)
+            };
+            for i in 0..if is_old { 3 } else { 1 } {
                 let far = lot.slab.half.y + 1.9 + 3.3 * f64::from(i);
                 let fence = Slab {
                     at: lot.slab.at + back * far + along * (side * (lot.slab.half.x + 0.35)),
                     along: back,
                     half: p(1.6, 0.05),
                 };
-                put(fence, 1.35, 0.0, tone, name >> 16);
+                put(fence, 1.45, 0.0, (look.0, look.1, look.1), name >> 16);
             }
+        }
+    }
+    if lives && luck.unit() < many.line {
+        let line = Slab {
+            at: lot.slab.at + back * (lot.slab.half.y + luck.range(2.0, 4.5)),
+            along,
+            half: p(WASHING_M, 0.5),
+        };
+        if taken.is_free(&line, Some(block)) {
+            taken.add(line);
+            out.washing
+                .push((over(site, line.at, 0.0), along.angle() as f32));
         }
     }
 }
 
 /// Paths to the doors, and what grows and stands behind the houses.
-fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], out: &mut Drawn) {
+fn gardens(
+    city: &City,
+    (q, grown): (usize, &Grown),
+    states: &[State],
+    stands: &[(usize, Piece)],
+    out: &mut Drawn,
+) {
     let site = &*city.site;
+    let era = street_era(grown);
+    let fencing = fencing(site.land, era);
     let path = Lay {
         share: 0.6,
         ..looks::street(site.land, Era::Wood)
@@ -775,6 +1143,14 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
     let mut taken = Taken::default();
     for lot in &city.lots(q)[..states.len()] {
         taken.add(lot.slab);
+    }
+    for block in city.blocks(q) {
+        let lots::Use::Houses(fabric) = block.used else {
+            continue;
+        };
+        if out.closed.holds(block.face.middle()) && is_closed(fabric, 1.0, era) {
+            enclose(city, (q, block), &fencing, &taken, out);
+        }
     }
     for (n, piece) in stands {
         let lot = &city.lots(q)[*n];
@@ -803,10 +1179,12 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
             out.path(site, &line, half, 0, lay);
         }
         let name = number(&[q as u64, *n as u64, 21]);
-        if let (Some(block), Some(Fabric::Old)) = (block, fabric)
+        if let (Some(block), Some(fabric)) = (block, fabric)
             && site.land != Homeland::Desert
         {
-            yard(site, lot, &block.face, name, &mut taken, out);
+            let lives = states[*n] == State::LivedIn;
+            let of = (&block.face, &fencing);
+            yard(site, (lot, fabric, lives), of, name, &mut taken, out);
         }
         if site.land == Homeland::Desert {
             continue;
@@ -816,7 +1194,7 @@ fn gardens(city: &City, q: usize, states: &[State], stands: &[(usize, Piece)], o
             Some(Fabric::Slabs) => 2.0,
             Some(Fabric::Old) => 0.45,
             None => 0.8,
-            _ => 0.18,
+            _ => 0.24,
         };
         let mut luck = Luck::of(&[name]);
         for i in 0..(trees + luck.unit()) as u64 {
@@ -923,6 +1301,9 @@ fn farmland(city: &City, growth: &Growth, face: &Face, out: &mut Drawn) {
     } else {
         u.left()
     };
+    if latest(growth) >= Era::Brick {
+        out.tilled.add_face(face);
+    }
     out.sheet(middle).ground(site, &face.at, along, -0.05, &lay);
 }
 
@@ -1036,8 +1417,11 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
                     up: 0.0,
                 });
             } else if kind == Bed::Street {
-                let wide = if main { 5.2 } else { 3.6 };
-                out.way(site, part, wide, rank, &street);
+                let wide = if main { MAIN_M } else { 3.6 };
+                // Where the houses end it goes over into the road outside.
+                let ends = [from == 0, to + 1 == line.len()];
+                let ends = ends.map(|is_end| if is_end { End::Round } else { End::To(half) });
+                out.street(site, part, (wide, ends), f32::from(rank), &street);
                 if let Some(road) = out.streets.last_mut() {
                     road.busy = crowd.min(THRONG) as f32;
                     let loads = arm.map_or(0.0, |arm| f64::from(arm.loads));
@@ -1096,7 +1480,7 @@ fn across(crowd: f64, lamps: f32) -> Vec<Road> {
             lamps,
             busy: (1.5 * crowd).min(THRONG) as f32,
             carts: CARTS as f32,
-            up: super::paving::lift(0) + SQUARE_UP_M,
+            up: super::paving::lift(0.0) + SQUARE_UP_M,
         }
     };
     ACROSS_M.iter().enumerate().map(turned).collect()

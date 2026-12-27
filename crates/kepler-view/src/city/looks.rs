@@ -190,6 +190,20 @@ pub fn look(land: Homeland, era: Era, roof: lots::Roof, floors: u8, dice: [f32; 
     }
 }
 
+/// Thatch in a town: after the first great fires it was forbidden, and a roof is
+/// laid anew long before its house is.
+pub fn without_thatch(look: Look, die: f32) -> Look {
+    if look.cover != Cover::Thatch {
+        return look;
+    }
+    let i = (die * TILES.len() as f32) as usize;
+    Look {
+        cover: Cover::Tiles,
+        roof: paint(TILES[i.min(TILES.len() - 1)]) * 0.85,
+        ..look
+    }
+}
+
 /// What a street is made of while people build like this.
 pub fn street(land: Homeland, era: Era) -> Lay {
     let earth = if land == Homeland::Desert {

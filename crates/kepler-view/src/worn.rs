@@ -29,6 +29,9 @@ pub const FIELD: usize = 2;
 /// The trodden yard under and round each building.
 pub const YARD: usize = 3;
 
+/// Streets with half their breadth, and yards with how far they reach.
+pub type City = (Vec<(Vec<Vec2>, f32)>, Vec<(Vec2, f32)>);
+
 #[derive(Resource)]
 pub struct Worn {
     pub image: Handle<Image>,
@@ -39,7 +42,7 @@ pub struct Worn {
     /// What the works have done to the ground.
     works: Marks,
     /// Streets with half their breadth, and yards, of what grew round the village.
-    city: (Vec<(Vec<Vec2>, f32)>, Vec<(Vec2, f32)>),
+    city: City,
     /// Counts what the works, the shrines and the city have changed, for what grows.
     pub revision: u32,
 }
@@ -211,15 +214,44 @@ impl Worn {
         }
     }
 
-    /// Take in the streets and yards round the village, for the next
-    /// [`Self::follow`].
-    pub fn set_city(&mut self, streets: Vec<(Vec<Vec2>, f32)>, yards: Vec<(Vec2, f32)>) {
-        let city = (streets, yards);
-        if self.city != city {
-            self.city = city;
-            self.revision += 1;
-            self.built = None;
+    /// All it is drawn from and nothing drawn yet, to be drawn beside the frame:
+    /// see [`Self::take`].
+    pub fn sketch(&self) -> Self {
+        Self {
+            image: self.image.clone(),
+            texels: Vec::new(),
+            corner: self.corner,
+            built: None,
+            works: self.works.clone(),
+            city: self.city.clone(),
+            revision: self.revision,
         }
+    }
+
+    /// Draws a sketch with this city, unless it is the one it has.
+    pub fn finish(mut self, valley: &Valley, built: usize, city: City) -> Option<(Self, Image)> {
+        if self.city == city {
+            return None;
+        }
+        self.city = city;
+        self.draw(valley, built);
+        let picture = self.picture();
+        Some((self, picture))
+    }
+
+    /// Puts a finished map in the place of this one. What the works have done in
+    /// the meantime is drawn by the next [`Self::follow`].
+    pub fn take(&mut self, (new, picture): (Self, Image), images: &mut Assets<Image>) {
+        let built = new.built.filter(|_| new.works == self.works);
+        let works = std::mem::take(&mut self.works);
+        *self = Self {
+            built,
+            works,
+            revision: self.revision + 1,
+            ..new
+        };
+        // Same handle, so every material keeps showing it.
+        let _ = images.insert(&self.image, picture);
     }
 
     /// Redraw the map if the number of plots ever built on, or what the works

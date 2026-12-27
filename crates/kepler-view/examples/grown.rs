@@ -54,6 +54,10 @@ struct Args {
     rain: bool,
     #[arg(long, default_value_t = 6)]
     frames: u32,
+    /// So many frames as in the game before the picture is taken: the settlement
+    /// comes in little by little, and the log says what each frame cost.
+    #[arg(long, default_value_t = 0)]
+    live: u32,
 }
 
 fn main() -> AppExit {
@@ -104,11 +108,20 @@ fn main() -> AppExit {
         )
         .insert_resource(Rig::at(view))
         .insert_resource(Capture {
-            frames: Some(args.frames),
+            frames: (args.live == 0).then_some(args.frames),
             shot: Some(args.shot),
         })
         .add_plugins(kepler_view::ViewPlugins)
         .add_systems(PostUpdate, hide)
+        .add_systems(
+            First,
+            move |mut plan: ResMut<Capture>, mut frame: Local<u32>| {
+                *frame += 1;
+                if plan.frames.is_none() && *frame > args.live {
+                    plan.frames = Some(args.frames);
+                }
+            },
+        )
         .run()
 }
 

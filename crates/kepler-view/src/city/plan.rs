@@ -29,6 +29,11 @@ use super::woods;
 
 /// Ground farther out than this is not looked at, metres.
 const WORLD_M: f64 = 24_000.0;
+/// How much the age of a house has to say in when it is rebuilt; the rest is luck.
+const BY_AGE: f64 = 0.45;
+/// Years in which a burnt quarter shows its fire, and the houses it may begin in.
+const BURNING_YEARS: u16 = 40;
+const OLDEST: usize = 60;
 /// House places that a quarter's ground should have for each that it must have.
 const SPARE: f64 = 1.25;
 /// Steps in which a way is drawn, metres.
@@ -374,8 +379,7 @@ impl City {
     pub fn place(&self, growth: &Growth, quarter: usize, n: usize) -> Option<House> {
         let lot = self.lots(quarter).get(n)?;
         let q = &growth.quarters[quarter];
-        // Every house has its own place in the order of rebuilding.
-        let turn = number(&[self.site.seed, quarter as u64, n as u64, 9]) % 255;
+        let turn = self.turn(growth, quarter, n);
         let era = if turn < u64::from(q.renewed) {
             q.era
         } else {
@@ -395,6 +399,55 @@ impl City {
             roof: lot.roof,
             era,
         })
+    }
+
+    /// Its place in the order of rebuilding, 0 to 254: the oldest houses and those
+    /// that burnt are rebuilt before the others. It sinks as the quarter grows, so
+    /// that nothing new grows old again, unless a second fire makes the first
+    /// forgotten.
+    fn turn(&self, growth: &Growth, quarter: usize, n: usize) -> u64 {
+        let q = &growth.quarters[quarter];
+        let luck = Luck::of(&[self.site.seed, quarter as u64, n as u64, 9]).unit();
+        let old = if self.has_burnt(growth, quarter, n) {
+            0.0
+        } else {
+            (n as f64 / f64::from(q.houses.max(1))).min(1.0)
+        };
+        let late = (1.0 - BY_AGE) * luck + BY_AGE * old;
+        // As many come before it as the counted share says: the two together are
+        // spread like the sum of two throws.
+        let (low, high) = (BY_AGE.min(1.0 - BY_AGE), BY_AGE.max(1.0 - BY_AGE));
+        let before = if late < low {
+            late * late / (2.0 * low * high)
+        } else if late < high {
+            (late - low / 2.0) / high
+        } else {
+            1.0 - (1.0 - late).powi(2) / (2.0 * low * high)
+        };
+        (before * 254.99) as u64
+    }
+
+    /// Where the last fire of a quarter began, among its oldest houses.
+    fn hearth(&self, growth: &Growth, quarter: usize) -> P {
+        let q = &growth.quarters[quarter];
+        let fire = Luck::of(&[self.site.seed, quarter as u64, u64::from(q.burnt)]).unit();
+        let count = usize::from(q.houses).min(self.lots(quarter).len());
+        let began = (fire * count.min(OLDEST) as f64) as usize;
+        self.lots(quarter)
+            .get(began)
+            .map_or(P::default(), |lot| lot.slab.at)
+    }
+
+    /// Whether the last fire took the house here, and it is long rebuilt.
+    fn has_burnt(&self, growth: &Growth, quarter: usize, n: usize) -> bool {
+        let q = &growth.quarters[quarter];
+        if q.burnt == NEVER || growth.year < q.burnt.saturating_add(BURNING_YEARS) {
+            return false;
+        }
+        let share = f64::from(q.burnt_share) / 255.0;
+        let reach = self.quarters[quarter].start.reach * share.sqrt();
+        let lot = &self.lots(quarter)[n];
+        lot.slab.at.to(self.hearth(growth, quarter)) < reach
     }
 
     /// How much a place is worth, 0 to 1: at the old square, where the rail stops
@@ -430,12 +483,9 @@ impl City {
         let q = &growth.quarters[quarter];
         let count = usize::from(q.houses).min(self.lots(quarter).len());
         let lots = &self.lots(quarter)[..count];
-        let burning = q.burnt != NEVER && growth.year < q.burnt.saturating_add(40);
+        let burning = q.burnt != NEVER && growth.year < q.burnt.saturating_add(BURNING_YEARS);
         // A fire begins in one house and takes those around it.
-        let fire = Luck::of(&[self.site.seed, quarter as u64, u64::from(q.burnt)]).unit();
-        let began = lots
-            .get((fire * count as f64) as usize)
-            .map_or(P::default(), |l| l.slab.at);
+        let began = self.hearth(growth, quarter);
         let mut order: Vec<(f64, usize)> = lots
             .iter()
             .enumerate()

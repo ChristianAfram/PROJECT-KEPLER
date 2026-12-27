@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
-use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
+use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::MeshTag;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -17,30 +15,28 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::tasks::Task;
 use kepler_sim::Homeland;
-use kepler_sim::growth::{Era, Growth};
+use kepler_sim::growth::Growth;
 use kepler_sim::people::Activity;
-use kepler_sim::valley::Valley;
 
 use super::draw::{Cells, Drawn};
 use super::geo::{P, number, p};
-use super::picture::{Picture, Settlement, tile};
-use super::pieces::{Cover, NOTHING, Piece, Shape, Use};
+use super::picture::{Settlement, tile};
+use super::pieces::{Cover, Detail, NOTHING, Piece, Shape, Use};
 use super::plan::Site;
+use super::raise::{self, Raising, Work};
 use super::woods;
-use super::{clutter, lights, passers};
+use super::{clutter, lights, passers, washing};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
-use crate::capture::Capture;
 use crate::crowd::Guests;
 use crate::figures::Figures;
 use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
 use crate::scans::{Built, Land, Scans, Season};
 use crate::settlement::plan::{self as village, Shape as Cottage};
-use crate::settlement::ways;
+use crate::settlement::{Home, ways};
 use crate::sky::sun;
-use crate::worn::Worn;
 
 /// The growth to show, or none: then the village is all there is. The simulation
 /// does not fill it yet.
@@ -52,7 +48,7 @@ pub struct Shown(pub Option<Arc<Growth>>);
 const COTTAGES_M: (f32, f32) = (105.0, 125.0);
 const MOST_COTTAGES: usize = 160;
 /// Halls whose smoke is drawn, wisps of each, seconds a wisp lives.
-const SMOKING: usize = 48;
+pub(super) const SMOKING: usize = 48;
 const WISPS: usize = 7;
 const WISP_S: f32 = 26.0;
 /// Light behind a cottage window, as in the village.
@@ -72,14 +68,14 @@ pub struct Hour {
     bare: f32,
 }
 
-#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Rows {
     #[uniform(100)]
     season: Season,
     #[uniform(101)]
     hour: Hour,
     #[storage(102, read_only)]
-    rows: Handle<ShaderBuffer>,
+    pub(super) rows: Handle<ShaderBuffer>,
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     colour: Handle<Image>,
@@ -105,7 +101,7 @@ impl MaterialExtension for Rows {
     }
 }
 
-#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
 pub struct Paved {
     #[uniform(100)]
     season: Season,
@@ -118,9 +114,9 @@ pub struct Paved {
     normal: Handle<Image>,
     /// The homeland, and whether fields are worked with machines.
     #[uniform(106)]
-    land: Vec4,
+    pub(super) land: Vec4,
     #[storage(107, read_only)]
-    looks: Handle<ShaderBuffer>,
+    pub(super) looks: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for Paved {
@@ -135,58 +131,71 @@ impl MaterialExtension for Paved {
     }
 }
 
-type Houses = ExtendedMaterial<StandardMaterial, Rows>;
-type Streets = ExtendedMaterial<StandardMaterial, Paved>;
+pub(super) type Houses = ExtendedMaterial<StandardMaterial, Rows>;
+pub(super) type Streets = ExtendedMaterial<StandardMaterial, Paved>;
 
 /// Meshes and materials of every settlement of the shown land.
 #[derive(Resource)]
 pub(super) struct Stock {
-    houses: Handle<Houses>,
-    streets: Handle<Streets>,
+    /// Patterns for those of each layout.
+    pub(super) houses: Handle<Houses>,
+    pub(super) streets: Handle<Streets>,
     meshes: BTreeMap<(u8, usize), Handle<Mesh>>,
     pub(super) glass: Handle<StandardMaterial>,
     pub(super) haze: Handle<StandardMaterial>,
     smoke: Handle<StandardMaterial>,
     /// What the materials were last told.
-    season: Season,
+    pub(super) season: Season,
     pub(super) hour: Hour,
 }
 
-/// Everything of the settlement that is spawned anew with it.
+impl Stock {
+    /// The mesh that so many rows are drawn with.
+    pub(super) fn template(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        detail: Detail,
+        size: usize,
+    ) -> Handle<Mesh> {
+        let made = self.meshes.entry((detail as u8, size));
+        made.or_insert_with(|| meshes.add(detail.mesh(size)))
+            .clone()
+    }
+}
+
+/// What stands near the camera and is spawned anew with every layout.
 #[derive(Component)]
 pub(super) struct Part;
 
 #[derive(Component)]
 struct Wisp(usize);
 
-struct Work {
-    settlement: Settlement,
-    picture: Picture,
-    growth: Arc<Growth>,
-    visit: u32,
-}
-
 /// The settlement being laid out, and what stands.
 #[derive(Resource, Default)]
 pub struct Works {
-    task: Option<Task<Work>>,
-    began: Option<Instant>,
-    kept: Settlement,
+    pub(super) task: Option<Task<Work>>,
+    pub(super) raising: Option<Raising>,
+    pub(super) began: Option<Instant>,
+    pub(super) kept: Settlement,
     /// What `kept` was made from.
-    of: Option<(Arc<Growth>, u32, usize)>,
-    cottages: BTreeMap<(i32, i32), Vec<(u32, Piece)>>,
-    near: BTreeMap<u32, Entity>,
+    pub(super) of: Option<(Arc<Growth>, u32, usize)>,
+    /// What is drawn of each square.
+    pub(super) standing: BTreeMap<(i32, i32), Vec<Entity>>,
+    pub(super) cottages: BTreeMap<(i32, i32), Vec<(u32, Piece)>>,
+    pub(super) near: BTreeMap<u32, Entity>,
+    /// Plots of the village whose house is one of the settlement's by now.
+    pub(super) rebuilt: Vec<usize>,
     pub(super) parts: Vec<Arc<Drawn>>,
     /// Counts the layouts, for what stands by them.
     pub(super) revision: u32,
-    smoke: Vec<Vec3>,
-    machines: bool,
+    pub(super) smoke: Vec<Vec3>,
 }
 
 impl Works {
     /// Nothing is being laid out, and what is wanted is on screen.
     pub fn is_done(&self, shown: &Shown) -> bool {
         self.task.is_none()
+            && self.raising.is_none()
             && match (&self.of, &shown.0) {
                 (Some((of, ..)), Some(wanted)) => Arc::ptr_eq(of, wanted),
                 (None, None) => true,
@@ -199,12 +208,30 @@ impl Works {
 #[derive(Resource)]
 pub struct Cleared {
     cells: Cells,
+    closed: Cells,
+    tilled: Cells,
     pub(super) site: Arc<Site>,
     farmed: f64,
     square: [f32; 2],
 }
 
 impl Cleared {
+    pub(super) fn new(
+        [cells, closed, tilled]: [Cells; 3],
+        site: Arc<Site>,
+        farmed: f64,
+        square: [f32; 2],
+    ) -> Self {
+        Self {
+            cells,
+            closed,
+            tilled,
+            site,
+            farmed,
+            square,
+        }
+    }
+
     fn off_square(&self, at: [f32; 2]) -> P {
         p(
             f64::from(at[0] - self.square[0]),
@@ -215,6 +242,17 @@ impl Cleared {
     /// Houses, streets or yards are here, in valley metres.
     pub fn is_built(&self, at: [f32; 2]) -> bool {
         self.cells.holds(self.off_square(at))
+    }
+
+    /// Nothing is left here of the village's own fields.
+    pub fn is_taken(&self, at: [f32; 2]) -> bool {
+        let here = self.off_square(at);
+        self.cells.holds(here) || self.tilled.holds(here)
+    }
+
+    /// Yards with houses all round: trodden earth, and no blade of the meadow.
+    pub fn is_closed(&self, at: [f32; 2]) -> bool {
+        self.closed.holds(self.off_square(at))
     }
 
     /// No tree of the land stands here any more.
@@ -338,193 +376,12 @@ fn puff() -> Image {
 
 /// The first houses of the founders' village that the village itself draws: every
 /// plot anybody ever held.
-fn plots_shown(timeline: &Timeline) -> usize {
+pub(super) fn plots_shown(timeline: &Timeline) -> usize {
     let world = timeline.world();
     let held = (0..world.land.home_plots).rev();
     held.into_iter()
         .find(|plot| world.last_holder(*plot).is_some())
         .map_or(0, |last| last as usize + 1)
-}
-
-/// Sends what has changed to be laid out, one change at a time.
-fn plan(timeline: Res<Timeline>, shown: Res<Shown>, mut works: ResMut<Works>) {
-    if works.task.is_some() {
-        return;
-    }
-    let Some(growth) = shown.0.clone() else {
-        return;
-    };
-    let (visit, plots) = (timeline.visit(), plots_shown(&timeline));
-    let is_same = |of: &(Arc<Growth>, u32, usize)| {
-        Arc::ptr_eq(&of.0, &growth) && (of.1, of.2) == (visit, plots)
-    };
-    if works.of.as_ref().is_some_and(is_same) {
-        return;
-    }
-    works.of = Some((growth.clone(), visit, plots));
-    works.began = Some(Instant::now());
-    let valley: Valley = timeline.valley().clone();
-    let mut settlement = std::mem::take(&mut works.kept);
-    works.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        settlement.follow(&valley, &growth, plots);
-        let picture = settlement.picture();
-        Work {
-            settlement,
-            picture,
-            growth,
-            visit,
-        }
-    }));
-}
-
-/// Puts on screen what has been laid out.
-fn build(
-    mut commands: Commands,
-    timeline: Res<Timeline>,
-    capture: Option<Res<Capture>>,
-    mut works: ResMut<Works>,
-    mut stock: ResMut<Stock>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut houses: ResMut<Assets<Houses>>,
-    mut streets: ResMut<Assets<Streets>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut images: ResMut<Assets<Image>>,
-    mut worn: ResMut<Worn>,
-    old: Query<Entity, With<Part>>,
-) {
-    let Some(task) = &mut works.task else { return };
-    // A picture taken unattended is of the finished settlement.
-    let waits = capture.is_some_and(|c| c.frames.is_some());
-    let done = if waits {
-        works.task.take().map(block_on)
-    } else {
-        block_on(poll_once(task))
-    };
-    let Some(work) = done else { return };
-    works.task = None;
-    if work.visit != timeline.visit() {
-        // Of a land that was left in the meantime.
-        works.of = None;
-        return;
-    }
-    let began = Instant::now();
-    for part in &old {
-        commands.entity(part).despawn();
-    }
-    works.near.clear();
-    works.cottages.clear();
-    works.smoke.clear();
-    let of = OfLand::of(&timeline);
-    let picture = work.picture;
-    let bytes = picture.bytes();
-    let (batches, sheets) = (picture.batches.len(), picture.sheets.len());
-    for batch in &picture.batches {
-        let mesh = stock
-            .meshes
-            .entry((batch.detail as u8, batch.size))
-            .or_insert_with(|| meshes.add(batch.detail.mesh(batch.size)))
-            .clone();
-        commands.spawn((
-            Part,
-            of,
-            Mesh3d(mesh),
-            MeshMaterial3d(stock.houses.clone()),
-            MeshTag::new(batch.first),
-            Transform::from_translation(batch.at),
-            Aabb::from_min_max(batch.low, batch.high),
-            NoAutoAabb,
-            VisibilityRange {
-                start_margin: batch.from.0..batch.from.1,
-                end_margin: batch.to.0..batch.to.1,
-                use_aabb: false,
-            },
-        ));
-    }
-    for (sheet, until, first) in &picture.sheets {
-        let [low, high] = sheet.bounds();
-        commands.spawn((
-            Part,
-            of,
-            Mesh3d(meshes.add(sheet.mesh())),
-            MeshMaterial3d(stock.streets.clone()),
-            MeshTag::new(*first),
-            Aabb::from_min_max(low, high),
-            NoAutoAabb,
-            NotShadowCaster,
-            VisibilityRange {
-                start_margin: 0.0..0.0,
-                end_margin: *until..*until,
-                use_aabb: true,
-            },
-        ));
-    }
-    if let Some(mut material) = houses.get_mut(&stock.houses) {
-        let rows = ShaderBuffer::new(picture.rows, RenderAssetUsages::RENDER_WORLD);
-        material.extension.rows = buffers.add(rows);
-    }
-
-    let mut cells = Cells::default();
-    let (mut lines, mut feet) = (Vec::new(), Vec::new());
-    let square = timeline.valley().square;
-    let on_map = |at: P| Vec2::new(at.x as f32 + square[0], at.y as f32 + square[1]);
-    let mut nth = 0;
-    for part in &picture.parts {
-        cells.join(&part.cells);
-        works.smoke.extend(&part.smoke);
-        for road in &part.streets {
-            let line = road.line.iter().map(|at| on_map(*at)).collect();
-            lines.push((line, road.half as f32));
-        }
-        feet.extend(part.feet.iter().map(|(at, r)| (on_map(*at), *r as f32)));
-        for piece in part.near.iter().filter(|piece| piece.is_cottage) {
-            nth += 1;
-            let near = works.cottages.entry(tile(piece.at)).or_default();
-            near.push((nth, *piece));
-        }
-    }
-    works.smoke.truncate(SMOKING);
-    let site = work.settlement.site();
-    if let Some(mesh) = site.and_then(|site| lights::haze(&picture.parts, site)) {
-        commands.spawn((
-            Part,
-            of,
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(stock.haze.clone()),
-            NotShadowCaster,
-            NotShadowReceiver,
-        ));
-    }
-    works.parts = picture.parts;
-    works.revision += 1;
-    worn.set_city(lines, feet);
-    let plots = works.of.as_ref().map_or(0, |of| of.2);
-    worn.follow(timeline.valley(), plots, &mut images);
-    works.machines = work.growth.quarters.iter().any(|q| q.era >= Era::Wires);
-    if let Some(mut material) = streets.get_mut(&stock.streets) {
-        material.extension.land.y = f32::from(u8::from(works.machines));
-        if !picture.looks.is_empty() {
-            let looks = ShaderBuffer::new(picture.looks, RenderAssetUsages::RENDER_WORLD);
-            material.extension.looks = buffers.add(looks);
-        }
-    }
-    if let Some(site) = work.settlement.site() {
-        commands.insert_resource(Cleared {
-            cells,
-            site: site.clone(),
-            farmed: woods::farmed(&work.growth),
-            square,
-        });
-    }
-    works.kept = work.settlement;
-    let laid_out = works
-        .began
-        .take()
-        .map_or(0.0, |t| t.elapsed().as_secs_f32());
-    info!(
-        "settlement laid out in {laid_out:.2} s and handed over in {:.3} s: {batches} batches, {sheets} sheets, {:.1} MB",
-        began.elapsed().as_secs_f32(),
-        bytes as f32 / 1e6,
-    );
 }
 
 /// The hour and the season, for whatever looks different by them.
@@ -559,10 +416,10 @@ fn follow_time(
         return;
     }
     (stock.season, stock.hour) = (season, hour);
-    if let Some(mut material) = houses.get_mut(&stock.houses) {
+    for (_, material) in houses.iter_mut() {
         (material.extension.season, material.extension.hour) = (season, hour);
     }
-    if let Some(mut material) = streets.get_mut(&stock.streets) {
+    for (_, material) in streets.iter_mut() {
         (material.extension.season, material.extension.hour) = (season, hour);
     }
     if let Some(mut glass) = plain.get_mut(&stock.glass) {
@@ -693,6 +550,18 @@ fn stand_near(
     }
 }
 
+/// Takes the founders' houses out of sight that were rebuilt with the town.
+fn make_room(works: Res<Works>, mut homes: Query<(&Home, &mut Visibility)>) {
+    for (home, mut sight) in &mut homes {
+        let is_rebuilt = works.rebuilt.binary_search(&home.plot).is_ok();
+        sight.set_if_neq(if is_rebuilt {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+}
+
 /// Smoke of the mill halls, by day while people work.
 fn smoke(
     mut commands: Commands,
@@ -767,11 +636,13 @@ impl Plugin for CityPlugin {
         app.add_systems(
             Update,
             (
-                plan,
-                build,
+                raise::plan,
+                raise::raise,
                 follow_time,
+                make_room,
                 stand_near,
                 clutter::put_out,
+                washing::hang,
                 lights::stand,
                 smoke,
             )
@@ -783,7 +654,7 @@ impl Plugin for CityPlugin {
             Update,
             (passers::come, ApplyDeferred, passers::walk)
                 .chain()
-                .after(build)
+                .after(raise::raise)
                 .after(follow_time)
                 .run_if(resource_exists::<Stock>.and_then(resource_exists::<Figures>))
                 .in_set(Guests),

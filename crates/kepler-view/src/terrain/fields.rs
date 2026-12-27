@@ -30,6 +30,7 @@ use super::ground::{Snow, normal};
 use super::{Builder, apart, hash, srgb};
 use crate::bridge::{Phase, Timeline};
 use crate::camera::MainCamera;
+use crate::city::view::Cleared as Town;
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
 use crate::scans::biome::{self, Biome};
 use crate::scans::{self, Land, Scans};
@@ -142,8 +143,15 @@ fn code(strip: Strip) -> (f32, f32) {
 }
 
 /// The surface of a field. Colour: state, growth, the field's tone and angle.
-/// First uv: metres from the field's corner; second: the field's size.
-fn surface(valley: &Valley, field: &Field, index: usize, count: usize, season: Season) -> Mesh {
+/// First uv: metres from the field's corner; second: the field's size. Nothing is
+/// left of it where the town has come.
+fn surface(
+    valley: &Valley,
+    field: &Field,
+    (index, count): (usize, usize),
+    season: Season,
+    town: Option<&Town>,
+) -> Mesh {
     let (strips, width, reach) = strips(field);
     let segments = (2.0 * reach / SEGMENT_M).ceil().max(1.0) as usize;
     let half = Vec2::from(field.size) * 0.5;
@@ -173,6 +181,10 @@ fn surface(valley: &Valley, field: &Field, index: usize, count: usize, season: S
         }
         for k in 0..segments as u32 {
             let a = first + 2 * k;
+            let [p, q] = [a, a + 3].map(|i| Vec3::from(positions[i as usize]));
+            if is_taken(town, space::to_valley(valley, p.midpoint(q))) {
+                continue;
+            }
             indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
         }
     }
@@ -186,6 +198,11 @@ fn surface(valley: &Valley, field: &Field, index: usize, count: usize, season: S
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, sizes)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Whether the town has built over a place or ploughs it, in valley metres.
+fn is_taken(town: Option<&Town>, at: [f32; 2]) -> bool {
+    town.is_some_and(|town| town.is_taken(at))
 }
 
 /// What stands on a strip.
@@ -575,6 +592,7 @@ pub(super) fn follow(
     mut commands: Commands,
     mut plots: Query<(&mut Plot, &Mesh3d)>,
     standing: Query<(Entity, &Stook)>,
+    town: Option<Res<Town>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let season = Season::of(timeline.world(), timeline.date().month);
@@ -582,7 +600,13 @@ pub(super) fn follow(
     let count = plots.iter().count();
     // A few per frame, as with the ground; the first time all at once.
     let mut left = PER_FRAME;
+    let is_new = town.as_ref().is_some_and(|town| town.is_changed());
+    let town = town.as_deref();
     for (mut plot, handle) in &mut plots {
+        if is_new && plot.shown.is_some() {
+            // Houses may stand on it by now.
+            plot.shown = Some((season, 0));
+        }
         if plot.shown == Some((season, count)) {
             continue;
         }
@@ -596,7 +620,7 @@ pub(super) fn follow(
         let (field, order) = (plot.field, plot.order);
         let season = plot.season(season);
         if let Some(mut old) = meshes.get_mut(&handle.0) {
-            *old = surface(valley, &field, order, count, season);
+            *old = surface(valley, &field, (order, count), season, town);
         }
         for (entity, stook) in &standing {
             if stook.0 == order {
@@ -604,6 +628,10 @@ pub(super) fn follow(
             }
         }
         for (n, local) in stooks(&field, season, order, count).iter().enumerate() {
+            let p = Vec2::from(field.centre) + Vec2::from_angle(field.angle).rotate(*local);
+            if is_taken(town, p.into()) {
+                continue;
+            }
             let at = place(valley, &field, *local) + Vec3::Y * LIFT_M;
             let turn = field.angle + 0.5 * (hash(order as i32, n as i32, 56) - 0.5);
             let size = 1.1 + 0.3 * hash(order as i32, n as i32, 57);
@@ -642,6 +670,7 @@ pub(super) fn sow_near(
     camera: Query<&Transform, With<MainCamera>>,
     plots: Query<&Plot>,
     planted: Query<(Entity, &Stalks)>,
+    town: Option<Res<Town>>,
     mut last: Local<Visited<Planted>>,
     mut commands: Commands,
 ) {
@@ -655,7 +684,10 @@ pub(super) fn sow_near(
     let moved = last.at.is_none_or(|at| at.distance(centre) > PATCH_M * 1.5);
     let mut fields: Vec<_> = plots.iter().map(|p| (p.order, p.field, p.bare)).collect();
     fields.sort_by_key(|f| f.0);
-    let changed = last.season != Some(season) || last.plots != fields;
+    let changed = last.season != Some(season)
+        || last.plots != fields
+        || town.as_ref().is_some_and(|town| town.is_changed());
+    let town = town.as_deref();
     if !moved && !changed {
         return;
     }
@@ -686,7 +718,7 @@ pub(super) fn sow_near(
         let season = plot.season(season);
         for (n, patch) in patches(field, season, plot.order, count).iter().enumerate() {
             let p = Vec2::from(field.centre) + turn.rotate(patch.local);
-            if p.distance(near) > PATCH_REACH_M {
+            if is_taken(town, p.into()) || p.distance(near) > PATCH_REACH_M {
                 continue;
             }
             if there.remove(&(plot.order, n)).is_some() {

@@ -18,6 +18,8 @@ pub mod paving;
 pub mod picture;
 pub mod pieces;
 pub mod plan;
+mod raise;
 pub mod spread;
 pub mod view;
+mod washing;
 pub mod woods;

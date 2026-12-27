@@ -13,7 +13,11 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 /// Numbers in a row; as in `city.wesl`.
-pub const ROW: usize = 9;
+pub const ROW: usize = 8;
+/// Steps to a metre in which a place is kept, on the ground and up; as in
+/// `city.wesl`. 21 bits reach 26 km each way from the square, 22 bits 8 km up.
+const STEPS: f32 = 40.0;
+const STEPS_UP: f32 = 256.0;
 
 /// What a wall is made of, in the order of `city.wesl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +162,15 @@ fn colour(c: Vec3) -> u32 {
     part(c.x, 31.0) | part(c.y, 63.0) << 5 | part(c.z, 31.0) << 11
 }
 
+/// Where a piece stands, in two numbers.
+fn place(at: Vec3) -> [u32; 2] {
+    let part =
+        |v: f32, steps: f32, half: f32| ((v * steps).round() + half).clamp(0.0, 2.0 * half - 1.0);
+    let [x, z] = [at.x, at.z].map(|v| part(v, STEPS, 1_048_576.0) as u32);
+    let y = part(at.y, STEPS_UP, 2_097_152.0) as u32;
+    [x | (y & 2047) << 21, z | (y >> 11) << 21]
+}
+
 /// The longest half a side and the highest wall a row can hold, metres.
 const MOST_M: f32 = 256.0;
 
@@ -173,10 +186,10 @@ impl Piece {
             | (self.seed & 255) << 22
             | u32::from(self.is_cottage) << 30;
         let age = (self.age.clamp(0.0, 1.0) * 255.0) as u32;
+        let [first, second] = place(self.at);
         [
-            self.at.x.to_bits(),
-            self.at.y.to_bits(),
-            self.at.z.to_bits(),
+            first,
+            second,
             self.facing.rem_euclid(TAU).to_bits(),
             pair(self.half.x, self.half.y, MOST_M),
             pair(self.wall, self.rise, MOST_M),
@@ -391,7 +404,7 @@ impl Template {
 pub const SIZES: [usize; 5] = [256, 96, 48, 20, 8];
 
 /// The row of a piece that has no size.
-pub const NOTHING: [u32; ROW] = [0, 0, 0, 0, 0, 0, (Kind::Plain as u32) << 20, 0, 0];
+pub const NOTHING: [u32; ROW] = [0, 0, 0, 0, 0, (Kind::Plain as u32) << 20, 0, 0];
 
 impl Detail {
     pub const ALL: [Self; 4] = [Self::Fine, Self::Plain, Self::Tree, Self::Bush];
@@ -453,6 +466,7 @@ mod tests {
     #[test]
     fn a_row_keeps_what_it_is_given() {
         let piece = Piece {
+            at: Vec3::new(-8_123.4, -37.21, 11_987.6),
             half: Vec2::new(4.0, 6.5),
             wall: 9.0,
             people: 612,
@@ -463,11 +477,15 @@ mod tests {
         };
         let row = piece.row();
         let back = |v: u32| v as f32 / 65_535.0 * MOST_M;
-        assert!((back(row[4] & 0xffff) - 4.0).abs() < 0.01);
-        assert!((back(row[4] >> 16) - 6.5).abs() < 0.01);
-        assert_eq!(row[8] & 0xffff, 612);
-        assert_eq!((row[8] >> 16) & 255, 7);
-        assert_eq!((row[6] >> 22) & 255, 300 & 255);
-        assert_eq!(row[6] >> 30, 1);
+        assert!((back(row[3] & 0xffff) - 4.0).abs() < 0.01);
+        assert!((back(row[3] >> 16) - 6.5).abs() < 0.01);
+        assert_eq!(row[7] & 0xffff, 612);
+        assert_eq!((row[7] >> 16) & 255, 7);
+        assert_eq!((row[5] >> 22) & 255, 300 & 255);
+        assert_eq!(row[5] >> 30, 1);
+        let flat = |v: u32| ((v & 0x1f_ffff) as f32 - 1_048_576.0) / STEPS;
+        let up = (row[0] >> 21 | (row[1] >> 21) << 11) as f32 - 2_097_152.0;
+        let stands = Vec3::new(flat(row[0]), up / STEPS_UP, flat(row[1]));
+        assert!(stands.distance(piece.at) < 0.02, "{stands}");
     }
 }

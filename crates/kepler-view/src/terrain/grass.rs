@@ -348,7 +348,9 @@ fn stream(
             );
             // Where the map of worn ground ends, streets are only known roughly.
             let off_the_map = plan::distance(mid, valley.square) > worn::SPAN_M * 0.5;
-            let is_paved = off_the_map && city.as_ref().is_some_and(|city| city.is_built(mid));
+            let is_paved = city
+                .as_ref()
+                .is_some_and(|city| city.is_closed(mid) || off_the_map && city.is_built(mid));
             let blades = (!is_paved).then(|| patch::build(&site, tier, cell, share));
             let entity = blades.flatten().map(|(mesh, bounds)| {
                 commands

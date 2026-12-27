@@ -68,6 +68,44 @@ fn city_c8_every_counted_house_has_a_place_and_no_standing_house_moves() {
     }
 }
 
+/// A house is rebuilt in the way of its day and never back into an older one, the
+/// oldest first, and as many are new as the counts say.
+#[test]
+fn city_c8_old_houses_give_way_by_their_years_and_never_come_back() {
+    for past in [made_up::town(), made_up::city()] {
+        let site = Site::of(&Valley::generate_in(past.land, past.seed));
+        let last = past.heads[past.heads.len() - 1].0;
+        let city = City::new(&site, &past.growth(last));
+        let mut before: Vec<Vec<House>> = Vec::new();
+        for year in (0..=last).step_by(20) {
+            let growth = past.growth(year);
+            let now = all_houses(&city, &growth);
+            for (old, new) in before.iter().zip(&now) {
+                let back = old.iter().zip(new).filter(|(a, b)| a.era > b.era).count();
+                assert_eq!(back, 0, "{} {year}: new houses grew old", past.name);
+            }
+            before = now;
+        }
+        let growth = past.growth(last);
+        for (grown, houses) in growth.quarters.iter().zip(&before) {
+            if houses.len() < 200 || grown.older() == grown.era {
+                continue;
+            }
+            let share = |of: &[House]| {
+                let new = of.iter().filter(|h| h.era == grown.era).count();
+                new as f64 / of.len() as f64
+            };
+            let counted = f64::from(grown.renewed) / 255.0;
+            // What burnt was rebuilt before its turn.
+            let burnt = f64::from(grown.burnt_share) / 255.0;
+            let off = share(houses) - counted;
+            assert!(off > -0.09 && off < 0.09 + burnt, "{off} of {counted}");
+            let (first, rest) = houses.split_at(houses.len() / 2);
+            assert!(share(first) >= share(rest) - 0.02, "{}", past.name);
+        }
+    }
+}
+
 #[test]
 fn city_c8_the_founders_village_is_the_one_of_today() {
     let (mut along, mut by_chance) = (0, 0);

@@ -46,13 +46,15 @@ const LIFT_M: f32 = 0.14;
 const STEP_M: f32 = 0.035;
 /// Between the numbers of two kinds of surface, as in `paving.wesl`.
 const KIND_STEP: f32 = 200.0;
+/// Straight pieces of a round end.
+const ROUND: u32 = 4;
 /// Corners that a short index can count.
 const SMALL: usize = 65_536;
 
 /// Points of a line that lie so near to the straight between others are left out,
 /// metres aside and up.
-const ASIDE_M: f64 = 0.35;
-const UP_M: f64 = 0.16;
+const ASIDE_M: f64 = 0.45;
+const UP_M: f64 = 0.20;
 
 /// Surfaces that share one mesh.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,8 +76,32 @@ pub fn over(site: &Site, at: P, up: f32) -> Vec3 {
 }
 
 /// How far a way of this rank lies above the ground.
-pub fn lift(rank: u8) -> f32 {
-    LIFT_M + STEP_M * f32::from(rank + 1)
+pub fn lift(rank: f32) -> f32 {
+    LIFT_M + STEP_M * (rank + 1.0)
+}
+
+/// How a way begins or ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// Under another way.
+    Square,
+    /// By itself.
+    Round,
+    /// Growing to this half width, where a broader or narrower one goes on.
+    To(f64),
+}
+
+/// Metres in which one breadth goes over into another.
+const TAPER_M: f64 = 14.0;
+
+/// How broad the pavement at each side of a way is; as in `paving.wesl`.
+pub fn walk(half: f64, lay: &Lay) -> f64 {
+    let is_paved = matches!(lay.floor, Floor::Cobbles | Floor::Tar);
+    if is_paved && half > 2.6 && lay.share >= 0.3 {
+        (half * 0.27).min(2.4)
+    } else {
+        0.0
+    }
 }
 
 impl Paving {
@@ -97,11 +123,40 @@ impl Paving {
     }
 
     /// A way of this half width, `rank` steps above the yards.
-    pub fn way(&mut self, site: &Site, line: &[P], half: f64, rank: u8, lay: &Lay) {
-        let line = Line::new(plain(site, line));
-        if line.at.len() < 2 || line.len() < 0.5 {
+    pub fn way(
+        &mut self,
+        site: &Site,
+        line: &[P],
+        (half, ends): (f64, [End; 2]),
+        rank: f32,
+        lay: &Lay,
+    ) {
+        let mut line = Line::new(plain(site, line));
+        let long = line.len();
+        if line.at.len() < 2 || long < 0.5 {
             return;
         }
+        let taper = TAPER_M.min(long / 2.0);
+        if ends.iter().any(|end| matches!(end, End::To(_))) {
+            let mut at = line.part(0.0, taper);
+            if long > 2.0 * taper + 0.1 {
+                at.extend(line.part(taper, long - taper).into_iter().skip(1));
+            }
+            at.extend(line.part(long - taper, long).into_iter().skip(1));
+            line = Line::new(at);
+        }
+        let half_at = |far: f64| {
+            let near = |end: End, to: f64| match end {
+                End::To(other) => other + (half - other) * (to / taper).min(1.0),
+                _ => half,
+            };
+            let [first, last] = [near(ends[0], far), near(ends[1], long - far)];
+            if (first - half).abs() > (last - half).abs() {
+                first
+            } else {
+                last
+            }
+        };
         let up = lift(rank);
         let n = line.at.len();
         let mut last: Option<[u32; 2]> = None;
@@ -121,6 +176,7 @@ impl Paving {
                 into
             };
             let bend = along.dot(side.unit()).clamp(0.6, 1.0);
+            let half = half_at(line.far(i));
             let out = along.left() * (half / bend);
             let far = line.far(i) as f32;
             let wide = half as f32;
@@ -132,6 +188,23 @@ impl Paving {
                 self.indices.extend([a, b, pair[1], a, pair[1], pair[0]]);
             }
             last = Some(pair);
+            let is_round = i == 0 && ends[0] == End::Round || i == n - 1 && ends[1] == End::Round;
+            if is_round {
+                // All of the rim is edge, so the other side needs a corner anew.
+                let ahead = along * if i == 0 { -half } else { half };
+                let to = if i == 0 { -out } else { out };
+                let mut before = if i == 0 { pair[0] } else { pair[1] };
+                let middle = self.point(site, here, up, [far, 0.0], wide, lay);
+                let side = if i == 0 { wide } else { -wide };
+                for k in 1..=ROUND {
+                    let turned = f64::from(k) / f64::from(ROUND) * std::f64::consts::PI;
+                    let at = here + ahead * turned.sin() - to * turned.cos();
+                    let uv = [far + (at - here).dot(along) as f32, side];
+                    let next = self.point(site, at, up, uv, wide, lay);
+                    self.indices.extend([middle, before, next]);
+                    before = next;
+                }
+            }
         }
     }
 
