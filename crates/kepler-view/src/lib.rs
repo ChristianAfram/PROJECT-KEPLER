@@ -15,6 +15,7 @@ pub mod crowd;
 pub mod figures;
 pub mod globe;
 pub mod keys;
+pub mod light;
 pub mod made;
 pub mod moving;
 pub mod notebook;
@@ -50,7 +51,7 @@ impl Plugin for ViewPlugins {
             (settlement::SettlementPlugin, city::view::CityPlugin),
             figures::FiguresPlugin,
             (crowd::CrowdPlugin, road::RoadPlugin, animals::AnimalsPlugin),
-            (sky::SkyPlugin, sound::SoundPlugin),
+            (sky::SkyPlugin, light::LightPlugin, sound::SoundPlugin),
             ui::UiPlugin,
             capture::CapturePlugin,
             (quality::QualityPlugin, pace::PacePlugin),

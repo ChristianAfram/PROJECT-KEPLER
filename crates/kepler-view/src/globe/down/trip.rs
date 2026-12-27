@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use kepler_sim::clock::Date;
 
 use super::super::camera::{GlobeView, Orbit, rest_tilt};
-use super::super::many::Many;
+use super::super::many::{Ask, Many};
 use super::super::{Atlas, Settled, Start};
 use super::{BLEND_KM, CLEARS_KM, Down, HANDS_KM, OPENS_KM};
 use crate::bridge::Timeline;
@@ -28,6 +29,8 @@ const STREET_KM: f64 = 0.06;
 pub struct Trip {
     /// Kilometres above the village, one after another.
     pub heights: Vec<f64>,
+    /// The month the world must have come to before the flight begins, 1 to 12.
+    pub month: Option<u8>,
     /// Pictures go beside this path, numbered.
     pub shot: Option<PathBuf>,
 }
@@ -37,6 +40,8 @@ pub(super) struct Leg {
     at: usize,
     rested: u32,
     since: Option<Instant>,
+    in_month: bool,
+    asked: bool,
 }
 
 /// The longest work of a frame since it was last asked for, milliseconds.
@@ -45,16 +50,86 @@ pub(super) struct Work {
     begun: Option<Instant>,
     longest: f64,
     frames: u32,
+    /// Milliseconds since its beginning after each part of the frame.
+    parts: Vec<(&'static str, u32)>,
+    threads: Vec<Thread>,
+}
+
+/// What a thread of this program has done and waited for a processor so far, ms.
+#[derive(Clone, Debug, PartialEq)]
+struct Thread {
+    id: String,
+    name: String,
+    ran: u64,
+    waited: u64,
+}
+
+/// All of them, where the system tells.
+fn threads() -> Vec<Thread> {
+    let all = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten();
+    all.filter_map(|task| {
+        let read = |what: &str| std::fs::read_to_string(task.path().join(what)).ok();
+        let times = read("schedstat")?;
+        let mut times = times.split_whitespace().map(|v| v.parse::<u64>());
+        Some(Thread {
+            id: task.file_name().into_string().ok()?,
+            name: read("comm")?.trim().to_string(),
+            ran: times.next()?.ok()? / 1_000_000,
+            waited: times.next()?.ok()? / 1_000_000,
+        })
+    })
+    .collect()
+}
+
+/// The busiest since `before`: name, ms at work, ms in want of a processor.
+fn busiest(before: &[Thread], now: Vec<Thread>) -> Vec<(String, u64, u64)> {
+    let since = now.into_iter().map(|t| {
+        let was = before.iter().find(|b| b.id == t.id);
+        let (ran, waited) = was.map_or((0, 0), |b| (b.ran, b.waited));
+        (
+            t.name,
+            t.ran.saturating_sub(ran),
+            t.waited.saturating_sub(waited),
+        )
+    });
+    let mut since: Vec<_> = since.collect();
+    since.sort_by_key(|(_, ran, _)| std::cmp::Reverse(*ran));
+    since.truncate(9);
+    since
+}
+
+pub(super) fn flies(trip: Res<Trip>) -> bool {
+    !trip.heights.is_empty()
 }
 
 pub(super) fn begin(mut work: ResMut<Work>) {
+    work.threads = threads();
     work.begun = Some(Instant::now());
+    work.parts.clear();
+}
+
+/// The frame has done so much.
+pub(super) fn after(what: &'static str) -> impl Fn(ResMut<Work>) {
+    move |mut work| {
+        if let Some(begun) = work.begun {
+            let ms = begun.elapsed().as_millis() as u32;
+            work.parts.push((what, ms));
+        }
+    }
 }
 
 pub(super) fn end(mut work: ResMut<Work>) {
     if let Some(begun) = work.begun {
         let took = begun.elapsed().as_secs_f64() * 1_000.0;
         work.longest = work.longest.max(took);
+        if took > 100.0 {
+            let parts = std::mem::take(&mut work.parts);
+            let busy = busiest(&work.threads, threads());
+            info!("a frame with {took:.0} ms of work: {parts:?}; {busy:?}");
+        }
         work.frames += 1;
     }
 }
@@ -73,13 +148,21 @@ fn low(shown: View, home: View, height_km: f64) -> View {
     }
 }
 
+/// The most this program has held at once, where the system tells. Where the processor
+/// draws, what a graphics card would hold is part of it.
+fn most_memory() -> Option<String> {
+    let told = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = told.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    Some(line.trim().to_string())
+}
+
 pub(super) fn go(
     trip: Res<Trip>,
     world: Option<Res<Atlas>>,
     many: Option<Res<Many>>,
     mut down: ResMut<Down>,
     settled: Res<Settled>,
-    timeline: Res<Timeline>,
+    mut timeline: ResMut<Timeline>,
     orbit: Option<ResMut<Orbit>>,
     mut rig: ResMut<Rig>,
     of_land: Query<(), With<OfLand>>,
@@ -94,7 +177,25 @@ pub(super) fn go(
     let Some(village) = many.snapshot.villages.get(over) else {
         return;
     };
+    // Its pictures are of one season and one hour.
+    if let Some(month) = trip.month
+        && !leg.in_month
+    {
+        let now = Date::at(many.snapshot.tick).month;
+        leg.in_month = many.snapshot.ready && now == month;
+        if many.snapshot.ready && !leg.in_month && !leg.asked {
+            leg.asked = true;
+            many.ask(Ask::Months(u32::from((month + 12 - now) % 12)));
+        }
+        return;
+    }
+    if timeline.speed() != 0 {
+        timeline.set_speed(0);
+    }
     let Some(&height) = trip.heights.get(leg.at) else {
+        if let Some(most) = most_memory() {
+            info!("the most memory held was {most}");
+        }
         exit.write(AppExit::Success);
         return;
     };
@@ -108,7 +209,8 @@ pub(super) fn go(
         orbit.soft = true;
     }
     let is_side = down.here == (height < HANDS_KM.0);
-    let wants_village = height < OPENS_KM;
+    // Whoever stops just below that height has not fallen far enough to be sure.
+    let wants_village = height < 0.5 * OPENS_KM;
     let is_ready = if wants_village {
         down.stands()
     } else {

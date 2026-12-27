@@ -29,6 +29,9 @@ use super::noise;
 use crate::bridge::Phase;
 use crate::quality::Setting;
 
+/// Lamps that glow in rain and mist at most, as in `air.wesl`.
+pub const LAMPS: usize = 8;
+
 /// What the shader is told, in the order of `air.wesl`.
 #[derive(Component, Clone, Copy, Default, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
@@ -47,19 +50,17 @@ pub struct Air {
     pub drift: Vec4,
     pub weather: Vec4,
     pub march: Vec4,
+    /// Lamps whose light hangs in wet air: where, and how far it goes.
+    pub lamps: [Vec4; LAMPS],
+    pub lamplight: [Vec4; LAMPS],
 }
 
 /// How finely the clouds are marched.
 fn march(setting: Res<Setting>, mut airs: Query<&mut Air>) {
     let levers = setting.levers();
-    let march = Vec4::new(
-        levers.cloud_steps as f32,
-        levers.light_steps as f32,
-        0.0,
-        0.0,
-    );
     for mut air in &mut airs {
-        air.march = march;
+        air.march.x = levers.cloud_steps as f32;
+        air.march.y = levers.light_steps as f32;
     }
 }
 
@@ -206,7 +207,7 @@ enum Pass {
     Rain,
 }
 
-type Camera = (
+pub(crate) type Camera = (
     &'static ViewTarget,
     &'static ViewDepthStencilTexture,
     &'static Air,
@@ -215,7 +216,7 @@ type Camera = (
 
 /// What one pass needs of the render world.
 #[derive(bevy::ecs::system::SystemParam)]
-struct Shared<'w> {
+pub(crate) struct Shared<'w> {
     pipelines: Option<Res<'w, Pipelines>>,
     cache: Res<'w, PipelineCache>,
     uniforms: Res<'w, ComponentUniforms<Air>>,
@@ -293,7 +294,7 @@ fn draw(pass: Pass, view: ViewQuery<Camera>, shared: Shared, mut ctx: RenderCont
     span.end(&mut render_pass);
 }
 
-fn air_pass(view: ViewQuery<Camera>, shared: Shared, ctx: RenderContext) {
+pub(crate) fn air_pass(view: ViewQuery<Camera>, shared: Shared, ctx: RenderContext) {
     draw(Pass::Air, view, shared, ctx);
 }
 

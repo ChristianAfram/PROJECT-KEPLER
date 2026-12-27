@@ -19,7 +19,9 @@ struct Air {
     mist: vec4<f32>,       // floor, depth, density per metre, height of the haze
     drift: vec4<f32>,      // wind, metres east and south; fall of rain; snow
     weather: vec4<f32>,    // rain share, daylight, pixel size, veil over the sky
-    march: vec4<f32>,      // steps through the clouds, steps towards the sun
+    march: vec4<f32>,      // steps through the clouds, towards the sun; lamps, wet air per metre
+    lamps: array<vec4<f32>, 8>,     // where, how far the light goes
+    lamplight: array<vec4<f32>, 8>, // its strength as shown
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -56,6 +58,8 @@ const HAZE_HUES: vec3<f32> = vec3<f32>(0.84, 1.0, 1.24);
 const LOW_AIR_FROM_M: f32 = 1200.0;
 const LOW_AIR_DEPTH_M: f32 = 55.0;
 const LOW_AIR: f32 = 1.8;
+// A lamp's glow grows no brighter nearer to it than this, metres.
+const HALO_CORE_M: f32 = 0.22;
 const VIGNETTE: f32 = 0.26;
 // A moonlit cloud: how thin its body is against a day cloud, and the light on
 // its thin edges, all about and more towards the moon.
@@ -65,6 +69,7 @@ const NIGHT_RIM_TOWARDS: f32 = 5.0;
 // The clouds are marched above this height of the ray, read flat below that.
 const LEVEL_FROM: f32 = 0.12;
 const LEVEL_TO: f32 = 0.3;
+const STANDS_UP: f32 = 0.16;
 const DEEP_BLUE: vec3<f32> = vec3<f32>(0.68, 0.86, 1.08);
 // What is left of the moonlit sky.
 const NIGHT_SKY: vec3<f32> = vec3<f32>(0.3, 0.36, 0.5);
@@ -186,7 +191,8 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     let patch_ = map_at(ray.xz * (near + 300.0) * 1.7).g;
     light *= 1.0 + air.sun.w * (patch_ - 0.47) * 1.1 * (1.0 - level);
     if level > 0.0 {
-        let on = origin.xz + ray.xz * ((BASE + 300.0) / ray.y);
+        // Heaps have height: they are not squeezed as flat as a sheet would be.
+        let on = origin.xz + ray.xz * ((BASE + 300.0) / (ray.y + STANDS_UP));
         let broad = map_at(on);
         let fine = map_at(on * 2.7 + 900.0);
         let layer = clamp(0.15 + 0.9 * (broad.g - 0.3) + 0.7 * (fine.g - 0.5), 0.06, 1.0);
@@ -283,6 +289,24 @@ fn mist(ray: vec3<f32>, distance: f32, noise: f32) -> f32 {
     return layer(air.eye.y + ray.y * from_, air.eye.y + ray.y * to, to - from_, air.mist.x, depth, thick);
 }
 
+// The light of lamps that the wet air between here and `distance` turns towards
+// the eye. For one lamp and even air the sum along the way is an angle, so that
+// nothing need be marched.
+fn halos(ray: vec3<f32>, distance: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = i32(air.march.z);
+    for (var i = 0; i < count; i++) {
+        let to = air.lamps[i].xyz - air.eye.xyz;
+        let abreast = dot(to, ray);
+        let off = max(length(to - ray * abreast), HALO_CORE_M);
+        // Beyond its reach the lamp gives nothing, here as on the ground.
+        let edge = clamp(1.0 - off / air.lamps[i].w, 0.0, 1.0);
+        let seen = atan((distance - abreast) / off) + atan(abreast / off);
+        sum += air.lamplight[i].rgb * (max(seen, 0.0) / off * edge * edge);
+    }
+    return sum * air.march.w;
+}
+
 // A lens gathers a little less light towards the corners.
 fn vignette(ndc: vec2<f32>) -> f32 {
     let off = dot(ndc, ndc) * 0.5;
@@ -329,8 +353,8 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         sky = mix(sky, air.haze.rgb, low);
         // Dust or thin cold air over the whole sky, thickest low down.
         let dust = air.weather.w * (0.3 + 0.7 * exp(-max(ray.y, 0.0) * 6.0));
-        sky = mix(sky, air.haze.rgb * 1.08, dust);
-        return vec4<f32>(sky * vignette(ndc), colour.a);
+        sky = mix(sky, air.haze.rgb * 1.08, dust) + halos(ray, 1.0e4);
+        return vec4<f32>(sky * vignette(ndc), 1.0);
     }
 
     let at = air.eye.xyz + through_pixel * (air.eye.w / depth);
@@ -367,7 +391,9 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let white = mix(air.haze.rgb, air.above.rgb + air.sunlit.rgb * 0.35, 0.65);
         rgb = mix(rgb, white + 1.6 * air.glow.rgb * towards, fog * MIST_COVERS);
     }
-    return vec4<f32>(rgb * vignette(ndc), colour.a);
+    rgb += halos(ray, distance);
+    // The alpha said how things shine, see light/gloss.wesl; no one asks now.
+    return vec4<f32>(rgb * vignette(ndc), 1.0);
 }
 
 // One curtain of falling water or snow, `away` metres off.

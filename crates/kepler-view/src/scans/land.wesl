@@ -13,8 +13,9 @@ import kepler_view::scans::meadow::{
     hash, noise, sloped, detail, lum, breadth, patches, turned, meadow, growth, turf,
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M, FOOT_SPAN_M,
 };
+import kepler_view::light::gloss::dullness;
 
-struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32 }
+struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32, leafless: f32 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> season: Season;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var colours: texture_2d_array<f32>;
@@ -170,8 +171,9 @@ struct Canopy { colour: vec3<f32>, slope: vec2<f32> }
 fn canopy(at: vec2<f32>, footprint: f32) -> Canopy {
     let seen = 1.0 - smoothstep(0.25, 0.8, footprint / CROWN_M);
     let fir = smoothstep(0.42, 0.62, noise(at / 260.0 + 66.0) + home.land.y);
-    var colour = mix(vec3(0.052, 0.082, 0.022) * mix(vec3(1.0), season.tint, 0.8),
-                     vec3(0.018, 0.038, 0.020), fir);
+    let broad = mix(vec3(0.052, 0.082, 0.022) * mix(vec3(1.0), season.tint, 0.8),
+                    vec3(0.066, 0.054, 0.041), season.leafless);
+    var colour = mix(broad, vec3(0.018, 0.038, 0.020), fir);
     colour *= 0.7 + 0.6 * detail(at, 57.0, footprint);
     var slope = vec2(0.0);
     var shade = 1.0;
@@ -609,5 +611,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    out.color.a = dullness(pbr);
     return out;
 }

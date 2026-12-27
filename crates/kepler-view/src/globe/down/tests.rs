@@ -97,6 +97,10 @@ fn house(timeline: Res<Timeline>, mut commands: Commands) {
     commands.spawn(OfLand::of(&timeline));
 }
 
+/// How often the things that move in a village were put in their places.
+#[derive(Resource, Default)]
+struct Moved(u32);
+
 /// The game without its pictures, high above the planet of seed 7.
 fn app() -> App {
     app_of(Many::start(7, 0))
@@ -123,7 +127,12 @@ fn app_of(mut many: Many) -> App {
         })
         .add_plugins((MovingPlugin, DownPlugin));
     on_arrival(&mut app, house.in_set(ArriveSet::Build));
-    app.add_systems(Update, takes.before(approach))
+    app.init_resource::<Moved>()
+        .add_systems(
+            Update,
+            (|mut moved: ResMut<Moved>| moved.0 += 1).in_set(Phase::Show),
+        )
+        .add_systems(Update, takes.before(approach))
         .add_systems(Update, crate::globe::fly.in_set(Globe::Picture))
         .add_systems(Update, crate::camera::place.in_set(Phase::Show));
     app.world_mut()
@@ -203,6 +212,11 @@ fn world_down_into_the_village_clicked_and_up_again() {
     head_for(&mut app, 2, 60.0);
     until(&mut app, "cleared", |w| standing(w) == 0);
     assert_eq!(app.world().resource::<Down>().village(), None);
+    // And nobody puts figures into a village that is not there.
+    let moving = |app: &App| app.world().resource::<Moved>().0;
+    let before = moving(&app);
+    (0..5).for_each(|_| app.update());
+    assert!(before > 0 && moving(&app) == before);
 
     // Whoever comes back finds the same people at the same minute.
     head_for(&mut app, 2, NEAREST_KM);

@@ -7,7 +7,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::shader::{ShaderRef, load_shader_library};
@@ -15,6 +15,7 @@ use bevy::shader::{ShaderRef, load_shader_library};
 use super::cube::{Key, render_f32};
 use super::near::{self, NEAR_FROM};
 use super::noise::VOLUME;
+use crate::sky::Seen;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Ground {
@@ -31,6 +32,9 @@ pub struct Ground {
     pub right: Vec4,
     #[uniform(0)]
     pub above: Vec4,
+    /// The land of a village that stands.
+    #[uniform(0)]
+    pub village: Likeness,
     #[texture(1)]
     #[sampler(2)]
     pub albedo: Handle<Image>,
@@ -48,6 +52,54 @@ pub struct Ground {
     #[texture(9, dimension = "3d")]
     #[sampler(10)]
     pub waves: Handle<Image>,
+    /// How that land looks from above, see `terrain::likeness`.
+    #[texture(11)]
+    pub likeness: Handle<Image>,
+}
+
+/// Where the likeness of a village's land lies: its middle, and east and north there.
+/// The fourth of the middle is how much it counts.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Likeness {
+    pub middle: Vec4,
+    pub east: Vec4,
+    pub north: Vec4,
+    /// Light and air of its picture, see `sky::Seen`; the fourth of the sun is how much
+    /// of that picture is shown, of the sky the saturation, of the haze its density a
+    /// metre.
+    pub sun: Vec4,
+    pub sky: Vec4,
+    pub haze: Vec4,
+    /// Metres over which the haze thins, metres of the square above the sea.
+    pub grade: Vec4,
+    /// Power, gain and lift of its grade.
+    pub curve: Vec4,
+}
+
+impl Likeness {
+    pub fn seen(&mut self, seen: &Seen, share: f32, square_m: f32) {
+        self.sun = seen.sun.extend(share);
+        self.sky = seen.sky.extend(seen.saturation);
+        self.haze = seen.haze;
+        self.grade = Vec4::new(seen.haze_height, square_m, 0.0, 0.0);
+        self.curve = seen.curve.extend(0.0);
+    }
+
+    /// Whether somebody could see that one was drawn for the other.
+    pub fn differs(&self, other: &Self) -> bool {
+        let near = |a: Vec4, b: Vec4| {
+            let (a, b) = (a.truncate(), b.truncate());
+            (a - b).abs().max_element() <= 0.012 * a.abs().max_element()
+        };
+        let same = near(self.sun, other.sun) && near(self.sky, other.sky);
+        let ends = |v: f32| v == 0.0 || v == 1.0;
+        let share = |a: f32, b: f32| (a - b).abs() < 0.015 && (a == b || !ends(b));
+        !(same
+            && near(self.haze, other.haze)
+            && share(self.sun.w, other.sun.w)
+            && share(self.middle.w, other.middle.w)
+            && self.middle.truncate() == other.middle.truncate())
+    }
 }
 
 /// What the ground's shader is told of a square besides its pictures.
@@ -236,6 +288,7 @@ impl Plugin for GlobeMaterialsPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "air.wesl");
         load_shader_library!(app, "near.wesl");
+        load_shader_library!(app, "tone.wesl");
         embedded_asset!(app, "ground.wesl");
         embedded_asset!(app, "cloud.wesl");
         embedded_asset!(app, "sky.wesl");

@@ -35,7 +35,7 @@ pub const YARD: usize = 3;
 /// Streets with half their breadth, and yards with how far they reach.
 pub type City = (Vec<(Vec<Vec2>, f32)>, Vec<(Vec2, f32)>);
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Worn {
     pub image: Handle<Image>,
     /// What stands on the ground, see [`contact`].
@@ -71,7 +71,7 @@ pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
 
 /// The map as a land is found or a town has changed it, and its picture for the graphics card.
 pub(crate) struct Drawn {
-    worn: Worn,
+    pub(crate) worn: Worn,
     picture: Image,
     footings: Image,
 }

@@ -15,7 +15,9 @@
 
 pub(crate) use forest::Grove;
 pub use forest::standing;
-pub(crate) use ground::hills;
+pub(crate) use ground::{Look, hills};
+pub(crate) use likeness::likeness;
+pub use likeness::{LIKENESS_KM, LIKENESS_SIDE};
 pub(crate) use river::sea;
 
 use bevy::asset::RenderAssetUsages;
@@ -27,6 +29,7 @@ mod fields;
 mod forest;
 mod grass;
 mod ground;
+mod likeness;
 pub(crate) mod river;
 
 pub struct TerrainPlugin;

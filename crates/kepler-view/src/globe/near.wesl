@@ -88,6 +88,23 @@ struct Relief {
     crest: f32,
 }
 
+// How a year colours a land: 1 where broad leaves have fallen, and where grass lies dull
+// for want of warmth. `mean` is the warmth of the whole year, `warm` that of today.
+struct Wither { leaves: f32, grass: f32 }
+
+fn wither(warm: f32, mean: f32) -> Wither {
+    // Where it is never cold nothing falls, and firs keep their needles.
+    let yearly = smoothstep(21.0, 16.0, mean);
+    return Wither(smoothstep(10.5, 5.5, warm) * yearly, smoothstep(10.0, 3.0, warm) * yearly);
+}
+
+const TWIGS: vec3<f32> = vec3<f32>(0.066, 0.054, 0.041);
+
+fn dulled(colour: vec3<f32>, share: f32) -> vec3<f32> {
+    let bright = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(colour, bright * vec3<f32>(1.36, 1.00, 0.52), share);
+}
+
 // Hills, and the gullies water has cut into them: each size of furrow runs down
 // the slope that the greater ones have left, and so they branch.
 fn relief(waves: texture_3d<f32>, wrapped: sampler, at: vec3<f32>, up: vec3<f32>, start: vec3<f32>, force: f32, watered: f32, pixel: f32) -> Relief {
@@ -111,7 +128,8 @@ fn relief(waves: texture_3d<f32>, wrapped: sampler, at: vec3<f32>, up: vec3<f32>
     // land less and less so, the more the drier it is.
     let falls = length(slope);
     let fades = mix(mix(0.52, 0.80, watered), 0.88, smoothstep(0.15, 0.6, falls));
-    var held = 1.0;
+    // And they are shallow there, or a low sun would comb the plain.
+    var held = mix(0.3, 1.0, smoothstep(0.08, 0.32, falls));
     for (var i = 0; i < 9; i++) {
         share = clamp(size / (3.5 * pixel) - 1.0, 0.0, 1.0);
         if share <= 0.0 {

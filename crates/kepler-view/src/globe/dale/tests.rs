@@ -63,7 +63,7 @@ fn world_the_ground_is_the_valleys_and_meets_the_planet() {
                 let d = dale.place(p);
                 let lie = round.lie(d).expect("in the ring");
                 let here = under(round.bare(d));
-                let planet = under(terrain.bare(lie.planet));
+                let planet = under(terrain.bare(lie.d));
                 assert!(!here || planet, "{:?}: a flood", site.id);
                 let wet = round.spot(d, true).wet != Wet::Dry;
                 assert!(here || !wet, "{:?}: the two agree", site.id);
@@ -89,66 +89,97 @@ fn world_the_ground_is_the_valleys_and_meets_the_planet() {
     }
 }
 
-/// The planet's river comes to the valley's rim where the valley's own does, within a
-/// metre, and so on the way out.
+/// The valley's river goes on from the metre where the valley ends, to the metre where
+/// the planet's own course is left, or into water; and it never runs round the village.
 #[test]
 fn world_the_river_meets_the_valleys_within_a_metre() {
     let terrain = terrain();
-    let (mut met, mut without) = (0, 0);
+    let (mut met, mut mouths, mut brooks, mut without) = (0, 0, 0, 0);
     for site in sites() {
-        let dale = Arc::new(Dale::new(terrain, site, &valley(site), VILLAGE_KM));
-        let round = Round::new(terrain, vec![dale.clone()]);
+        let dale = Dale::new(terrain, site, &valley(site), VILLAGE_KM);
+        let round = terrain.round(dale.middle, 2.0 * dale.rim);
         let (_, course) = dale.course(terrain, dale.rim);
-        let Some(ends) = crossings(&course, dale.radius) else {
-            without += 1;
-            continue;
-        };
         let own = [dale.river[0], dale.river[dale.river.len() - 1]];
-        for (theirs, own) in ends.into_iter().zip(own) {
-            let Some(at) = theirs else { continue };
-            let led = dale.turned(along(&course, at), 1.0, false);
-            let off_m = led.distance(own) * 1_000.0;
-            assert!(off_m < 1.0, "{:?}: {off_m} m", site.id);
-            met += 1;
+        for (join, own) in dale.joins.iter().zip(own) {
+            assert!(join.way[0].distance(own) < 0.001, "{:?}", site.id);
+            let to = join.way[join.way.len() - 1];
+            match join.onward {
+                Onward::Up | Onward::Down => {
+                    let off = off_line(&course, to);
+                    assert!(off < 0.001, "{:?}: {off} km", site.id);
+                    met += 1;
+                }
+                Onward::Mouth => mouths += 1,
+                Onward::Brook => brooks += 1,
+            }
+            // From above it is a river, not a ring.
+            let turned = join.way.windows(2).map(|w| sweep(angle(w[0]), angle(w[1])));
+            let turned = turned.sum::<f64>().abs().to_degrees();
+            assert!(turned < 190.0, "{:?}: {turned} degrees round", site.id);
+            for step in join.way.windows(2) {
+                let far = step[0].distance(step[1]);
+                assert!(far < 4.0 * STEP_KM, "{:?}: a leap of {far} km", site.id);
+                assert!(step[1].length() > dale.radius - 0.01, "{:?}", site.id);
+            }
         }
-        // What is painted runs up to it as well.
-        let rivers = round.rivers(dale.middle, dale.rim / RADIUS_KM);
-        let ends = |p: DVec2| {
-            let points = rivers
-                .iter()
-                .flat_map(|r| [r.way[0], r.way[r.way.len() - 1]]);
-            let near = points.map(|d| dale.local(d).distance(p));
-            near.filter(|far| *far > 1e-9).fold(f64::MAX, f64::min)
+        without += u32::from(course.is_empty());
+        // What is painted has no loose end between the planet's course and the valley's.
+        let rivers = round.rivers(dale.middle, 2.0 * dale.rim / RADIUS_KM);
+        let far = |p: DVec2, r: &River| {
+            let ends = [r.way[0], r.way[r.way.len() - 1]];
+            ends.map(|d| dale.local(d).distance(p))
+                .into_iter()
+                .fold(f64::MAX, f64::min)
         };
-        if dale.twist != Twist::None {
-            assert!(own.into_iter().any(|p| ends(p) < STEP_KM), "{:?}", site.id);
+        for join in &dale.joins {
+            let to = join.way[join.way.len() - 1];
+            if matches!(join.onward, Onward::Up | Onward::Down) && !dale.passes {
+                let meet = rivers.iter().filter(|r| far(to, r) < 0.001).count();
+                assert!(
+                    meet >= 2,
+                    "{:?}: a loose end at {to}, {:?}",
+                    site.id,
+                    join.onward
+                );
+                // As wide on both sides; brooks may run into it there as well.
+                let wide = rivers.iter().filter(|r| far(to, r) < 0.001);
+                let mut wide: Vec<f64> = wide.map(River::width_km).collect();
+                wide.sort_by(|a, b| b.total_cmp(a));
+                let leap = (wide[0] - wide[1]) * 1_000.0;
+                assert!(leap < 12.0, "{:?}: {leap} m wider at {to}", site.id);
+            }
         }
     }
-    println!("{met} ends met, {without} sites without a river of the planet");
+    println!("{met} ends met, {mouths} mouths, {brooks} brooks, {without} sites without a river");
     assert!(met > 20);
 }
 
-/// There and back is the same point, and the ring never folds.
+fn off_line(line: &[DVec2], p: DVec2) -> f64 {
+    let pieces = line.windows(2).map(|w| {
+        let (a, ab) = (w[0], w[1] - w[0]);
+        let t = (p - a).dot(ab) / ab.length_squared().max(1e-18);
+        (a + ab * t.clamp(0.0, 1.0)).distance(p)
+    });
+    pieces.fold(f64::MAX, f64::min)
+}
+
+/// Each end of the valley's river takes the nearer end of the planet's, whichever way
+/// that runs, so no way is longer than it must be and no two cross.
 #[test]
-fn world_the_ring_turns_without_folding() {
-    for (of, to) in [
-        ([Some(0.3), Some(2.9)], [Some(3.4), Some(6.0)]),
-        ([Some(1.0), Some(1.4)], [Some(-2.0), Some(1.9)]),
-        ([Some(-3.0), None], [Some(3.0), Some(0.0)]),
-        ([None, None], [Some(1.0), Some(2.0)]),
-    ] {
-        let twist = Twist::new(of, to);
-        for share in [0.0, 0.3, 0.8, 1.0] {
-            let mut last = twist.turn(-0.001, share, false);
-            for k in 0..628 {
-                let a = f64::from(k) * 0.01;
-                let there = twist.turn(a, share, false);
-                let step = turns(there - last);
-                assert!(step < 2.0, "{twist:?} folds at {a}: {step}");
-                last = there;
-                let back = twist.turn(there, share, true);
-                assert!(turns(back - a + 1.0) - 1.0 < 1e-9, "{a} became {back}");
-            }
+fn world_the_ends_that_are_nearest_are_joined() {
+    let terrain = terrain();
+    let site = &sites()[0];
+    let own = Dale::new(terrain, site, &valley(site), VILLAGE_KM);
+    let [up, down] = [own.river[0], own.river[own.river.len() - 1]].map(|p| p.normalize());
+    for (from, to) in [(up, down), (down, up)] {
+        let mut dale = Dale::new(terrain, site, &valley(site), VILLAGE_KM);
+        dale.others.clear();
+        let line = [from * 9.0, from * 1.0, DVec2::ZERO, to * 1.0, to * 9.0];
+        dale.join(&close(&line, STEP_KM));
+        for (join, end) in dale.joins.iter().zip([up, down]) {
+            let last = join.way[join.way.len() - 1];
+            assert!((last.length() - dale.rim).abs() < 0.001, "{last}");
+            assert!(last.normalize().distance(end) < 0.05, "{last} for {end}");
         }
     }
 }

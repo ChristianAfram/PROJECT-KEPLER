@@ -115,6 +115,9 @@ struct Args {
     /// With --shot a numbered picture is taken at each.
     #[arg(long, value_delimiter = ',', requires = "many", requires = "frames")]
     trip: Vec<f64>,
+    /// The month the flight begins in: the world goes on until then.
+    #[arg(long, requires = "trip", value_parser = clap::value_parser!(u8).range(1..=12))]
+    trip_month: Option<u8>,
     /// Quit after this many frames and report frame times. Turns vsync off.
     #[arg(long)]
     frames: Option<u32>,
@@ -300,9 +303,17 @@ fn main() -> AppExit {
     let kept = kept.and_then(|settings| settings.quality);
     app.insert_resource(Setting::new(quality.map_or(kept, Choice::fixed)));
     app.insert_resource(Tour(args.visit));
+    // A flight is measured as a game is played: no frame waits for a picture's sake, as
+    // `light` lets the last few of a set number do. It ends by itself.
+    let flies = !args.trip.is_empty();
+    let plan = Capture {
+        frames: args.frames.map(|n| if flies { u32::MAX } else { n }),
+        shot: args.shot.clone().filter(|_| !flies),
+    };
     app.insert_resource(Trip {
         heights: args.trip,
-        shot: args.shot.clone(),
+        month: args.trip_month,
+        shot: args.shot,
     });
     let end = app
         .add_plugins(
@@ -312,10 +323,7 @@ fn main() -> AppExit {
                 .set(kepler_view::scans::asset_plugin()),
         )
         .insert_resource(Rig::at(view))
-        .insert_resource(Capture {
-            frames: args.frames,
-            shot: args.shot,
-        })
+        .insert_resource(plan)
         .insert_resource(selection)
         .add_plugins(kepler_view::ViewPlugins)
         .run();

@@ -17,6 +17,8 @@ use super::living::{Guest, Living, Pace, Snapshot, roomy};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     Pace(Pace),
+    /// Live so many months at once.
+    Months(u32),
     Watch(Option<u32>),
     /// Minutes between two saves of a world that is kept.
     SaveEvery(u8),
@@ -193,6 +195,7 @@ fn heed(living: &mut Living, ask: Ask, visit: &Visit) {
         Ask::Save => living.save(),
         Ask::Turn(village) => bring(living.turn(village)),
         Ask::Leave(village, minute) => living.leave(village, minute),
+        Ask::Months(months) => living.months(months),
         Ask::Pace(pace) => living.set_pace(pace),
         Ask::Watch(village) => living.watched = village,
     }
