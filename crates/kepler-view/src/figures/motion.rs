@@ -262,7 +262,7 @@ fn keep_hands(p: &mut Stance, m: &Manner, clock: f32) {
         let mut hand = a.0.lerp(b.0, done);
         // Folded arms and clasped hands lie on each other.
         if s == 1 && hand.x > 0.15 {
-            hand += Vec3::new(0.0, 0.035, 0.055 * hand.z.signum());
+            hand += Vec3::new(0.0, 0.035, 0.075 * hand.z.signum());
         }
         // Through the air in between, not through the coat.
         hand.z -= 0.10 * (PI * done).sin() * f32::from(way(slot - 1, s) != way(slot, s));

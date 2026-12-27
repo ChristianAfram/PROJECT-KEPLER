@@ -481,7 +481,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let grey = dot(colour, vec3(0.2126, 0.7152, 0.0722));
         colour = mix(colour, vec3(grey) * vec3(1.12, 1.08, 0.98), 0.45 * pale);
         // The scans are of people from studios; these work in the open.
-        colour *= mix(vec3(0.92, 0.81, 0.72), vec3(0.78, 0.62, 0.50), sun) * (pages.w * 255.0 / 127.0);
+        colour *= mix(vec3(0.89, 0.76, 0.66), vec3(0.76, 0.59, 0.47), sun) * (pages.w * 255.0 / 127.0);
         // Uneven, as skin is, and red where wind and sun get at it first.
         let seed = f32((people[tag].worn >> 21u) & 127u);
         let ruddy = 0.45 + 0.55 * hashed(vec2(seed, 7.0));
@@ -495,7 +495,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let crown = f32(people[tag].worn >> 28u) / 15.0;
         colour = mix(colour, hair * 0.6, 0.80 * relief.b * crown);
         let stubble = extra(people[tag].iris);
-        colour = mix(colour, mix(hair, vec3(0.05), 0.4) + colour * 0.35, (0.42 + 0.35 * step(0.99, stubble)) * relief.a * stubble);
+        // A beard hides the skin between its hairs; a shaven chin does not.
+        let bearded = step(0.99, stubble);
+        let bristles = mix(mix(hair, vec3(0.05), 0.4) + colour * 0.35, hair * 0.70, bearded);
+        colour = mix(colour, bristles, mix(0.42, 0.94, bearded) * saturate(relief.a * mix(1.0, 1.3, bearded)) * stubble);
         let n = relief.xy * 2.0 - 1.0;
         normal = bumped(N, in.world_position.xyz, uv, vec3(n, sqrt(max(1.0 - dot(n, n), 0.05))));
         rough = mix(0.50 + 0.10 * (1.0 - shade), 0.30, wet);
@@ -518,14 +521,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         rough = 0.06;
         shine = 0.45;
     } else if is_hair(layer) {
-        let own = 0.72 + 0.56 * lock.g;
+        let own = 0.80 + 0.40 * lock.g;
         colour = select(dye(people[tag].linen) * 0.1, hair, tint == HAIR);
         if layer == FRINGE && tint != HAIR { colour = mix(hair, vec3(0.02, 0.014, 0.01), 0.75); }
-        colour *= own * lock.r * mix(0.50, 1.15, lock.b);
+        colour *= own * lock.r * mix(0.62, 1.10, lock.b);
         rough = mix(0.62, 0.42, wet);
         shine = 0.22;
         colour *= mix(1.0, 0.55, wet);
-        lets_through = colour * 0.45;
+        lets_through = colour * 0.28;
         // Strands run along v.
         let px = dpdx(in.world_position.xyz);
         let py = dpdy(in.world_position.xyz);

@@ -462,6 +462,7 @@ class Tailor:
                 if tail.normals()[:, 1].mean() > 0:
                     tail.faces = [f[::-1] for f in tail.faces]
                 tail.hang = np.repeat(np.linspace(0, .22, 7), 4)
+                tail.at[:, 1] -= .005 * k
                 self.add(wrap_uv(tail), piece)
             knot = lathe([(.002, .002, c + [0, -.013 * k, .004 * k])], 8, "spine_03", layer, tint, piece)
             ball = [(c + np.array([.013 * k * math.sin(p) * math.cos(a), -.004 * k + .010 * k * math.sin(p) * math.sin(a), .012 * k * math.cos(p)])) for p in np.linspace(.2, 2.94, 5) for a in np.arange(8) * math.pi / 4]
@@ -728,6 +729,11 @@ def follow(parts, main):
     tree, n = cKDTree(main.at), main.normals()
     head = [B[b] for b in ("neck_01", "head")]
     of_arms = [B[b + s] for b in ("upperarm", "lowerarm", "hand") for s in ("_l", "_r")]
+    # Broad folds in the armpit instead of a crease.
+    every = np.array(list(edges_of(main.faces)), int)
+    for _ in range(5):
+        main.weights = average(main.weights, every) * .5 + main.weights * .5
+    main.weights /= main.weights.sum(1, keepdims=True)
     share = main.weights[:, of_arms].sum(1)
     for p in parts:
         if p is main or p.tier in (HOSE, BREECHES) or p.weights[:, head].sum(1).mean() > .5:
@@ -740,7 +746,24 @@ def follow(parts, main):
         far = np.clip((d[:, :1] - .05) / .04, 0, 1)
         if p.swings:
             far = np.maximum(far, np.clip((p.at[:, 2:].max() - .02 - p.at[:, 2:]) / .09, 0, 1))
+        own = p.weights[:, of_arms].sum(1)
         p.weights = w * (1 - far) + p.weights * far
+        if own.max() < .98:
+            # What has no sleeves is not lifted by the sleeve beside it.
+            arm = p.weights[:, of_arms].sum(1)
+            less = np.minimum(arm, own + .05)
+            p.weights[:, of_arms] *= (less / np.maximum(arm, 1e-6))[:, None]
+            p.weights[:, B["spine_03"]] += arm - less
+    # What ends at the hips goes with them, not with a leg.
+    for p in parts:
+        if p.tier in (SHIRT, SHELL, BELT, *TIERS.values()) and not p.swings:
+            legs = [B[b + s] for b in ("thigh", "calf") for s in ("_l", "_r")]
+            p.weights[:, B["pelvis"]] += .7 * p.weights[:, legs].sum(1)
+            p.weights[:, legs] *= .3
+        # And no arm lifts a skirt.
+        if p.swings or p.tier in (BREECHES, SKIRT):
+            p.weights[:, B["pelvis"]] += p.weights[:, of_arms].sum(1)
+            p.weights[:, of_arms] = 0
 
 
 def joined_lists(parts):
@@ -799,9 +822,9 @@ def bands(t, part, low, high, piece="always"):
     at = part.at
     faces = [f for f in part.faces if all(low <= at[v][2] <= high for v in f)]
     if faces:
-        out = part.like(at + part.normals() * .007, faces).keep(faces)
+        out = part.like(at + part.normals() * .009, faces).keep(faces)
         out.uv *= FABRIC_M[part.layer] / FABRIC_M[KNIT]
-        out.tier = SHELL
+        out.tier = BELT
         t.add(out.dyed(KNIT, HAT), piece)
 
 
@@ -859,7 +882,7 @@ def desert(t, man):
         t.add(h)
     low = t.ankle + (.16 if man else .05) * k
     trousers = t.add(t.breeches(LINEN, WHITE, t.knee - .20 * k, .034, .10))
-    skirt = t.add(t.skirt(t.waist, low, 1.55, LINEN, COAT, [trousers], seed=2, folds=17, stiff=.12, mass=.28))
+    skirt = t.add(t.skirt(t.waist, low, 1.55, LINEN, COAT, [trousers], seed=4, folds=17, stiff=.25, mass=.32))
     robe = t.add(t.upper(t.waist - .04 * k, .90, .010, .042, .14, .03, LINEN, COAT, seed=3, high=.016))
     sash = t.add(t.band(t.waist, .085, .012, WOOL, SECOND, [skirt, robe], loose=.004, rows=9, slant=.008))
     t.add(t.upper(t.waist - .03 * k, .80, .034, .036, .10, .20, WOOL, LOWER, seed=8, mass=.4,

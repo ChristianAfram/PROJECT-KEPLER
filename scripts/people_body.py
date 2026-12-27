@@ -231,7 +231,7 @@ class Body:
                 amount.setdefault(names[g.group], np.zeros(len(verts)))[v.index] = g.weight
         flat = np.array([self.ob.matrix_world @ v.co for v in verts])
         weights = bone_weights(self.ob)
-        hands = [self.fingers(flat, amount, place, a) for a in ((.30, .50, .34), (.98, 1.35, .85), (.08, .10, .06))]
+        hands = [self.fingers(flat, amount, place, a) for a in ((.20, .36, .24), (.98, 1.35, .85), (.08, .10, .06))]
         self.faces = [tuple(p.vertices) for p in self.ob.data.polygons]
         eye = {s: flat[self.groups[f"helper-{s}-eye"]] for s in "lr"}
         joint = np.vstack([[place(b) for b in RIG], [(e.min(0) + e.max(0)) / 2 for e in eye.values()]])
@@ -264,9 +264,10 @@ class Body:
             for f, finger in enumerate((*FINGERS, "thumb")):
                 # A hand at rest holds its fingers together, and the thumb beside them.
                 joint, goal = place(f"{finger}_01_{s}"), ahead("index" if finger == "thumb" else "middle")
-                a, b = (d - palm * (d @ palm) for d in (ahead(finger), goal))
+                # The thumb also comes back from before the palm.
+                a, b = (d if finger == "thumb" else d - palm * (d @ palm) for d in (ahead(finger), goal))
                 across = np.cross(a / np.linalg.norm(a), b / np.linalg.norm(b))
-                angle = math.asin(np.clip(np.linalg.norm(across), 0, 1)) * (.78 if finger == "thumb" else .75)
+                angle = math.asin(np.clip(np.linalg.norm(across), 0, 1)) * (.62 if finger == "thumb" else .75)
                 R = rot(across, angle) if angle > 1e-4 else np.eye(3)
                 T = joint - R @ joint
                 for n, angle in enumerate(angles, 1):

@@ -251,8 +251,8 @@ def pack(parts, number):
         n = len(p.at)
         tier = np.zeros(n, int) + (p.tier if p.tier is not None else 0)
         if p.layer == SKIN:
-            # Hands lie on everything; at the wrist they come out of the sleeve.
-            tier = np.round(IN_FRONT * np.clip(p.weights[:, [B["hand_l"], B["hand_r"]]].sum(1) * 2 - 1, 0, 1)).astype(int)
+            # At the wrist hands come out of the sleeve.
+            tier = np.round(BELT * np.clip(p.weights[:, [B["hand_l"], B["hand_r"]]].sum(1) * 2 - 1, 0, 1)).astype(int)
         rows.append((p.at, p.normals(), p.uv, what_of(p.layer, p.tint, PIECE[p.piece], tier, hidden),
                      np.stack([p.shade * 255, p.hang * 255, p.wear * 255, p.under, np.linalg.norm(p.shift, axis=1) / DEEP_M * 255], 1), p.weights,
                      np.where(p.src >= 0, number[p.src], 0), p.shift))
@@ -564,12 +564,14 @@ def make_figure(work, spec, race, layout, number, grown, models):
     for p in everything:
         p.at[:, 2] -= ground
     size = lambda p: len(p.triangles())
-    heavy = sum(size(p) for p in clothes)
+    # What is on the head is looked at first: it stays as it was made.
+    on_head = lambda p: p.weights[:, B["head"]].mean() > .8 and size(p) < 4000
+    heavy = sum(size(p) for p in clothes if not on_head(p))
     # The close level: hands and face as they are, hair in strips, and cloth takes the rest.
     of = {id(hands): .55, id(boots): .40}
     whole = [reduced(p, size(p) * of.get(id(p), 1)) for p in [*fixed, *small]]
-    spare = LEVELS[0] - sum(map(size, [*whole, *hair]))
-    first = [reduced(p, max(size(p) * spare / heavy, 60)) for p in clothes]
+    spare = LEVELS[0] - sum(map(size, [*whole, *hair, *filter(on_head, clothes)]))
+    first = [p if on_head(p) else reduced(p, max(size(p) * spare / heavy, 60)) for p in clothes]
     middle = people_layers.Middle(body, ground)
     close = people_layers.settle(first + whole + hair, middle)
     shaded(close)

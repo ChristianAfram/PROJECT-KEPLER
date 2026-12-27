@@ -13,6 +13,8 @@ const DEEP_M: f32 = 0.08;
 const NEAR_M: f32 = 0.028;
 /// Closer than this two surfaces are one, metres.
 const SAME_M: f32 = 0.0010;
+/// So much nearer to the eye each layer is drawn, metres; as in `figures.wesl`.
+const LAYER_M: f32 = 0.0012;
 /// Vest, coat, apron, neckcloth, shawl, hood and veil, in the order of their bits.
 pub const OVER: [u32; 7] = [1, 2, 3, 4, 5, 8, 6];
 const CELL_M: f32 = 0.03;
@@ -20,6 +22,8 @@ const CELL_M: f32 = 0.03;
 const OVER_M: f32 = 0.09;
 /// Every so many points of the lower layers are asked.
 const STEP: usize = 3;
+/// The layer of leather; as in `figures.wesl`.
+const LEATHER: u32 = 2;
 /// Phases of every motion that are tried.
 const PHASES: usize = 2;
 
@@ -41,6 +45,7 @@ struct Vertex {
     shift: Vec3,
     arm: bool,
     cloth: bool,
+    leather: bool,
     bones: [(usize, f32); 4],
 }
 
@@ -85,6 +90,7 @@ fn vertices(mesh: &Mesh) -> Vec<Vertex> {
                     .sum::<f32>()
                     > 0.5,
                 cloth: what & 15 < tests::FABRICS,
+                leather: what & 15 == LEATHER,
                 bones,
             }
         })
@@ -140,13 +146,14 @@ fn nearest([a, b, c]: [Vec3; 3], p: Vec3) -> Vec3 {
 }
 
 /// Depths by which points of a lower layer stand out of a higher one, worn
-/// together, in this pose; and how many points were asked.
+/// together, in this pose, and how much of that the layers' order in drawing
+/// hides; and how many points were asked.
 fn standing_out(
     mesh: &[Vertex],
     faces: &[[usize; 3]],
     bones: &Bones,
     outer: u32,
-) -> (usize, Vec<(f32, usize)>) {
+) -> (usize, Vec<(f32, f32)>) {
     let bit = covers(&[outer]);
     let worn = |v: &Vertex| v.cloth && v.hidden & bit == 0 && (v.piece == 0 || v.piece == outer);
     let at: Vec<Vec3> = mesh
@@ -186,14 +193,16 @@ fn standing_out(
         let up = posed(bones, v, v.at + v.normal * 0.01) - posed(bones, v, v.at);
         asked += 1;
         let (low, high) = (cell(at[i] - NEAR_M), cell(at[i] + NEAR_M));
-        let mut best = (NEAR_M, 0.0);
+        let mut best = (NEAR_M, 0.0, 0.0);
         for x in low.x..=high.x {
             for y in low.y..=high.y {
                 for z in low.z..=high.z {
                     for face in grid.get(&IVec3::new(x, y, z)).into_iter().flatten() {
                         let t = faces[*face];
                         let o = &mesh[t[0]];
-                        if o.tier <= v.tier || o.arm != v.arm {
+                        // Hose hangs over the rim of a boot as it likes.
+                        let boot = v.tier == 0 && o.piece == 0 && o.leather;
+                        if o.tier <= v.tier || o.arm != v.arm || boot {
                             continue;
                         }
                         let t3 = t.map(|v| at[v]);
@@ -207,14 +216,14 @@ fn standing_out(
                             // Aside of an edge it is not under it.
                             let rise = off.dot(n);
                             let out = if rise > 0.94 * far { rise } else { 0.0 };
-                            best = (far, out);
+                            best = (far, out, LAYER_M * (o.tier - v.tier) as f32);
                         }
                     }
                 }
             }
         }
         if best.1 > SAME_M && !lies_over(&grid, faces, mesh, &at, i, up.normalize_or_zero()) {
-            out.push((best.1, i));
+            out.push((best.1, best.2));
         }
     }
     (asked, out)
@@ -251,21 +260,22 @@ fn lies_over(
 }
 
 /// Of the points asked, how many of a thousand may come through while standing,
-/// and over all motions.
-const AT_REST_MAX: f32 = 24.0;
-const MOVING_MAX: f32 = 36.0;
+/// and over all motions; and how many of them the order of drawing does not hide.
+const AT_REST_MAX: [f32; 2] = [12.5, 11.0];
+const MOVING_MAX: [f32; 2] = [21.0, 18.5];
 
 #[test]
 fn no_layer_comes_through_the_one_over_it_in_any_motion() {
     for homeland in Homeland::ALL {
-        let (mut rest, mut moving) = ([0, 0], [0, 0]);
+        let (mut rest, mut moving) = ([0; 3], [0; 3]);
         for (body, (frame, levels)) in tests::figures(homeland).iter().enumerate() {
             for (level, mesh) in levels[..2].iter().enumerate() {
                 let (faces, mesh) = (tests::triangles(mesh), vertices(mesh));
                 for outer in OVER.into_iter().filter(|o| frame.pieces >> o & 1 != 0) {
-                    let add = |bones: &Bones, sum: &mut [usize; 2]| {
+                    let add = |bones: &Bones, sum: &mut [usize; 3]| {
                         let (asked, out) = standing_out(&mesh, &faces, bones, outer);
-                        *sum = [sum[0] + out.len(), sum[1] + asked];
+                        let seen = out.iter().filter(|(deep, hides)| deep > hides).count();
+                        *sum = [sum[0] + out.len(), sum[1] + seen, sum[2] + asked];
                         out.len()
                     };
                     let still = add(&AT_REST, &mut rest);
@@ -289,14 +299,14 @@ fn no_layer_comes_through_the_one_over_it_in_any_motion() {
                 }
             }
         }
-        let share = |[out, asked]: [usize; 2]| 1e3 * out as f32 / asked.max(1) as f32;
-        println!(
-            "{homeland}: {:.2} of 1000 at rest, {:.2} moving",
-            share(rest),
-            share(moving)
-        );
+        let share = |[out, seen, asked]: [usize; 3]| {
+            [out, seen].map(|n| 1e3 * n as f32 / asked.max(1) as f32)
+        };
+        let (rest, moving) = (share(rest), share(moving));
+        println!("{homeland}: of 1000 {rest:.2?} at rest, {moving:.2?} moving");
+        let within = |is: [f32; 2], most: [f32; 2]| is[0] < most[0] && is[1] < most[1];
         assert!(
-            share(rest) < AT_REST_MAX && share(moving) < MOVING_MAX,
+            within(rest, AT_REST_MAX) && within(moving, MOVING_MAX),
             "{homeland}"
         );
     }
