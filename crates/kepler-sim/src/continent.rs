@@ -43,6 +43,7 @@ use crate::rules::Rules;
 use crate::settlements::{
     Cited, Crew, LoggedOrder, Order, Place, Settlement, Settlements, Settling, Turn, crew,
 };
+use crate::ties::Bonds;
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -127,6 +128,19 @@ impl Continent {
         };
         continent.name_villages();
         Some(continent)
+    }
+
+    /// The same founding, with or without ties between people.
+    ///
+    /// `approximate`: whoever goes to another village, to found it, to marry or to live
+    /// there, brings none but those to the people of the same house.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        self.villages = self.villages.with_ties(bonds);
+        self
+    }
+
+    pub fn bonds(&self) -> Bonds {
+        self.villages.bonds()
     }
 
     pub fn planet(&self) -> &Planet {
@@ -270,6 +284,7 @@ impl Continent {
                     locale: Locale::of(&place, self.planet.seed),
                     founding: Arc::new(founding),
                     sent_by,
+                    bonds: self.villages.bonds(),
                     name: String::new(),
                 });
             }

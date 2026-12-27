@@ -19,6 +19,7 @@ use crate::locale::Locale;
 use crate::parts::{Parts, fill, put};
 use crate::rules::Rules;
 use crate::save::SaveError;
+use crate::ties::Bonds;
 use crate::world::World;
 
 /// Numbers of parts. Those below 16 belong to [`crate::settlements`].
@@ -30,6 +31,9 @@ const LOG: u8 = 20;
 const BELIEF: u8 = 21;
 /// By the rules on trial. Not there where nobody lives by them.
 const TRIED: u8 = 22;
+/// Only where people have ties and nobody ever looked: else the world as it was left
+/// has them.
+const BONDS: u8 = 23;
 
 impl Unwatched {
     /// All but the world as it was left, its founding and its locale, which the
@@ -37,8 +41,9 @@ impl Unwatched {
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         let Self {
             counts,
-            left: _,
+            left,
             began,
+            bonds,
         } = self;
         let began = match began {
             Began::InTheWorld => 0u8,
@@ -46,6 +51,9 @@ impl Unwatched {
             Began::Founded(_) => 2,
         };
         put(out, BEGAN, &began);
+        if left.is_none() && *bonds == Bonds::On {
+            put(out, BONDS, &true);
+        }
         counts.write(out);
     }
 
@@ -61,10 +69,18 @@ impl Unwatched {
             (2, Some(founding)) => Began::Founded(Arc::clone(founding)),
             _ => return Err(SaveError::Corrupt),
         };
+        let own = parts.find(BONDS)?.unwrap_or(false);
+        let bonds = match &left {
+            Some(_) if own => return Err(SaveError::Corrupt),
+            Some(world) => world.bonds(),
+            None if own => Bonds::On,
+            None => Bonds::Off,
+        };
         let far = Self {
             counts: Counts::read(parts, locale)?,
             left: left.map(Box::new),
             began,
+            bonds,
         };
         far.is_possible().then_some(far).ok_or(SaveError::Corrupt)
     }

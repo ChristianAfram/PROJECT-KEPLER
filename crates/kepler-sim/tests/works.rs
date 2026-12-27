@@ -3,6 +3,8 @@
 //! and the numbers are those of `docs/GATES.md`. What each kind of work is worth
 //! (W4) is measured in `systems::works`.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -10,6 +12,8 @@ use kepler_sim::clock::YEAR;
 use kepler_sim::events::DeathReason;
 use kepler_sim::works::{Stage, Works};
 use kepler_sim::{Event, EventId, EventKind, Homeland, Sim, Tradition, WorkKind, World};
+
+use common::Gated;
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
 const YEARS: i64 = 100;
@@ -75,7 +79,7 @@ fn centuries() -> &'static [Century] {
         let live = || {
             let mut lived = Vec::new();
             while let Some((land, seed)) = next() {
-                let mut sim = Sim::found(land, seed);
+                let mut sim = Sim::found(land, seed).gated();
                 sim.advance_years(YEARS);
                 lived.push(Century { land, seed, sim });
             }
@@ -277,7 +281,7 @@ fn w6_the_books_hold_after_a_century_of_building() {
 #[test]
 fn w6_fixed_ways_build_nothing() {
     for land in Homeland::ALL {
-        let mut sim = Sim::found_with(land, 2, Tradition::Fixed);
+        let mut sim = Sim::found_with(land, 2, Tradition::Fixed).gated();
         sim.advance_years(30);
         assert_eq!(sim.world().works, Works::default(), "{land}");
     }

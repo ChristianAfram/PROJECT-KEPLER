@@ -47,6 +47,7 @@ pub use crate::planet::SiteId;
 use crate::rules::Rules;
 use crate::sim::Sim;
 use crate::systems::economy::{self, Outlook};
+use crate::ties::Bonds;
 use crate::world::{StateHash, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +600,13 @@ impl Settlement {
         Some(counts.stall())
     }
 
+    pub(crate) fn bonds(&self) -> Bonds {
+        match &self.life {
+            Life::Full(sim) => sim.world().bonds(),
+            Life::Coarse(far) => far.bonds,
+        }
+    }
+
     pub fn beginning(&self) -> Place {
         match self.seen() {
             Some(_) => Place::World(self.founding),
@@ -838,6 +846,8 @@ pub(crate) struct Settling {
     pub locale: Locale,
     pub founding: Arc<Founding>,
     pub sent_by: Cited,
+    /// Whether they mean something to each other, as in the village they leave.
+    pub bonds: Bonds,
     /// What the place will be called. Empty where nobody keeps annals.
     pub name: String,
 }
@@ -845,7 +855,7 @@ pub(crate) struct Settling {
 impl Settling {
     fn settle(self, id: SettlementId, threads: usize) -> Settlement {
         let by = Arc::clone(&self.founding);
-        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, threads);
+        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
         let now = self.founding.tick;
         let mut new = Settlement {
             mother: Some(self.founding.mother),
@@ -963,6 +973,21 @@ impl Settlements {
             far.counts.end();
             settlement.over = Some(self.tick);
         }
+    }
+
+    /// The same founding, with or without ties between people everywhere.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        for settlement in &mut self.all {
+            if let Life::Coarse(far) = &mut settlement.life {
+                **far = far.as_ref().clone().with_ties(bonds);
+            }
+        }
+        self
+    }
+
+    /// Whether people have ties, which they have everywhere or nowhere.
+    pub fn bonds(&self) -> Bonds {
+        self.all.first().map_or(Bonds::Off, Settlement::bonds)
     }
 
     pub fn all(&self) -> &[Settlement] {

@@ -223,7 +223,13 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::ShrineBegun { .. }
         | K::ShrineFinished { .. }
         | K::ShrineRuined { .. } => class(Tone::Faith, Filter::People, None),
+        K::FoodShared { .. } | K::Sheltered | K::FellInLove { .. } | K::FeudEnded { .. } => {
+            class(Tone::Life, Filter::People, None)
+        }
         K::Counted(_) => class(Tone::Life, Filter::All, None),
+        K::FoodRefused | K::FellOut | K::FeudBegan { .. } | K::FeudTakenUp { .. } => {
+            class(Tone::Hardship, Filter::People, None)
+        }
         // The start of the story, under no topic of its own.
         K::Founding => class(Tone::Player, Filter::All, None),
         K::SoilTurned { .. }
@@ -246,6 +252,8 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::OfferingMade { .. }
         | K::CameToBelieve { .. }
         | K::LostFaith { .. }
+        | K::Befriended
+        | K::IdeaPassedOver { .. }
         // Told by the shrine's ruin, if it comes to that.
         | K::ShrineWorn { .. }
         | K::PowerRefused { .. } => None,

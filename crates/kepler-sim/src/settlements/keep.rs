@@ -179,6 +179,7 @@ impl Settlements {
                     Life::Coarse(far) => far.counts.belief().is_some(),
                 };
                 s.is_at(whole.tick)
+                    && s.bonds() == whole.bonds()
                     && gods == whole.pot.is_some()
                     && s.sent_by.is_none_or(|c| whole.told(c).is_some())
             });

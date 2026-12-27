@@ -2,12 +2,16 @@
 //! reasons of its own. The wording and the numbers are those of `docs/GATES.md`.
 //! That every form has a real effect is measured in `systems::customs`.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use kepler_sim::clock::{Tick, YEAR};
 use kepler_sim::customs::{CustomKind, FOUNDERS, Form};
 use kepler_sim::{EventId, EventKind, Homeland, Sim, Tradition, World};
+
+use common::Gated;
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=10;
 const YEARS: i64 = 100;
@@ -26,7 +30,7 @@ fn centuries() -> &'static [Century] {
     RUNS.get_or_init(|| {
         let live = |land: Homeland| {
             SEEDS.map(move |seed| {
-                let mut sim = Sim::found(land, seed);
+                let mut sim = Sim::found(land, seed).gated();
                 sim.advance_years(YEARS);
                 Century { land, seed, sim }
             })
@@ -56,7 +60,7 @@ fn changes(w: &World, of: CustomKind) -> Vec<(Tick, EventId, Form, Form)> {
 #[test]
 fn l2_every_people_starts_alike() {
     for land in Homeland::ALL {
-        let sim = Sim::found(land, 1);
+        let sim = Sim::found(land, 1).gated();
         assert_eq!(sim.world().customs.tradition, Tradition::Living);
         assert_eq!(sim.world().customs.forms(), FOUNDERS, "{land}");
     }

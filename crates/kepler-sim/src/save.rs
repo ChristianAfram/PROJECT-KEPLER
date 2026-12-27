@@ -22,17 +22,18 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Date, MONTH, Tick};
 use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Mark, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
-use crate::events::{EventKind, EventLog};
-use crate::gods::{Gods, WithGods};
+use crate::events::{self, EventKind, EventLog};
+use crate::gods::{Beliefs, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
 use crate::locale::Locale;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
-use crate::road::{Journey, Load, Road, longest_way};
+use crate::road::{Identity, Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
+use crate::ties::Ties;
 use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
     AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
@@ -51,11 +52,13 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-pub const VERSION: u32 = 8;
+/// Version 9 brought [`World::ties`], which no older world has.
+pub const VERSION: u32 = 9;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
 const BEFORE_GODS: u32 = 7;
+const BEFORE_TIES: u32 = 8;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -163,6 +166,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     type BeforeWorks: DeserializeOwned + Into<Self>;
     /// What version 7 wrote.
     type BeforeGods: DeserializeOwned + Into<Self>;
+    /// What version 8 wrote.
+    type BeforeTies: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -248,7 +253,7 @@ pub struct DiffRow {
 /// A world of one land, and all four, as an older version wrote them. The parts
 /// that came later are left empty.
 macro_rules! written_by {
-    ($module:ident { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
+    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
         mod $module {
             use super::*;
 
@@ -276,6 +281,7 @@ macro_rules! written_by {
                 commands: Vec<LoggedCommand>,
                 months: Vec<MonthRow>,
                 tally: MonthTally,
+                #[serde(deserialize_with = "events::old::read")]
                 events: EventLog,
                 $($there: $has,)*
                 $(#[serde(skip)] $missing: $kind,)*
@@ -300,6 +306,8 @@ macro_rules! written_by {
                 lands: Vec<OldWorld>,
                 road: Road,
                 registers: Registers,
+                #[$beliefs]
+                beliefs: BTreeMap<Identity, Beliefs>,
             }
 
             impl From<OldRealm> for Realm {
@@ -309,7 +317,7 @@ macro_rules! written_by {
                         lands: old.lands.into_iter().map(World::from).collect(),
                         road: old.road,
                         registers: old.registers,
-                        beliefs: BTreeMap::new(),
+                        beliefs: old.beliefs,
                     }
                 }
             }
@@ -317,9 +325,10 @@ macro_rules! written_by {
     };
 }
 
-written_by!(before_powers { powers: Powers, works: Works, gods: Option<Gods> } {});
-written_by!(before_works { works: Works, gods: Option<Gods> } { powers: Powers });
-written_by!(before_gods { gods: Option<Gods> } { powers: Powers, works: Works });
+written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> } {});
+written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties> } { powers: Powers });
+written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties> } { powers: Powers, works: Works });
+written_by!(before_ties [serde(default)] { ties: Option<Ties> } { powers: Powers, works: Works, gods: Option<Gods> });
 
 /// Read an archive in which every world is still an `Old`. One from before there
 /// were works begins to build from now on.
@@ -469,6 +478,7 @@ impl<W: Timeline> Archives<W> {
             ..=BEFORE_POWERS => read_old::<W::BeforePowers, W>(payload, false),
             BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload, false),
             BEFORE_GODS => read_old::<W::BeforeGods, W>(payload, true),
+            BEFORE_TIES => read_old::<W::BeforeTies, W>(payload, true),
             _ => postcard::take_from_bytes(payload),
         };
         let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
@@ -555,6 +565,7 @@ impl Timeline for World {
     type BeforePowers = before_powers::OldWorld;
     type BeforeWorks = before_works::OldWorld;
     type BeforeGods = before_gods::OldWorld;
+    type BeforeTies = before_ties::OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -573,6 +584,7 @@ impl Timeline for World {
             && self.homeland == other.homeland
             && self.customs.tradition == other.customs.tradition
             && self.gods.is_some() == other.gods.is_some()
+            && self.ties.is_some() == other.ties.is_some()
     }
 
     fn continues_in(&self, new: &Self) -> bool {
@@ -592,6 +604,7 @@ impl Timeline for World {
         let (tradition, gods) = (self.customs.tradition, with_gods(self));
         let sim = Sim::found_among(self.homeland, self.seed, tradition, gods);
         let mut world = sim.into_world();
+        world.bind(self.bonds());
         world.build_after(self.works.since);
         let mut sim = Sim::from_world(world);
         for logged in self.commands.iter().take_while(|c| c.tick <= at) {
@@ -653,6 +666,7 @@ impl Timeline for Realm {
     type BeforePowers = before_powers::OldRealm;
     type BeforeWorks = before_works::OldRealm;
     type BeforeGods = before_gods::OldRealm;
+    type BeforeTies = before_ties::OldRealm;
 
     fn open(self) -> Self {
         self
@@ -680,8 +694,9 @@ impl Timeline for Realm {
 
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
         let tradition = self.lands[0].customs.tradition;
-        let gods = with_gods(&self.lands[0]);
-        let mut past = Realm::found_among(self.seed, tradition, self.road.roads, gods);
+        let (gods, ties) = (with_gods(&self.lands[0]), self.lands[0].bonds());
+        let past = Realm::found_among(self.seed, tradition, self.road.roads, gods);
+        let mut past = past.with_ties(ties);
         let since = self.lands[0].works.since;
         past.build_after(since);
         // Commands to different lands at one tick do not touch each other.
@@ -721,6 +736,7 @@ impl Timeline for Realm {
                     && w.customs.tradition == self.lands[0].customs.tradition
                     && w.works.since == self.lands[0].works.since
                     && w.gods.is_some() == self.has_gods()
+                    && w.ties.is_some() == self.lands[0].ties.is_some()
                     && w.events.iter().all(|e| {
                         e.kind
                             .far_cause()
@@ -805,6 +821,7 @@ fn references_resolve(world: &World) -> bool {
         && memories_are_possible(world)
         && works_are_possible(world)
         && gods_are_possible(world)
+        && world.ties.as_ref().is_none_or(|t| t.is_possible(world))
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -900,6 +917,9 @@ fn works_are_possible(world: &World) -> bool {
                 Mark::Store => true,
             },
             EventKind::StoreBurned { grams } => grams > 0,
+            EventKind::FeudBegan { with }
+            | EventKind::FeudTakenUp { with }
+            | EventKind::FeudEnded { with, .. } => with.index() < world.households.len(),
             _ => true,
         })
 }
@@ -966,6 +986,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
 /// does. The first file of many had worlds of version 8.
 pub(crate) fn read_world(bytes: &[u8], version: u32) -> Result<World, SaveError> {
     let mut world: World = match version {
+        BEFORE_TIES => crate::parts::read::<before_ties::OldWorld>(bytes)?.into(),
         VERSION => crate::parts::read(bytes)?,
         found => return Err(SaveError::Version { found }),
     };

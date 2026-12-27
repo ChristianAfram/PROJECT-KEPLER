@@ -290,9 +290,16 @@ impl Counts {
 
     /// `neglected` is a work that stands and that nobody has the time for.
     fn keep_up(&mut self, index: usize, neglected: bool, pressed: bool, labour: &mut i64) {
-        let work = self.works.built[index];
+        let work = &self.works.built[index];
         let mut condition = work.condition;
         let day = self.tick / DAY + index as i64;
+        let worn =
+            matches!(self.log.get(work.event), Some(e) if matches!(e.told, Told::Worn { .. }));
+        // Most of what stands is as good as new, on most days.
+        if work.stands() && !neglected && condition == WHOLE && day % w::WEAR_DAYS != 0 && !worn {
+            return;
+        }
+        let work = *work;
         let points = |every: i64| i32::from(day % every == 0);
         match work.stage {
             Stage::Ruined => return,
@@ -316,8 +323,6 @@ impl Counts {
         let condition = condition.max(0);
         self.works.built[index].condition = condition;
         let (kind, nth) = (work.kind, work.nth as u8);
-        let worn =
-            matches!(self.log.get(work.event), Some(e) if matches!(e.told, Told::Worn { .. }));
         let told = if condition == 0 {
             Told::Ruined { work: kind, nth }
         } else if work.stands() && !worn && condition < SOUND {

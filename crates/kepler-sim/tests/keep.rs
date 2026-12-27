@@ -1,6 +1,8 @@
 //! A world of many in a file: what is read is what was written, and goes on as if it
 //! had never been away.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -14,7 +16,7 @@ use kepler_sim::planet::Planet;
 use kepler_sim::rules::Rules;
 use kepler_sim::save::{Archive, SaveError, Saved};
 use kepler_sim::settlements::{Life, Order};
-use kepler_sim::{Sim, planet};
+use kepler_sim::{Bonds, Sim, planet};
 use proptest::prelude::*;
 
 const NOTHING: Vec<String> = Vec::new();
@@ -23,10 +25,10 @@ const PAYLOAD_AT: usize = 8 + 4 + 32;
 
 static PLANET: LazyLock<Planet> = LazyLock::new(|| Planet::new(SEED));
 
-/// The one founding of these gates. Ties between people come in here, by the switch
-/// `KEPLER_TIES`, as soon as a world of many can be founded with them.
+/// The one founding of these gates, with ties between people as `KEPLER_TIES` says.
 fn begun(gods: WithGods, rules: Rules) -> Continent {
-    Continent::by(PLANET.clone(), gods, rules).expect("room for four villages")
+    let begun = Continent::by(PLANET.clone(), gods, rules).expect("room for four villages");
+    begun.with_ties(common::bonds())
 }
 
 /// By way of the bytes of a file, on so many threads.
@@ -61,12 +63,8 @@ fn same(a: &Continent, b: &Continent) {
 
 /// What a player does to a world in 60 years: looks, walks about within a month, uses
 /// powers, leaves, comes back, and looks at another one. `at` is called at every stop.
-fn a_life(
-    (gods, rules): (WithGods, Rules),
-    threads: usize,
-    mut at: impl FnMut(&mut Continent),
-) -> Continent {
-    let mut now = begun(gods, rules);
+fn a_life(first: &Continent, threads: usize, mut at: impl FnMut(&mut Continent)) -> Continent {
+    let mut now = first.clone();
     at(&mut now);
     now.advance_months(5, threads);
     at(&mut now);
@@ -94,14 +92,14 @@ fn a_life(
     now
 }
 
-fn is_the_same_life(gods: WithGods, rules: Rules) -> Continent {
-    let never = a_life((gods, rules), 4, |_| {});
-    if gods == WithGods::Off {
+fn is_the_same_life(first: &Continent) -> Continent {
+    let never = a_life(first, 4, |_| {});
+    if !never.card().gods {
         assert!(never.villages().len() > 5, "nothing was founded");
     }
     let mut stops = 0;
     for threads in [1, 4] {
-        let kept = a_life((gods, rules), threads, |now| {
+        let kept = a_life(first, threads, |now| {
             let again = read_back(now, threads);
             same(now, &again);
             *now = again;
@@ -117,12 +115,12 @@ fn is_the_same_life(gods: WithGods, rules: Rules) -> Continent {
 
 #[test]
 fn a_world_that_was_saved_goes_on_as_if_it_had_not_been() {
-    is_the_same_life(WithGods::Off, Rules::default());
+    is_the_same_life(&begun(WithGods::Off, Rules::default()));
 }
 
 #[test]
 fn a_world_with_gods_that_was_saved_goes_on_as_if_it_had_not_been() {
-    is_the_same_life(WithGods::On, Rules::default());
+    is_the_same_life(&begun(WithGods::On, Rules::default()));
 }
 
 #[test]
@@ -131,9 +129,28 @@ fn a_world_by_the_rules_on_trial_goes_on_as_if_it_had_not_been_saved() {
         moves: true,
         goods: true,
     };
-    let lived = is_the_same_life(WithGods::Off, rules);
+    let lived = is_the_same_life(&begun(WithGods::Off, rules));
     assert!(!lived.moves().went.is_empty(), "nobody moved");
     assert!(!lived.goods().shops.is_empty(), "nothing was sold");
+}
+
+/// As people are founded in version 1.3.
+#[test]
+fn a_world_with_gods_and_ties_that_was_saved_goes_on_as_if_it_had_not_been() {
+    let first = begun(WithGods::On, Rules::default()).with_ties(Bonds::On);
+    let strangers = first.clone().with_ties(Bonds::Off);
+    assert_ne!(first.hash(), strangers.hash());
+    let now = is_the_same_life(&first);
+    assert!(now.bonds() == Bonds::On && now.villages().len() > 4);
+    for village in now.villages().iter().filter(|v| v.over.is_none()) {
+        let mut seen = now.clone();
+        seen.apply(Order::Look(village.id));
+        let Life::Full(sim) = &seen.villages()[village.id.index()].life else {
+            panic!("somebody looks");
+        };
+        let ties = sim.world().ties.as_ref().expect("they have ties");
+        assert!(!ties.all().is_empty(), "{} are strangers", village.id);
+    }
 }
 
 /// Hundreds of years on, with villages that fell empty.

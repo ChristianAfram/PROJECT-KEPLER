@@ -31,7 +31,7 @@ use crate::settlements::{Settlement, Settlements};
 /// file has as well.
 ///
 /// 1: before villages had names and annals. They get them when it is read.
-/// 2: before there were rules on trial. Nobody lives by them.
+/// 2: before there were rules on trial and ties. Nobody lives by them or has any.
 pub const VERSION: u32 = 3;
 pub const MAGIC: [u8; 8] = *b"KEPLERPL";
 
@@ -212,7 +212,11 @@ impl Continent {
             goods,
             reach: Reach::default(),
         };
-        let sound = continent.card() == card && continent.is_possible();
+        let now = Card {
+            worlds: card.worlds,
+            ..continent.card()
+        };
+        let sound = now == card && continent.is_possible();
         if !sound {
             return Err(SaveError::Corrupt);
         }
