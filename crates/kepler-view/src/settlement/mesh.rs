@@ -279,6 +279,19 @@ impl Shell {
         }
     }
 
+    pub fn vertices(&self) -> usize {
+        self.at.len()
+    }
+
+    /// How damp the vertices from `first` on are, 0..=1, by where they are.
+    /// The colour's alpha carries it as what is dry of them, see
+    /// `scans/built.wesl`; the built material is opaque.
+    pub fn damp_since(&mut self, first: usize, damp: impl Fn(Vec3) -> f32) {
+        for (at, colour) in self.at.iter().zip(&mut self.colour).skip(first) {
+            colour[3] = 1.0 - damp(Vec3::from(*at)).clamp(0.0, 1.0);
+        }
+    }
+
     /// Add another shell, moved into place.
     pub fn place(&mut self, other: &Shell, to: Transform) {
         let first = self.at.len() as u32;
