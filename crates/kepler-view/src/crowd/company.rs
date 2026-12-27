@@ -34,7 +34,15 @@ fn direction(from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
 pub(super) fn keep(world: &World, free: &BTreeSet<PersonId>, spots: &mut BTreeMap<PersonId, Spot>) {
     let Some(ties) = &world.ties else { return };
     let house = |id: PersonId| world.person(id).household;
-    let at_feud = |a: PersonId, b: PersonId| ties.feud_between(world, house(a), house(b)).is_some();
+    // Most feuds of a long history are over.
+    let open = ties.feuds.iter().filter(|f| f.is_open());
+    let feuds: BTreeSet<_> = open
+        .flat_map(|f| {
+            let [a, b] = f.heads.map(house);
+            [(a, b), (b, a)]
+        })
+        .collect();
+    let at_feud = |a: PersonId, b: PersonId| feuds.contains(&(house(a), house(b)));
 
     let mut pairs = Vec::new();
     for &a in free {
@@ -86,7 +94,8 @@ pub(super) fn keep(world: &World, free: &BTreeSet<PersonId>, spots: &mut BTreeMa
         taken.extend([a, b]);
     }
 
-    let idle: Vec<PersonId> = free.iter().copied().collect();
+    let has_a_feud = |p: &PersonId| feuds.iter().any(|(a, _)| *a == house(*p));
+    let idle: Vec<PersonId> = free.iter().copied().filter(has_a_feud).collect();
     for (n, &b) in idle.iter().enumerate() {
         let foes: Vec<[f32; 2]> = idle[..n]
             .iter()

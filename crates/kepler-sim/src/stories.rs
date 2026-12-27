@@ -632,7 +632,7 @@ impl<'w> Log<'w> {
         if let Some(ended) = feud.ended.map(|e| self.event(e)) {
             events.push((KEY, ended.id));
             if let EventKind::FeudEnded { by, .. } = ended.kind
-                && by != FeudEnd::HouseEnded
+                && matches!(by, FeudEnd::Marriage | FeudEnd::Hardship | FeudEnd::Gift)
             {
                 turn = ended.id;
                 weight += if by == FeudEnd::Marriage { 40 } else { 25 };
@@ -1319,6 +1319,14 @@ impl<'a> Teller<'a> {
                 FeudEnd::HouseEnded => {
                     "the feud was over, for one side had nobody left to carry it".to_string()
                 }
+                FeudEnd::NotTakenUp => {
+                    "the feud was over, for nobody who was left took it up".to_string()
+                }
+                FeudEnd::LetGo => {
+                    "one who carried the feud had come under one roof with another, and let \
+                     this one go"
+                        .to_string()
+                }
             },
             (EventKind::IdeaPassedOver { work }, Some(a), Some(b)) => {
                 let (a, b) = (self.who(a, t), self.whom(b, t));
@@ -1659,6 +1667,10 @@ pub(crate) fn between(world: &World, event: &Event) -> String {
                 FeudEnd::Hardship => "ended in a hardship that struck both",
                 FeudEnd::Gift => "ended when one helped the other",
                 FeudEnd::HouseEnded => "ended, for nobody was left to carry it on",
+                FeudEnd::NotTakenUp => "ended, for nobody who was left took it up",
+                FeudEnd::LetGo => {
+                    "was let go, for one who carried it had come under one roof with another feud"
+                }
             };
             format!("the feud between {home} and {with} {how}")
         }
