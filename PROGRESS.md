@@ -204,6 +204,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 129 | 27 December 11:10 UTC: second usage limit (09:20 to 10:50), all twelve agents resumed with their state; uncommitted work scanned, nothing suspicious; courting mend of 1.3 read: courtship apart from friendship, only between two free adults | - | - | next check-in 16:05 UTC |
 | 130 | Pace of the planet (`m7/pace` 0223f26, all green) | opus | high | **done.** E1 passes too by the agent's numbers: 1,000 settlements, 1,000 years in 443 s on GitHub's newer and 574 s on its older machine (600), 1,031 MB (2,000). W3 on the older machine 111 to 114 s: little reserve, bonds will add about 7 s |
 | 131 | M8 package 1, crafts born of need (`m8/crafts`, save version 12) | opus | high | running |
+| 132 | Living one life: people answer by their own situation (`m9/lifeview` b49eff2) | sonnet | medium | accepted: answers without a reason 0.6 % (limit 10), reasons call the answer in 82 %, before asking 62 % (aim 75); refusals 20 to 52 %, friends 83 %, strangers 24 %. The agent's numbers. Polish round running: how minors are named, poses, stories in the list |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
