@@ -36,7 +36,7 @@ use kepler_sim::road::Identity;
 use kepler_sim::save::{self, Archives, Diff, TRUNK};
 use kepler_sim::valley::Valley;
 use kepler_sim::{
-    Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, WithGods, World,
+    Bonds, Command, EventId, Homeland, PersonId, Realm, Roads, Sim, Tradition, WithGods, World,
 };
 
 use crate::moving::{Leave, time_is_seen};
@@ -502,7 +502,16 @@ pub fn world_in(homeland: Homeland, seed: u64, moment: Moment) -> Sim {
 
 /// The same, with or without gods.
 pub fn world_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Sim {
-    let mut sim = Sim::found_among(homeland, seed, Tradition::Living, gods);
+    world_bound(homeland, seed, moment, gods, Bonds::Off)
+}
+
+/// The land as a player founds it, where people make friends, love and feud.
+pub fn new_world(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Sim {
+    world_bound(homeland, seed, moment, gods, Bonds::On)
+}
+
+fn world_bound(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods, ties: Bonds) -> Sim {
+    let mut sim = Sim::found_among(homeland, seed, Tradition::Living, gods).with_ties(ties);
     moment.reach(&mut sim, Sim::advance, |sim| is_dry(sim.world()));
     sim
 }
@@ -515,7 +524,23 @@ pub fn realm_in(homeland: Homeland, seed: u64, moment: Moment) -> Realm {
 
 /// The same, with or without gods.
 pub fn realm_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Realm {
-    let mut realm = Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
+    realm_bound(homeland, seed, moment, gods, Bonds::Off)
+}
+
+/// The four lands as a player founds them, where people make friends, love and feud.
+pub fn new_realm(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Realm {
+    realm_bound(homeland, seed, moment, gods, Bonds::On)
+}
+
+fn realm_bound(
+    homeland: Homeland,
+    seed: u64,
+    moment: Moment,
+    gods: WithGods,
+    ties: Bonds,
+) -> Realm {
+    let realm = Realm::found_among(seed, Tradition::Living, Roads::Open, gods);
+    let mut realm = realm.with_ties(ties);
     let run = |realm: &mut Realm, ticks| realm.advance_on(THREADS, ticks);
     moment.reach(&mut realm, run, |realm| is_dry(realm.land(homeland)));
     realm
@@ -524,6 +549,24 @@ pub fn realm_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_world_founded_to_be_played_always_has_ties() {
+        let moment = || Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        for gods in [WithGods::On, WithGods::Off] {
+            for land in Homeland::ALL {
+                let sim = new_world(land, 1, moment(), gods);
+                assert!(sim.world().ties.is_some(), "{land} alone");
+            }
+            let realm = new_realm(Homeland::Snow, 1, moment(), gods);
+            assert!(realm.lands().iter().all(|w| w.ties.is_some()));
+        }
+    }
 
     #[test]
     fn real_time_maps_to_sim_time() {

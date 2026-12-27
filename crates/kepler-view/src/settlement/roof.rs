@@ -19,8 +19,28 @@ const LIFT_M: f32 = 0.06;
 
 const RAFTER: Surf = Surf::new(Scan::Planks, 1.6, [1.0, 0.95, 0.9]);
 const UNDERSIDE: Surf = Surf::new(Scan::Planks, 2.0, [0.55, 0.5, 0.45]);
-const MOSS: Vec3 = Vec3::new(0.52, 0.82, 0.34);
-const MOSS_ON_TILE: Vec3 = Vec3::new(0.34, 1.5, 0.9);
+/// How damp a covering is, 0..=1: at the eave, the gain from the ridge to the
+/// eave, and what a house nobody mends adds. `scans/built.wesl` grows the moss.
+const DAMP_AT_RIDGE: f32 = 0.1;
+const DAMP_TO_EAVE: f32 = 0.75;
+const DAMP_RUIN: f32 = 0.45;
+/// A great roof dries better than a cottage's.
+const DAMP_GREAT: f32 = 0.6;
+/// How much of the eaves' damp the patches along it gather or lose.
+const DAMP_PATCHES: f32 = 0.35;
+
+/// `down` is the share of the way from the ridge to the eave.
+fn damp(down: f32, ruin: bool, great: bool, patch: f32) -> f32 {
+    let low = down.clamp(0.0, 1.0).powf(2.0);
+    let mut damp = DAMP_AT_RIDGE + DAMP_TO_EAVE * low * (1.0 + DAMP_PATCHES * patch);
+    if great {
+        damp *= DAMP_GREAT;
+    }
+    if ruin {
+        damp += DAMP_RUIN;
+    }
+    damp.clamp(0.0, 1.0)
+}
 
 #[derive(Clone, Copy)]
 pub struct Roof {
@@ -99,32 +119,11 @@ impl Roof {
         })
     }
 
-    /// Weathering of the covering at a place: patches, streaks and moss.
+    /// Soft differences of tone across the covering. No finer than its
+    /// vertices can carry: what is finer is the shader's work.
     fn tint(&self, x: f32, d: f32, front: f32) -> Vec3 {
-        // On a great roof the patches are as large as it is, not as a tile.
-        let broad = self.great();
-        let (scale, streak) = if broad { (0.35, 0.0) } else { (1.0, 0.10) };
-        let patch = 1.0
-            + 0.16 * noise(x * 0.7 * scale + self.seed, d * 0.7 * scale + front * 9.0)
-            + streak * noise(x * 3.1, d * 0.45);
-        let mut tint = Vec3::splat(patch);
-        // Moss gathers low down and on the back, more on a house nobody mends.
-        let damp = noise(x * 0.9 * scale + 31.0 * front, d * 0.9 * scale + self.seed);
-        let from_ridge = if broad { 0.02 } else { 0.06 };
-        let threshold = if self.ruin {
-            -0.15
-        } else {
-            0.72 - from_ridge * d
-        };
-        let moss = ((damp - threshold) * 2.5).clamp(0.0, 1.0);
-        // Red clay needs more green than straw does to read as mossed.
-        let hue = if self.cover == Cover::Tile {
-            MOSS_ON_TILE
-        } else {
-            MOSS
-        };
-        tint *= Vec3::ONE.lerp(hue, moss);
-        tint
+        let scale = if self.great() { 0.35 } else { 0.55 };
+        Vec3::splat(1.0 + 0.07 * noise(x * scale + self.seed, d * scale + front * 9.0))
     }
 
     /// Longer than any cottage's.
@@ -132,7 +131,17 @@ impl Roof {
         self.half_x > 6.5
     }
 
+    /// Say how damp every vertex added since `first` is, by how low it sits.
+    fn soak(&self, shell: &mut Shell, first: usize) {
+        shell.damp_since(first, |p| {
+            let down = 1.0 - (p.y - self.wall) / self.rise.max(0.1);
+            let patch = noise(p.x * 0.8 + self.seed, p.z * 0.8);
+            damp(down, self.ruin, self.great(), patch)
+        });
+    }
+
     pub fn build(&self, shell: &mut Shell) {
+        let first = shell.vertices();
         for front in [1.0, -1.0] {
             let s = self.slope(front);
             match self.cover {
@@ -147,6 +156,7 @@ impl Roof {
             Cover::Thatch => self.thatch_ridge(shell),
             Cover::Shingle | Cover::Tile => self.ridge_and_barge(shell),
         }
+        self.soak(shell, first);
     }
 
     fn thatch(&self, shell: &mut Shell, s: Slope) {
@@ -259,7 +269,7 @@ impl Roof {
                 // Every piece of a course has slipped its own little way.
                 let slip = |c: usize| 0.045 * (hash(c as i32 + k as i32 * 97, 5) - 0.5);
                 let (l0, l1) = (low + slip(i), low + slip(i + 1));
-                let spread = if self.great() { 0.1 } else { 0.28 };
+                let spread = if self.great() { 0.07 } else { 0.12 };
                 let own = 1.0 + spread * (hash((i + 131 * k) as i32, s.front as i32) - 0.5);
                 let corner = |x: f32, d: f32, h: f32| {
                     let tint = self.tint(x, d, s.front) * own;
@@ -352,6 +362,7 @@ impl Roof {
 
     /// The same roof as two flat slopes, for far away.
     pub fn build_far(&self, shell: &mut Shell) {
+        let first = shell.vertices();
         let thick = match self.cover {
             Cover::Thatch => THATCH_M,
             Cover::Shingle | Cover::Tile => 0.04,
@@ -383,6 +394,24 @@ impl Roof {
                     ],
                     UNDERSIDE.shade(0.3),
                 );
+            }
+        }
+        self.soak(shell, first);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moss_has_the_eaves_and_the_houses_nobody_mends() {
+        assert!(damp(1.0, false, false, 0.0) > 3.0 * damp(0.0, false, false, 0.0));
+        assert!(damp(0.5, true, false, 0.0) > damp(0.5, false, false, 0.0) + 0.3);
+        assert!(damp(1.0, false, true, 0.0) < damp(1.0, false, false, 0.0));
+        for down in [-1.0, 0.0, 0.3, 1.0, 2.0] {
+            for patch in [-1.0, 1.0] {
+                assert!((0.0..=1.0).contains(&damp(down, true, false, patch)));
             }
         }
     }

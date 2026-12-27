@@ -22,7 +22,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::WindowCloseRequested;
 use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::save::{Archives, SaveError, Saved, TRUNK};
-use kepler_sim::{Homeland, Realm, Roads, Tradition, WithGods};
+use kepler_sim::{Bonds, Homeland, Realm, Roads, Tradition, WithGods};
 
 use super::{Held, THREADS, Timeline};
 use crate::notebook::{self, Lines};
@@ -280,7 +280,8 @@ impl Worlds {
         };
         self.start(words, move |done| {
             let mut realm =
-                Realm::found_among(wish.seed, Tradition::Living, Roads::Open, wish.gods);
+                Realm::found_among(wish.seed, Tradition::Living, Roads::Open, wish.gods)
+                    .with_ties(Bonds::On);
             for year in 0..wish.past {
                 realm.advance_on(THREADS, YEAR);
                 tell(done, year + 1, wish.past);

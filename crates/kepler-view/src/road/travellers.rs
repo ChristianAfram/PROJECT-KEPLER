@@ -332,6 +332,7 @@ pub(super) fn walk(
                 dress: &walker.dress,
                 size: walker.size,
                 seen: true,
+                posture: crowd::Posture::Upright,
             };
             scene.place(&pose, shape);
 

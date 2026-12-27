@@ -53,6 +53,16 @@ use sun::{Look, elevation_deg, smooth};
 const CONTRAST: f32 = 1.24;
 /// Gain of the darkest tones, so that deep shade reaches towards black.
 const SHADE: f32 = 0.82;
+/// Under rain the eye does not open as far as under a dry grey sky, in exposure
+/// steps, and the wet shows its darks: more contrast.
+const RAIN_EV: f32 = 0.55;
+const RAIN_CONTRAST: f32 = 0.14;
+/// A faint light behind what is looked at, at night only, so that people and
+/// roofs stand out against the dark by their edges: its strength in lux, how far
+/// to the side of the far end of the view it stands (radians) and how high.
+const RIM_LUX: f32 = 95.0;
+const RIM_SIDE: f32 = 0.7;
+const RIM_HIGH: f32 = 0.42;
 /// How quickly weather on screen catches up with the sim, 1/s.
 const EASE: f32 = 1.8;
 /// Speeds between which the night is gradually lifted.
@@ -60,7 +70,7 @@ const RACING: (f32, f32) = (5.0, 100.0);
 /// Haze per metre: clear air, extra under full cloud, extra in pouring rain.
 const HAZE_CLEAR: f32 = 2.6e-5;
 const HAZE_CLOUD: f32 = 1.6e-5;
-const HAZE_RAIN: f32 = 3.0e-4;
+const HAZE_RAIN: f32 = 5.0e-4;
 /// The atmosphere is stretched by this, which thins the blue veil over distant
 /// land to suit a valley that is looked at from tens of kilometres away.
 const AIR_STRETCH: f32 = 11.0;
@@ -105,6 +115,16 @@ struct Sun;
 
 #[derive(Component)]
 struct Moon;
+
+#[derive(Component)]
+struct Rim;
+
+/// Towards the rim light of a camera that looks along `forward`.
+fn rim_direction(forward: Vec3) -> Vec3 {
+    let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::NEG_Z);
+    let turned = Quat::from_rotation_y(RIM_SIDE) * flat;
+    (turned + Vec3::Y * RIM_HIGH).normalize()
+}
 
 fn ease(time: Res<Time<Real>>, timeline: Res<Timeline>, mut mood: ResMut<Mood>) {
     let weather = &timeline.world().weather;
@@ -180,6 +200,15 @@ fn spawn_lights(mut commands: Commands, mut media: ResMut<Assets<ScatteringMediu
         },
         Transform::default(),
     ));
+    commands.spawn((
+        Rim,
+        DirectionalLight {
+            color: Color::linear_rgb(0.5, 0.66, 1.0),
+            illuminance: 0.0,
+            ..default()
+        },
+        Transform::default(),
+    ));
 }
 
 fn dress_camera(mut commands: Commands, camera: Single<Entity, With<MainCamera>>) {
@@ -205,6 +234,8 @@ fn horizon(look: &Look, cloud: f32) -> Vec3 {
     Vec3::new(0.006, 0.010, 0.022).lerp(lit, look.day)
 }
 
+type RimOnly = (With<Rim>, Without<Sun>, Without<Moon>);
+
 fn light(
     timeline: Res<Timeline>,
     screen: Option<Res<Screen>>,
@@ -212,6 +243,8 @@ fn light(
     mut mood: ResMut<Mood>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<Moon>)>,
     mut moon: Single<(&mut DirectionalLight, &mut Transform), (With<Moon>, Without<Sun>)>,
+    mut rim: Single<(&mut DirectionalLight, &mut Transform), RimOnly>,
+    eye: Single<&Transform, (With<MainCamera>, Without<DirectionalLight>)>,
     mut ambient: ResMut<GlobalAmbientLight>,
     camera: Single<(&mut Exposure, &mut ColorGrading), With<MainCamera>>,
 ) {
@@ -232,16 +265,21 @@ fn light(
     moon_light.shadow_maps_enabled = towards_sun.y <= 0.0 && look.moon_lux > 0.0;
     moon_at.look_to(-towards_moon, Vec3::Y);
 
+    let (rim_light, rim_at) = &mut *rim;
+    rim_light.illuminance = if look.moon_lux > 0.0 { RIM_LUX } else { 0.0 };
+    rim_at.look_to(-rim_direction(*eye.forward()), Vec3::Y);
+
     ambient.color = colour(look.fill_colour);
     ambient.brightness = look.fill;
 
     let (mut exposure, mut grading) = camera.into_inner();
     grading.global.exposure = -DARK_EV * (1.0 - rig.light());
-    grading.midtones.contrast = CONTRAST;
+    let wet = rain::share(mood.rain_um_h) * look.day;
+    grading.midtones.contrast = CONTRAST + RAIN_CONTRAST * wet;
     grading.shadows.gain = SHADE;
     grading.global.post_saturation = look.saturation;
     grading.global.temperature = look.temperature;
-    exposure.ev100 = look.ev100;
+    exposure.ev100 = look.ev100 + RAIN_EV * wet;
 }
 
 /// Light on the clouds, from the sky on their tops and on their bases.
@@ -257,7 +295,7 @@ fn cloud_light(towards: Vec3, look: &Look, grey: f32, rain: f32) -> (Vec3, Vec3,
     let direct = low * 1.1 * smooth(-5.0, 3.0, elevation) * (1.0 - 0.75 * grey);
     let moon = Vec3::new(0.022, 0.030, 0.052) * (1.0 - look.day) * (1.0 - grey);
     let dark = 1.0 - 0.5 * rain;
-    let night = Vec3::new(0.007, 0.010, 0.022);
+    let night = Vec3::new(0.012, 0.017, 0.035);
     let above = Vec3::new(0.40, 0.50, 0.72)
         .lerp(Vec3::new(0.52, 0.48, 0.64), 0.6 * look.golden)
         .lerp(Vec3::new(0.66, 0.69, 0.74), grey)
@@ -430,6 +468,15 @@ mod tests {
         assert!(covered(0.4) < covered(0.95) && covered(0.95) > 0.7);
         assert!((covered(0.4) - 0.4).abs() < 0.08, "{}", covered(0.4));
         assert!(haze_density(0.95, 3_000.0) > 4.0 * haze_density(0.2, 0.0));
+    }
+
+    #[test]
+    fn the_rim_light_stands_beyond_what_is_looked_at() {
+        for forward in [Vec3::NEG_Z, Vec3::new(1.0, -0.8, 0.3), Vec3::NEG_Y] {
+            let from = rim_direction(forward.normalize());
+            let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::NEG_Z);
+            assert!(from.dot(flat) > 0.5 && from.y > 0.2, "{from}");
+        }
     }
 
     #[test]

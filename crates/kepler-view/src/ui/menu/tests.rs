@@ -962,3 +962,17 @@ fn a_new_world_has_gods_unless_the_player_says_no() {
         assert_eq!(timeline.world().gods.is_some(), gods);
     }
 }
+
+#[test]
+fn a_new_world_always_has_friendships_and_feuds() {
+    for wish in [WithGods::On, WithGods::Off] {
+        let mut game = Game::on(Screen::Title);
+        game.press(Do::NewWorld);
+        game.press(Do::Gods(wish));
+        game.press(Do::Found);
+        game.settle();
+        let timeline = game.app.world().resource::<Timeline>();
+        let realm = timeline.realm().expect("four lands");
+        assert!(realm.lands().iter().all(|w| w.ties.is_some()));
+    }
+}
