@@ -72,6 +72,8 @@ enum Onward {
 struct Join {
     way: Vec<DVec2>,
     onward: Onward,
+    /// How wide the water is that it comes to, kilometres; none if that is the sea.
+    wide: Option<f64>,
 }
 
 /// The valley of one site, laid on the planet.
@@ -188,6 +190,7 @@ impl Dale {
             joins: [(); 2].map(|()| Join {
                 way: Vec::new(),
                 onward: Onward::Brook,
+                wide: None,
             }),
             passes: false,
             lesser: Vec::new(),
@@ -230,7 +233,32 @@ impl Dale {
         dale.join(&close(&course, STEP_KM));
         dale.end_in_water(terrain);
         dale.gather(terrain);
+        dale.measure(terrain);
         dale
+    }
+
+    /// How wide the planet's rivers are where the valley's is joined to them.
+    fn measure(&mut self, terrain: &Terrain) {
+        let wide = [0, 1].map(|end: usize| {
+            let join = &self.joins[end];
+            let to = join.way[join.way.len() - 1];
+            let far = |k: &u32| {
+                let way = &terrain.rivers[*k as usize].way;
+                let parts = way.windows(2).map(|w| {
+                    let (a, b) = (self.local(w[0]), self.local(w[1]));
+                    let t = (to - a).dot(b - a) / (b - a).length_squared().max(1e-18);
+                    a.lerp(b, t.clamp(0.0, 1.0)).distance(to)
+                });
+                parts.fold(f64::MAX, f64::min)
+            };
+            let met = self.main.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+            matches!(join.onward, Onward::Up | Onward::Down)
+                .then(|| met.map(|k| terrain.rivers[*k as usize].width_km()))
+                .flatten()
+        });
+        for (join, wide) in self.joins.iter_mut().zip(wide) {
+            join.wide = wide;
+        }
     }
 
     /// Whether a point is this valley's to bend.
@@ -292,6 +320,7 @@ impl Dale {
                 self.joins[end] = Join {
                     way: self.bend(from, way, to, to.normalize() + 0.7 * along),
                     onward: [Onward::Up, Onward::Down][end],
+                    wide: None,
                 };
             }
             return;
@@ -327,7 +356,11 @@ impl Dale {
                 continue;
             };
             let way = self.bend(own[end].0, own[end].1, to, way_there);
-            self.joins[end] = Join { way, onward };
+            self.joins[end] = Join {
+                way,
+                onward,
+                wide: None,
+            };
         }
     }
 
@@ -872,12 +905,16 @@ impl<'a> Round<'a> {
             out.push(own);
             for join in &dale.joins {
                 let brook = join.onward == Onward::Brook;
-                for part in thinned(&join.way) {
+                // As wide at its end as the river it comes to.
+                let outer = join.wide.map_or(1.0, |wide| wide * narrow / WIDTH_KM);
+                for (k, part) in thinned(&join.way).enumerate() {
                     let hold = dale.hold(part[part.len() / 2].length());
+                    // Along the way, as a neighbour's ground may end it within the ring.
+                    let gone = (k * PART + part.len() / 2) as f64 / join.way.len() as f64;
                     let thin = if brook {
                         narrow * hold
                     } else {
-                        mix(1.0, narrow, hold)
+                        mix(narrow, outer, smooth(0.0, 0.8, gone))
                     };
                     out.push(River::new(dale.flow, m3_s, place(part), thin));
                 }
@@ -947,11 +984,14 @@ impl<'a> Round<'a> {
     }
 }
 
+/// Steps of a line that have one width.
+const PART: usize = 4;
+
 /// A line in short parts that meet, each of which has one width.
 fn thinned(line: &[DVec2]) -> impl Iterator<Item = &[DVec2]> {
     (0..line.len().saturating_sub(1))
-        .step_by(4)
-        .map(|k| &line[k..(k + 5).min(line.len())])
+        .step_by(PART)
+        .map(|k| &line[k..(k + PART + 1).min(line.len())])
 }
 
 /// The points of a river's way and some between them.

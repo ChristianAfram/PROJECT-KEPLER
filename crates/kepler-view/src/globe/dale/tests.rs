@@ -141,6 +141,12 @@ fn world_the_river_meets_the_valleys_within_a_metre() {
                     site.id,
                     join.onward
                 );
+                // As wide on both sides; brooks may run into it there as well.
+                let wide = rivers.iter().filter(|r| far(to, r) < 0.001);
+                let mut wide: Vec<f64> = wide.map(River::width_km).collect();
+                wide.sort_by(|a, b| b.total_cmp(a));
+                let leap = (wide[0] - wide[1]) * 1_000.0;
+                assert!(leap < 12.0, "{:?}: {leap} m wider at {to}", site.id);
             }
         }
     }
