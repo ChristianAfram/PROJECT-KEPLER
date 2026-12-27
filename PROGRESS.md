@@ -202,6 +202,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 127 | Trees, third round: leaf sizes, tall crowns, winter twigs, the other lands | opus | high | running |
 | 128 | W3 on `m7/pace` 0223f26, measured by the orchestrator on the idle machine, 27 December 11:08 UTC, twice | - | - | **PASS: 91.4 and 88.1 s** (limit 113.2; base 127.7), CPU 302 and 291 s, 430 MB, hash 3a4edadcbf1acfbe, audit clean. E1 still open, runs on GitHub |
 | 129 | 27 December 11:10 UTC: second usage limit (09:20 to 10:50), all twelve agents resumed with their state; uncommitted work scanned, nothing suspicious; courting mend of 1.3 read: courtship apart from friendship, only between two free adults | - | - | next check-in 16:05 UTC |
+| 130 | Pace of the planet (`m7/pace` 0223f26, all green) | opus | high | **done.** E1 passes too by the agent's numbers: 1,000 settlements, 1,000 years in 443 s on GitHub's newer and 574 s on its older machine (600), 1,031 MB (2,000). W3 on the older machine 111 to 114 s: little reserve, bonds will add about 7 s |
+| 131 | M8 package 1, crafts born of need (`m8/crafts`, save version 12) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
@@ -220,5 +222,5 @@ That version is used and nobody repeats the refused step. The saves of released 
 
 **When `m7/down` is merged:** keep its hooks in `globe/many/{living,runner,tests,mod,draw,panels}.rs` and `globe/hud.rs` (bba7609, a86e12d); nobody else sets `Visibility` on the roots of `OfGlobe` panels.
 
-**Save versions are given out here:** 8 gods, 9 ties between people (1.3), 10 tales and lives (`m9/one`), 11 bonds between settlements (`m8/bonds`). Event kinds are appended in the same order. Recorded saves in `tests/data` come from `m6/both` as they are.
+**Save versions are given out here:** 8 gods, 9 ties between people (1.3), 10 tales and lives (`m9/one`), 11 bonds between settlements (`m8/bonds`), 12 crafts (`m8/crafts`). Event kinds are appended in the same order. Recorded saves in `tests/data` come from `m6/both` as they are.
 **Joining milestone 7:** `m7/all` = keep, found, pace, belief, 1.3 (the saving agent, from 27 December); then light, trees, people, the second half of the descent.
