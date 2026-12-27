@@ -32,6 +32,7 @@ use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::found::{Why, Wish};
 use crate::coarse::goods::FAIR_DAYS;
 use crate::gods::WithGods;
+use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
@@ -73,6 +74,16 @@ pub struct Continent {
     goods: Goods,
     /// Follows from the ways. Forgotten when they change.
     reach: Reach,
+}
+
+/// Two who marry: one goes to live where the other stays.
+struct Match {
+    from: SettlementId,
+    to: SettlementId,
+    goes: u32,
+    stays: u32,
+    /// In which it lies where they will live.
+    land: Homeland,
 }
 
 impl Continent {
@@ -237,8 +248,37 @@ impl Continent {
     /// eldest first and the nearest village first. She goes to him if there is room for
     /// two, else he to her.
     fn marry_between(&mut self, crew: &mut Crew) {
+        let matches = self.find_matches(crew);
+        let wed = self.villages.pairwise(
+            crew,
+            matches.iter().map(|m| (m.from, m.to)).collect(),
+            |n, from, to| {
+                let m = &matches[n];
+                let party = from.wed_away(m.goes, m.land);
+                if let Some((party, creed)) = party {
+                    to.wed_here(party, creed.as_ref(), m.stays);
+                    return true;
+                }
+                false
+            },
+        );
+        let mut moved = vec![(0u16, 0u16); self.villages().len()];
+        for (m, _) in matches
+            .iter()
+            .zip(wed)
+            .filter(|(_, wed)| *wed == Some(true))
+        {
+            moved[m.from.index()].0 += 1;
+            moved[m.to.index()].1 += 1;
+        }
+        self.villages.each(crew, moved, |village, (went, came)| {
+            village.tell_weddings(went, came);
+        });
+    }
+
+    fn find_matches(&self, crew: &mut Crew) -> Vec<Match> {
         let mut seekers = self.villages.see(crew, Settlement::seekers);
-        let mut moved = vec![(0u16, 0u16); seekers.len()];
+        let mut matches = Vec::new();
         for hers in 0..seekers.len() {
             let site = self.villages()[hers].site;
             for woman in std::mem::take(&mut seekers[hers][0]) {
@@ -257,25 +297,19 @@ impl Continent {
                     (his, hers, man.number, woman.number)
                 };
                 let id = |n: usize| SettlementId(n as u32);
-                let land = self
-                    .planet
-                    .site(self.villages()[to].site)
-                    .map(|s| s.homeland);
-                let Some(land) = land else { continue };
-                let party = self
-                    .villages
-                    .get_mut(id(from))
-                    .and_then(|v| v.wed_away(goes, land));
-                if let (Some((party, creed)), Some(to)) = (party, self.villages.get_mut(id(to))) {
-                    to.wed_here(party, creed.as_ref(), stays);
-                    moved[from].0 += 1;
-                    moved[to.id.index()].1 += 1;
-                }
+                let Some(site) = self.planet.site(self.villages()[to].site) else {
+                    continue;
+                };
+                matches.push(Match {
+                    from: id(from),
+                    to: id(to),
+                    goes,
+                    stays,
+                    land: site.homeland,
+                });
             }
         }
-        self.villages.each(crew, moved, |village, (went, came)| {
-            village.tell_weddings(went, came);
-        });
+        matches
     }
 
     /// A place keeps its hills and its river, whoever settles there and when.

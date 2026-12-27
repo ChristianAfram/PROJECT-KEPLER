@@ -308,26 +308,34 @@ pub(super) fn given_name(counts: &Counts, soul: &Soul) -> String {
 }
 
 /// The entry about those they came with, by the first number of them. Whoever came
-/// later has a higher number, so the search goes back only until the first who are
-/// older here.
+/// later has a higher number, so half of the history is ruled out at each step.
 fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
     let nth = number.checked_sub(UNSEEN)?;
     let entries = counts.log.entries();
-    let came = entries.iter().enumerate().rev().find_map(|(n, entry)| {
-        let (first, heads) = match entry.told {
-            Told::WedHere { heads, first }
-            | Told::Came {
-                heads,
-                back: 0,
-                first,
-                ..
-            } => (first, u32::from(heads)),
-            Told::CameFrom { heads, first, .. } => (first, heads),
-            _ => return None,
-        };
-        (first <= nth).then_some((first, heads, EventId(n as u32)))
-    });
-    let (first, heads, event) = came?;
+    let arrival = |entry: &Entry| match entry.told {
+        Told::WedHere { heads, first }
+        | Told::Came {
+            heads,
+            back: 0,
+            first,
+            ..
+        } => Some((first, u32::from(heads))),
+        Told::CameFrom { heads, first, .. } => Some((first, heads)),
+        _ => None,
+    };
+    let (mut from, mut to, mut last) = (0, entries.len(), None);
+    while from < to {
+        let middle = usize::midpoint(from, to);
+        let mut later = entries[middle..to].iter().zip(middle..);
+        match later.find_map(|(entry, n)| Some((arrival(entry)?, n))) {
+            Some(((first, heads), n)) if first <= nth => {
+                last = Some((first, heads, EventId(n as u32)));
+                from = n + 1;
+            }
+            _ => to = middle,
+        }
+    }
+    let (first, heads, event) = last?;
     (nth < first + heads).then_some((first, event))
 }
 
