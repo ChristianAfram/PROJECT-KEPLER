@@ -23,7 +23,7 @@ use crate::clock::{Date, MONTH, Tick};
 use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Mark, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
 use crate::events::{EventKind, EventLog};
-use crate::gods::{Beliefs, Gods, WithGods};
+use crate::gods::{self, Beliefs, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
@@ -53,7 +53,8 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-/// Version 9 brought [`World::ties`], which no older world has.
+/// Version 9 brought [`World::ties`], which no older world has, and weighs losses of
+/// faith (`gods::read_old`).
 /// Version 10 brought [`World::tales`] and [`World::lives`], which no older world has.
 pub const VERSION: u32 = 10;
 const BEFORE_ROADS: u32 = 4;
@@ -241,7 +242,7 @@ pub struct DiffRow {
 /// A world of one land, and all four, as an older version wrote them. The parts
 /// that came later are left empty.
 macro_rules! written_by {
-    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
+    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($(#[$how:meta])? $there:ident: $has:ty),* }) => {
         mod $module {
             use super::*;
 
@@ -270,7 +271,7 @@ macro_rules! written_by {
                 months: Vec<MonthRow>,
                 tally: MonthTally,
                 events: EventLog,
-                $($there: $has,)*
+                $($(#[$how])? $there: $has,)*
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
@@ -315,7 +316,12 @@ macro_rules! written_by {
 written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } {});
 written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers });
 written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works });
-written_by!(before_ties [serde(default)] { ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works, gods: Option<Gods> });
+written_by!(before_ties [serde(deserialize_with = "gods::read_old_beliefs")] { ties: Option<Ties>, tales: Option<Tales>, lives: Option<Lives> } {
+    powers: Powers,
+    works: Works,
+    #[serde(deserialize_with = "gods::read_old")]
+    gods: Option<Gods>
+});
 written_by!(before_myths [serde(default)] { tales: Option<Tales>, lives: Option<Lives> } { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> });
 
 /// Read an archive in which every world is still an `Old`. One from before there
@@ -950,7 +956,7 @@ fn works_are_possible(world: &World) -> bool {
                 Mark::Work(index) => (index as usize) < works.built.len(),
                 Mark::Store => true,
             },
-            EventKind::StoreBurned { grams } => grams > 0,
+            EventKind::StoreBurned { grams } | EventKind::FoodShared { grams } => grams > 0,
             EventKind::FeudBegan { with }
             | EventKind::FeudTakenUp { with }
             | EventKind::FeudEnded { with, .. } => with.index() < world.households.len(),
@@ -1562,7 +1568,7 @@ mod tests {
     #[test]
     fn a_fire_that_cannot_have_been_is_refused() {
         type Forgery = fn(&mut World);
-        let forgeries: [Forgery; 4] = [
+        let forgeries: [Forgery; 5] = [
             |w| {
                 w.works.burnt.push(Burnt {
                     plot: 0,
@@ -1588,6 +1594,7 @@ mod tests {
                 )
             },
             |w| forged(w, EventKind::StoreBurned { grams: -1 }),
+            |w| forged(w, EventKind::FoodShared { grams: 0 }),
         ];
         for (i, forge) in forgeries.iter().enumerate() {
             let mut archive = Archive::new(busy());

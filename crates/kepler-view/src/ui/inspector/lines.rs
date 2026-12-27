@@ -226,34 +226,37 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use kepler_sim::clock::YEAR;
-    use kepler_sim::{Bonds, Homeland, Sim, Tradition, WithGods};
+    use kepler_sim::{Bonds, Homeland, Sim, Tradition, WithGods, World};
 
     use super::*;
+
+    fn residents_close_to(world: &World, id: PersonId) -> Vec<(PersonId, TieKind, i32)> {
+        let all = close_to(world, id).into_iter();
+        all.filter(|(to, ..)| world.person(*to).is_resident())
+            .collect()
+    }
 
     #[test]
     fn lines_lead_to_those_close_warm_or_cold_and_go_with_the_page() {
         let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
         let mut sim = sim.with_ties(Bonds::On);
-        sim.advance(30 * YEAR);
-        let world = sim.world();
-        let resident = |id: &PersonId| world.person(*id).is_resident();
-        let close = |id: PersonId| {
-            let all = close_to(world, id).into_iter();
-            all.filter(|(to, ..)| resident(to)).collect::<Vec<_>>()
-        };
-        let cold = |id: &PersonId| close(*id).iter().any(|c| c.1 == TieKind::Grudge);
-        let warm = |id: &PersonId| close(*id).iter().any(|c| c.1 != TieKind::Grudge);
-        // With no figures everybody is at their house, and no line leads to one
-        // under the same roof.
-        let apart = |id: &PersonId| {
-            let home = |id: PersonId| world.person(id).household;
-            close(*id).iter().all(|c| home(c.0) != home(*id))
-        };
-        let mut all = world.residents.iter().copied();
-        let one = all
-            .find(|id| cold(id) && warm(id) && apart(id))
-            .expect("somebody with both");
-        let expected: Vec<(PersonId, bool)> = close(one)
+        // Until somebody has both a warm tie and a grudge, and none under one roof.
+        let one = (30..60).find_map(|year| {
+            sim.advance(year * YEAR - sim.world().tick);
+            let world = sim.world();
+            let mut all = world.residents.iter().copied();
+            all.find(|id| {
+                let close = residents_close_to(world, *id);
+                let home = |id: PersonId| world.person(id).household;
+                // With no figures everybody is at their house, and no line leads to
+                // one under the same roof.
+                close.iter().any(|c| c.1 == TieKind::Grudge)
+                    && close.iter().any(|c| c.1 != TieKind::Grudge)
+                    && close.iter().all(|c| home(c.0) != home(*id))
+            })
+        });
+        let one = one.expect("somebody with both");
+        let expected: Vec<(PersonId, bool)> = residents_close_to(sim.world(), one)
             .iter()
             .map(|c| (c.0, c.1 != TieKind::Grudge))
             .collect();

@@ -15,6 +15,7 @@ use crate::events::EventKind;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::life;
 use crate::people::{Household, MAX, Occupation};
+use crate::systems::demography;
 use crate::valley::Valley;
 use crate::world::World;
 
@@ -47,12 +48,13 @@ impl std::str::FromStr for Bonds {
     }
 }
 
-/// Most ties somebody has to others. The weakest gives way to a new one.
+/// Most people somebody has ties to besides kin. The weakest gives way to a new one;
+/// kin are kin, however many others there are.
 pub const MOST_TIES: usize = 12;
 
-/// Warmth, both ways, that makes friends of two people, and lovers of two who
-/// are free to marry.
+/// Warmth, both ways, that makes friends of two people.
 pub(crate) const FRIENDS_AT: i32 = 500;
+/// Warmth that courting alone has to gather to make lovers of two.
 pub(crate) const LOVE_AT: i32 = 220;
 /// Warmth from which somebody bears a grudge, and at which they are ready to
 /// declare a feud: the proud sooner.
@@ -90,6 +92,20 @@ pub struct Tie {
     pub since: Tick,
     /// How they first came to know each other.
     pub met: EventId,
+}
+
+/// What two people have gathered by courting, apart from all else they are to each
+/// other. Only two grown people who are free and no close kin court, so what they
+/// lived through before both were grown is never part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Courtship {
+    /// The lower number first.
+    pub pair: [PersonId; 2],
+    pub warmth: i32,
+    pub since: Tick,
+    /// What first brought them together so, and what did last.
+    pub began: EventId,
+    pub latest: EventId,
 }
 
 /// Up to four traits that somebody is born with and passes on.
@@ -178,6 +194,8 @@ impl Feud {
 pub struct Ties {
     /// By `from`, then `to`. No pair twice.
     list: Vec<Tie>,
+    /// By pair. No pair twice.
+    courting: Vec<Courtship>,
     /// In the order in which they were declared. None leaves the list.
     pub feuds: Vec<Feud>,
     /// By `PersonId`.
@@ -213,6 +231,7 @@ impl Ties {
     pub(crate) fn of_strangers(&self) -> Self {
         Self {
             list: Vec::new(),
+            courting: Vec::new(),
             feuds: Vec::new(),
             natures: self.natures.clone(),
             greeted: self.greeted,
@@ -240,6 +259,16 @@ impl Ties {
 
     pub fn warmth(&self, from: PersonId, to: PersonId) -> i32 {
         self.get(from, to).map_or(0, |t| t.warmth)
+    }
+
+    /// All who court, by pair.
+    pub fn courting(&self) -> &[Courtship] {
+        &self.courting
+    }
+
+    pub fn courtship(&self, a: PersonId, b: PersonId) -> Option<&Courtship> {
+        let at = self.courts(a, b).ok()?;
+        self.courting.get(at)
     }
 
     pub fn nature(&self, person: PersonId) -> Nature {
@@ -292,6 +321,45 @@ impl Ties {
 
     // ---- writing -----------------------------------------------------------
 
+    fn courts(&self, a: PersonId, b: PersonId) -> Result<usize, usize> {
+        let pair = [a.min(b), a.max(b)];
+        self.courting.binary_search_by_key(&pair, |c| c.pair)
+    }
+
+    /// Two who may court have come closer by it.
+    pub(crate) fn court(&mut self, a: PersonId, b: PersonId, by: i32, why: EventId, now: Tick) {
+        match self.courts(a, b) {
+            Ok(at) => {
+                let known = &mut self.courting[at];
+                known.warmth = (known.warmth + by).min(MAX);
+                known.latest = why;
+            }
+            Err(at) => self.courting.insert(
+                at,
+                Courtship {
+                    pair: [a.min(b), a.max(b)],
+                    warmth: by,
+                    since: now,
+                    began: why,
+                    latest: why,
+                },
+            ),
+        }
+    }
+
+    /// Nobody courts any more who may not, nor loves whom they are not married to.
+    pub(crate) fn part(&mut self, now: Tick, may: impl Fn(PersonId, PersonId) -> bool) {
+        self.courting.retain(|c| may(c.pair[0], c.pair[1]));
+        let loves = self.list.iter_mut().filter(|t| t.kind == TieKind::Love);
+        for tie in loves.filter(|t| !may(t.from, t.to)) {
+            (tie.kind, tie.why, tie.since) = (TieKind::Known, tie.met, now);
+        }
+    }
+
+    pub(crate) fn stop_courting(&mut self, person: PersonId) {
+        self.courting.retain(|c| !c.pair.contains(&person));
+    }
+
     fn place(&self, from: PersonId, to: PersonId) -> Result<usize, usize> {
         self.list
             .binary_search_by_key(&(from, to), |t| (t.from, t.to))
@@ -331,12 +399,35 @@ impl Ties {
     }
 
     fn keep_most(&mut self, from: PersonId) {
-        let ties = self.of(from);
-        if ties.len() > MOST_TIES
-            && let Some(weakest) = ties.iter().min_by_key(|t| (t.warmth.abs(), t.to))
+        let others = || self.of(from).iter().filter(|t| t.kind != TieKind::Kin);
+        if others().count() > MOST_TIES
+            && let Some(weakest) = others().min_by_key(|t| (t.warmth.abs(), t.to))
             && let Ok(at) = self.place(from, weakest.to)
         {
             self.list.remove(at);
+        }
+    }
+
+    /// `from` finds kin in `to`, unless there is a tie already.
+    pub(crate) fn add_kin(
+        &mut self,
+        from: PersonId,
+        to: PersonId,
+        warmth: i32,
+        why: EventId,
+        now: Tick,
+    ) {
+        if let Err(at) = self.place(from, to) {
+            let tie = Tie {
+                from,
+                to,
+                warmth,
+                kind: TieKind::Kin,
+                why,
+                since: now,
+                met: why,
+            };
+            self.list.insert(at, tie);
         }
     }
 
@@ -357,6 +448,7 @@ impl Ties {
     /// Nobody feels anything for the dead any more, nor they for anybody.
     pub(crate) fn drop_all_of(&mut self, person: PersonId) {
         self.list.retain(|t| t.from != person && t.to != person);
+        self.stop_courting(person);
     }
 
     /// A month goes by in which nothing renews what people feel. `at_home` says
@@ -387,6 +479,10 @@ impl Ties {
         }
         self.list
             .retain(|t| t.warmth != 0 || t.kind == TieKind::Kin);
+        self.courting.retain_mut(|c| {
+            c.warmth -= A_MONTH;
+            c.warmth > 0
+        });
         self.natures = natures;
     }
 
@@ -406,7 +502,10 @@ impl Ties {
                 .flatten()
                 .all(|p| *p < world.land.home_plots)
             && pairs().zip(pairs().skip(1)).all(|(a, b)| a < b)
-            && of_one.all(|ties| ties.len() <= MOST_TIES)
+            && of_one.all(|ties| {
+                let others = ties.iter().filter(|t| t.kind != TieKind::Kin);
+                others.count() <= MOST_TIES
+            })
             && self.list.iter().all(|t| {
                 t.from != t.to
                     && [t.from, t.to].into_iter().all(person)
@@ -419,6 +518,17 @@ impl Ties {
                     && (-MAX..=MAX).contains(&t.warmth)
             })
             && self.feuds.iter().all(|f| self.can_be(world, f))
+            && self.courting.windows(2).all(|c| c[0].pair < c[1].pair)
+            && self.courting.iter().all(|c| {
+                c.pair[0] < c.pair[1]
+                    && c.pair.into_iter().all(person)
+                    && (1..=MAX).contains(&c.warmth)
+                    && past(c.since)
+                    && [c.began, c.latest]
+                        .iter()
+                        .all(|e| world.events.get(*e).is_some())
+                    && demography::may_court(world, c.pair, c.since)
+            })
     }
 
     /// Whether what a tie is called has an event that says so of these two.
@@ -516,8 +626,8 @@ impl Tie {
 
 // ---- what a tie decides ----------------------------------------------------
 
-/// Warmth, both ways together, from which a bride looks at nobody else.
-const COURTED: i32 = 150;
+/// Warmth of courting from which a bride looks at nobody else.
+const COURTED: i32 = 75;
 /// What love counts for beyond its warmth.
 const FOR_LOVE: i32 = 400;
 /// Coldness, both ways together, from which two do not marry.
@@ -546,9 +656,11 @@ pub(crate) fn suitor(
             .flatten()
     };
     let in_love = |m: PersonId| between(m).any(|t| t.kind == TieKind::Love);
+    // Friendship, however old, makes nobody a suitor. Only courting does.
+    let courted = |m: PersonId| ties.courtship(bride, m).map_or(0, |c| c.warmth);
     let drawn_to = |m: PersonId| {
-        let warmth: i32 = between(m).map(|t| t.warmth).sum();
-        warmth + if in_love(m) { FOR_LOVE } else { 0 }
+        let cold: i32 = between(m).map(|t| t.warmth.min(0)).sum();
+        cold + 2 * courted(m) + if in_love(m) { FOR_LOVE } else { 0 }
     };
     let home = |p: PersonId| world.person(p).household;
     let barred = |m: PersonId| {
@@ -557,9 +669,11 @@ pub(crate) fn suitor(
     };
     let open = || suitors.iter().copied().filter(|m| !barred(*m));
     let dearest = open().max_by_key(|m| (drawn_to(*m), std::cmp::Reverse(*m)))?;
-    if drawn_to(dearest) >= COURTED {
-        let why = between(dearest).max_by_key(|t| (t.kind == TieKind::Love, t.warmth));
-        return Some((dearest, why.map(|t| t.why)));
+    if drawn_to(dearest) >= 2 * COURTED {
+        let love = between(dearest).find(|t| t.kind == TieKind::Love);
+        let courtship = ties.courtship(bride, dearest);
+        let why = love.map(|t| t.why).or(courtship.map(|c| c.latest));
+        return Some((dearest, why));
     }
     if !barred(drawn) {
         return Some((drawn, None));
@@ -718,9 +832,16 @@ mod tests {
         assert_eq!(choose(&world), Some((one, None)));
 
         let mut close = world.clone();
-        feel(&mut close, other, bride, 200, warm);
+        let ties = close.ties.as_mut().expect("bound");
+        ties.court(other, bride, 100, warm, 0);
         feel(&mut close, bride, one, -100, cold);
         assert_eq!(choose(&close), Some((other, Some(warm))));
+
+        // A friend is no suitor.
+        let mut friends = world.clone();
+        feel(&mut friends, other, bride, 900, warm);
+        feel(&mut friends, bride, other, 900, warm);
+        assert_eq!(choose(&friends), Some((one, None)));
 
         let mut wronged = world.clone();
         feel(&mut wronged, bride, one, 50, warm);
@@ -765,6 +886,27 @@ mod tests {
         feel(&mut both, a, first, 350, cold);
         feel(&mut both, b, first, -400, worse);
         assert_eq!(follow(&both), (second, vec![warm, worse]));
+    }
+
+    #[test]
+    fn whoever_knows_many_still_finds_kin() {
+        let (mut world, _) = village();
+        let [a, b, c, _] = four(&world);
+        let mut ties = world.ties.take().expect("bound");
+        ties.list.retain(|t| t.from != a);
+        for to in (100..).map(PersonId).take(MOST_TIES) {
+            ties.add(a, to, 900, EventId(0), 0);
+        }
+        ties.add_kin(a, b, 200, EventId(0), 0);
+        assert_eq!(ties.get(a, b).map(|t| t.kind), Some(TieKind::Kin));
+        assert_eq!(ties.of(a).len(), MOST_TIES + 1, "nobody gave way to kin");
+        assert!(ties.is_possible(&world));
+        ties.add(a, c, 100, EventId(0), 0);
+        assert!(
+            ties.get(a, c).is_none(),
+            "the coldest of the others gives way"
+        );
+        assert!(ties.get(a, b).is_some());
     }
 
     /// What is wrong, and how it comes to be so.

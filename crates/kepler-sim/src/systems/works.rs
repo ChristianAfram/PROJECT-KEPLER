@@ -485,7 +485,9 @@ struct Lookback {
     thought_of: [Tick; WorkKind::ALL.len()],
 }
 
-fn look_back(world: &World) -> Lookback {
+/// Everything, or only what `who` can know of: what befell the whole village, and what
+/// befell them or their house.
+fn look_back(world: &World, who: Option<PersonId>) -> Lookback {
     let mut back = Lookback {
         lived: Vec::new(),
         thought_of: [-1; WorkKind::ALL.len()],
@@ -510,11 +512,19 @@ fn look_back(world: &World) -> Lookback {
         if let EventKind::IdeaCame { work } = event.kind {
             let last = &mut back.thought_of[work as usize];
             *last = (*last).max(event.tick);
-        } else if let Some(lived) = taught_by(event, drinks) {
+        } else if who.is_none_or(|who| can_know(world, who, event))
+            && let Some(lived) = taught_by(event, drinks)
+        {
             remember(&mut back.lived, (lived, event.tick, event.id));
         }
     }
     back
+}
+
+fn can_know(world: &World, who: PersonId, event: &Event) -> bool {
+    let home = world.person(who).household;
+    let of_all = event.people.is_empty() && event.household.is_none();
+    of_all || event.people.contains(&who) || event.household == Some(home)
 }
 
 fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
@@ -547,13 +557,13 @@ fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
     }
 }
 
-/// The works people would listen to somebody about: a good part of what they need has
-/// been lived through. With the event that says most for each.
-pub(super) fn talked_of(world: &World) -> Vec<(WorkKind, EventId)> {
+/// The works people would listen to `who` about: a good part of what they need has been
+/// lived through, as far as `who` can know. With the event that says most for each.
+pub(super) fn talked_of(world: &World, who: PersonId) -> Vec<(WorkKind, EventId)> {
     if !world.builds() {
         return Vec::new();
     }
-    let back = look_back(world);
+    let back = look_back(world, Some(who));
     let needs = &world.homeland.profile().building.needs;
     let waits = world.works.idea.map(|i| i.kind);
     let open = WorkKind::ALL
@@ -600,7 +610,7 @@ fn think(world: &mut World) {
     if now < SETTLING {
         return;
     }
-    let back = look_back(world);
+    let back = look_back(world, None);
     let latest = back.thought_of.iter().copied().max().unwrap_or(-1);
     if latest >= 0 && now - latest < BETWEEN_IDEAS {
         return;

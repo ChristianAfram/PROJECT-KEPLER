@@ -191,12 +191,14 @@ mod tests {
 
     fn lived() -> &'static Sim {
         static SIM: std::sync::OnceLock<Sim> = std::sync::OnceLock::new();
-        SIM.get_or_init(|| {
-            let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::Off);
-            let mut sim = sim.with_ties(Bonds::On);
-            sim.advance(40 * YEAR);
-            sim
-        })
+        SIM.get_or_init(|| forty_years(7))
+    }
+
+    fn forty_years(seed: u64) -> Sim {
+        let sim = Sim::found_among(Homeland::Valley, seed, Tradition::Living, WithGods::Off);
+        let mut sim = sim.with_ties(Bonds::On);
+        sim.advance(40 * YEAR);
+        sim
     }
 
     fn of(world: &World, selection: Selection) -> Vec<Block> {
@@ -290,7 +292,13 @@ mod tests {
 
     #[test]
     fn a_house_in_a_feud_says_with_whom_since_when_and_why() {
-        let world = lived().world();
+        let has_a_feud = |sim: &Sim| {
+            let ties = sim.world().ties.as_ref().expect("ties");
+            ties.feuds.iter().any(|f| f.is_open())
+        };
+        let sim = (7..=12).map(forty_years).find(has_a_feud);
+        let sim = sim.expect("a feud in one of six valleys");
+        let world = sim.world();
         let ties = world.ties.as_ref().expect("ties");
         let feud = ties.feuds.iter().find(|f| f.is_open()).expect("a feud");
         let homes = feud.heads.map(|h| world.person(h).household);

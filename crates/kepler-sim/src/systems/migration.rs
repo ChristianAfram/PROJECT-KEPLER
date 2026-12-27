@@ -22,6 +22,9 @@
 //! - Who has been lived in goes or stays as they decided: whoever has made up their mind
 //!   to go leaves first (`go_as_decided`), alone if they may, else with their house,
 //!   `LeaveReason::OwnWill`. Where somebody decided to stay their house stays.
+//! - Whoever dreads a god for a deed of the last year (`dread`) and has cause to leave
+//!   is three times as likely to, and cites it. Those who might come, or come home,
+//!   hear of it: the more people live in dread, the fewer do.
 //! - Where roads lead to other lands, `crate::realm` lets more of the hungry go,
 //!   to where they are better off (`driven_out`, `flee`).
 //! - Arriving. Only if nobody was `short` when the run began and the store band
@@ -38,7 +41,8 @@
 //! - Where people have ties, one household a month at most comes home to somebody it is
 //!   close to (`come_home`), once the store is Ample again and nobody here lacks work.
 //!   It asks for no plenty beyond that, and cites the tie too, the store, and if want of
-//!   work drove it out the latest `WorkReturned` since.
+//!   work drove it out the latest `WorkReturned` since, without which it does not come.
+//!   Nobody comes back in the hour in which they left.
 //! - By custom strangers are sent for (these chances rise, and the custom is
 //!   among the causes) or turned away; those who left may always come back.
 //! - Causes of arriving: `Plenty` cites `agriculture.last_harvest` (before the
@@ -52,6 +56,7 @@ use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::customs::CustomKind;
 use crate::dice::Dice;
 use crate::events::{ArriveReason, EventKind, LeaveReason};
+use crate::gods::{Feeling, God, Verdict};
 use crate::homeland::Drinks;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
@@ -105,6 +110,11 @@ const RETURN_SHARE: f64 = 0.6;
 const GOES_ALONG: f64 = 4.0;
 /// Chance per month that one household comes home to people it is close to.
 const HOMECOMING: f64 = 0.35;
+/// Fear of a god, permille, from which people would rather live elsewhere, for how long
+/// after the deed that last raised it, and how much sooner they go if they must anyway.
+const DREADS: i32 = 500;
+const DREADS_FOR: Tick = YEAR;
+const FLEES: f64 = 3.0;
 const MAX_AWAY: Tick = 15 * YEAR;
 const COUPLE_SHARE: f64 = 0.75;
 const MAX_HUNGRY_CAUSES: usize = 2;
@@ -179,13 +189,15 @@ fn leave_hungry(world: &mut World, home: HouseholdId, mouths: i64, dice: &mut Di
         return false;
     }
     let travellers = able(world, home);
+    let dread = dread(world, home);
+    let chance = sooner(hunger_chance(world, home, mouths), dread);
     if !may_travel(world, home, &travellers)
-        || !dice.chance(hunger_chance(world, home, mouths))
+        || !dice.chance(chance)
         || life::house_stays(world, home)
     {
         return false;
     }
-    go_hungry(world, home, short, &travellers);
+    go_hungry(world, home, short, dread, &travellers);
     true
 }
 
@@ -193,6 +205,7 @@ fn go_hungry(
     world: &mut World,
     home: HouseholdId,
     short: EventId,
+    dread: Option<EventId>,
     travellers: &[PersonId],
 ) -> EventId {
     let mut causes = vec![short];
@@ -204,7 +217,51 @@ fn go_hungry(
             .filter_map(|p| world.person(*p).hungry)
             .take(MAX_HUNGRY_CAUSES),
     );
+    causes.extend(dread);
     world.depart(travellers, LeaveReason::Hunger, &causes)
+}
+
+/// Why this house would rather live elsewhere: what the god did that its most
+/// frightened grown member fears it for, if they fear it more than they trust it and
+/// the deed is still fresh. Dread that was only handed down drives nobody away.
+fn dread(world: &World, home: HouseholdId) -> Option<EventId> {
+    let gods = world.gods.as_ref()?;
+    let members = world.household(home).members.iter();
+    let grown = members.filter(|p| world.person(**p).age(world.tick) >= ADULT_AGE);
+    let held = grown.flat_map(|p| God::ALL.map(|god| gods.faith(*p, god)));
+    let afraid = held.flatten().filter_map(|faith| {
+        let why = faith.why(Feeling::Fear);
+        let deed = world.events.get(why.event)?;
+        let blamed = matches!(
+            deed.kind,
+            EventKind::Credited {
+                verdict: Verdict::Blame,
+                ..
+            }
+        );
+        let fresh = why.land == world.homeland && world.tick - deed.tick <= DREADS_FOR;
+        let dreads = faith.fear >= DREADS && faith.fear > faith.trust;
+        (blamed && fresh && dreads).then_some((faith.fear, why.event))
+    });
+    afraid.max().map(|(_, deed)| deed)
+}
+
+fn sooner(chance: f64, dread: Option<EventId>) -> f64 {
+    match dread {
+        Some(_) => (chance * FLEES).min(1.0),
+        None => chance,
+    }
+}
+
+/// Share of the households in which nobody dreads a god: who hears of the others
+/// stays away.
+fn at_peace(world: &World) -> f64 {
+    if world.gods.is_none() {
+        return 1.0;
+    }
+    let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+    let calm = homes.iter().filter(|h| dread(world, **h).is_none()).count();
+    calm as f64 / homes.len().max(1) as f64
 }
 
 /// Households that would go to a better land if they knew one: they have been
@@ -235,7 +292,7 @@ pub(crate) fn flight_chance(world: &World) -> f64 {
 pub(crate) fn flee(world: &mut World, home: HouseholdId) -> Option<(HouseholdId, EventId)> {
     let short = world.household(home).short?;
     let travellers = able(world, home);
-    let left = go_hungry(world, home, short, &travellers);
+    let left = go_hungry(world, home, short, dread(world, home), &travellers);
     Some((world.person(travellers[0]).household, left))
 }
 
@@ -300,14 +357,16 @@ fn leave_idle(world: &mut World, home: HouseholdId, dice: &mut Dice) {
             .into_iter()
             .filter(|c| *c > workless),
     );
-    if !lone.is_empty() && dice.chance(LONE_LEAVE) {
+    let dread = dread(world, home);
+    causes.extend(dread);
+    if !lone.is_empty() && dice.chance(sooner(LONE_LEAVE, dread)) {
         let goer = ties::goer(world, &lone, *dice.pick(&lone));
         world.depart(&[goer], LeaveReason::NoWork, &causes);
         return;
     }
     let travellers = able(world, home);
     if may_travel(world, home, &travellers)
-        && dice.chance(IDLE_HOUSEHOLD_LEAVE)
+        && dice.chance(sooner(IDLE_HOUSEHOLD_LEAVE, dread))
         && !life::house_stays(world, home)
     {
         world.depart(&travellers, LeaveReason::NoWork, &causes);
@@ -420,7 +479,7 @@ fn arrive(world: &mut World, dice: &mut Dice) {
     let work = ARRIVE_FOR_WORK * idle_land(world);
     let pull = plenty + work;
     let welcome_percent = world.customs.welcome_percent();
-    if !dice.chance(pull * welcome_percent as f64 / 100.0) {
+    if !dice.chance(pull * welcome_percent as f64 / 100.0 * at_peace(world)) {
         return;
     }
     let reason = if dice.chance(plenty / pull) {
@@ -448,30 +507,31 @@ fn come_home(world: &mut World, dice: &mut Dice) {
     }
     let homes = away(world).filter_map(|(_, home)| {
         let left = left_event(world, home)?;
-        let reason = match world.events.get(left)?.kind {
+        let (reason, work) = match world.events.get(left)?.kind {
             EventKind::Left {
                 reason: LeaveReason::Hunger,
-            } => ArriveReason::Plenty,
+            } => (ArriveReason::Plenty, None),
+            // Not before there is work again for somebody who had none.
             EventKind::Left {
                 reason: LeaveReason::NoWork,
-            } => ArriveReason::Work,
+            } => {
+                let since = world.events.iter().rev().take_while(|e| e.id > left);
+                let mut since = since.filter(|e| e.kind == EventKind::WorkReturned);
+                (ArriveReason::Work, Some(since.next()?.id))
+            }
             _ => return None,
         };
         let tie = ties::calls_home(world, world.household(home))?;
-        Some((tie, home, left, reason))
+        Some((tie, home, left, reason, work))
     });
     let dearest = homes.max_by_key(|(tie, home, ..)| (tie.warmth, std::cmp::Reverse(*home)));
-    if let Some((tie, home, left, reason)) = dearest
-        && dice.chance(HOMECOMING)
+    if let Some((tie, home, left, reason, work)) = dearest
+        && dice.chance(HOMECOMING * at_peace(world))
     {
         // What was looked at: that the store is full, and for who found no work that
-        // everybody here has some. Land that lies idle draws strangers, not them.
+        // others here found some. Land that lies idle draws strangers, not them.
         let mut causes = arrival_causes(world, ArriveReason::Plenty);
-        if reason == ArriveReason::Work {
-            let since = world.events.iter().rev().take_while(|e| e.id > left);
-            let mut since = since.filter(|e| e.kind == EventKind::WorkReturned);
-            causes.extend(since.next().map(|e| e.id));
-        }
+        causes.extend(work);
         causes.extend([left, tie.why]);
         // No free plot: they stay away.
         world.come_back(home, reason, &causes);
@@ -617,8 +677,12 @@ fn arrival_causes(world: &World, reason: ArriveReason) -> Vec<EventId> {
 
 /// The households that might still come back, and since when they have been gone.
 fn away(world: &World) -> impl Iterator<Item = (Tick, HouseholdId)> {
-    world.households.iter().filter_map(|h| match h.status {
-        HouseholdStatus::Away { since } if world.tick - since <= MAX_AWAY => {
+    // Who has only just gone is not asked back at once. Worlds without ties do so, to
+    // stay as they were.
+    let latest = world.tick - Tick::from(world.ties.is_some());
+    let gone = move |since: Tick| (world.tick - MAX_AWAY..=latest).contains(&since);
+    world.households.iter().filter_map(move |h| match h.status {
+        HouseholdStatus::Away { since } if gone(since) => {
             let grown = |p: &PersonId| world.person(*p).age(world.tick) >= ADULT_AGE;
             h.members.iter().any(grown).then_some((since, h.id))
         }
@@ -656,9 +720,12 @@ fn left_event(world: &World, home: HouseholdId) -> Option<EventId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::{Command, act};
     use crate::customs::Tradition;
     use crate::events::Event;
-    use crate::people::Occupation;
+    use crate::gods::WithGods;
+    use crate::homeland::Homeland;
+    use crate::people::{MAX, Occupation};
     use crate::sim::Sim;
     use crate::ties::Bonds;
     use crate::valley::Valley;
@@ -1088,6 +1155,10 @@ mod tests {
         let members = w.household(home).members.clone();
         let left = w.depart(&members, LeaveReason::NoWork, &origin);
         w.agriculture.labour_lost = vec![idle];
+        // Work that came before they went is none they could come back to.
+        for _ in 0..48 {
+            assert!(month(&mut w).is_empty());
+        }
         let works = w.emit_household(EventKind::WorkReturned, &origin, HouseholdId(3));
         let come: Vec<Event> = (0..48).flat_map(|_| month(&mut w)).collect();
         let reason = ArriveReason::Work;
@@ -1099,6 +1170,16 @@ mod tests {
             assert!(causes.contains(&cited), "{causes:?}");
         }
         assert!(!causes.contains(&idle), "{causes:?}");
+    }
+
+    #[test]
+    fn nobody_is_asked_back_in_the_hour_in_which_they_left() {
+        let (mut w, [home, _], _) = kin(1);
+        let members = w.household(home).members.clone();
+        w.depart(&members, LeaveReason::Hunger, &[EventId(0)]);
+        assert_eq!(longest_away(&w), None);
+        w.tick += 1;
+        assert_eq!(longest_away(&w).map(|(h, _)| h), Some(home));
     }
 
     #[test]
@@ -1129,5 +1210,71 @@ mod tests {
         }
         let alone = (1_000.0 * IDLE_HOUSEHOLD_LEAVE) as i32;
         assert!((2 * alone..7 * alone).contains(&went), "{went} of 1000");
+    }
+
+    /// A village with gods where everybody has long been out of work. What one of the
+    /// gods did last is blamed on it.
+    fn idle_with_gods(seed: u64) -> (World, EventId) {
+        let sim = Sim::found_among(Homeland::Valley, seed, Tradition::Living, WithGods::On);
+        let mut w = sim.into_world();
+        let homes: Vec<HouseholdId> = w.resident_households().map(|h| h.id).collect();
+        for home in homes {
+            let workless = w.emit_household(EventKind::WorkScarce, &[EventId(0)], home);
+            let household = &mut w.households[home.index()];
+            (household.workless, household.idle_days) = (Some(workless), 10 * IDLE_AFTER_DAYS);
+            let purse = Money::Purse(home);
+            let all = w.money.balance(purse);
+            w.money.transfer(purse, Money::Treasury, all);
+        }
+        let deed = act(&mut w, God::You, Command::Rain { mm: 1 }, &[]);
+        let blamed = w.credit(deed, God::You, Verdict::Blame, &[]);
+        (w, blamed.expect("there are gods"))
+    }
+
+    fn all_dread(w: &mut World, why: EventId) {
+        for p in w.residents.clone() {
+            w.sway(p, God::You, Feeling::Trust, -MAX, why);
+            w.sway(p, God::You, Feeling::Fear, MAX, why);
+        }
+    }
+
+    #[test]
+    fn who_dreads_a_god_goes_sooner_and_says_why() {
+        let (mut calm, mut afraid) = (0, 0);
+        for seed in 1..=20 {
+            let (w, blamed) = idle_with_gods(seed);
+            let gone = |mut w: World| -> Vec<Event> {
+                let events = month(&mut w).into_iter();
+                let left = |e: &Event| matches!(e.kind, EventKind::Left { .. });
+                events.filter(left).collect()
+            };
+            calm += gone(w.clone()).len();
+            let mut dreading = w;
+            all_dread(&mut dreading, blamed);
+            // An old deed drives nobody away any more.
+            let mut later = dreading.clone();
+            later.tick += DREADS_FOR;
+            assert!(gone(later).iter().all(|e| !e.causes.contains(&blamed)));
+            let gone = gone(dreading);
+            assert!(gone.iter().all(|e| e.causes.contains(&blamed)));
+            afraid += gone.len();
+        }
+        assert!(calm > 0 && afraid > 2 * calm, "{afraid} against {calm}");
+    }
+
+    #[test]
+    fn strangers_stay_away_from_a_village_in_dread() {
+        let (mut w, blamed) = idle_with_gods(1);
+        assert_eq!(at_peace(&w), 1.0);
+        let trusts = w.clone();
+        all_dread(&mut w, blamed);
+        assert_eq!(at_peace(&w), 0.0);
+        // Who trusts a god more than they fear it does not dread it.
+        let mut w = trusts;
+        all_dread(&mut w, blamed);
+        for p in w.residents.clone() {
+            w.sway(p, God::You, Feeling::Trust, MAX, blamed);
+        }
+        assert_eq!(at_peace(&w), 1.0);
     }
 }

@@ -30,8 +30,8 @@ const GREAT: usize = 2;
 /// A name that is in so many stories already takes no more: people know one from the
 /// other.
 const EVERYWHERE: usize = 3;
-/// Weight of the last years from which they teach something.
-const LEANS: i64 = 3;
+/// Weight of the last years from which they teach something, in halves of a year.
+const LEANS: i64 = 6;
 
 /// One thing a story can become today, and what makes it possible.
 #[derive(Clone, Debug, PartialEq)]
@@ -388,9 +388,9 @@ pub(super) fn great_name(
 
 /// How many it befell, as those tell it who were not there. If the like of it has
 /// happened since, as many as then, for that is what they have seen. Else more if it was
-/// the doing of somebody great, and only a god reaches all. But fewer if it has a name
-/// in it, for then it is the story of that one, and if nobody is to blame but they
-/// themselves.
+/// the doing of a god, up to all, or of somebody great, up to most: never all, for
+/// whoever did it to the others was not among them. But fewer if it has a name in it,
+/// for then it is the story of that one, and if nobody is to blame but they themselves.
 fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(Crowd, EventId)> {
     let now = tales.get(held.tale)?.telling;
     let everybody_saw = matches!(
@@ -412,7 +412,11 @@ fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(
     }
     let number = match (now.hero, now.doer) {
         (None, Some(Doer::God(_))) => now.number.more(),
-        (None, Some(Doer::Somebody(_))) => now.number.more().filter(|n| *n != Crowd::All),
+        (None, Some(Doer::Somebody(_))) => match now.number {
+            Crowd::Most => None,
+            Crowd::All => Some(Crowd::Most),
+            other => other.more(),
+        },
         _ => now.number.fewer(),
     };
     // A day that everybody saw was never that of one alone.

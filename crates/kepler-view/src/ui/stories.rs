@@ -3,11 +3,14 @@
 //! [`Act::Stories`] or its button opens them, the most remarkable first; a
 //! title opens one in full, with its events, its people and the way to them.
 //! Every word is `kepler_sim::stories`. That walks the whole log, so it is
-//! asked only when the page is opened and when a year ends, then of a copy and
-//! beside the frames. When that is done the news is told of at most [`A_YEAR`]
-//! stories that went on in that year.
+//! asked only when the page is opened and when a year ends, of a copy and
+//! beside the frames. The copy is kept and takes over what is new in the log, a
+//! piece in each frame. Until the page has its answer it says that it looks. When
+//! a year has ended the news is told of at most [`A_YEAR`] stories that went on
+//! in it.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -29,6 +32,8 @@ use crate::space;
 pub const A_YEAR: usize = 2;
 /// Stories listed at first, and added with each step down.
 const PAGE: usize = 12;
+/// Events copied in one frame, which takes well under a millisecond.
+const A_PIECE: usize = 1_000;
 /// How near "Go there" comes, metres.
 const GO_M: f32 = 40.0;
 
@@ -48,14 +53,82 @@ pub(super) enum Want {
 #[derive(Resource, Default)]
 pub(super) struct Wanted(pub(super) Vec<Want>);
 
+/// The world as it is read beside the frames.
+#[derive(Resource, Default)]
+struct Copied {
+    visit: u32,
+    world: Option<Arc<World>>,
+}
+
+impl Copied {
+    /// The copy, once it is up to date. Each call brings it a piece further, unless
+    /// somebody still reads it.
+    fn get(&mut self, timeline: &Timeline) -> Option<Arc<World>> {
+        let world = timeline.world();
+        if self.visit != timeline.visit() {
+            *self = Self {
+                visit: timeline.visit(),
+                world: None,
+            };
+        }
+        let copy = self
+            .world
+            .get_or_insert_with(|| Arc::new(world.without_log()));
+        let is_all = world.bring_up_to_date(Arc::get_mut(copy)?, A_PIECE);
+        is_all.then(|| copy.clone())
+    }
+}
+
+/// Something asked of the log.
+enum Looking<T> {
+    /// It waits for the copy.
+    Copying,
+    Reading(Task<T>),
+}
+
+/// Go on with what is asked, and give the answer when there is one.
+fn go_on<T: Send + 'static>(
+    looking: &mut Option<Looking<T>>,
+    copied: &mut Copied,
+    timeline: &Timeline,
+    read: impl FnOnce(&World) -> T + Send + 'static,
+) -> Option<T> {
+    match looking.as_mut()? {
+        Looking::Copying => {
+            let world = copied.get(timeline)?;
+            let task = AsyncComputeTaskPool::get().spawn(async move { read(&world) });
+            *looking = Some(Looking::Reading(task));
+            None
+        }
+        Looking::Reading(task) => {
+            let answer = block_on(poll_once(task))?;
+            *looking = None;
+            Some(answer)
+        }
+    }
+}
+
 /// The page as it stands.
 #[derive(Resource, Default)]
 struct Tales {
     open: bool,
     /// Asked of the log when the page was opened.
     stories: Vec<Story>,
+    /// The answer, while it is being looked for.
+    looking: Option<Looking<Vec<Story>>>,
     reading: Option<EventId>,
     limit: usize,
+}
+
+impl Tales {
+    /// Open at the list, and ask for it.
+    fn ask(&mut self) {
+        self.stories.clear();
+        self.reading = None;
+        self.limit = PAGE;
+        self.open = true;
+        self.looking = Some(Looking::Copying);
+    }
 }
 
 /// A story the news has yet to tell of.
@@ -74,10 +147,10 @@ pub(super) struct Herald(pub(super) Vec<Fresh>);
 struct Watched {
     at: Option<(u32, i64)>,
     told: BTreeSet<EventId>,
-    /// Until when the log was read for news.
-    read: Tick,
-    /// What went on since then, while it is being looked for.
-    looking: Option<Task<Vec<Fresh>>>,
+    /// Until when the log was read for news, and until when before that.
+    read: [Tick; 2],
+    /// What went on between the two, while it is being looked for.
+    looking: Option<Looking<Vec<Fresh>>>,
 }
 
 #[derive(Component)]
@@ -112,6 +185,7 @@ fn undated(text: &str) -> Option<&str> {
         "And ",
         "That same day ",
         "Within the month ",
+        "Soon after ",
         "That winter ",
         "That spring ",
         "That summer ",
@@ -196,7 +270,12 @@ fn fresh(went_on: Vec<Fresh>, told: &mut BTreeSet<EventId>) -> Vec<Fresh> {
     new
 }
 
-fn herald(timeline: Res<Timeline>, mut watched: ResMut<Watched>, mut herald: ResMut<Herald>) {
+fn herald(
+    timeline: Res<Timeline>,
+    mut copied: ResMut<Copied>,
+    mut watched: ResMut<Watched>,
+    mut herald: ResMut<Herald>,
+) {
     let world = timeline.world();
     if world.ties.is_none() {
         return;
@@ -209,26 +288,25 @@ fn herald(timeline: Res<Timeline>, mut watched: ResMut<Watched>, mut herald: Res
         _ => {
             *watched = Watched {
                 at: Some(at),
-                read: world.tick,
+                read: [world.tick; 2],
                 ..default()
             };
             herald.0.clear();
             return;
         }
     };
-    if let Some(looking) = &mut watched.looking {
-        let Some(went_on) = block_on(poll_once(looking)) else {
+    if watched.looking.is_some() {
+        let since = watched.read[1];
+        let look = move |world: &World| went_on(world, since);
+        let Some(news) = go_on(&mut watched.looking, &mut copied, &timeline, look) else {
             return;
         };
-        watched.looking = None;
-        herald.0.extend(fresh(went_on, &mut watched.told));
+        herald.0.extend(fresh(news, &mut watched.told));
     }
     if at.1 > year {
         watched.at = Some(at);
-        let since = std::mem::replace(&mut watched.read, world.tick);
-        let world = world.clone();
-        let look = async move { went_on(&world, since) };
-        watched.looking = Some(AsyncComputeTaskPool::get().spawn(look));
+        watched.read = [world.tick, watched.read[0]];
+        watched.looking = Some(Looking::Copying);
     }
 }
 
@@ -293,20 +371,16 @@ fn act(
         let mut close = false;
         match want {
             Want::Open => {
-                tales.stories = stories(timeline.world());
-                tales.reading = None;
-                tales.limit = PAGE;
-                if !std::mem::replace(&mut tales.open, true) {
+                if !tales.open {
                     spawn_page(&mut commands);
                 }
+                tales.ask();
             }
             Want::Close => close = true,
             Want::Read(key) => {
                 if !tales.open {
-                    tales.stories = stories(timeline.world());
-                    tales.limit = PAGE;
-                    tales.open = true;
                     spawn_page(&mut commands);
+                    tales.ask();
                 }
                 tales.reading = Some(key);
             }
@@ -329,10 +403,20 @@ fn act(
         if close && tales.open {
             tales.open = false;
             tales.stories.clear();
+            tales.looking = None;
             for page in &pages {
                 commands.entity(page).despawn();
             }
         }
+    }
+}
+
+/// Take the stories as soon as they are found.
+fn found(mut tales: ResMut<Tales>, mut copied: ResMut<Copied>, timeline: Res<Timeline>) {
+    // To wait is no change that the page would have to show.
+    let looking = &mut tales.bypass_change_detection().looking;
+    if let Some(stories) = go_on(looking, &mut copied, &timeline, stories) {
+        tales.stories = stories;
     }
 }
 
@@ -498,7 +582,9 @@ fn refresh(
         return;
     }
     if tales.stories.is_empty() {
-        let none = if world.ties.is_some() {
+        let none = if tales.looking.is_some() {
+            "Looking through what happened here."
+        } else if world.ties.is_some() {
             "Nothing has grown into a story yet. It takes some years."
         } else {
             "This world was made without friendships and feuds, so it has no stories."
@@ -591,6 +677,7 @@ impl Plugin for StoriesPlugin {
             .init_resource::<Wanted>()
             .init_resource::<Herald>()
             .init_resource::<Watched>()
+            .init_resource::<Copied>()
             .init_resource::<Selection>()
             .init_resource::<PointerOnUi>()
             .add_systems(
@@ -600,7 +687,7 @@ impl Plugin for StoriesPlugin {
                         .before(chronicle::Keyed)
                         .before(Phase::Input)
                         .run_if(playing),
-                    act.in_set(Phase::Input),
+                    (found, act).chain().in_set(Phase::Input),
                     (herald, refresh).chain().in_set(Phase::Show),
                 )
                     .run_if(resource_exists::<Timeline>),
@@ -612,6 +699,7 @@ impl Plugin for StoriesPlugin {
 mod tests {
     use super::*;
     use crate::ui::faith::tests::{laid_out_of, rect};
+    use kepler_sim::clock::MONTH;
     use kepler_sim::{Bonds, Homeland, Realm, Roads, Tradition, WithGods};
     use std::sync::OnceLock;
 
@@ -635,7 +723,12 @@ mod tests {
 
     fn want(app: &mut App, want: Want) {
         app.world_mut().resource_mut::<Wanted>().0.push(want);
-        for _ in 0..3 {
+        app.update();
+        while app.world().resource::<Tales>().looking.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        for _ in 0..2 {
             app.update();
         }
     }
@@ -677,10 +770,10 @@ mod tests {
     #[test]
     fn a_preview_tells_how_it_began_its_turn_and_where_it_stands() {
         let realm = lived();
-        let world = realm.land(Homeland::Valley);
-        let all = stories(world);
+        let of_land = |world| stories(world).into_iter().map(move |s| (world, s));
+        let all: Vec<(&World, Story)> = realm.lands().iter().flat_map(of_land).collect();
         let mut answered = false;
-        for story in &all {
+        for (world, story) in &all {
             let told = preview(world, story);
             let has = |n: usize| {
                 let text = story.told[n].text.as_str();
@@ -701,7 +794,11 @@ mod tests {
                 answered = true;
             }
             let span = span(world, story);
-            assert!(span.starts_with("The valley, year "), "{span}");
+            let land = faith::raised(world.homeland.profile().place);
+            assert!(span.starts_with(&format!("{land}, year ")), "{span}");
+            if world.homeland == Homeland::Valley {
+                assert!(span.starts_with("The valley, year "), "{span}");
+            }
             assert_eq!(span.ends_with("still going"), !story.ended);
         }
         assert!(answered, "nothing a rival would not forgive");
@@ -762,6 +859,71 @@ mod tests {
             }
         }
         assert!(news > 0, "silence");
+    }
+
+    /// The frame in which the page opens reads nothing either. It says that it looks,
+    /// and what it is asked for in the meantime is not forgotten.
+    #[test]
+    fn the_page_looks_for_its_stories_beside_the_frames() {
+        const LOOKS: &str = "Looking through what happened here.";
+        let mut app = app(1280, 720);
+        let first = stories(app.world().resource::<Timeline>().world()).remove(0);
+        let asked = Want::Read(first.events[0]);
+        app.world_mut().resource_mut::<Wanted>().0.push(asked);
+        app.update();
+        let tales = app.world().resource::<Tales>();
+        assert!(tales.open && tales.looking.is_some() && tales.stories.is_empty());
+        while app.world().resource::<Tales>().looking.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        app.update();
+        app.update();
+        let shown = texts(&mut app);
+        assert!(!shown.iter().any(|t| t == LOOKS), "{shown:?}");
+        assert!(shown.contains(&first.told[0].text), "{shown:?}");
+        // Closed before there is an answer, there is nobody to give it to.
+        app.world_mut().resource_mut::<Wanted>().0.push(Want::Close);
+        app.update();
+        let both = [Want::Open, Want::Close];
+        app.world_mut().resource_mut::<Wanted>().0.extend(both);
+        app.update();
+        let tales = app.world().resource::<Tales>();
+        assert!(!tales.open && tales.looking.is_none() && tales.stories.is_empty());
+    }
+
+    /// The copy that is read grows by a piece in each frame, and what it has of the log
+    /// it keeps. In the end it is the world.
+    #[test]
+    fn no_frame_copies_more_than_a_piece_of_the_log() {
+        let mut timeline = Timeline::of_realm(lived());
+        let mut copied = Copied::default();
+        let mut frames = 0;
+        let log = |copied: &Copied| copied.world.as_ref().map_or(0, |w| w.events.len());
+        for wait in [0, YEAR] {
+            timeline.skip(wait);
+            loop {
+                let before = log(&copied);
+                let copy = copied.get(&timeline);
+                frames += 1;
+                assert!(log(&copied) - before <= A_PIECE);
+                if let Some(copy) = copy {
+                    assert_eq!(*copy, *timeline.world());
+                    break;
+                }
+            }
+        }
+        assert!(frames > 2, "{frames}");
+        // While it is read it stays as it is.
+        let read = copied.get(&timeline).expect("up to date");
+        timeline.skip(MONTH);
+        assert!(copied.get(&timeline).is_none());
+        drop(read);
+        while copied.get(&timeline).is_none() {}
+        // Another land is copied anew.
+        timeline.show(Homeland::Snow);
+        while copied.get(&timeline).is_none() {}
+        assert_eq!(copied.world.as_deref(), Some(timeline.world()));
     }
 
     /// The frame in which a year ends reads nothing: it hands on a copy.

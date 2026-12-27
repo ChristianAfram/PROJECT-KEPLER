@@ -1,8 +1,11 @@
-# Gate S2 takes hours of machine time, so it runs only where its answer can change.
+# Gate S2 takes hours of machine time and is open (B7), so it runs by hand, and on main
+# where its answer can change. By hand on another branch: `gh workflow run`, once this
+# file is on main.
 name: life-lasts
 on:
+  workflow_dispatch:
   push:
-    branches: [main, 'm[0-9]*/**']
+    branches: [main]
     paths:
       - crates/kepler-sim/src/systems/tales**
       - crates/kepler-sim/src/systems/customs**

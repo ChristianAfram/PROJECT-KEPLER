@@ -10,10 +10,13 @@
 //!   - A household that moves in gets to know those next door.
 //!   - The harvest, a season of hunting, fishing or herding and a finished work bring
 //!     those closer who worked side by side: people of one trade next to each other in
-//!     age, those who built in the same weeks, and the unmarried with somebody of
-//!     about their age whom they could marry. Who works in the workshops or the
+//!     age and those who built in the same weeks. Who works in the workshops or the
 //!     woods has no harvest; they grow closer in the same way once a year, because of
 //!     the event that made the later of them one of the trade.
+//!   - On the same days, and when the fields are sown, people of one trade court: two
+//!     who may marry at that hour, so both grown, free and no close kin. It is kept apart from friendship, and it alone leads to
+//!     love and draws a bride. Whoever knew each other as children begins it from
+//!     nothing. It ends when one of them marries or is too old to.
 //!   - `HouseholdShort`: its head asks up to two houses for food, the dearest first,
 //!     else those with most in the pantry and next door. The one asked shares or
 //!     refuses by what they feel, their temper, what they have and how the store
@@ -37,7 +40,7 @@
 //!   none. It ends by a wedding between the houses, unless a stubborn parent casts the
 //!   child out instead; by hunger or fire that struck both; by help in need; when who
 //!   carries it moves into a house that has another; and when nobody is left to carry
-//!   it. The stubborn accept neither help nor a common hardship as a reason.
+//!   it, or nobody who is left takes it up. The stubborn accept neither help nor a common hardship as a reason.
 //! - Fading. What nothing renews fades by two points a month.
 //!
 //! `approximate`: a feud is no violence. Who sleeps at another's after a fire is told
@@ -66,7 +69,18 @@ const SIBLING: i32 = 400;
 const NEXT_DOOR: i32 = 120;
 const A_YEAR_OF_WORK: i32 = 100;
 const BUILT_TOGETHER: i32 = 120;
+/// Of courting, between sowing and harvest or from one to the next.
+const HALF_A_YEAR: i32 = 100;
 const COURTING_UNTIL: i32 = 30;
+/// Those in which people work side by side.
+const TRADES: [Occupation; 6] = [
+    Occupation::Farmer,
+    Occupation::Crafter,
+    Occupation::Woodcutter,
+    Occupation::Hunter,
+    Occupation::Fisher,
+    Occupation::Herder,
+];
 const WEDDED: i32 = 300;
 const FED: i32 = 250;
 const FEEDING: i32 = 80;
@@ -127,6 +141,10 @@ impl World {
         self.ties = match bonds {
             Bonds::Off => None,
             Bonds::On => {
+                let homes = self.households.iter().map(|h| h.id);
+                for home in homes.collect::<Vec<_>>() {
+                    self.wed_grown(home);
+                }
                 let valley = Valley::generate_in(self.homeland, self.seed);
                 Some(Ties::founded(&valley))
             }
@@ -159,6 +177,14 @@ impl System for TiesSystem {
             let world = &*village.world;
             let at_home = |a: PersonId, b| world.person(a).household == world.person(b).household;
             village.ties.fade(world.tick, at_home);
+            let may = |a: PersonId, b: PersonId| {
+                let partners = [a, b].map(|p| world.person(p).partner);
+                let free = partners == [None; 2];
+                // Until the next look a month from now.
+                let soon = world.tick + MONTH;
+                partners[0] == Some(b) || free && demography::may_court(world, [a, b], soon)
+            };
+            village.ties.part(world.tick, may);
         }
         let Village { world, ties } = village;
         world.ties = Some(ties);
@@ -257,10 +283,7 @@ impl Village<'_> {
     fn make_kin(&mut self, a: PersonId, b: PersonId, warmth: i32, why: EventId) {
         let now = self.world.tick;
         for (from, to) in [(a, b), (b, a)] {
-            if self.ties.get(from, to).is_none() {
-                self.ties.add(from, to, warmth, why, now);
-                self.ties.name(from, to, TieKind::Kin, why, now);
-            }
+            self.ties.add_kin(from, to, warmth, why, now);
         }
     }
 
@@ -293,14 +316,20 @@ impl Village<'_> {
                 }
                 self.meet_neighbours(home, event.id);
             }
+            (EventKind::FieldsSown { .. }, _) => {
+                for trade in TRADES {
+                    let hands = self.of_trade(trade);
+                    self.court(&hands, HALF_A_YEAR, event.id);
+                }
+            }
             (EventKind::HarvestDone { .. }, _) => {
-                self.worked(Occupation::Farmer, Some(event.id));
-                self.worked(Occupation::Crafter, None);
-                self.worked(Occupation::Woodcutter, None);
+                self.worked(Occupation::Farmer, event.id, true);
+                self.worked(Occupation::Crafter, event.id, false);
+                self.worked(Occupation::Woodcutter, event.id, false);
             }
             (EventKind::FoodWon { source, .. }, _) if self.first_of_year(event) => {
                 if let Some(trade) = trade(*source) {
-                    self.worked(trade, Some(event.id));
+                    self.worked(trade, event.id, true);
                 }
             }
             (EventKind::WorkFinished { .. }, _) => self.built(event.id),
@@ -451,12 +480,18 @@ impl Village<'_> {
         !this_year.any(|e| matches!(e.kind, EventKind::FoodWon { source: s, .. } if s == source))
     }
 
-    /// Those of one trade next to each other in age worked side by side this year.
-    fn worked(&mut self, trade: Occupation, why: Option<EventId>) {
+    /// Those of one trade next to each other in age worked side by side this year,
+    /// which ends with an event that may be of their own work.
+    fn worked(&mut self, trade: Occupation, year: EventId, own: bool) {
+        let hands = self.of_trade(trade);
+        self.side_by_side(&hands, A_YEAR_OF_WORK, own.then_some(year));
+        self.court(&hands, HALF_A_YEAR, year);
+    }
+
+    fn of_trade(&self, trade: Occupation) -> Vec<PersonId> {
         let of_trade = |p: &&PersonId| self.person(**p).occupation == trade;
-        let hands = self.world.residents.iter().filter(of_trade).copied();
-        let hands: Vec<PersonId> = hands.collect();
-        self.side_by_side(&hands, A_YEAR_OF_WORK, why);
+        let hands = self.world.residents.iter().filter(of_trade);
+        hands.copied().collect()
     }
 
     /// Those who went to the building site in the same weeks, see `works::Crew`.
@@ -471,6 +506,7 @@ impl Village<'_> {
             let hands = self.world.residents.iter().filter(on_site).copied();
             let hands: Vec<PersonId> = hands.collect();
             self.side_by_side(&hands, BUILT_TOGETHER, Some(why));
+            self.court(&hands, BUILT_TOGETHER, why);
         }
     }
 
@@ -484,15 +520,14 @@ impl Village<'_> {
             let why = why.unwrap_or_else(|| self.joined(*a).max(self.joined(b)));
             self.warm(*a, b, warmth, why);
         }
-        self.court(hands, warmth, why);
     }
 
-    /// The unmarried look for each other: each is by the side of the nearest in age
-    /// who is nobody's yet and might one day be theirs.
-    fn court(&mut self, hands: &[PersonId], warmth: i32, why: Option<EventId>) {
+    /// Those who may marry look for each other: each is by the side of the nearest in
+    /// age who is nobody's yet. Nobody else courts or is courted.
+    fn court(&mut self, hands: &[PersonId], warmth: i32, why: EventId) {
         let free = |p: &&PersonId| {
-            let old = self.age(**p) > COURTING_UNTIL;
-            !old && self.person(**p).partner.is_none()
+            let grown = demography::may_marry(self.world, self.person(**p));
+            grown && self.age(**p) <= COURTING_UNTIL
         };
         let mut free: Vec<PersonId> = hands.iter().filter(free).copied().collect();
         while !free.is_empty() {
@@ -503,11 +538,13 @@ impl Village<'_> {
             // Who has begun something goes on with it.
             let dearest = (0..free.len()).filter(|n| suits(&free[*n]));
             let dearest = dearest.max_by_key(|n| {
-                let known = self.ties.warmth(a, free[*n]);
-                (known, Reverse(*n))
+                let known = self.ties.courtship(a, free[*n]);
+                let cold = self.ties.warmth(a, free[*n]).min(0);
+                (cold + known.map_or(0, |c| c.warmth), Reverse(*n))
             });
             if let Some(b) = dearest.map(|n| free.remove(n)) {
-                let why = why.unwrap_or_else(|| self.joined(a).max(self.joined(b)));
+                let now = self.world.tick;
+                self.ties.court(a, b, warmth, why, now);
                 self.warm(a, b, warmth, why);
             }
         }
@@ -541,14 +578,14 @@ impl Village<'_> {
             self.ties.add(*guest, host, SHELTERED, event.id, now);
             self.ties.add(host, *guest, FEEDING, event.id, now);
         }
-        self.one_feud(home, event, [FeudEnd::Gift, FeudEnd::HouseEnded]);
+        self.one_feud(home, event, FeudEnd::Gift);
     }
 
     /// People have moved in together. Enemies under one roof make peace, and who comes
     /// into a house that has a feud lets go of theirs.
-    fn one_feud(&mut self, home: HouseholdId, event: &Event, [own, other]: [FeudEnd; 2]) {
+    fn one_feud(&mut self, home: HouseholdId, event: &Event, under_one_roof: FeudEnd) {
         while let Some(n) = self.ties.feud_between(self.world, home, home) {
-            self.make_peace(n, own, &[event.id]);
+            self.make_peace(n, under_one_roof, &[event.id]);
         }
         let feuds = self.ties.feuds.iter().enumerate();
         let mut of_house: Vec<(bool, usize)> = Vec::new();
@@ -559,7 +596,7 @@ impl Village<'_> {
         }
         of_house.sort_unstable();
         for (_, n) in of_house.into_iter().skip(1) {
-            self.make_peace(n, other, &[event.id]);
+            self.make_peace(n, FeudEnd::LetGo, &[event.id]);
         }
     }
 
@@ -603,7 +640,9 @@ impl Village<'_> {
         let causes = [why, there.met];
         let world = &*self.world;
         let (one, other) = (world.person(a), world.person(b));
-        let may_love = both >= LOVE_AT
+        let courtship = self.ties.courtship(a, b).copied();
+        let courted = courtship.filter(|c| c.warmth.min(both) >= LOVE_AT);
+        let may_love = courted.is_some()
             && demography::may_marry(world, one)
             && demography::may_marry(world, other)
             && demography::may_love(world, one, other);
@@ -618,7 +657,7 @@ impl Village<'_> {
             && (there.kind, back.kind) == (TieKind::Known, TieKind::Known)
             && !has(a, TieKind::Friend)
             && !has(b, TieKind::Friend);
-        if may_love && !(loves(a) && loves(b)) {
+        if let Some(courted) = courted.filter(|_| may_love && !(loves(a) && loves(b))) {
             let (from, to, waited) = if loves(a) {
                 (b, a, there)
             } else {
@@ -627,7 +666,9 @@ impl Village<'_> {
             // Whoever is loved by the one they come to love loves happily.
             let waited = (waited.kind == TieKind::Love).then_some(waited.why);
             let returned = waited.is_some() || !loves(to);
-            let causes: Vec<EventId> = [why].into_iter().chain(waited).chain([there.met]).collect();
+            let causes = [courted.latest].into_iter().chain(waited);
+            let began = Some(courted.began).filter(|e| *e != courted.latest);
+            let causes: Vec<EventId> = causes.chain(began).collect();
             let event = self.log(EventKind::FellInLove { returned }, &causes, [from, to]);
             self.ties.name(from, to, TieKind::Love, event, now);
             if returned && waited.is_none() {
@@ -980,6 +1021,7 @@ impl Village<'_> {
         };
         let now = self.world.tick;
         for (from, to) in [(a, b), (b, a)] {
+            self.ties.stop_courting(from);
             self.ties.add(from, to, WEDDED, event.id, now);
             let loved = self.ties.get(from, to).map(|t| t.kind) == Some(TieKind::Love);
             if !loved {
@@ -999,7 +1041,7 @@ impl Village<'_> {
         if let Some(n) = across {
             self.wed_across(n, a, b, event.id);
         }
-        self.one_feud(home, event, [FeudEnd::Marriage; 2]);
+        self.one_feud(home, event, FeudEnd::Marriage);
     }
 
     /// Whether somebody is of the family of who carries a feud.
@@ -1097,6 +1139,14 @@ impl Village<'_> {
         nearest.map(|(_, p)| p)
     }
 
+    /// Whether anybody grown of the house or the close kin of who is gone lives here.
+    fn leaves_anybody(&self, gone: PersonId) -> bool {
+        self.world.residents.iter().any(|p| {
+            let near = self.house(*p) == self.house(gone) || self.is_of(gone, *p);
+            *p != gone && self.age(*p) >= GROWN && near
+        })
+    }
+
     /// Somebody died or left. Their heir takes up the feud they carried.
     fn pass_on(&mut self, gone: PersonId, why: EventId) {
         let carried = |f: &Feud| f.is_open() && f.heads.contains(&gone);
@@ -1109,7 +1159,12 @@ impl Village<'_> {
             let other = heads[1 - side];
             let heir = self.heir(gone, other, n);
             let Some(heir) = heir else {
-                self.make_peace(n, FeudEnd::HouseEnded, &[why]);
+                let end = if self.leaves_anybody(gone) {
+                    FeudEnd::NotTakenUp
+                } else {
+                    FeudEnd::HouseEnded
+                };
+                self.make_peace(n, end, &[why]);
                 continue;
             };
             let now = self.world.tick;
@@ -1307,8 +1362,12 @@ mod tests {
         with(&mut village(), |v| {
             let [b, a, other] = could_marry(v);
             // B loves somebody and A loves B. Then the other is gone.
-            v.warm(b, other, LOVE_AT, EventId(0));
-            v.warm(a, b, LOVE_AT, EventId(0));
+            let court = |v: &mut Village, a: PersonId, b: PersonId, by: i32, why: EventId| {
+                v.ties.court(a, b, by, why, v.world.tick);
+                v.warm(a, b, by, why);
+            };
+            court(v, b, other, LOVE_AT, EventId(0));
+            court(v, a, b, LOVE_AT, EventId(0));
             let kind = |v: &Village| {
                 let last = v.world.events.iter().last().expect("logged");
                 (last.kind.clone(), last.people.clone(), last.causes.clone())
@@ -1322,7 +1381,7 @@ mod tests {
             let first = v.ties.get(a, b).expect("known").why;
             v.ties
                 .name(b, other, TieKind::Known, EventId(0), v.world.tick);
-            v.warm(a, b, 10, EventId(1));
+            court(v, a, b, 10, EventId(1));
             let returned = true;
             let (second, who, causes) = kind(v);
             assert_eq!(
@@ -1332,6 +1391,28 @@ mod tests {
             assert!(causes.contains(&first), "{causes:?}");
             let kinds = [(a, b), (b, a)].map(|(x, y)| v.ties.get(x, y).expect("known").kind);
             assert_eq!(kinds, [TieKind::Love; 2]);
+        });
+    }
+
+    /// Whoever is close from childhood is a friend and no more, and courts only once
+    /// both are grown.
+    #[test]
+    fn love_comes_of_courting_and_courting_is_for_the_grown() {
+        with(&mut village(), |v| {
+            let [a, b, _] = could_marry(v);
+            v.warm(a, b, 1000, EventId(0));
+            let kind = |v: &Village| v.ties.get(a, b).expect("known").kind;
+            assert_eq!(kind(v), TieKind::Friend);
+            let born = v.person(b).born;
+            v.world.people[b.index()].born = v.world.tick - 18 * YEAR + 1;
+            v.court(&[a, b], 1000, EventId(0));
+            assert!(v.ties.courting().is_empty(), "a day too young");
+            v.world.people[b.index()].born = born;
+            v.court(&[a, b], LOVE_AT - 1, EventId(0));
+            assert_eq!(kind(v), TieKind::Friend);
+            v.court(&[a, b], 1, EventId(1));
+            assert_eq!(kind(v), TieKind::Love);
+            assert_eq!(v.ties.courtship(a, b).map(|c| c.warmth), Some(LOVE_AT));
         });
     }
 
@@ -1378,6 +1459,14 @@ mod tests {
         });
     }
 
+    fn how_it_ended(v: &Village, feud: usize) -> FeudEnd {
+        let ended = v.ties.feuds[feud].ended.expect("over");
+        match v.world.events.get(ended).expect("logged").kind {
+            EventKind::FeudEnded { by, .. } => by,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_house_has_one_feud_at_a_time() {
         with(&mut village(), |v| {
@@ -1395,12 +1484,18 @@ mod tests {
             let married = v.world.events.get(married).expect("logged").clone();
             v.wedding(&married);
             assert_eq!(open(v), [true, false]);
+            assert_eq!(
+                how_it_ended(v, 1),
+                FeudEnd::LetGo,
+                "no wedding between them"
+            );
             // A marries C, with whom they are at feud, and neither parent minds.
             v.world.people[c.index()].household = homes[0];
             let married = v.log(EventKind::Married, &[EventId(0)], [b, c]);
             let married = v.world.events.get(married).expect("logged").clone();
             v.wedding(&married);
             assert_eq!(open(v), [false, false]);
+            assert_eq!(how_it_ended(v, 0), FeudEnd::Marriage);
         });
     }
 
@@ -1422,6 +1517,14 @@ mod tests {
             v.pass_on(parent, EventId(0));
             let open = [0, 1].map(|n: usize| v.ties.feuds[n].is_open());
             assert_eq!(open, [false, true]);
+            assert_eq!(how_it_ended(v, 0), FeudEnd::NotTakenUp, "the heir lives");
+            // The heir dies too, and with them the last of the house.
+            for p in v.world.household(v.house(heir)).members.clone() {
+                v.world.people[p.index()].household = homes[1];
+            }
+            v.world.residents.retain(|p| *p == other || *p == one);
+            v.pass_on(heir, EventId(0));
+            assert_eq!(how_it_ended(v, 1), FeudEnd::HouseEnded);
         });
     }
 

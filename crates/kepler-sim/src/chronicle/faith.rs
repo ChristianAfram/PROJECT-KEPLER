@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Entry, EntryKind, Hunger, Reading, Told, capitalise, here, order_name, plural, tonnes, year,
+    Entry, EntryKind, Hunger, Reading, Told, capitalise, here, order_name, plural, span_words,
+    tonnes, year,
 };
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Command;
@@ -32,7 +33,9 @@ const FEW_GONE: usize = 20;
 /// How soon after a deed the thanks or blame for it are still a story.
 const FRESH: Tick = 2 * MONTH;
 const MOOD_GAP: Tick = 12 * YEAR;
-const SHRINE_GAP: Tick = 15 * YEAR;
+/// What becomes of a shrine within so long of its raising or its fall is one story with
+/// that, and the entry stays open until then.
+const SHRINE_STORY: Tick = 15 * YEAR;
 /// Share of the village, percent, with which it is a god's, and below which it has
 /// turned away again.
 const WON: i32 = 65;
@@ -49,8 +52,9 @@ pub(super) struct Faith {
     share: [Option<i32>; 2],
     /// The share the last word on faith at the end of ten years was about.
     summed: [Option<i32>; 2],
-    /// Shrines that have been told as raised, and when; those that have fallen.
-    raised: BTreeMap<(God, Feeling), Tick>,
+    /// Shrines of which something may yet be told in the same entry.
+    shrines: Vec<((God, Feeling), Entry)>,
+    raised: BTreeSet<(God, Feeling)>,
     fallen: BTreeSet<(God, Feeling)>,
     feasted: BTreeSet<God>,
     /// When an answer was last told, and to what sort of deed.
@@ -64,6 +68,12 @@ pub(super) struct Faith {
     worst_fever: usize,
     /// When a power of a god was last told.
     powers: BTreeMap<(God, &'static str), Tick>,
+}
+
+impl Faith {
+    pub(super) fn open_shrines(&self) -> impl Iterator<Item = &Entry> {
+        self.shrines.iter().map(|(_, entry)| entry)
+    }
 }
 
 /// The god whose doing `event` is, by the log.
@@ -439,12 +449,8 @@ impl Reading {
     }
 
     fn shrine_raised(&mut self, world: &World, event: &Event, of: (God, Feeling), days: i32) {
-        let last = self.faith.raised.get(&of);
-        if last.is_some_and(|t| event.tick < t + SHRINE_GAP) {
-            return;
-        }
         let again = self.faith.fallen.remove(&of);
-        self.faith.raised.insert(of, event.tick);
+        self.faith.raised.insert(of);
         let (who, built_of) = (name(of.0), of.1.name());
         let title = if again {
             format!("A shrine to {who} rises again, year {}", year(event.tick))
@@ -455,6 +461,16 @@ impl Reading {
         let begun = event.causes.first().and_then(|c| world.events.get(*c));
         let why = begun.and_then(|b| because(world, b));
         let why = why.map_or(String::new(), |why| format!(" after {why}"));
+        if let Some((_, entry)) = self.faith.shrines.iter_mut().find(|(o, _)| *o == of) {
+            let later = span_words(event.tick - entry.until);
+            let words = format!("{later} later the village built it anew{why}.");
+            entry.go_on(world, begun.unwrap_or(event), &words);
+            if begun.is_some() {
+                entry.until = event.tick;
+                entry.events.push(event.id);
+            }
+            return;
+        }
         let text = if again {
             format!("On its ruins the village built the shrine of {built_of} to {who} anew{why}.")
         } else {
@@ -468,22 +484,38 @@ impl Reading {
             told.events.push(begun.id);
             told.causes = begun.causes.iter().map(|c| here(world, *c)).collect();
         }
-        self.tell(world, told);
+        self.tell_of_shrine(world, of, told);
     }
 
-    /// Only of a shrine whose raising was told, and once for each telling.
+    /// Only of a shrine that once stood.
     fn shrine_fallen(&mut self, world: &World, event: &Event, of: (God, Feeling)) {
-        if !self.faith.raised.contains_key(&of) || !self.faith.fallen.insert(of) {
+        if !self.faith.raised.contains(&of) || !self.faith.fallen.insert(of) {
+            return;
+        }
+        if let Some((_, entry)) = self.faith.shrines.iter_mut().find(|(o, _)| *o == of) {
+            let later = span_words(event.tick - entry.until);
+            let words = format!("{later} later hardly anybody came any more, and it fell.");
+            entry.go_on(world, event, &words);
             return;
         }
         let (who, built_of) = (name(of.0), of.1.name());
         let title = format!("A shrine to {who} falls, year {}", year(event.tick));
         let text =
             format!("Hardly anybody came any more, and the shrine of {built_of} to {who} fell.");
-        self.tell(
-            world,
-            Told::of(world, EntryKind::Shrine, event, title, text),
-        );
+        let told = Told::of(world, EntryKind::Shrine, event, title, text);
+        self.tell_of_shrine(world, of, told);
+    }
+
+    fn tell_of_shrine(&mut self, world: &World, of: (God, Feeling), mut told: Told) {
+        told.title = self.claim(told.title);
+        self.faith.shrines.push((of, told.entry(world)));
+    }
+
+    pub(super) fn shrines_settled(&mut self, now: Tick) {
+        let settled = |(_, e): &(_, Entry)| now >= e.tick + SHRINE_STORY;
+        while let Some(at) = self.faith.shrines.iter().position(settled) {
+            self.done.push(self.faith.shrines.remove(at).1);
+        }
     }
 
     /// The rival's deed that answers one of the player's, both together.
@@ -708,6 +740,57 @@ mod tests {
             .iter()
             .any(|e| e.kind == kind && e.text.contains(words));
         assert!(found, "no {kind:?} with {words:?}");
+    }
+
+    #[test]
+    fn a_shrine_that_falls_and_rises_is_one_story() {
+        let of_shrines = |apart: Tick| {
+            let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
+            let mut w = sim.into_world();
+            let (shrine, god, built_of) = (0, God::Rival, Feeling::Trust);
+            for rises in [true, false, true] {
+                w.tick += apart;
+                let kind = EventKind::ShrineBegun {
+                    shrine,
+                    god,
+                    built_of,
+                };
+                let ruined = EventKind::ShrineRuined {
+                    shrine,
+                    god,
+                    built_of,
+                };
+                if !rises {
+                    w.emit(ruined, &[EventId(0)]);
+                    continue;
+                }
+                let begun = w.emit(kind, &[EventId(0)]);
+                let days = 0;
+                let finished = EventKind::ShrineFinished {
+                    shrine,
+                    god,
+                    built_of,
+                    days,
+                };
+                w.emit(finished, &[begun]);
+            }
+            let all = of_world(&w).into_iter();
+            all.filter(|e| e.kind == EntryKind::Shrine)
+                .collect::<Vec<_>>()
+        };
+        let one = of_shrines(5 * YEAR);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].events.len(), 5);
+        assert!(one[0].going);
+        assert!(
+            one[0].text.ends_with(
+                "5 years later hardly anybody came any more, and it fell. 5 years later the \
+                 village built it anew."
+            ),
+            "{}",
+            one[0].text
+        );
+        assert_eq!(of_shrines(SHRINE_STORY).len(), 3);
     }
 
     #[test]

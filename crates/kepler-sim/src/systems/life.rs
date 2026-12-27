@@ -374,7 +374,7 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
     let warmth = |p: PersonId| felt(p).map_or(0, |t| t.warmth);
     let listener = listener.max_by_key(|p| (warmth(*p), std::cmp::Reverse(*p)));
     if listener.is_some() && world.customs.tradition == Tradition::Living {
-        for (work, because) in works::talked_of(world) {
+        for (work, because) in works::talked_of(world, me) {
             ask(Choice::SpeakForWork(work), listener, Some(because));
         }
         for (form, because) in customs::talked_of(world) {
