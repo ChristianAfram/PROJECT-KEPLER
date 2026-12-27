@@ -20,6 +20,8 @@ use kepler_sim::rules::Rules;
 use kepler_sim::settlements::{Life, Place, Settlement};
 use kepler_sim::{EventId, WithGods, WorkKind};
 
+use crate::many::cpu_seconds;
+
 /// Years that people look back on.
 const MEMORY: i64 = 12;
 /// Ages that a planet must pass.
@@ -255,6 +257,46 @@ pub fn run(asked: &Asked, gate: Option<Gate>) -> Result<String, String> {
         Some(gate) => judge(gate, &text),
         None => Ok(text),
     }
+}
+
+/// What the rule of crafts may take of a settlement's year, milliseconds of CPU.
+const LIMIT_MS: f64 = 0.03;
+
+/// The first world with the rule and without it, one after the other. People live in
+/// other places where they know other things, so it is counted by settlement and year.
+pub fn cost(asked: &Asked) -> Result<String, String> {
+    let (planet, luck) = (asked.planets.start, asked.lucks.start);
+    let mut text = String::new();
+    let mut took = Vec::new();
+    for crafts in [false, true] {
+        let rules = Rules { crafts, ..RULES };
+        let land = Continent::by(Planet::new(planet), WithGods::Off, rules);
+        let land = land.ok_or("no continent has room for four villages")?;
+        let mut land = land.with_luck(luck);
+        let before = cpu_seconds().ok_or("this system does not tell CPU time")?;
+        let mut lived = 0;
+        for _ in 0..asked.years {
+            lived += land.living().count();
+            land.advance_years(1, asked.threads);
+        }
+        let cpu = cpu_seconds().unwrap_or(before) - before;
+        let ms = 1000.0 * cpu / lived.max(1) as f64;
+        took.push(ms);
+        let _ = writeln!(
+            text,
+            "crafts {}: {cpu:.1} s of CPU for {lived} years lived in settlements, {ms:.3} ms each; \
+             hash {}",
+            if crafts { "on" } else { "off" },
+            land.hash()
+        );
+    }
+    let more = took[1] - took[0];
+    let _ = writeln!(
+        text,
+        "{}: {more:.3} ms more for each (limit {LIMIT_MS})",
+        verdict(more <= LIMIT_MS)
+    );
+    Ok(text)
 }
 
 // ---- the gates ---------------------------------------------------------------

@@ -51,7 +51,7 @@ impl Thing {
         Self::Meeting,
     ];
 
-    /// To follow "with".
+    /// To follow "at hand:".
     pub fn title(self) -> &'static str {
         match self {
             Self::Clay => "clay in the ground",
@@ -135,7 +135,7 @@ impl Lodes {
         // Folded land shows its rock.
         let bare = smooth(8.0, 45.0, steep);
         let ore = self.ore.rough(p, BELTS, 3) + 0.35 * bare;
-        let clay = self.clay.rough(p, 2.0 * BELTS, 2) + if river.is_river() { 0.15 } else { 0.0 };
+        let clay = self.clay.rough(p, 2.0 * BELTS, 2) + if river.is_river() { 0.3 } else { 0.0 };
         let salt_lake =
             |c: usize| planet.lake[c].is_some_and(|l| planet.lakes[usize::from(l)].salt);
         let salty = ring().any(|m| planet.sea[m.index()] || salt_lake(m.index()));
@@ -143,10 +143,10 @@ impl Lodes {
         let around = ring().map(|m| planet.wood[m.index()]).sum::<f64>() / ring().len() as f64;
         let wood = 0.7 * planet.wood[i] + 0.3 * around;
         let there = [
-            (Thing::Clay, clay > 0.05 && steep < 40.0),
+            (Thing::Clay, clay > 0.0 && steep < 40.0),
             (Thing::Stone, bare > 0.05 || planet.height[i] > 500.0),
             (Thing::Wood, wood > 0.12),
-            (Thing::Ore, ore > 0.2),
+            (Thing::Ore, ore > 0.1),
             (Thing::Salt, salty || rock_salt),
             (Thing::GroundWater, planet.damp[i] > 0.3 || river.is_river()),
             (Thing::Stream, river.is_river()),

@@ -8,7 +8,7 @@ use crate::ages::crafts::{
     Board, Crafts, FORGOTTEN, Known, MANY_LOADS, SPOILED_PERCENT, SUPPLIED, UNSHOWN, Via, Weights,
     at_hand, usual_need,
 };
-use crate::clock::Tick;
+use crate::clock::{Tick, YEAR};
 use crate::continent::trade::LOAD_G;
 use crate::customs::Lesson;
 use crate::events::FoodSource;
@@ -24,6 +24,8 @@ const THRONG: i64 = 300;
 const CATCH_G_PER_MIN: i64 = 7;
 /// What of a story is cited.
 const CITED: usize = 3;
+/// As long as anything speaks for a craft.
+const MEMORY: Tick = 12 * YEAR;
 /// Years in which a new craft gets its first work, if it ever does.
 const WAITS: u8 = 12;
 
@@ -243,8 +245,12 @@ impl Counts {
             if crafts.idle[n] < FORGOTTEN {
                 continue;
             }
-            // The ruin, or nothing but that they once knew it and never had a use for it.
-            let because = built.next().map_or(crafts.events[n], |w| w.event);
+            // The ruin, or nothing but that they came to know it and never built one since.
+            let known = crafts.events[n];
+            let told = |e: EventId| self.log.get(e).map_or(0, |e| e.tick());
+            let ruin = built.next().map(|w| w.event);
+            let ruin = ruin.filter(|r| told(*r) >= told(known));
+            let because = ruin.unwrap_or(known);
             let event = self.tell(Told::CraftLost { craft }, &[because]);
             crafts.known.remove(craft);
             crafts.events[n] = event;
@@ -366,13 +372,16 @@ impl Counts {
 
     /// The same for one, one by one, the heaviest first and the latest of those. Only
     /// what can be cited: what was lived through while somebody looked, or is not told
-    /// yet, has no event here but the beginning.
+    /// yet, has no event here but the beginning, and what has not changed for longer than
+    /// people remember is no news.
     fn why_craft(&self, craft: WorkKind, since: Tick, forgotten: &[EventId]) -> Vec<Spoken> {
         let weights = Weights::get();
         let all = self.remembered().filter_map(|(lived, tick, event)| {
             let mut of = weights.of(lived).iter();
             let (_, weight) = *of.find(|(n, _)| *n == craft as usize)?;
-            let can_be_cited = event != self.origin && !forgotten.contains(&event);
+            let told = self.log.get(event).map_or(0, |e| e.tick());
+            let can_be_cited =
+                event != self.origin && told > self.tick - MEMORY && !forgotten.contains(&event);
             (tick > since && can_be_cited).then_some(Spoken {
                 weight,
                 tick,

@@ -468,7 +468,9 @@ impl Counts {
         let of_new = if ruin { w::RUIN_PERCENT } else { 100 };
         let Cost { pence, minutes } = idea.kind.cost();
         let pence = pence * here.pence_percent * of_new / 10_000;
-        let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
+        // What only a planet's villages build is small enough for a hamlet.
+        let fewest = if idea.kind.is_of_all() { w::FEWEST } else { 0 };
+        let wanted = fewest.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
         if !self.works.burnt.is_empty()
             || self.works.under_way().is_some()
             || self.builds_a_shrine()

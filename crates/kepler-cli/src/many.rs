@@ -175,7 +175,7 @@ fn peak_kb() -> Option<u64> {
 }
 
 /// What the threads of this process worked, however busy the machine is with others.
-fn cpu_seconds() -> Option<f64> {
+pub fn cpu_seconds() -> Option<f64> {
     const TICKS_PER_SECOND: f64 = 100.0;
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     // The name, in brackets, may hold anything; user and system time are the 12th and

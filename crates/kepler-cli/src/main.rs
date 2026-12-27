@@ -387,6 +387,9 @@ enum Action {
         /// Tell the story of each craft, or of the one named.
         #[arg(long, num_args = 0..=1, default_missing_value = "all")]
         story: Option<String>,
+        /// Time the first world with the rule of crafts and without it.
+        #[arg(long)]
+        cost: bool,
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
@@ -724,6 +727,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             read,
             cases,
             story,
+            cost,
             threads,
         } => {
             let asked = ages::Asked {
@@ -734,6 +738,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 threads: *threads as usize,
             };
             match (gate, read, story) {
+                _ if *cost => ages::cost(&asked)?,
                 (_, _, Some(craft)) => ages::story(&asked, craft)?,
                 (Some(gate), Some(lines), _) => {
                     let lines = std::fs::read_to_string(lines);

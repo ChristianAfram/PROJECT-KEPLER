@@ -541,7 +541,7 @@ impl Told {
                 lived,
                 years,
             } => format!(
-                "the village found out by itself how to make a {}: {} {}, with {} at hand",
+                "the village found out by itself how to make a {}: {} {}; at hand: {}",
                 craft.title(),
                 of(years.into(), "year", "years"),
                 in_which(lived),

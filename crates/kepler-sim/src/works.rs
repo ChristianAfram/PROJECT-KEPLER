@@ -161,7 +161,7 @@ impl WorkKind {
             Self::DungYard => (300, 2_500),
             Self::SaltPans => (600, 4_000),
             Self::Wells => (600, 4_000),
-            Self::Boatyard => (1_000, 4_500),
+            Self::Boatyard => (400, 2_000),
             Self::CartShed => (900, 3_000),
             Self::Walls => (2_400, 16_000),
             Self::TallyHouse => (1_400, 5_000),

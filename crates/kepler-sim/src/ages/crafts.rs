@@ -88,7 +88,7 @@ pub fn usual_need(craft: WorkKind) -> i64 {
         WorkKind::Healer => 3,
         WorkKind::Barn => 5,
         WorkKind::Hall => 7,
-        WorkKind::Kiln => 3,
+        WorkKind::Kiln => 2,
         WorkKind::DungYard => 5,
         WorkKind::SaltPans => 2,
         WorkKind::Wells => 3,
