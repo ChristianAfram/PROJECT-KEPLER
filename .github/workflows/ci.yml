@@ -65,64 +65,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: All but gate S2, which has the job `life-lasts`
-        run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli -- --skip s2_a_choice_lasts
-
-  # S1 and S3 with their numbers printed. Goes when this branch is merged.
-  life-numbers:
-    if: github.ref == 'refs/heads/m9/one'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      LIFE_THREADS: 4
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p kepler-sim --test life -- --nocapture --skip s2_a_choice_lasts
-
-  # Gate S2 over 500 years. One seed says nothing about eight of ten, so these only
-  # count and `life-lasts-sum` judges.
-  life-lasts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    env:
-      LIFE_THREADS: 4
-      S2_SEEDS: ${{ matrix.seed }}
-      S2_YEARS: 500
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - shell: bash
-        run: cargo test --release -p kepler-sim --test life s2_a_choice_lasts -- --nocapture | tee s2.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: life-lasts-${{ matrix.seed }}
-          path: s2.txt
-
-  life-lasts-sum:
-    needs: life-lasts
-    # A part that broke is a seed that is missing here.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: life-lasts-*
-          path: parts
-      - name: Gate S2, a choice lasts in 8 of 10 seeds
-        run: |
-          grep -rhoE 'S2 .* (holds|fails), .*|S2 .* nothing lasts .*' parts || true
-          grep -rhoE 'S2 over 500 years: [0-9]+ of [0-9]+ seeds' parts |
-            awk '{ held += $5; seeds += $7 }
-              END {
-                printf "S2: a choice lasts in %d of %d seeds, 8 of 10 needed\n", held, seeds
-                exit !(seeds == 10 && held >= 8)
-              }'
+      - name: All but gate S2, in life-lasts.yml, and gate S3
+        run: >
+          cargo test --no-fail-fast -p kepler-sim -p kepler-cli --
+          --skip s2_a_choice_lasts --skip s3_a_life_is_a_game
+      - name: Gate S3, with what each way to live comes to
+        if: ${{ !cancelled() }}
+        run: cargo test -p kepler-sim --test life s3_a_life_is_a_game -- --nocapture
 
   windows:
     runs-on: windows-latest

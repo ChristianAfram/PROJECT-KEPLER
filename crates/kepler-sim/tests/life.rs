@@ -4,7 +4,23 @@
 //! Told apart from the gates, because the village cannot do it yet:
 //! - The eighth choice, to lead founders out, is a departure together: nobody can found
 //!   a place of their own.
-//! - S2 looks for a custom only, not for a place that was founded.
+//! - S2 looks for a form kept only, and is judged when a life can be lived on the planet.
+//!
+//! What counts as a lasting thing in S2, laid down on 27 December 2026, before any of
+//! the kinds but the second had been measured. Each has to be there at the end of the
+//! first run, goes back to a `Choose` in at most 40 causes from the event named here,
+//! and is there in a rerun if the same is true at its end:
+//! - A place lived in: a settlement in which somebody lives, from its founding. The
+//!   same in a rerun is a settlement on the same site that somebody lives in.
+//! - A form kept: a custom that was spoken for and that no watched world keeps, from
+//!   what it is kept for (`kept_for`).
+//! - A work shunned: a kind of work that children are taught to shun, from the teaching
+//!   that is in force. No watched world may shun it.
+//! - Whose god is held to: the god that a third of a village believes in and clearly
+//!   more than in the other (`power_here`), from the event that last told of it. No
+//!   watched world may hold to that one.
+//!
+//! Of several, the one that has lasted longest is taken, by the first run alone.
 
 mod livers;
 
@@ -1054,7 +1070,9 @@ fn s2_of(seed: u64, years: i64) -> bool {
         }
     }
     println!("{at}: first run {:?}", started.elapsed());
-    // What lasted longest is named from this run alone. The way back is the shortest one.
+    // What lasted longest is named from this run alone. The way back is the shortest
+    // one. Until 27 December 2026 what had the shortest way back was named; that was
+    // changed after the second variant of the stories of customs had failed in seed 1.
     let lasting = spoken.iter().filter_map(|form| {
         let custom = world.customs.get(form.kind());
         let (steps, event) = back_to_a_choice(world, kept_for(world, form.kind()))?;
