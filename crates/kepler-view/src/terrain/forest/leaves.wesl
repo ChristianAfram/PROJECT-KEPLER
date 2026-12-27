@@ -153,7 +153,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         out.world = select(origin, (model * vec4(local, 1.0)).xyz, lies);
         out.data = vec2(SCATTER + LAYERS * kind, 0.85);
         let own = fract(random * 23.7);
-        let shade = mix(YELLOW, BROWNED * 1.35, clamp(own * 1.2 + (colour.r - 0.5) * 0.7 + season.bare * 0.6, 0.0, 1.0));
+        let shade = mix(YELLOW, BROWNED * 1.35, clamp(own * 0.95 + (colour.r - 0.5) * 0.7 + season.bare * 0.6, 0.0, 1.0));
         out.colour = vec4(shade * (0.75 + 0.5 * fract(random * 57.1)) / MEAN, 0.75);
         return out;
     }
@@ -315,6 +315,12 @@ fn texel(uv: vec2<f32>, packed: f32) -> Texel {
     if kind == PICTURE || kind == PICTURE_EVERGREEN {
         out.colour = textureSampleGrad(pictures, clamped, uv, layer, dx, dy);
         cut = 0.4;
+        // Every second picture is of the bare plant.
+        if kind == PICTURE && layer % 2 == 1 {
+            let texels = f32(textureDimensions(pictures).x);
+            let level = max(log2(texels * max(length(dx), length(dy))), 0.0);
+            cut = clamp(hash(floor(uv * texels / exp2(floor(level))), 5.0), 0.04, 0.96);
+        }
     } else {
         out.colour = textureSampleGrad(leaves, repeat, uv, layer, dx, dy);
         // Leaves and twigs smaller than a pixel: as many pixels show as they cover,

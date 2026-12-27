@@ -1140,7 +1140,7 @@ impl Wood {
             ] {
                 let p = at + corner;
                 self.vertex(
-                    Vec3::new(p.x, height(p) + 0.05 + 0.04 * random, p.y),
+                    Vec3::new(p.x, height(p) + 0.07 + 0.07 * random, p.y),
                     Vec3::Y,
                     uv,
                     [f32::from(layer::LITTER), LITTER + 0.9 * random],
@@ -1176,9 +1176,9 @@ impl Wood {
 
 /// Sides of a limb of each order at each level of detail, 0 leaves it out, and
 /// every how many points of its path are used.
-const SIDES: [([u32; 4], usize); LODS] = [([16, 8, 4, 3], 1), ([7, 4, 3, 0], 2), ([4, 0, 0, 0], 3)];
+const SIDES: [([u32; 4], usize); LODS] = [([16, 8, 4, 3], 1), ([7, 4, 3, 0], 2), ([4, 3, 0, 0], 3)];
 /// The most cards of leaves at the middle and the far level.
-const FAR_CARDS: [usize; 2] = [930, 105];
+const FAR_CARDS: [usize; 2] = [880, 85];
 /// How much of the area of its leaves a crown keeps there: cards that are fewer
 /// and bigger cover each other less.
 const FAR_AREA: [f32; 2] = [0.8, 0.8];
@@ -1234,8 +1234,8 @@ pub fn mesh(tree: &Skeleton, lod: usize) -> Wood {
             continue;
         }
         // Farther off the many branches are straight enough.
-        let straight = lod > 0 && limb.order == 2;
-        let path = thinned(&limb.path, if straight { 4 } else { skip });
+        let straight = lod > 0 && usize::from(limb.order) + lod > 2;
+        let path = thinned(&limb.path, if straight { 4 * lod } else { skip });
         let flare = if limb.order == 0 { flare } else { 0.0 };
         let thick = limb.order < 2;
         let bark = if thick { tree.trunk_bark } else { layer::BARK };

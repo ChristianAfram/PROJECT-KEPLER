@@ -20,7 +20,7 @@ const SAMPLES: usize = 2;
 /// The height from which the pictures are taken, radians above the horizon.
 const ELEVATION: f32 = 0.45;
 /// Share of a card that its leaves cover when bare; in leaf it is the plant's.
-const COVER_BARE: f32 = 0.11;
+const COVER_BARE: f32 = 0.032;
 /// Coverage kept by the card on screen, as in the shader.
 const CUTOFF: f32 = 0.4;
 
@@ -183,13 +183,14 @@ fn covered(level: &[Vec4], scale: f32) -> f32 {
     n as f32 / level.len() as f32
 }
 
-/// Append all mip levels of a picture, each as covered as the first.
-fn append_mips(out: &mut Vec<u8>, mut level: Vec<Vec4>) {
+/// Append all mip levels of a picture, each as covered as the first. A bare crown
+/// is a haze of twigs: it keeps its true cover, and the shader dithers it.
+fn append_mips(out: &mut Vec<u8>, mut level: Vec<Vec4>, bare: bool) {
     let cover = covered(&level, 1.0);
     let mut size = SIZE;
     loop {
         let (mut lo, mut hi) = (0.2f32, 6.0f32);
-        if size < SIZE {
+        if size < SIZE && !bare {
             for _ in 0..16 {
                 let mid = 0.5 * (lo + hi);
                 if covered(&level, mid) > cover {
@@ -241,8 +242,10 @@ pub fn bake(stock: &Stock) -> (Image, Vec<Option<Picture>>) {
             frame,
             layer: layers as u8,
         }));
-        for cover in [[skeleton.cover; 2], [COVER_BARE, skeleton.cover]] {
-            append_mips(&mut data, picture(&mesh, frame, cover));
+        for bare in [false, true] {
+            let cover = if bare { COVER_BARE } else { skeleton.cover };
+            let picture = picture(&mesh, frame, [cover, skeleton.cover]);
+            append_mips(&mut data, picture, bare && skeleton.kind != EVERGREEN);
             layers += 1;
         }
     }
