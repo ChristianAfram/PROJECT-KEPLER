@@ -20,6 +20,7 @@ DEEP_M = .08
 INSIDE_M, SWINGS_M = .035, .11
 # So far above the hem of a skirt that is always worn there are no legs in the hose under it.
 HANGS_M = .20
+HEADWEAR = ("cap", "hat", "second_hat")
 OVER = ("vest", "coat", "apron", "neckcloth", "shawl", "cap", "hat")
 
 
@@ -129,7 +130,8 @@ def under(p, cover, inside, coarse):
     # An arm beside a vest is not under it.
     ours = np.ones(len(arm)) if cover.sleeved else np.clip((.70 - arm) / .20, 0, 1)
     covered &= ours > 0
-    covered |= (p.at[:, 2] > cover.neck) & (arm < .5)
+    neck = np.inf if p.piece in HEADWEAR else cover.neck
+    covered |= (p.at[:, 2] > neck) & (arm < .5)
     move = -way * np.where(covered, np.clip(high + air, 0, DEEP_M * .98) * ours, 0)[:, None]
     if not covered.any():
         return move, covered, np.zeros(len(p.faces), bool)
@@ -146,7 +148,7 @@ def under(p, cover, inside, coarse):
     if lot:
         share = np.array([arm[f].mean() for f in lot])
         middles = np.array([p.at[f].mean(0) for f in lot])
-        gone[gone] = cover.over(middles, share)[0] | (middles[:, 2] > cover.neck) | (share > .02) & (share < .98) & cover.sleeved
+        gone[gone] = cover.over(middles, share)[0] | (middles[:, 2] > neck) | (share > .02) & (share < .98) & cover.sleeved
     # Between its corners a face can still stand out.
     seen = [list(f) for f, g in zip(p.faces, gone) if not g and all(covered[v] for v in f)]
     ends = np.array([(f[i], f[i - 1]) for f in seen for i in range(len(f))] + [(f[0], f[len(f) // 2]) for f in seen], int)
@@ -167,12 +169,12 @@ def under(p, cover, inside, coarse):
     long = np.linalg.norm(move, axis=1, keepdims=True)
     move *= np.minimum(1, DEEP_M * .98 / np.maximum(long, 1e-9))
     # A cuff gathers the sleeve above it, and an edge presses what bulges beside it, less and less.
-    if not covered.all():
+    if (cover.name == "always" or p.piece == "neckcloth") and not covered.all():
         d, i = cKDTree(p.at[covered]).query(p.at[~covered], k=min(6, covered.sum()))
         d, i = d.reshape(len(d), -1), i.reshape(len(d), -1)
         sleeve = arm[~covered] > .5
         ease = np.clip(1 - d[:, 0] / np.where(sleeve, EASE_M, EDGE_M), 0, 1)
-        ease = ease * ease * (3 - 2 * ease) * (~sleeve | (cover.name == "always"))
+        ease = ease * ease * (3 - 2 * ease)
         most = np.linalg.norm(move[covered], axis=1)[i].mean(1)
         # Never past the middle of what it goes round.
         move[~covered] = -way[~covered] * np.minimum(most * ease, .45 * (high_of(cover, p.at[~covered], arm[~covered])))[:, None]

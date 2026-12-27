@@ -590,6 +590,25 @@ mod tests {
         }
     }
 
+    /// The crown is bare under a hat, so nothing worn below the chin may hide it.
+    #[test]
+    fn no_shawl_or_coat_takes_a_hat_off() {
+        let headwear = [Piece::Hat, Piece::SecondHat, Piece::Cap].map(|p| p as u32);
+        let below = layers::covers(&layers::OVER[..5]);
+        for homeland in Homeland::ALL {
+            for (body, (_, levels)) in figures(homeland).iter().enumerate() {
+                for (level, mesh) in levels.iter().enumerate() {
+                    for [_, _, piece, hidden] in kinds(mesh) {
+                        assert!(
+                            !headwear.contains(&piece) || hidden & below == 0,
+                            "{homeland} figure {body} level {level} piece {piece}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The one rule above all others: whatever is left off or put on, cloth
     /// covers trunk and legs all round at every level, and no skin is under it.
     #[test]
