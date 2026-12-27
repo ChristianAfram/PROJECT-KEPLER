@@ -69,13 +69,13 @@ const LUMA: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 // palm, its dead leaves, tamarisk, acacia, desert thorn, dates, hazel, heath and
 // scrub willow.
 const SUMMER = array<vec3<f32>, 21>(
-    vec3(0.080, 0.112, 0.026), vec3(0.092, 0.142, 0.024), vec3(0.118, 0.160, 0.040),
-    vec3(0.062, 0.096, 0.024), vec3(0.056, 0.090, 0.040), vec3(0.064, 0.094, 0.050),
-    vec3(0.105, 0.150, 0.030), vec3(0.100, 0.140, 0.055), vec3(0.125, 0.165, 0.075),
-    vec3(0.085, 0.110, 0.024), vec3(0.050, 0.095, 0.022), vec3(0.050, 0.072, 0.030),
-    vec3(0.105, 0.145, 0.058), vec3(0.250, 0.165, 0.065), vec3(0.115, 0.150, 0.095),
-    vec3(0.095, 0.120, 0.038), vec3(0.135, 0.130, 0.065), vec3(0.250, 0.085, 0.012),
-    vec3(0.075, 0.115, 0.028), vec3(0.090, 0.088, 0.040), vec3(0.105, 0.130, 0.068));
+    vec3(0.096, 0.134, 0.031), vec3(0.110, 0.170, 0.029), vec3(0.142, 0.192, 0.048),
+    vec3(0.074, 0.115, 0.029), vec3(0.067, 0.108, 0.048), vec3(0.077, 0.113, 0.060),
+    vec3(0.126, 0.180, 0.036), vec3(0.120, 0.168, 0.066), vec3(0.150, 0.198, 0.090),
+    vec3(0.102, 0.132, 0.029), vec3(0.060, 0.114, 0.026), vec3(0.060, 0.086, 0.036),
+    vec3(0.126, 0.174, 0.070), vec3(0.300, 0.198, 0.078), vec3(0.138, 0.180, 0.114),
+    vec3(0.114, 0.144, 0.046), vec3(0.162, 0.156, 0.078), vec3(0.300, 0.102, 0.014),
+    vec3(0.090, 0.138, 0.034), vec3(0.108, 0.106, 0.048), vec3(0.126, 0.156, 0.082));
 const BIRCH: u32 = 6u;
 const DWARF_BIRCH: u32 = 9u;
 const BILBERRY: u32 = 10u;
@@ -89,8 +89,8 @@ const YELLOW: vec3<f32> = vec3(0.33, 0.27, 0.028);
 const BROWNED: vec3<f32> = vec3(0.13, 0.066, 0.020);
 const TWIG_COLOUR: vec3<f32> = vec3(0.085, 0.066, 0.052);
 const DEAD_LEAF: vec3<f32> = vec3(0.21, 0.10, 0.030);
-// The mean lightness of the scanned dead leaves on the ground.
-const SCATTER_LUMA: f32 = 0.17;
+// The mean lightness to which `scripts/foliage.py` brings all leaves.
+const MEAN: f32 = 0.12;
 const BARK_FAR: vec3<f32> = vec3(0.070, 0.055, 0.042);
 
 // The wind, metres of sway at the top of a tall tree and of a leaf.
@@ -154,7 +154,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         out.data = vec2(SCATTER + LAYERS * kind, 0.85);
         let own = fract(random * 23.7);
         let shade = mix(YELLOW, BROWNED * 1.35, clamp(own * 1.2 + (colour.r - 0.5) * 0.7 + season.bare * 0.6, 0.0, 1.0));
-        out.colour = vec4(shade * (0.75 + 0.5 * fract(random * 57.1)) / SCATTER_LUMA, 0.75);
+        out.colour = vec4(shade * (0.75 + 0.5 * fract(random * 57.1)) / MEAN, 0.75);
         return out;
     }
 
@@ -216,7 +216,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
             layer += 1.0;
             target_colour = mix(TWIG_COLOUR, DEAD_LEAF, colour.b * 1.5);
         } else {
-            target_colour *= 1.12;
+            target_colour *= 1.04;
         }
         out.data = vec2(layer + LAYERS * kind, 1.0);
         out.colour = vec4(target_colour, colour.a);
@@ -226,7 +226,7 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     out.world = (model * vec4(local, 1.0)).xyz;
     out.world = sway(out.world, origin, local, colour.a, time);
     target_colour *= 0.76 + 0.48 * branch(local);
-    var recolour = vec4(target_colour / dot(base, LUMA), strength);
+    var recolour = vec4(target_colour / MEAN, strength);
     var light = colour.r;
     if shed {
         let hangs = layer == BIRCH_CARD || layer == WILLOW_CARD;
@@ -317,12 +317,15 @@ fn texel(uv: vec2<f32>, packed: f32) -> Texel {
         cut = 0.4;
     } else {
         out.colour = textureSampleGrad(leaves, repeat, uv, layer, dx, dy);
-        // Twigs thinner than a pixel: as many pixels show as the wood covers,
-        // which reads as a haze of twigs and neither clots nor vanishes.
-        if out.layer == TWIGS || out.layer == HANGING_TWIGS {
+        // Leaves and twigs smaller than a pixel: as many pixels show as they cover,
+        // which reads as fine foliage and neither clots into flakes nor vanishes.
+        if kind != WOOD {
             let level = max(log2(SIDE * max(length(dx), length(dy))), 0.0);
             let grain = hash(floor(uv * SIDE / exp2(floor(level))), 5.0);
-            cut = mix(0.42, clamp(grain, 0.04, 0.96), smoothstep(0.0, 1.0, level));
+            let thin = out.layer == TWIGS || out.layer == HANGING_TWIGS;
+            let from_level = select(2.0, 0.0, thin);
+            cut = mix(select(0.5, 0.42, thin), clamp(grain, 0.04, 0.96),
+                smoothstep(from_level, from_level + 1.0, level));
         }
     }
     if kind != WOOD && out.colour.a < cut {
@@ -417,7 +420,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if found.layer == BARK_BIRCH { deep = 0.008; }
         N = furrowed(N, in.world_position.xyz, in.uv, found.layer, high, deep);
     } else {
-        colour = mix(found.colour.rgb, in.color.rgb * dot(found.colour.rgb, LUMA), in.color.a);
+        colour = found.colour.rgb;
+        if in.color.a > 0.0 {
+            colour = mix(colour * dot(in.color.rgb, LUMA), in.color.rgb * dot(colour, LUMA), in.color.a);
+        }
     }
     colour *= light * light * 0.45 + light * 0.65;
 

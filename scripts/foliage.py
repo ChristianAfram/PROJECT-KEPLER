@@ -39,6 +39,13 @@ LAYERS = ["oak_a", "oak_b", "beech", "poplar", "ash", "thorn", "fir", "pine",
           "litter", "clump_fine", "twigs_hanging"]
 # Bare wood: its mipmaps hold how much is covered, not a cut-out.
 THIN = {"twigs", "twigs_hanging"}
+# These keep their own colours; all others are brought to one mean lightness, and
+# `leaves.wesl` gives each kind its own.
+OWN_COLOURS = THIN | {"brown", "blossom"}
+MEAN_LUMA = 0.12
+# Levels in which cards are cut at half; smaller ones keep their true cover, which
+# the shader dithers.
+CUT_LEVELS = 3
 # Width and length of each card where it hangs, metres; as `span` in tree.rs.
 CARDS = {"oak_a": (0.95, 0.95), "oak_b": (0.95, 0.95), "beech": (0.9, 0.9), "poplar": (0.7, 0.9),
          "ash": (1.0, 1.0), "thorn": (0.6, 0.6), "hazel": (0.8, 0.8), "blossom": (0.7, 0.7),
@@ -467,8 +474,8 @@ def shrunk(im):
 
 
 def mips(name, im):
-    """All levels; alpha is scaled in each so that as much stays covered as at the
-    top, except for bare twigs, whose true share the shader dithers, and for bark."""
+    """All levels; alpha is scaled in the first few so that as much stays covered as
+    at the top. The rest, and all of bare twigs, hold the true share."""
     if name.startswith("bark") or name == "palm_bark":
         px = np.asarray(im).astype(np.float32) / 255
         px = np.dstack([linear(px[..., :3]), px[..., 3]])
@@ -484,13 +491,16 @@ def mips(name, im):
     rgb, a = px[..., :3], px[..., 3]
     cover = (a >= CUTOFF).mean()
     inside_mean = (rgb * a[..., None]).sum((0, 1)) / max(a.sum(), 1)
+    if name not in OWN_COLOURS:
+        to = MEAN_LUMA / (inside_mean @ np.array([0.2126, 0.7152, 0.0722]))
+        rgb, inside_mean = rgb * to, inside_mean * to
     weight, colour = a.copy(), rgb * a[..., None]
     levels = []
     while True:
         size = colour.shape[0]
         out_rgb = np.where(weight[..., None] > 1e-4, colour / np.maximum(weight[..., None], 1e-4), inside_mean)
         out_a = weight
-        if levels and name not in THIN:
+        if 0 < len(levels) < CUT_LEVELS and name not in THIN:
             lo, hi = 0.2, 6.0
             for _ in range(20):
                 mid = (lo + hi) / 2
