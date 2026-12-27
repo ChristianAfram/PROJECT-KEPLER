@@ -88,12 +88,14 @@ impl Unwatched {
         seed: u64,
         locale: Locale,
         founding: Arc<Founding>,
+        threads: usize,
     ) -> Self {
-        let gods = match founding.creed {
-            Some(_) => WithGods::On,
-            None => WithGods::Off,
-        };
-        Self::begun(land, seed, Some(locale), Began::Founded(founding), gods)
+        let valley = Valley::generate_on(land, seed, threads);
+        Self {
+            counts: Counts::of(&founding.world(&valley, Some(locale))),
+            left: None,
+            began: Began::Founded(founding),
+        }
     }
 
     fn begun(
@@ -240,7 +242,7 @@ impl Began {
                 }
                 world
             }
-            Self::Founded(founding) => founding.world(land, seed, locale),
+            Self::Founded(founding) => founding.world(&Valley::generate_in(land, seed), locale),
         }
     }
 }

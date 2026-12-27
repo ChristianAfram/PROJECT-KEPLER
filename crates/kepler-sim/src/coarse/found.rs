@@ -178,10 +178,9 @@ impl Founding {
     }
 
     /// The village on its first day.
-    pub(super) fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>) -> World {
+    pub(super) fn world(&self, valley: &Valley, locale: Option<Locale>) -> World {
         let founding = EventId(0);
-        let valley = Valley::generate_in(land, seed);
-        let mut world = World::untouched(seed, &valley, locale, Tradition::Living, self.tick);
+        let mut world = World::untouched(valley.seed, valley, locale, Tradition::Living, self.tick);
         for (custom, form) in world.customs.held.iter_mut().zip(self.customs) {
             (custom.form, custom.since) = (form, self.tick);
         }
@@ -229,7 +228,7 @@ impl Founding {
         let (money, food) = (&mut world.money, &mut world.food);
         money.transfer(Money::Founding, Money::Treasury, self.treasury);
         food.transfer(Food::Founding, Food::Granary, self.store_g);
-        let livings = land.profile().livings.iter();
+        let livings = valley.homeland.profile().livings.iter();
         for (living, stock) in livings.zip(&mut world.livings.stocks) {
             if living.source == FoodSource::Herd {
                 stock.grams = (self.beasts + self.beasts_bought) as f64;

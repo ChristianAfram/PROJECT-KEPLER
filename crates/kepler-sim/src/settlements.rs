@@ -822,9 +822,9 @@ pub(crate) struct Settling {
 }
 
 impl Settling {
-    fn settle(self, id: SettlementId) -> Settlement {
+    fn settle(self, id: SettlementId, threads: usize) -> Settlement {
         let by = Arc::clone(&self.founding);
-        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by);
+        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, threads);
         Settlement {
             mother: Some(self.founding.mother),
             founded: Some(self.founding),
@@ -910,8 +910,10 @@ impl Settlements {
 
     /// Those who were sent settle down, in the order in which they are given.
     pub(crate) fn settle(&mut self, new: Vec<Settling>, crew: &mut Crew) {
+        // Mostly they are so few that some have nothing to do but to help.
+        let threads = crew.len() / new.len().max(1);
         let new = self.numbered(new);
-        let done = work_through(crew, new, |(id, new), _| new.settle(id));
+        let done = work_through(crew, new, |(id, new), _| new.settle(id, threads));
         self.all.extend(done);
     }
 
@@ -1158,7 +1160,7 @@ impl Settlements {
         let tasks = new.chain(self.all.iter_mut().map(Task::Live));
         let done = work_through(crew, tasks, |task, room| match task {
             Task::Settle(id, new) => {
-                let mut settlement = new.settle(id);
+                let mut settlement = new.settle(id, 1);
                 let seen = live(&mut settlement, room);
                 (Some(settlement), seen)
             }
