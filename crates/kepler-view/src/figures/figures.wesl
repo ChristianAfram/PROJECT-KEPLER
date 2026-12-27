@@ -295,7 +295,6 @@ fn fragment(in: VertexOutput) {
     if is_hair(layer) && is_gap(alpha, in.position.xy) { discard; }
 }
 
-@if(!PREPASS_PIPELINE)
 // Freckles: spots of a millimetre or two, `share` of the places that could have one.
 @if(!PREPASS_PIPELINE)
 fn freckled(at: vec2<f32>, share: f32) -> f32 {
