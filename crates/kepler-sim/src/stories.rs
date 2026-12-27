@@ -224,7 +224,7 @@ fn speaks(cause: &Event, effect: &Event) -> bool {
         EventKind::HarvestDone {
             per_ha_permille, ..
         } => ties || want && per_ha_permille < GOOD_HARVEST,
-        EventKind::FoodWon { .. } => ties,
+        EventKind::FoodWon { .. } | EventKind::FieldsSown { .. } => ties,
         EventKind::WorkFinished { .. } => ties || soon,
         EventKind::GranaryLow { .. }
         | EventKind::GranaryEmpty
@@ -279,6 +279,7 @@ impl Plot {
             EventKind::GranaryLow { .. }
             | EventKind::GranaryEmpty
             | EventKind::HarvestDone { .. }
+            | EventKind::FieldsSown { .. }
             | EventKind::StoreBurned { .. } => true,
             _ => false,
         }
@@ -325,6 +326,7 @@ impl Plot {
                     let work = matches!(
                         cause.kind,
                         EventKind::HarvestDone { .. }
+                            | EventKind::FieldsSown { .. }
                             | EventKind::FoodWon { .. }
                             | EventKind::WorkFinished { .. }
                     );
@@ -691,9 +693,6 @@ impl<'w> Log<'w> {
             events.push((KEY - 1, love.id));
             events.extend(self.first_met(love));
             weight += 15;
-        } else if let Some(friends) = between(|k| *k == EventKind::Befriended) {
-            events.push((KEY - 2, friends.id));
-            weight += 5;
         }
         let children = self.world.people.iter().filter(|c| {
             let of = [c.mother, c.father];
@@ -1414,7 +1413,20 @@ impl<'a> Teller<'a> {
                 "the granary would not last until the next harvest".to_string()
             }
             (EventKind::HarvestDone { .. }, ..) if self.brought_together(event.id) => {
-                self.together("brought in the harvest", t)
+                // The harvest ends the year of those too who work at something else.
+                let farmed = self.both_farm();
+                self.together(
+                    if farmed {
+                        "brought in the harvest"
+                    } else {
+                        "had worked all that year"
+                    },
+                    t,
+                )
+            }
+            (EventKind::FieldsSown { .. }, ..) if self.brought_together(event.id) => {
+                let farmed = self.both_farm();
+                self.together(if farmed { "sowed the fields" } else { "worked" }, t)
             }
             (
                 EventKind::HarvestDone {
@@ -1503,6 +1515,11 @@ impl<'a> Teller<'a> {
         let told = self.events.iter().filter_map(|e| self.world.events.get(*e));
         let mut close = told.filter(|e| is_tie(e) && e.causes.contains(&work));
         close.any(|e| self.plot.of_first_two(e))
+    }
+
+    fn both_farm(&self) -> bool {
+        let farms = |p: &PersonId| self.world.person(*p).occupation == Occupation::Farmer;
+        self.plot.people.iter().take(2).all(farms)
     }
 
     /// The first two of the story at work.
