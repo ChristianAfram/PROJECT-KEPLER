@@ -68,6 +68,8 @@ impl Piece {
 /// What a face can differ in, in the order of `SHAPES` in
 /// `scripts/people_body.py`; after them come what a face does, and the hands.
 pub const TRAITS: usize = 20;
+/// The trait that says how large the eyes are.
+const EYES: usize = 11;
 /// The last trait: how the years show.
 const AGED: usize = 19;
 /// Channels of what a face does.
@@ -154,8 +156,8 @@ fn inherited(who: u32, parents: [Option<u32>; 2], salt: u64) -> f32 {
 fn face(who: u32, parents: [Option<u32>; 2], body: Body, age: f32) -> [f32; TRAITS] {
     // Children's faces have not come out yet.
     let grown = ((age - 3.0) / 14.0).clamp(0.45, 1.0);
-    let mut face = std::array::from_fn(|i| {
-        let spread = 0.44 * grown;
+    let mut face: [f32; TRAITS] = std::array::from_fn(|i| {
+        let spread = 0.56 * grown;
         (inherited(who, parents, 100 + i as u64) * spread).clamp(-FARTHEST, FARTHEST)
     });
     let years = match body {
@@ -164,6 +166,8 @@ fn face(who: u32, parents: [Option<u32>; 2], body: Body, age: f32) -> [f32; TRAI
         Body::Grandfather | Body::Grandmother => (age - 70.0) / 30.0,
         Body::Man | Body::Woman => (age - 32.0) / 30.0,
     };
+    // The model's own eyes are those of a doll.
+    face[EYES] = (face[EYES] - 0.45).clamp(-FARTHEST, FARTHEST);
     face[AGED] = (years + 0.15 * drawn(who, 130)).clamp(-0.3, 0.9);
     face
 }
@@ -611,7 +615,9 @@ impl Dress {
             tone: 1.0 + 0.09 * inherited(who, parents, 60).clamp(-1.6, 1.6),
             skin: skin(body, age, who),
             iris: dyed(from(28), c.irises, 56),
-            stubble: if shaven {
+            stubble: if worn & (Piece::BeardShort.bit() | Piece::BeardLong.bit()) != 0 {
+                1.0
+            } else if shaven {
                 0.25 + 0.65 * chance(who, 57)
             } else {
                 0.0

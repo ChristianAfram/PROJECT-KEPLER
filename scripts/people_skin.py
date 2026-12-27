@@ -126,7 +126,33 @@ def skin(body, layout, forearm):
     ids = dict(zip(map(tuple, np.column_stack([whole.src, np.round(whole.uv * 1e5)]).astype(int)), islands(whole)))
     mine = np.array([ids[tuple(q)] for q in np.column_stack([part.src, np.round(part.uv * 1e5)]).astype(int)])
     part.uv = layout.uv(part, mine)
+    part.wear = blush(body)[part.src]
     return part
+
+
+def blush(body):
+    """Where sun, wind and work redden the skin, 0..1 a body vertex: nose, cheeks, ears, chin, knuckles."""
+    b, k, j = body.at, body.k, {n: body.joint[i] for n, i in B.items()}
+    n = len(b)
+    near = lambda p, r: np.exp(-((b - p) ** 2).sum(1) / (2 * (r * k) ** 2))
+    head = body.is_in("head") & body.groups["body"]
+    eye = (j["eye_l"] + j["eye_r"]) / 2
+    face = b[head & (np.abs(b[:, 0]) < .012 * k) & (b[:, 2] < eye[2]) & (b[:, 2] > eye[2] - .07 * k)]
+    nose = face[np.argmin(face[:, 1])]
+    out = near(nose, .014) + .5 * near(nose + [0, .01 * k, .018 * k], .012)
+    for x in (-1, 1):
+        cheek = b[head & (np.abs(b[:, 2] - eye[2] + .040 * k) < .006 * k) & (np.abs(b[:, 0] - x * .036 * k) < .008 * k)]
+        if len(cheek):
+            out += .75 * near(cheek[np.argmin(cheek[:, 1])], .017)
+    out[body.groups.get("ears", np.zeros(n, bool))] = .8
+    mouth = b[body.lips].mean(0) if hasattr(body, "lips") else nose - [0, 0, .035 * k]
+    out += .35 * near(mouth - [0, .004 * k, .030 * k], .012)
+    for s in "lr":
+        wrist, tip = j["hand_" + s], body.tip[s]
+        t = (b - wrist) @ (tip - wrist) / ((tip - wrist) @ (tip - wrist))
+        hand = body.is_in("hand") & (np.sign(b[:, 0]) == np.sign(wrist[0]))
+        out = np.where(hand, .55 * np.exp(-((t - .52) / .07) ** 2) + .45 * np.exp(-((t - .74) / .05) ** 2) + .4 * np.clip((t - .88) / .1, 0, 1), out)
+    return np.clip(out, 0, 1)
 
 
 def masks(body, work):
@@ -150,6 +176,14 @@ def masks(body, work):
     face = (y < ear_y + .012 * k) & (z < eye[2] + .030 * k)
     ear = body.groups.get("ears", np.zeros(n, bool))
     scalp = np.where(face | ear | ~body.is_in("head", "neck_01"), 0, scalp)
+    # The scan's hair is cut short; let it grow a finger's breadth further down the brow and temples.
+    every = np.array(list(edges_of([f for f in body.faces if all(body.groups["body"][v] for v in f)])), int)
+    front = (z > eye[2] + .040 * k) & (y < ear_y + .02 * k)
+    for share in (.75, .45):
+        grown = scalp.copy()
+        np.maximum.at(grown, every[:, 0], scalp[every[:, 1]] * share)
+        np.maximum.at(grown, every[:, 1], scalp[every[:, 0]] * share)
+        scalp = np.where(front, grown, scalp)
     mouth = body.at[body.lips].mean(0)
     corner = np.abs(body.at[body.lips, 0]).max()
     nose = body.at[body.is_in("head") & (np.abs(x) < .012 * k) & (z > mouth[2] + .008 * k) & (z < eye[2])]

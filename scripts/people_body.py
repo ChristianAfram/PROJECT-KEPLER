@@ -29,6 +29,10 @@ FABRIC_M = [0.35, 0.45, 0.5, 0.45, 0.40, 0.16]
 PIECES = ["always", "vest", "coat", "apron", "neckcloth", "shawl", "hat", "second_hat", "cap", "sleeves",
           "crown_a", "rim_a", "crown_b", "rim_b", "beard_short", "beard_long", "moustache", "cloak", "belt", "tail_a", "tail_b"]
 PIECE = {n: i for i, n in enumerate(PIECES)}
+# What lies over what: 0 is next to the skin.
+HOSE, SHIRT, BREECHES, SKIRT, SHELL, BELT = range(6)
+TIERS = {"always": SHIRT, "vest": 6, "neckcloth": 7, "apron": 8, "coat": 9, "shawl": 10}
+HAT_TIER, HOOD, IN_FRONT = 4, 12, 13
 
 
 def rot(axis, a):
@@ -52,8 +56,6 @@ def game(a):
 
 class Part:
     """Triangles with everything a vertex carries."""
-    FIELDS = ("weights", "uv", "shade", "hang", "wear", "src", "under")
-
     def __init__(self, at, faces, weights, uv=None, layer=0, tint=AS_IS, piece="always"):
         n = len(at)
         self.at, self.faces, self.weights = np.asarray(at, float), faces, weights
@@ -62,14 +64,20 @@ class Part:
         self.shade, self.hang, self.wear = np.ones(n), np.zeros(n), np.zeros(n)
         # The body vertex it moves with when faces and hands change shape; -1 is none.
         self.src = np.full(n, -1)
-        # A bit for each piece that covers it when worn: 1 vest, 2 coat, 4 apron, 8 neckcloth, 16 shawl.
-        self.under = np.zeros(n, int)
-        self.normal, self.levels, self.keep_share = None, {}, 1.0
+        # What lies over it, by `people_layers.settle`: a bit for each piece that does, and by what
+        # it is moved in under them; and for each face the pieces that hide it altogether.
+        self.under, self.shift, self.hidden = np.zeros(n, int), np.zeros((n, 3)), None
+        # Edges that are turned in, 1 at a vertex.
+        self.turned = np.zeros(n)
+        # Which lies over which, see TIERS; and whether it hangs from the waist or follows the legs.
+        self.tier, self.swings = None, False
+        self.normal, self.keep_share = None, 1.0
 
     def like(self, at, faces, pick=slice(None)):
         out = Part(at, faces, self.weights[pick], self.uv[pick], self.layer, self.tint, self.piece)
-        for f in ("shade", "hang", "wear", "src", "under"):
+        for f in ("shade", "hang", "wear", "src", "turned"):
             setattr(out, f, getattr(self, f)[pick])
+        out.tier, out.swings = self.tier, self.swings
         out.normal = None if self.normal is None else self.normal[pick]
         out.keep_share = self.keep_share
         return out
@@ -223,7 +231,7 @@ class Body:
                 amount.setdefault(names[g.group], np.zeros(len(verts)))[v.index] = g.weight
         flat = np.array([self.ob.matrix_world @ v.co for v in verts])
         weights = bone_weights(self.ob)
-        hands = [self.fingers(flat, amount, place, a) for a in ((.34, .46, .30), (.98, 1.35, .85), (.10, .10, .06))]
+        hands = [self.fingers(flat, amount, place, a) for a in ((.30, .50, .34), (.98, 1.35, .85), (.08, .10, .06))]
         self.faces = [tuple(p.vertices) for p in self.ob.data.polygons]
         eye = {s: flat[self.groups[f"helper-{s}-eye"]] for s in "lr"}
         joint = np.vstack([[place(b) for b in RIG], [(e.min(0) + e.max(0)) / 2 for e in eye.values()]])
@@ -252,17 +260,24 @@ class Body:
             along = place(f"middle_01_{s}", "tail_local") - place(f"middle_01_{s}")
             palm = np.cross(side, along)
             palm *= -np.sign(palm[0] * place(f"hand_{s}")[0]) / np.linalg.norm(palm)
+            ahead = lambda name: place(f"{name}_01_{s}", "tail_local") - place(f"{name}_01_{s}")
             for f, finger in enumerate((*FINGERS, "thumb")):
-                R, T = np.eye(3), np.zeros(3)
+                # A hand at rest holds its fingers together, and the thumb beside them.
+                joint, goal = place(f"{finger}_01_{s}"), ahead("index" if finger == "thumb" else "middle")
+                a, b = (d - palm * (d @ palm) for d in (ahead(finger), goal))
+                across = np.cross(a / np.linalg.norm(a), b / np.linalg.norm(b))
+                angle = math.asin(np.clip(np.linalg.norm(across), 0, 1)) * (.78 if finger == "thumb" else .75)
+                R = rot(across, angle) if angle > 1e-4 else np.eye(3)
+                T = joint - R @ joint
                 for n, angle in enumerate(angles, 1):
                     name = f"{finger}_0{n}_{s}"
                     joint, along = place(name), place(name, "tail_local") - place(name)
                     if finger == "thumb":
-                        angle *= .30
+                        angle *= .45
                         axis = np.cross(along, palm)
                     else:
                         # The little finger closes first.
-                        angle *= 1 + .10 * f
+                        angle *= .78 + .20 * f
                         axis = np.cross(along, palm)
                     turn = rot(axis, angle)
                     T = T + R @ (joint - turn @ joint)
@@ -437,6 +452,7 @@ def hem(part, deep=0.010):
                     part.faces + [(b, a, new[a], new[b]) for a, b in rim], np.append(np.arange(len(part.at)), vs))
     out.normal = None
     out.shade[len(part.at):] *= .55
+    out.turned[len(part.at):] = 1
     return out
 
 

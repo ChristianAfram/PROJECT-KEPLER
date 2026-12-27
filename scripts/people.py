@@ -13,7 +13,7 @@ clothes, the hair and the strands on it are made by this script and the people_*
 **Only what shows is kept: there is no skin under the clothes in any file, and no picture is made of a
 figure without them.**
 
-figures.bin, little endian: magic "KFG2", u32 figures, u32 levels, u32 bones. Per figure: f32 joints
+figures.bin, little endian: magic "KFG3", u32 figures, u32 levels, u32 bones. Per figure: f32 joints
 [bones][3], f32 fingertips of the left and right hand [2][3], f32 size of head and hands against the
 grown man's, f32 height, u32 the pieces it has (bits, see PIECES); then per level a mesh: u32 vertices, u32
 indices, the vertices (see VERTEX), and the indices as u16, or u32 above 65535 vertices. Then u32 props
@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import people_cloth, people_hair, people_skin
+import people_cloth, people_hair, people_layers, people_skin
 from people_body import *
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,8 +41,9 @@ MPFB = ("https://extensions.blender.org/download/sha256:c075b3e9b94b8e5556a5f03f
 LEVELS = [58000, 12000, 2700, 620]
 AT_M = (-1.2, 3.6)
 SHAPE_M = .13
+DEEP_M = people_layers.DEEP_M
 VERTEX = np.dtype([("at", "<u2", 3), ("src", "<u2"), ("normal", "<i2", 2), ("uv", "<f4", 2),
-                   ("look", "u1", 8), ("bones", "u1", 4), ("weights", "u1", 4)])
+                   ("what", "u1", 3), ("look", "u1", 5), ("bones", "u1", 4), ("weights", "u1", 4)])
 
 # Scans for the layers of cloth, in their order; the last is knitted by `knitted`.
 FABRICS = ["rough_linen", "caban", "brown_leather", "thatch_roof_angled", "curly_teddy_natural"]
@@ -167,13 +168,14 @@ def reduced(part, tris):
     pick = np.argmin(far + 9.0 * beyond, 2)
     corner = np.take_along_axis(near, pick[:, :, None], 2)[:, :, 0]
     ids, order, uv, faces = {}, [], [], []
-    for f, g in zip(tri, corner):
+    place = [tuple(q) for q in np.round(part.uv, 4).tolist()]
+    for f, g in zip(tri.tolist(), corner.tolist()):
         for v, c in zip(f, g):
-            t = tuple(np.round(part.uv[c], 4))
+            t = place[c]
             if (v, t) not in ids:
                 ids[v, t] = len(order)
                 order.append(v); uv.append(t)
-        faces.append(tuple(ids[v, tuple(np.round(part.uv[c], 4))] for v, c in zip(f, g)))
+        faces.append(tuple(ids[v, place[c]] for v, c in zip(f, g)))
     whole = part.normals()
     # The nearest that also looks the same way: the two sides of a hem are close to each other.
     new = Part(at[order], faces, np.zeros((len(order), len(BONES))), np.array(uv), part.layer, part.tint, part.piece)
@@ -216,20 +218,28 @@ def shaded(parts):
         p.shade = p.shade * (.18 + .82 * np.clip(seen / len(rays) * 1.12, 0, 1))
 
 
-def pack_rows(at, normal, uv, look, bones, weights, src):
+def what_of(layer, tint, piece, tier, hidden):
+    """All that a vertex is, in 24 bits."""
+    return layer | tint << 4 | piece << 8 | tier << 13 | hidden << 17
+
+
+def octahedral(d):
+    n = d / np.maximum(np.abs(d).sum(1, keepdims=True), 1e-9)
+    flip = (1 - np.abs(n[:, [1, 0]])) * np.where(n[:, :2] >= 0, 1, -1)
+    return np.where(n[:, 2:] >= 0, n[:, :2], flip)
+
+
+def pack_rows(at, normal, uv, what, look, bones, weights, src, shift):
     v = np.zeros(len(at), VERTEX)
     v["at"] = np.clip(np.round((at - AT_M[0]) / AT_M[1] * 65535), 0, 65535)
-    n = normal / np.maximum(np.abs(normal).sum(1, keepdims=True), 1e-9)
-    # Octahedral.
-    flip = (1 - np.abs(n[:, [1, 0]])) * np.where(n[:, :2] >= 0, 1, -1)
-    v["normal"] = np.round(np.where(n[:, 2:] >= 0, n[:, :2], flip) * 32767)
+    v["normal"] = np.round(octahedral(normal) * 32767)
     v["uv"], v["src"], v["bones"], v["weights"] = uv, src, bones, weights
-    # Cloth has no place in shapes.bin; there the shader reads which way is out, for drawing it in.
-    cloth = look[:, 0] < SKIN
-    way = np.stack([np.where(n[:, 2] >= 0, n[:, k], flip[:, k]) for k in (0, 1)], 1)
-    eight = np.round(way * 127 + 127).astype(int)
+    # Cloth has no place in shapes.bin; there the shader reads which way it is moved under other cloth.
+    cloth = (what & 15) < SKIN
+    eight = np.round(octahedral(np.where(np.abs(shift).sum(1, keepdims=True) > 1e-6, shift, [0, 1.0, 0])) * 127 + 127).astype(int)
     v["src"] = np.where(cloth, eight[:, 0] + 256 * eight[:, 1], v["src"])
-    v["look"][:, :look.shape[1]] = np.clip(np.round(look), 0, 255)
+    v["what"] = np.stack([what >> s & 255 for s in (0, 8, 16)], 1)
+    v["look"] = np.clip(np.round(look), 0, 255)
     return v
 
 
@@ -237,18 +247,23 @@ def pack(parts, number):
     """One mesh. `number` turns a body vertex into its place in shapes.bin."""
     rows, tris, base = [], [], 0
     for p in parts:
+        p, hidden = people_layers.apart(p)
         n = len(p.at)
-        rows.append((p.at, p.normals(), p.uv, np.stack([np.full(n, p.layer), np.full(n, p.tint), np.full(n, PIECE[p.piece]),
-                                                       p.shade * 255, p.hang * 255, p.wear * 255, p.under], 1), p.weights,
-                     np.where(p.src >= 0, number[p.src], 0)))
+        tier = np.zeros(n, int) + (p.tier if p.tier is not None else 0)
+        if p.layer == SKIN:
+            # Hands lie on everything; at the wrist they come out of the sleeve.
+            tier = np.round(IN_FRONT * np.clip(p.weights[:, [B["hand_l"], B["hand_r"]]].sum(1) * 2 - 1, 0, 1)).astype(int)
+        rows.append((p.at, p.normals(), p.uv, what_of(p.layer, p.tint, PIECE[p.piece], tier, hidden),
+                     np.stack([p.shade * 255, p.hang * 255, p.wear * 255, p.under, np.linalg.norm(p.shift, axis=1) / DEEP_M * 255], 1), p.weights,
+                     np.where(p.src >= 0, number[p.src], 0), p.shift))
         tris.append(p.triangles() + base)
         base += n
-    at, normal, uv, look, weights, src = (np.concatenate(c) for c in zip(*rows))
+    at, normal, uv, what, look, weights, src, shift = (np.concatenate(c) for c in zip(*rows))
     best = np.argsort(-weights, axis=1)[:, :4]
     w = np.take_along_axis(weights, best, 1)
     q = np.round(w / w.sum(1, keepdims=True) * 255).astype(int)
     q[:, 0] += 255 - q.sum(1)
-    return pack_rows(game(at), game(normal), uv, look, best, q, src), np.vstack(tris)
+    return pack_rows(game(at), game(normal), uv, what, look, best, q, src, game(shift)), np.vstack(tris)
 
 
 def write_mesh(out, v, tris):
@@ -296,7 +311,7 @@ def slab(lo, hi, layer, tint):
     return at, uv, faces, layer, tint
 
 
-def prop(pieces):
+def prop(pieces, tier=IN_FRONT):
     """A thing in its own frame, moved by the last bone."""
     rows, tris = [], []
     for at, uv, faces, layer, tint in pieces:
@@ -306,11 +321,11 @@ def prop(pieces):
             n = np.cross(at[f[1]] - at[f[0]], at[f[2]] - at[f[0]])
             n = n / max(np.linalg.norm(n), 1e-9)
             start = len(rows)
-            rows += [(at[v], n, uv[v], (layer, tint, 0, 230, 0, 128)) for v in f]
+            rows += [(at[v], n, uv[v], what_of(layer, tint, 0, tier, 0)) for v in f]
             tris += [(start, start + i, start + i + 1) for i in range(1, len(f) - 1)]
-    at, normal, uv, look = (np.array(c, float) for c in zip(*rows))
-    return pack_rows(at, normal, uv, look, np.tile([len(BONES), 0, 0, 0], (len(at), 1)), np.tile([255, 0, 0, 0], (len(at), 1)),
-                     np.zeros(len(at), int)), np.array(tris, int)
+    at, normal, uv, what = (np.array(c) for c in zip(*rows))
+    return pack_rows(at, normal, uv, what, np.tile([230, 0, 128, 0, 0], (len(at), 1)), np.tile([len(BONES), 0, 0, 0], (len(at), 1)), np.tile([255, 0, 0, 0], (len(at), 1)),
+                     np.zeros(len(at), int), np.zeros((len(at), 3))), np.array(tris, int)
 
 
 def bowl(rings, sides, layer, tint):
@@ -340,8 +355,7 @@ def props():
     rod = [stick((0, -.35, 0), (0, 1.1, 0), .011, LEATHER, WOOD), stick((0, 1.1, 0), (0, 2.7, -.05), .006, LEATHER, WOOD),
            stick((0, 2.7, -.05), (0, 2.7 - .479 * 2, -.05 - .878 * 2), .0012, LEATHER, WHITE)]
     basket = [bowl([(.02, -.05), (.165, -.05), (.185, .03), (.20, .045), (.205, .03), (.19, -.07), (.15, -.17), (.02, -.175)], 20, STRAW, AS_IS)]
-    return [prop(p) for p in (hoe, axe, hammer, stool, staff, rod, basket)]
-
+    return [prop(p, 0 if p is stool else IN_FRONT) for p in (hoe, axe, hammer, stool, staff, rod, basket)]
 
 
 # ---------------------------------------------------------------- pictures
@@ -481,6 +495,34 @@ def make_shapes(body):
     return b"".join(out), number
 
 
+def coarser(parts, hair, shells, share, air, more):
+    """The parts of a level with this share of the triangles of the close one."""
+    size = lambda p: len(p.triangles())
+    far, some = share < .1, []
+    for p in parts:
+        n = size(p)
+        if p.layer in (FRINGE, EYE) and share < .05 or p.piece == "always" and p.layer == PLAIN:
+            continue
+        if n < 40 and share < .1 and p.piece != "always":
+            continue
+        if air == people_layers.FAR_AIR_M and p.tier == SHELL and np.ptp(p.at[:, 2]) < .08:
+            # Cuffs and buttons are less than a pixel; the legs need the triangles.
+            continue
+        below = p.tier in (HOSE, BREECHES, SKIRT) and p.layer < SKIN
+        keep = 1.9 if p.layer == SKIN else 1.8 * more if below and far else more
+        some.append(reduced(p, max(n * share * keep, 16 if below else 10)))
+    for p in hair:
+        tail = p.piece.startswith("tail") or p.layer != HAIR_CARD
+        if not far:
+            # Every third strip, wider.
+            some.append(thinned(p, 3) if len(p.faces) > 400 else reduced(p, size(p) * .4))
+        elif tail or p.piece.startswith(("beard", "moustache")):
+            some.append(reduced(p, max(size(p) * share * .8, 8)))
+    if far:
+        some += [reduced(s, max(size(s) * (.30 if share > .03 else .10), 12)) for s in shells]
+    return some
+
+
 def make_figure(work, spec, race, layout, number, grown, models):
     """`models` are the valley's grown man and woman, on whom the clothes of all lands are hung."""
     body = Body(work, spec, race)
@@ -512,9 +554,12 @@ def make_figure(work, spec, race, layout, number, grown, models):
     boots = body.add(BOOT.format("male" if man else "female"), "Clothes", LEATHER, BOOTS)
     boots.uv = boots.uv * 2
     boots.wear = np.clip(1 - (boots.at[:, 2] - boots.at[:, 2].min()) / .05, 0, 1)
+    boots.tier, boots.swings = BREECHES, True
     fixed = [face, hands, *eyes, people_skin.teeth(body), boots]
     ground = min(p.at[:, 2].min() for p in [boots])
     shells = [s for s in shells if s is not None]
+    for p in hair:
+        p.tier = IN_FRONT if p.piece.startswith(("tail", "beard")) else BREECHES
     everything = [*clothes, *fixed, *small, *hair, *shells]
     for p in everything:
         p.at[:, 2] -= ground
@@ -525,31 +570,21 @@ def make_figure(work, spec, race, layout, number, grown, models):
     whole = [reduced(p, size(p) * of.get(id(p), 1)) for p in [*fixed, *small]]
     spare = LEVELS[0] - sum(map(size, [*whole, *hair]))
     first = [reduced(p, max(size(p) * spare / heavy, 60)) for p in clothes]
-    close = first + whole + hair
+    middle = people_layers.Middle(body, ground)
+    close = people_layers.settle(first + whole + hair, middle)
     shaded(close)
+    if people_layers.bare(close, middle):
+        raise SystemExit(f"bare at {people_layers.bare(close, middle)}")
     levels = [close]
-    for want in LEVELS[1:]:
-        share = want / LEVELS[0]
-        far = share < .1
-        some = []
-        for p in first + whole:
-            n = size(p)
-            if p.layer in (FRINGE, EYE) and share < .05 or p.piece == "always" and p.layer == PLAIN:
-                continue
-            if n < 40 and share < .1 and p.piece != "always":
-                continue
-            keep = 1.9 if p.layer == SKIN else 1.0
-            some.append(reduced(p, max(n * share * keep, 10)))
-        for p in hair:
-            tail = p.piece.startswith("tail") or p.layer != HAIR_CARD
-            if not far:
-                # Every third strip, wider.
-                some.append(thinned(p, 3) if len(p.faces) > 400 else reduced(p, size(p) * .4))
-            elif tail or p.piece.startswith(("beard", "moustache")):
-                some.append(reduced(p, max(size(p) * share * .8, 8)))
-        if far:
-            some += [reduced(s, max(size(s) * (.30 if share > .03 else .10), 12)) for s in shells]
-        levels.append(some)
+    for want, air in zip(LEVELS[1:], (.006, .012, people_layers.FAR_AIR_M)):
+        # Few triangles may leave a gap in what is always worn: then it gets more.
+        for more in (1, 1.4, 2, 3):
+            level = people_layers.settle(coarser(first + whole, hair, shells, want / LEVELS[0], air, more), middle, air)
+            if not people_layers.bare(level, middle):
+                break
+        else:
+            raise SystemExit(f"bare at {people_layers.bare(level, middle)}")
+        levels.append(level)
     pieces = 0
     for p in close:
         pieces |= 1 << PIECE[p.piece]
@@ -615,7 +650,7 @@ def main():
         folder = OUT / name
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "figures.bin", "wb") as out:
-            out.write(b"KFG2" + struct.pack("<3I", len(rows), len(LEVELS), len(BONES)))
+            out.write(b"KFG3" + struct.pack("<3I", len(rows), len(LEVELS), len(BONES)))
             for header, meshes in rows:
                 out.write(header)
                 for v, t in meshes:

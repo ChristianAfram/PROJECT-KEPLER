@@ -655,7 +655,7 @@ fn hug(p: &mut Stance, high: f32, ahead: f32) {
 fn kneel(drop: f32) -> Stance {
     Stance {
         drop,
-        foot: [Vec3::new(-0.10, 0.0, 0.40), Vec3::new(0.10, 0.0, 0.38)],
+        foot: [Vec3::new(-0.10, 0.004, 0.40), Vec3::new(0.10, 0.004, 0.38)],
         tilt: [1.25, 1.25],
         knee: [Vec3::new(-0.12, -1.0, -0.8), Vec3::new(0.12, -1.0, -0.8)],
         ..default()

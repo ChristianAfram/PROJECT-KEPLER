@@ -148,8 +148,10 @@ class Tailor:
         p = Part(self.b.at, faces, self.b.weights).keep(faces)
         return p.at, p.faces
 
-    def add(self, part, piece="always"):
+    def add(self, part, piece="always", tier=None):
         part.piece = piece
+        if part.tier is None or piece != "always":
+            part.tier = TIERS.get(piece, HAT_TIER) if tier is None else tier
         self.parts.append(part)
         return part
 
@@ -157,11 +159,16 @@ class Tailor:
         return self.b.is_in("upperarm") | (self.b.is_in("lowerarm") & (self.fore < end))
 
     # Garments that follow trunk and arms.
-    def upper(self, low, sleeve, off, wide, grow, stiff, layer, tint, under=(), seed=1, mass=.25, high=.012, times=2, open_front=None, least=.003):
+    def upper(self, low, sleeve, off, wide, grow, stiff, layer, tint, under=(), seed=1, mass=.25, high=.012, times=2, open_front=None, cut_out=None):
         """A shirt, tunic top or coat down to `low`: full in body and sleeve by `wide`, closing at the
-        rims. Returns it hung, with uv of the cloth it was cut from."""
+        rims. Without sleeves if `sleeve` is None; `cut_out` says what of the trunk it leaves free.
+        Returns it hung, with uv of the cloth it was cut from."""
         b, k, z = self.b, self.k, self.z
-        pick = (self.trunk & (z > low) | self.arms(sleeve)) & (z < self.neck + high * k)
+        pick = self.trunk & (z > low) & (z < self.neck + high * k)
+        if sleeve is not None:
+            pick |= self.arms(sleeve) & (z < self.neck + high * k)
+        if cut_out is not None:
+            pick &= ~cut_out
         part = even_rim(b.surface("helper-tights", pick, times))
         rim = np.unique(rim_of(part))
         near = np.sqrt(np.min(((part.at[:, None] - part.at[rim][None, ::4]) ** 2).sum(2), 1))
@@ -176,9 +183,6 @@ class Tailor:
         part.wear = self.worn(part.at)
         part.dyed(layer, tint)
         soften(part, 1)
-        below = [p.at[p.at[:, 2] > low - .06 * k] for p in self.parts if p.piece in ("always", "vest") and p.layer != LEATHER]
-        if below:
-            clear(part, np.vstack(below), least * k)
         if open_front:
             c = part.at
             stay = [f for f in part.faces if not all(c[v][1] < 0 and abs(c[v][0]) < open_front(c[v][2]) for v in f)]
@@ -204,8 +208,8 @@ class Tailor:
     def below(self, at, top):
         """Weights of cloth that hangs from the waist: with the hips above, with the legs below."""
         w = np.zeros((len(at), len(BONES)))
-        low = np.clip((top - .04 * self.k - at[:, 2]) / (top - self.knee), 0, 1)
-        leg = low ** .8 * .82
+        low = np.clip((top - .04 * self.k - at[:, 2]) / (.30 * self.k), 0, 1)
+        leg = low ** .8 * .94
         left = np.clip(.5 + at[:, 0] / (.26 * self.k) * np.sign(self.j["thigh_l"][0]), 0, 1)
         left = left * left * (3 - 2 * left)
         calf = np.clip((self.knee + .10 * self.k - at[:, 2]) / (.45 * self.k), 0, 1) * .62
@@ -222,7 +226,8 @@ class Tailor:
         k = self.k
         rows = rows or max(int((top - low) / (.0165 * k)), 8)
         cols = cols or 150
-        around = np.vstack([self.legs[0], *(p.at for p in under)])
+        arms = [B[b + s] for b in ("upperarm", "lowerarm", "hand") for s in ("_l", "_r")]
+        around = np.vstack([self.legs[0], *(p.at[p.weights[:, arms].sum(1) < .2] for p in under)])
         ring = around[np.abs(around[:, 2] - top) < .018 * k]
         ring = ring[np.abs(ring[:, 0]) < .24 * k]
         c = np.array([0, (ring[:, 1].min() + ring[:, 1].max()) / 2])
@@ -263,6 +268,7 @@ class Tailor:
         pins[cols:2 * cols] = .5
         at = drape(self.cache, at, faces, pins, [self.legs, *map(surface_of, under)], rest=cut, stiff=stiff, mass=mass, frames=frames)
         part = Part(at, faces, self.below(at, top), None, layer, tint)
+        part.tier, part.swings = SKIRT, True
         t = np.repeat(np.linspace(0, 1, rows), cols)
         part.hang = t ** 1.6
         turn = np.tile(a, rows)
@@ -291,6 +297,7 @@ class Tailor:
         part.wear = self.worn(part.at)
         soften(part, 1)
         part.dyed(layer, tint)
+        part.tier, part.swings = BREECHES, True
         return wrap_uv(hem(part), shape=np.vstack([cut, cut[self._rim(part)]]))
 
     def hose(self, layer, tint, wound=False, loose=.0012, high=.02):
@@ -307,22 +314,9 @@ class Tailor:
                 p.at = p.at + p.normals() * (.0035 * wave)[:, None]
                 p.shade = np.clip(.55 + .55 * wave, 0, 1)
             p.wear = self.worn(p.at)
+            p.tier, p.swings = HOSE, True
             out.append(wrap_uv(hem(p.dyed(layer, tint), .004), self.j["calf_" + s][0]))
         return out
-
-    def shell(self, over, pick, off, layer, tint, rounds=6, size=.08, loose=.003, seed=3, deep=.012):
-        """A close garment laid over what is already hung: the part of `over` that `pick`s, smoothed."""
-        faces = [f for f in over.faces if all(pick[v] for v in f)]
-        part = over.like(over.at.copy(), faces).keep(faces)
-        soften(part, rounds)
-        even_rim(part, 40)
-        part.normal = None
-        lumps = smooth_noise(part.at, size * self.k, seed)
-        part.at = part.at + part.normals() * (off * self.k + loose * self.k * lumps)[:, None]
-        clear(part, over.at, .6 * off * self.k)
-        part.dyed(layer, tint)
-        part.wear = self.worn(part.at)
-        return wrap_uv(hem(part, deep))
 
     def band(self, z, tall, off, layer, tint, under, sides=64, loose=.0015, rows=5, slant=0.0, seed=1, lap=None):
         """Cloth or leather round the waist over everything `under`."""
@@ -352,14 +346,15 @@ class Tailor:
                  for i in range(rows - 1) for q in range(sides)]
         w = np.zeros((len(points), len(BONES)))
         w[:, B["spine_01"]], w[:, B["pelvis"]] = .5, .5
-        part = Part(points, faces, w, None, layer, tint, "belt")
+        part = Part(points, faces, w, None, layer, tint)
+        part.tier = BELT
         t = np.repeat(np.linspace(0, 1, rows), sides)
         part.shade = .55 + .45 * np.sin(t * math.pi) ** .6
         if loose > .002:
             part.shade = part.shade * (.8 + .2 * np.sin(t * 16 + 1.5 * np.tile(np.sin(a * 2 + phase[3]), rows)))
         return wrap_uv(part)
 
-    def cuffs(self, layer, tint, off, piece="always", tall=.040, at=.93):
+    def cuffs(self, layer, tint, off, piece="always", tall=.048, at=.945):
         """Bands that gather the sleeves."""
         for s in "lr":
             a, b = self.j["lowerarm_" + s], self.j["hand_" + s]
@@ -384,6 +379,7 @@ class Tailor:
             if (part.normals() * (out - np.outer(out @ d, d))).sum() < 0:
                 part.faces = [f[::-1] for f in part.faces]
             part.wear[:] = .8
+            part.tier = SHELL
             part.shade = np.repeat([.6, 1, 1, .6], n)
             self.add(wrap_uv(part, c[0]), piece)
 
@@ -400,7 +396,7 @@ class Tailor:
             ring = [c + [.008 * k * math.cos(a), 0, .008 * k * math.sin(a)] for a in np.arange(8) * math.pi / 4]
             top = [c + [.005 * k * math.cos(a), -.004 * k, .005 * k * math.sin(a)] for a in np.arange(8) * math.pi / 4]
             faces = [(q, (q + 1) % 8, 8 + (q + 1) % 8, 8 + q) for q in range(8)] + [tuple(range(8, 16))]
-            self.add(Part(np.array(ring + top), faces, np.repeat(part.weights[i:i + 1], 16, 0), None, layer, tint), piece)
+            self.add(Part(np.array(ring + top), faces, np.repeat(part.weights[i:i + 1], 16, 0), None, layer, tint), piece, part.tier)
 
     # About the neck and shoulders.
     def neckcloth(self, layer, tint, over, piece, low=.055, high=.045, off=.012, tails=True, seed=5, rounds=5):
@@ -637,7 +633,7 @@ class Tailor:
         if (part.normals() * out).sum() < 0:
             part.faces = [f[::-1] for f in part.faces]
         part.at += part.normals() * (.0025 * k * smooth_noise(part.at * [1, 1, .6], .05 * k, seed))[:, None]
-        self.add(wrap_uv(hem(part.dyed(layer, tint), .008)), piece)
+        self.add(wrap_uv(hem(part.dyed(layer, tint), .008)), piece, HOOD)
 
     def linen_cap(self, piece, tint, seed):
         """A cap over the hair, gathered behind, with a frill about the face."""
@@ -722,37 +718,29 @@ def dress(body, cache, land):
     for every land, so that a garment two peoples share is hung once. `always` covers trunk, arms and legs."""
     t = Tailor(body, cache)
     {"valley": valley, "desert": desert, "woods": woods, "snow": snow}[land](t, body.spec["sex"] == 1)
-    layered(t.parts)
+    follow(t.parts, next(p for p in t.parts if p.tier == SHIRT and not p.swings))
     return t.parts
 
 
-# What lies over what, from the skin outwards.
-RANK = {"always": 0, "vest": 1, "neckcloth": 2, "apron": 3, "coat": 4, "shawl": 5}
-
-
-def layered(parts):
-    """Mark what each piece covers, so that the shader can draw it in when that piece is worn."""
-    from mathutils import Vector
-    from mathutils.bvhtree import BVHTree
-    for bit, outer in enumerate(("vest", "coat", "apron", "neckcloth", "shawl")):
-        over = [p for p in parts if p.piece == outer and len(p.at) > 100]
-        if not over:
+def follow(parts, main):
+    """All that lies on trunk and arms moves as the shirt under it does, or it would come through."""
+    from scipy.spatial import cKDTree
+    tree, n = cKDTree(main.at), main.normals()
+    head = [B[b] for b in ("neck_01", "head")]
+    of_arms = [B[b + s] for b in ("upperarm", "lowerarm", "hand") for s in ("_l", "_r")]
+    share = main.weights[:, of_arms].sum(1)
+    for p in parts:
+        if p is main or p.tier in (HOSE, BREECHES) or p.weights[:, head].sum(1).mean() > .5:
             continue
-        tree = BVHTree.FromPolygons(*joined_lists(over))
-        for p in parts:
-            if RANK.get(p.piece, 9) >= RANK[outer]:
-                continue
-            n = p.normals()
-            hit = np.array([tree.ray_cast(Vector(a - m * .022), Vector(m), .075)[0] is not None for a, m in zip(p.at, n)])
-            # Not up to the very edge of what covers it.
-            every = np.array(list(edges_of(p.faces)), int)
-            for _ in range(2):
-                bare = ~hit
-                out = bare.copy()
-                np.logical_or.at(out, every[:, 0], bare[every[:, 1]])
-                np.logical_or.at(out, every[:, 1], bare[every[:, 0]])
-                hit = ~out
-            p.under |= hit.astype(int) << bit
+        d, i = tree.query(p.at, k=24)
+        same = (np.einsum("vkj,vj->vk", n[i], p.normals()) > .3) & (np.abs(share[i] - p.weights[:, of_arms].sum(1)[:, None]) < .6)
+        w = np.where(same, 1, .001) / (d + .004) ** 2
+        w = (w[:, :, None] * main.weights[i]).sum(1) / w.sum(1, keepdims=True)
+        # Where the shirt ends, by its own bones.
+        far = np.clip((d[:, :1] - .05) / .04, 0, 1)
+        if p.swings:
+            far = np.maximum(far, np.clip((p.at[:, 2:].max() - .02 - p.at[:, 2:]) / .09, 0, 1))
+        p.weights = w * (1 - far) + p.weights * far
 
 
 def joined_lists(parts):
@@ -769,37 +757,41 @@ def breeches_and_hose(t, hose, tint, wound=False):
 
 
 def shirt_of(t, man, layer, tint):
-    k = t.k
-    return t.add(t.upper(t.hip + .01 * k, .93, .009, .022, .11, .03, layer, tint, seed=1) if man else
-                 t.upper(t.waist - .04 * k, .93, .008, .020, .11, .03, layer, tint, seed=11))
+    """Tucked in at the waist and full above it."""
+    low = t.waist - .05 * t.k
+    return t.add(t.upper(low, .985, .009, .022, .11, .03, layer, tint, seed=1) if man else
+                 t.upper(low, .985, .008, .020, .11, .03, layer, tint, seed=11))
 
 
-def of_arms(part, share):
-    return part.weights[:, [B[b + s] for b in ("upperarm", "lowerarm", "hand") for s in ("_l", "_r")]].sum(1) < share
-
-
-def torso(t, shirt, low, slant, share):
-    """The part of a shirt that a vest covers: up to `low` under the neck, lower in front."""
-    y, z = shirt.at[:, 1], shirt.at[:, 2]
-    return of_arms(shirt, share) & (z < t.neck - low * t.k - slant * np.clip(-y - .02, 0, 1))
+def vest_of(t, low, neck, slant, layer, tint, off, piece="vest", grow=.015, stiff=.45, apron=False):
+    """A close garment without sleeves from `low` to `neck` under the neck, and lower in front."""
+    b, k = t.b, t.k
+    x, y, z = b.at.T
+    free = (z > t.neck - neck * k - slant * np.clip(-y - .02, 0, 1)) | (b.weights[:, [B["upperarm_l"], B["upperarm_r"]]].sum(1) > .42)
+    if apron:
+        free |= (np.abs(x) > .125 * k) & (z > t.waist + .16 * k)
+    vest = t.upper(low, None, off, .006, grow, stiff, layer, tint, seed=6, mass=.4, cut_out=free)
+    if piece == "always":
+        vest.tier = SHELL
+    return t.add(vest, piece)
 
 
 def coat_of(t, man, layer, tint, breeches=None, buttons=True):
     k = t.k
     if man:
-        coat = t.upper(t.waist - .02 * k, .97, .024, .010, .02, .40, layer, tint, seed=4, mass=.45, least=-.012)
+        coat = t.upper(t.waist - .02 * k, .97, .024, .010, .02, .40, layer, tint, seed=4, mass=.45)
         t.add(t.skirt(t.waist + .01 * k, t.knee + .06 * k, 1.25, layer, tint, [breeches], gap=.10, seed=3, folds=9, stiff=.9, mass=.5,
                       flare=.55, cols=110, off=.034), "coat")
     else:
-        coat = t.upper(t.waist - .05 * k, .95, .020, .009, .02, .25, layer, tint, seed=14, mass=.4, least=-.012)
+        coat = t.upper(t.waist - .05 * k, .95, .020, .009, .02, .25, layer, tint, seed=14, mass=.4)
     t.add(coat, "coat")
     if buttons:
         t.buttons(coat, t.waist - .01 * k, t.neck - .06 * k, .055 if man else .045, LEATHER, BOOTS, "coat")
     return coat
 
 
-def fleece_of(t, shirt):
-    return t.add(t.shell(shirt, torso(t, shirt, .015, .2, .5), .020, FUR, SECOND, rounds=8, size=.05, loose=.006), "vest")
+def fleece_of(t):
+    return vest_of(t, t.hip + .01 * t.k, .015, .2, FUR, SECOND, .026)
 
 
 def bands(t, part, low, high, piece="always"):
@@ -807,8 +799,9 @@ def bands(t, part, low, high, piece="always"):
     at = part.at
     faces = [f for f in part.faces if all(low <= at[v][2] <= high for v in f)]
     if faces:
-        out = part.like(at + part.normals() * .003, faces).keep(faces)
+        out = part.like(at + part.normals() * .007, faces).keep(faces)
         out.uv *= FABRIC_M[part.layer] / FABRIC_M[KNIT]
+        out.tier = SHELL
         t.add(out.dyed(KNIT, HAT), piece)
 
 
@@ -820,7 +813,7 @@ def banded(t, skirt, two=True):
 
 
 def leather_apron(t, under):
-    t.add(t.skirt(t.waist + .01 * t.k, t.knee - .04 * t.k, 1.02, LEATHER, BOOTS, under, half=1.15, seed=6, folds=5, stiff=1.6, mass=.6, cols=60, flare=.1), "apron")
+    t.add(t.skirt(t.waist + .01 * t.k, t.knee - .04 * t.k, 1.02, LEATHER, BOOTS, under, half=1.15, seed=6, folds=5, stiff=.5, mass=.6, cols=60, flare=.05), "apron")
 
 
 def linen_apron(t, skirt):
@@ -834,7 +827,8 @@ def valley(t, man):
         b = breeches_and_hose(t, KNIT, WHITE)
         shirt = shirt_of(t, man, LINEN, WHITE)
         t.cuffs(LINEN, WHITE, .008)
-        vest = t.add(t.shell(shirt, torso(t, shirt, .015, .22, .45), .010, WOOL, SECOND), "vest")
+        t.add(t.band(t.waist - .006 * k, .040, .003, WOOL, LOWER, [b]))
+        vest = vest_of(t, t.hip + .01 * k, .015, .22, WOOL, SECOND, .020)
         t.buttons(vest, t.hip + .06 * k, t.neck - .13 * k, .048, LEATHER, BOOTS, "vest")
         t.neckcloth(LINEN, HAT, shirt, "neckcloth", low=.035)
         coat_of(t, man, WOOL, COAT, b)
@@ -848,7 +842,7 @@ def valley(t, man):
         t.add(h)
     shift = shirt_of(t, man, LINEN, WHITE)
     t.cuffs(LINEN, WHITE, .008)
-    bodice = t.add(t.shell(shift, torso(t, shift, .05, .35, .40), .006, WOOL, COAT, rounds=8, loose=.0015))
+    bodice = vest_of(t, t.waist - .035 * k, .045, .35, WOOL, COAT, .014, "always")
     t.buttons(bodice, t.waist + .02 * k, t.neck - .13 * k, .032, LEATHER, BOOTS, "always", side=0)
     coat_of(t, man, WOOL, SECOND)
     linen_apron(t, skirt)
@@ -868,7 +862,7 @@ def desert(t, man):
     skirt = t.add(t.skirt(t.waist, low, 1.55, LINEN, COAT, [trousers], seed=2, folds=17, stiff=.12, mass=.28))
     robe = t.add(t.upper(t.waist - .04 * k, .90, .010, .042, .14, .03, LINEN, COAT, seed=3, high=.016))
     sash = t.add(t.band(t.waist, .085, .012, WOOL, SECOND, [skirt, robe], loose=.004, rows=9, slant=.008))
-    t.add(t.upper(t.waist - .03 * k, .80, .034, .036, .10, .20, WOOL, LOWER, seed=8, mass=.4, least=-.012,
+    t.add(t.upper(t.waist - .03 * k, .80, .034, .036, .10, .20, WOOL, LOWER, seed=8, mass=.4,
                   open_front=lambda z: .045 * k + .10 * np.clip(t.neck - z, 0, 1)), "coat")
     t.add(t.skirt(t.waist, low + .10 * k, 1.5, WOOL, LOWER, [skirt, sash], gap=.42, seed=9, folds=11, stiff=.4, mass=.4, cols=120, off=.016), "coat")
     t.shawl(WOOL, LOWER, [robe], down=.22)
@@ -894,7 +888,7 @@ def woods(t, man):
         banded(t, skirt)
         t.cuffs(KNIT, HAT, .011)
         t.add(t.band(t.waist, .046, .006, KNIT, HAT, [skirt, top]))
-        fleece_of(t, top)
+        fleece_of(t)
         coat_of(t, man, WOOL, COAT, b)
         t.neckcloth(WOOL, HAT, top, "neckcloth")
         leather_apron(t, [skirt, top])
@@ -908,9 +902,7 @@ def woods(t, man):
         t.add(h)
     shirt = shirt_of(t, man, LINEN, WHITE)
     t.cuffs(KNIT, HAT, .010)
-    x, y, z = shirt.at.T
-    pinafore = of_arms(shirt, .25) & (np.abs(x) < .150 * k) & (z < t.neck - .02 * k - .45 * np.clip(-y - .01, 0, 1) - .2 * np.clip(y, 0, 1))
-    top = t.add(t.shell(shirt, pinafore, .010, WOOL, COAT, rounds=8, loose=.002))
+    top = vest_of(t, t.waist - .03 * k, .02, .45, WOOL, COAT, .016, "always", apron=True)
     t.add(t.band(t.waist, .034, .005, KNIT, HAT, [skirt, shirt, top]))
     coat_of(t, man, WOOL, LOWER)
     linen_apron(t, skirt)
@@ -928,6 +920,7 @@ def snow(t, man):
     else:
         b = None
         under = t.add(t.skirt(t.waist, t.ankle + .02 * k, 1.9, WOOL, LOWER, seed=2))
+        under.tier = SHIRT
         for h in t.hose(WOOL, WHITE):
             t.add(h)
         skirt = t.add(t.skirt(t.waist, t.knee - .10 * k, 1.6, WOOL, COAT, [under], seed=5, folds=19, stiff=.18, mass=.3, frames=32))
@@ -936,7 +929,7 @@ def snow(t, man):
     t.cuffs(KNIT, HAT, .011)
     t.neckcloth(WOOL, HAT, top, "neckcloth", low=.05 if man else .09, tails=not man)
     t.add(t.band(t.waist, .050, .008, LEATHER if man else KNIT, BOOTS if man else HAT, [skirt, top]))
-    fleece_of(t, top)
+    fleece_of(t)
     coat_of(t, man, FUR, SECOND, b, buttons=False)
     t.shawl(WOOL, HAT, [top], **({"down": .19} if man else {}))
     t.fur_cap("hat", COAT, man, 5 if man else 6)

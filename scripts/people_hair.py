@@ -22,7 +22,9 @@ def strand_page(size=1024, seed=4):
     rows = np.arange(tall)
     v = rows / tall
     for c in range(COLUMNS):
-        many, spread, wave, thick = ((190, .47, .010, 3.4), (110, .46, .020, 3.2), (34, .42, .035, 2.6), (120, .45, .075, 3.2))[c]
+        many, spread, wave, thick = ((210, .47, .010, 2.6), (120, .46, .020, 2.4), (40, .42, .035, 2.0), (130, .45, .075, 2.4))[c]
+        # Hair of a lock is of one tone, lock by lock.
+        locks = rng.uniform(0, 1, 16)
         for i in range(many):
             z = i / many
             x0 = rng.uniform(-spread, spread)
@@ -33,12 +35,13 @@ def strand_page(size=1024, seed=4):
             if c == 3:
                 phase = lock * 9 + rng.normal(0, .5)
             x = x0 * (1 - v ** 2 * close) + lock * v ** 2 * close * .8 + wave * np.sin(turns * 2 * math.pi * v + phase) * (.3 + v)
-            end = 1 - abs(rng.normal(0, .16)) - .02
-            start = max(rng.normal(0, .015), 0)
+            end = 1 - abs(rng.normal(0, .24)) - .02
+            # Under others the roots make a whole; those of wisps are seen, and no two begin in line.
+            start = abs(rng.normal(0, (.03, .05, .12, .05)[c]))
             alive = (v < end) & (v > start)
-            r = thick * big / 2 * np.clip((end - v) / .25, .25, 1) * rng.uniform(.7, 1.25)
+            r = thick * big / 2 * np.clip((end - v) / .35, .2, 1) * np.clip((v - start) / .08, .35, 1) * rng.uniform(.7, 1.25)
             mid = (c + .5 + x * .98) * column
-            own = rng.uniform(.25, 1)
+            own = np.clip(.75 * locks[int((x0 + .5) * 15)] + .45 * rng.uniform(0, 1) - .05, .05, 1)
             for d in range(-8, 9):
                 px = np.round(mid).astype(int) + d
                 ok = alive & (px >= c * column + 2) & (px < (c + 1) * column - 2)
@@ -87,6 +90,16 @@ class Barber:
         ear = body.at[body.groups["ears"]] if "ears" in body.groups else skull
         self.ear = np.array([np.abs(ear[:, 0]).max(), ear[:, 1].mean(), ear[:, 2].mean()])
         self.hat_line = self.mid[2] + .052 * self.k
+        self.edges = {}
+
+    def inside(self, mask):
+        """For any point how far inside of the growth `mask` it is, metres."""
+        from scipy.spatial import cKDTree
+        if id(mask) not in self.edges:
+            bare = cKDTree(self.skin.at[mask < .30])
+            self.edges[id(mask)] = mask, bare
+        bare = self.edges[id(mask)][1]
+        return lambda p: float(bare.query(p)[0])
 
     def roots(self, mask, apart, rng):
         """Points spread over where `mask` is high, at least `apart` from each other."""
@@ -121,21 +134,26 @@ class Barber:
         return p, n
 
     def cards(self, roots, flow, length, width, lift, column, piece, seed, steps=6, hug=None, sag=0.0, curl=0.0, tint=HAIR,
-              hang=0.0, up=0.0, tuck=None):
+              hang=0.0, up=0.0, mask=None):
         """One strip a root. `flow(p, n, t)` is the way it is combed, `length(p)` how long it grows,
-        `lift(t)` how far off the skin it lies."""
+        `lift(t)` how far off the skin it lies. Towards the edge of `mask` hair grows finer, shorter and
+        closer to the skin."""
         rng = np.random.default_rng(seed)
         at, uv, faces, shade, sway = [], [], [], [], []
         for root in roots:
             p, n = self.above(root, 0.0)
-            long = length(root) * rng.uniform(.8, 1.15)
+            far = 1.0 if mask is None else min(self.inside(mask)(root) / (.024 * self.k), 1)
+            long = length(root) * rng.uniform(.75, 1.2) * (.70 + .30 * far)
             if long <= .002:
                 continue
-            w = width * rng.uniform(.75, 1.25)
+            w = width * rng.uniform(.7, 1.25) * (.55 + .45 * far)
             c = column if np.isscalar(column) else column[rng.integers(len(column))]
+            if c < 2 and rng.random() > far * 1.6 - .25:
+                c = 2 if far < .45 else 1
             flip, stray, bend = rng.random() < .5, rng.normal(0, .16), rng.uniform(0, 6.3)
             base = len(at)
-            raise_ = rng.uniform(.6, 1.4)
+            raise_ = rng.uniform(.6, 1.4) * (.25 + .75 * far)
+            tone = rng.uniform(.82, 1.0)
             for i in range(steps + 1):
                 t = i / steps
                 q, n = self.above(p, lift(t) * raise_, None if hug is None else hug(t))
@@ -150,7 +168,7 @@ class Barber:
                 for x in (-1, 1):
                     at.append(p + side * half * x - n * .0012 * abs(x))
                     uv.append(((c + .5 + .47 * x * (-1 if flip else 1)) / COLUMNS, .02 + .95 * t))
-                    shade.append(.55 + .45 * min(t * 3, 1))
+                    shade.append((.50 + .50 * min(t * 2.5, 1)) * tone)
                     sway.append(hang * t * t)
                 p = p + d * long / steps
             faces += [(base + 2 * i, base + 2 * i + 2, base + 2 * i + 3, base + 2 * i + 1) for i in range(steps)]
@@ -209,6 +227,7 @@ class Barber:
         def both(suffix, flow, length, width, lift, column, apart, **more):
             out = []
             roots = self.roots(self.scalp, apart * k, rng)
+            more.setdefault("mask", self.scalp)
             for piece, some in ((f"crown_{suffix}", roots[above(roots)]), (f"rim_{suffix}", roots[~above(roots)])):
                 out.append(self.cards(some, flow, length, width * k, lift, column, piece, len(piece), **more))
             return out
@@ -216,24 +235,24 @@ class Barber:
         nape = np.array([0, m[1] + self.radius[1] * .98, m[2] - .055 * k])
         style, _, suffix = name.partition(":")
         if style == "cropped":
-            return both(suffix, self.forward(), lambda p: (.030 + .022 * (p[2] > self.hat_line)) * k, .022, thick(.002, .009), (0, 1), .0095, sag=.25, up=.35, steps=4)
+            return both(suffix, self.forward(), lambda p: (.030 + .022 * (p[2] > self.hat_line)) * k, .015, thick(.002, .009), (0, 1, 1), .0078, sag=.25, up=.35, steps=4)
         if style == "collar":
             # To the collar, behind the ears.
-            return both(suffix, self.down(.018 * k), lambda p: (.085 + .9 * max(p[2] - m[2], 0)) * k, .026, thick(.003, .012), (0, 1, 1), .011, sag=.5, hug=lambda t: .020 * k, hang=.04, steps=7)
+            return both(suffix, self.down(.018 * k), lambda p: (.085 + .9 * max(p[2] - m[2], 0)) * k, .019, thick(.003, .012), (0, 1, 1), .0092, sag=.5, hug=lambda t: .020 * k, hang=.04, steps=7)
         if style == "queue":
-            parts = both(suffix, self.towards(nape), lambda p: np.linalg.norm(nape - p) * 1.10, .026, thick(.002, .008), (0, 1), .011, hug=lambda t: .011 * k, steps=8)
+            parts = both(suffix, self.towards(nape), lambda p: np.linalg.norm(nape - p) * 1.10, .019, thick(.002, .008), (0, 1), .0092, hug=lambda t: .011 * k, steps=8)
             return parts + self.tail(nape + [0, .012 * k, -.004 * k], .15 * k, .011 * k, "tail_" + suffix, seed=3, braided=False)
         if style == "curls":
-            return both(suffix, self.forward(), lambda p: .038 * k, .026, thick(.004, .017), 3, .0095, sag=.1, up=.7, curl=.5, steps=4)
+            return both(suffix, self.forward(), lambda p: .038 * k, .020, thick(.004, .017), 3, .0082, sag=.1, up=.7, curl=.5, steps=4)
         if style == "bald":
             low = self.scalp * (self.skin.at[:, 2] < m[2] + .038 * k)
             roots = self.roots(low, .010 * k, rng)
-            return [self.cards(roots, self.down(0, .5), lambda p: .055 * k, .022 * k, thick(.002, .010), (1, 2), "rim_" + suffix, 5, sag=.4, steps=5)]
+            return [self.cards(roots, self.down(0, .5), lambda p: .055 * k, .022 * k, thick(.002, .010), (1, 2), "rim_" + suffix, 5, sag=.4, steps=5, mask=low)]
         if style == "bob":
-            return both(suffix, self.down(-.015 * k, .1), lambda p: (.095 + 1.0 * max(p[2] - m[2], 0)) * k, .028, thick(.003, .013), (0, 1), .011, sag=.6, hug=lambda t: .024 * k, hang=.05, steps=7)
+            return both(suffix, self.down(-.015 * k, .1), lambda p: (.095 + 1.0 * max(p[2] - m[2], 0)) * k, .020, thick(.003, .013), (0, 1), .0092, sag=.6, hug=lambda t: .024 * k, hang=.05, steps=7)
         if style in ("bun", "braid", "crown_braid"):
             knot = np.array([0, m[1] + self.radius[1] * 1.02, m[2] + (.020 if style != "braid" else -.050) * k])
-            parts = both(suffix, self.towards(knot), lambda p: np.linalg.norm(knot - p) * 1.12, .026, thick(.002, .011), (0, 0, 1), .011, hug=lambda t: .013 * k, steps=8)
+            parts = both(suffix, self.towards(knot), lambda p: np.linalg.norm(knot - p) * 1.12, .019, thick(.002, .011), (0, 0, 1), .0092, hug=lambda t: .013 * k, steps=8)
             tail = "tail_" + suffix
             if style == "bun":
                 return parts + self.bun(knot + [0, .016 * k, 0], .036 * k, tail)
@@ -244,7 +263,7 @@ class Barber:
             out = []
             goals = [np.array([x * (self.radius[0] * 1.02), m[1] + .030 * k, m[2] - .075 * k]) for x in (-1, 1)]
             flow = lambda p, n, t: self.tangent(n, goals[int(p[0] > 0)] - p)
-            out += both(suffix, flow, lambda p: np.linalg.norm(goals[int(p[0] > 0)] - p) * 1.1, .026, thick(.002, .010), (0, 0, 1), .011, hug=lambda t: .012 * k, steps=8)
+            out += both(suffix, flow, lambda p: np.linalg.norm(goals[int(p[0] > 0)] - p) * 1.1, .019, thick(.002, .010), (0, 0, 1), .0092, hug=lambda t: .012 * k, steps=8)
             for i, g in enumerate(goals):
                 out += self.tail(g, .22 * k, .013 * k, "rim_" + suffix, seed=4 + i, ahead=-.25)
             return out
@@ -367,7 +386,7 @@ class Barber:
         over = (self.skin.at[:, 2] > mouth[2]) & (np.abs(self.skin.at[:, 0]) < .030 * k) & (self.skin.at[:, 1] < mouth[1] + .03 * k)
         long = {"beard_short": .020, "beard_long": .070, "moustache": .017}[kind]
         mask = lip * over if kind == "moustache" else lip
-        roots = self.roots(mask, (.0060 if kind != "beard_long" else .0070) * k, rng)
+        roots = self.roots(mask, (.0046 if kind != "beard_long" else .0054) * k, rng)
         def flow(p, n, t):
             side = np.sign(p[0]) if abs(p[0]) > .002 else rng.choice([-1, 1])
             if p[2] > mouth[2] + .002 and abs(p[0]) < .032 * k:
@@ -378,7 +397,8 @@ class Barber:
             if p[2] > mouth[2] and abs(p[0]) < .035 * k:
                 return .018 * k
             return (.012 + (long - .012) * (.35 + .65 * middle)) * k
-        return self.cards(roots, flow, length, .013 * k, lambda t: (.0012 + .006 * t) * k, (1, 1, 3), kind, 3, steps=4, sag=.8 if kind == "beard_long" else .2, up=.45)
+        return self.cards(roots, flow, length, .0085 * k, lambda t: (.0006 + .006 * t) * k, (1, 2, 2), kind, 3, steps=4,
+                          sag=.8 if kind == "beard_long" else .2, up=.45, mask=lip, curl=.25)
 
     def shell(self, parts, piece, off):
         """The same head of hair as one closed skin, for where strips are finer than a pixel."""

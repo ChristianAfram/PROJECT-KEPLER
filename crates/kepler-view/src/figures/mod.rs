@@ -10,6 +10,8 @@
 //!
 //! A people is one folder of assets, chosen by the homeland.
 
+#[cfg(test)]
+mod layers;
 mod looks;
 mod motion;
 mod skeleton;
@@ -31,6 +33,8 @@ use crate::bridge::Timeline;
 use crate::moving::{ArriveSet, on_arrival};
 use crate::scans::{Scans, is_colour};
 
+#[cfg(test)]
+use bevy::mesh::VertexAttributeValues;
 pub use looks::{BLINK, BROWS, Body, Dress, GRIP, Need, OPEN, Piece, SMILE, SPEAK, SQUINT, chance};
 use looks::{BODIES, CHANNELS, TRAITS};
 pub use motion::{CLIPS, Clip, Manner, Moment, stance};
@@ -143,7 +147,9 @@ pub fn row(dress: &Dress, life: &Life) -> Row {
     looks[4..11].copy_from_slice(&shape);
     let (first, second, share) = dress.skin;
     let weave = dress.weave[0] | dress.weave[1] << 4;
-    // How far the scalp is as dark as the hair on it, in the highest bits.
+    // How far the scalp is as dark as the hair on it, in the highest bits; before
+    // them a number of their own, above the 21 pieces.
+    const SEEDS: u32 = 127;
     let roots = (dress.roots.clamp(0.0, 1.0) * 15.0).round() as u32;
     looks[11..].copy_from_slice(&[
         tinted(dress.coat, dress.pale),
@@ -152,7 +158,7 @@ pub fn row(dress: &Dress, life: &Life) -> Row {
         tinted(dress.hair, dress.sun),
         tinted(dress.second, f32::from(weave) / 255.0),
         tinted(dress.linen, dress.worn_out),
-        dress.worn | Piece::Always.bit() | roots << 28,
+        dress.worn | Piece::Always.bit() | (dress.who & SEEDS) << 21 | roots << 28,
         u32::from_le_bytes([
             first,
             second,
@@ -369,12 +375,14 @@ impl<'a> Reader<'a> {
     /// because that is the one free attribute that every pass has: x is four
     /// bones of six bits, y the first three weights, z shade, hang and wear, all
     /// of eight bits, w the row in the table of shapes or, for cloth, which way
-    /// is out. uv_b has layer, tint, piece and what covers it in one number and
-    /// the size of what the shape moves in the other.
+    /// it goes under other cloth. uv_b has `what_of` of the script in one number; in the other the
+    /// size of what the shape moves or, for cloth, what lies over it and how far
+    /// it goes.
     fn mesh(&mut self, head: f32, hand: f32) -> Result<Mesh, String> {
         const VERTEX: usize = 36;
         /// The box positions are told in, metres; as `AT_M` in the script.
         const AT_M: (f32, f32) = (-1.2, 3.6);
+        const SKIN: u8 = 8;
         const HANDS: std::ops::RangeInclusive<u8> = 7..=13;
         let (vertices, indices) = (self.number()?, self.number()?);
         let short = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
@@ -396,12 +404,14 @@ impl<'a> Reader<'a> {
             normal.push(n.normalize_or(Vec3::Y).to_array());
             uv.push([float(v, 12), float(v, 16)]);
             let look = &v[20..28];
-            let what = u32::from(look[0])
-                + u32::from(look[1]) * 16
-                + u32::from(look[2]) * 256
-                + u32::from(look[6]) * 8192;
-            let of_hand = HANDS.contains(&v[28]);
-            kind.push([what as f32, if of_hand { hand } else { head }]);
+            let more = if look[0] & 15 < SKIN {
+                three(&look[6..8], 8)
+            } else if HANDS.contains(&v[28]) {
+                hand
+            } else {
+                head
+            };
+            kind.push([three(&look[..3], 8), more]);
             packed.push([
                 three(&v[28..32], 6),
                 three(&v[32..35], 8),
@@ -433,7 +443,7 @@ type Read = (Vec<(Frame, [Mesh; LEVELS])>, Vec<Mesh>);
 
 fn read(bytes: &[u8]) -> Result<Read, String> {
     let mut from = Reader(bytes);
-    if from.take(4)? != b"KFG2" {
+    if from.take(4)? != b"KFG3" {
         return Err("figures.bin is something else".into());
     }
     for (what, wanted) in [("figures", BODIES), ("levels", LEVELS), ("bones", BONES)] {
@@ -530,40 +540,39 @@ impl Plugin for FiguresPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::mesh::VertexAttributeValues;
 
-    fn figures(homeland: Homeland) -> Vec<(Frame, [Mesh; LEVELS])> {
+    pub fn figures(homeland: Homeland) -> Vec<(Frame, [Mesh; LEVELS])> {
         read(people_of(homeland)).expect("figures.bin").0
     }
 
-    fn points(mesh: &Mesh) -> &[[f32; 3]] {
+    pub fn points(mesh: &Mesh) -> &[[f32; 3]] {
         match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
             Some(VertexAttributeValues::Float32x3(at)) => at,
             _ => panic!("no positions"),
         }
     }
 
-    fn packed(mesh: &Mesh) -> &[[f32; 4]] {
+    pub fn packed(mesh: &Mesh) -> &[[f32; 4]] {
         match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
             Some(VertexAttributeValues::Float32x4(v)) => v,
             _ => panic!("no bones"),
         }
     }
 
-    /// Layer, tint and piece of every vertex.
-    fn kinds(mesh: &Mesh) -> Vec<[u32; 3]> {
+    /// Layer, tint and piece of every vertex, and the bits of what hides it.
+    fn kinds(mesh: &Mesh) -> Vec<[u32; 4]> {
         match mesh.attribute(Mesh::ATTRIBUTE_UV_1) {
             Some(VertexAttributeValues::Float32x2(v)) => v
                 .iter()
                 .map(|[what, _]| *what as u32)
-                .map(|what| [what & 15, what >> 4 & 15, what >> 8 & 31])
+                .map(|what| [what & 15, what >> 4 & 15, what >> 8 & 31, what >> 17])
                 .collect(),
             _ => panic!("no kinds"),
         }
     }
 
     /// Layers below this are cloth; see `scripts/people_body.py`.
-    const FABRICS: u32 = 6;
+    pub const FABRICS: u32 = 6;
     const SKIN: u32 = 8;
 
     #[test]
@@ -581,8 +590,8 @@ mod tests {
         }
     }
 
-    /// The one rule above all others: whatever is left off, cloth covers trunk
-    /// and legs all round at every level, and there is no skin under it.
+    /// The one rule above all others: whatever is left off or put on, cloth
+    /// covers trunk and legs all round at every level, and no skin is under it.
     #[test]
     fn everybody_is_dressed_whatever_they_leave_off() {
         const ROUND: usize = 12;
@@ -618,35 +627,55 @@ mod tests {
                 for (level, mesh) in levels.iter().enumerate() {
                     let what = format!("{homeland} figure {body} level {level}");
                     let (at, kind) = (points(mesh), kinds(mesh));
-                    let always: Vec<Vec3> = triangles(mesh)
+                    // What is always worn alone, with one piece more, with all.
+                    let more = layers::OVER.map(|piece| vec![piece]);
+                    let worn = [vec![], layers::OVER.to_vec()].into_iter().chain(more);
+                    let faces: Vec<([u32; 2], Vec<Vec3>)> = triangles(mesh)
                         .into_iter()
-                        .filter(|t| kind[t[0]][0] < FABRICS && kind[t[0]][2] == 0)
-                        .flat_map(|t| over(t.map(|i| Vec3::from(at[i]))))
+                        .filter(|t| kind[t[0]][0] < FABRICS)
+                        .map(|t| {
+                            let [_, _, piece, hidden] = kind[t[0]];
+                            (
+                                [piece, hidden],
+                                over(t.map(|i| Vec3::from(at[i]))).collect(),
+                            )
+                        })
                         .collect();
-                    for band in 0..BANDS {
-                        let high = |k: usize| {
-                            let (low, top) = (ankle + 0.10 * hips, neck - 0.10 * hips);
-                            low + (top - low) * k as f32 / BANDS as f32
-                        };
-                        let (low, top) = (high(band), high(band + 1));
-                        let middle = (low + top) / 2.0;
-                        let within: Vec<_> = always
+                    for worn in worn {
+                        let under = layers::covers(&worn);
+                        let seen: Vec<Vec3> = faces
                             .iter()
-                            .filter(|p| (low..top).contains(&p.y))
+                            .filter(|([piece, hidden], _)| {
+                                (*piece == 0 || worn.contains(piece)) && hidden & under == 0
+                            })
+                            .flat_map(|(_, points)| points.iter().copied())
                             .collect();
-                        for leg in axes {
-                            let axis = if middle < leg[0].y - 0.03 {
-                                leg
-                            } else {
-                                &trunk[..]
+                        for band in 0..BANDS {
+                            let high = |k: usize| {
+                                let (low, top) = (ankle + 0.10 * hips, neck - 0.10 * hips);
+                                low + (top - low) * k as f32 / BANDS as f32
                             };
-                            let c = along(axis, middle);
-                            let mut covered = [false; ROUND];
-                            for p in &within {
-                                let turn = (p.x - c.x).atan2(p.z - c.z) / std::f32::consts::TAU;
-                                covered[((turn + 0.5) * ROUND as f32) as usize % ROUND] = true;
+                            let (low, top) = (high(band), high(band + 1));
+                            let middle = (low + top) / 2.0;
+                            let within: Vec<_> =
+                                seen.iter().filter(|p| (low..top).contains(&p.y)).collect();
+                            for leg in axes {
+                                let axis = if middle < leg[0].y - 0.03 {
+                                    leg
+                                } else {
+                                    &trunk[..]
+                                };
+                                let c = along(axis, middle);
+                                let mut covered = [false; ROUND];
+                                for p in &within {
+                                    let turn = (p.x - c.x).atan2(p.z - c.z) / std::f32::consts::TAU;
+                                    covered[((turn + 0.5) * ROUND as f32) as usize % ROUND] = true;
+                                }
+                                assert!(
+                                    covered == [true; ROUND],
+                                    "{what} in {worn:?} at {middle}: {covered:?}"
+                                );
                             }
-                            assert!(covered == [true; ROUND], "{what} at {middle}: {covered:?}");
                         }
                     }
                     let chest = neck - 0.12 * hips;
@@ -661,9 +690,55 @@ mod tests {
         }
     }
 
-    fn triangles(mesh: &Mesh) -> Vec<[usize; 3]> {
+    pub fn triangles(mesh: &Mesh) -> Vec<[usize; 3]> {
         let all: Vec<usize> = mesh.indices().expect("indices").iter().collect();
         all.as_chunks::<3>().0.to_vec()
+    }
+
+    /// How much each dye shows of the clothes always worn, from in front and behind.
+    /// What lies under other cloth does not count: the levels leave out more or less of it.
+    fn dyes_seen(mesh: &Mesh) -> [f32; 16] {
+        const CELL: f32 = 0.012;
+        const WIDE: usize = 100;
+        const TALL: usize = 180;
+        let (at, kind) = (points(mesh), kinds(mesh));
+        // Of every cell the nearest cloth, from both sides.
+        let mut seen = vec![(f32::MIN, 0u32); 2 * WIDE * TALL];
+        for t in triangles(mesh) {
+            let [layer, tint, piece, _] = kind[t[0]];
+            if layer >= FABRICS || piece != 0 {
+                continue;
+            }
+            let [a, b, c] =
+                t.map(|i| Vec3::from(at[i]) / CELL + Vec3::new(WIDE as f32 / 2.0, 2.0, 0.0));
+            let whole = (b - a).truncate().perp_dot((c - a).truncate());
+            if whole.abs() < 1e-6 {
+                continue;
+            }
+            let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+            for y in low.y.max(0.0) as usize..=(high.y as usize).min(TALL - 1) {
+                for x in low.x.max(0.0) as usize..=(high.x as usize).min(WIDE - 1) {
+                    let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let v = (p - a.truncate()).perp_dot((c - a).truncate()) / whole;
+                    let w = (b - a).truncate().perp_dot(p - a.truncate()) / whole;
+                    if v < 0.0 || w < 0.0 || v + w > 1.0 {
+                        continue;
+                    }
+                    let z = a.z + v * (b.z - a.z) + w * (c.z - a.z);
+                    for (side, near) in [(0, z), (1, -z)] {
+                        let cell = &mut seen[(side * TALL + y) * WIDE + x];
+                        if near > cell.0 {
+                            *cell = (near, tint);
+                        }
+                    }
+                }
+            }
+        }
+        let mut dyes = [0.0; 16];
+        for (_, tint) in seen.iter().filter(|(z, _)| *z > f32::MIN) {
+            dyes[*tint as usize] += 1.0;
+        }
+        dyes
     }
 
     #[test]
@@ -679,15 +754,7 @@ mod tests {
                         .map(|(p, _)| p[1])
                         .fold(0.0, f32::max);
                     let low = at.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-                    // How much of the clothes always worn each dye has.
-                    let mut dyes = [0.0; 16];
-                    for t in triangles(mesh) {
-                        let [layer, tint, piece] = kind[t[0]];
-                        if layer < FABRICS && piece == 0 {
-                            let [a, b, c] = t.map(|i| Vec3::from(at[i]));
-                            dyes[tint as usize] += (b - a).cross(c - a).length();
-                        }
-                    }
+                    let dyes = dyes_seen(mesh);
                     let whole: f32 = dyes.iter().sum();
                     (top, low, dyes.map(|d| d / whole))
                 });
@@ -773,7 +840,7 @@ mod tests {
     #[test]
     fn short_or_foreign_data_is_refused() {
         let figures = people_of(Homeland::Valley);
-        assert!(read(b"KFG2").is_err());
+        assert!(read(b"KFG3").is_err());
         assert!(read(b"something else entirely").is_err());
         assert!(read(&figures[..figures.len() / 2]).is_err());
         assert!(shapes(b"KSHP").is_err());

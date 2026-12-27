@@ -155,11 +155,14 @@ fn swung(at: vec3<f32>, rest: vec3<f32>, hang: f32, swing: vec2<f32>) -> vec3<f3
     return at + vec3(way.x, 0.9 * dot(way, way), way.y);
 }
 
-// How far cloth under other cloth is drawn in, metres.
-const TUCK_M = 0.018;
+// The most that cloth is moved in under other cloth, metres.
+const DEEP_M = 0.08;
+// What lies on top is this much nearer to the camera for each layer, metres, so
+// that no hem flickers through another.
+const LAYER_M = 0.0012;
 
 // A direction told in two times eight bits.
-fn outward(told: u32) -> vec3<f32> {
+fn direction(told: u32) -> vec3<f32> {
     let p = (vec2(f32(told & 255u), f32(told >> 8u)) - 127.0) / 127.0;
     let z = 1.0 - abs(p.x) - abs(p.y);
     let fold = max(-z, 0.0);
@@ -183,8 +186,12 @@ fn vertex(in: Vertex) -> VertexOutput {
     // On to the fragments: whose row, the light in the folds, how high it hangs.
     out.color = vec4(f32(tag), extra.x, in.position.y, 1.0);
 
-    if ((people[tag].worn >> ((what >> 8u) & 31u)) & 1u) == 0u {
-        // Left off: all of the piece in one point.
+    // Vest, coat, apron, neckcloth, shawl, hood, veil.
+    let worn = people[tag].worn;
+    let over = ((worn >> 1u) & 31u) | (((worn >> 8u) & 1u) << 5u) | (((worn >> 6u) & 1u) << 6u);
+    // Left off, or out of sight under something else.
+    if ((worn >> ((what >> 8u) & 31u)) & 1u) == 0u || (over & (what >> 17u)) != 0u {
+        // All of it in one point.
         out.world_position = vec4(0.0, 0.0, 0.0, 1.0);
         out.position = vec4(0.0, 0.0, 0.0, 1.0);
 @if(!PREPASS_PIPELINE)
@@ -200,8 +207,9 @@ fn vertex(in: Vertex) -> VertexOutput {
     var number = u32(in.color.w + 0.5);
     var rest = in.position;
     if (what & 15u) < SKIN {
-        // What lies under a vest or coat is drawn in, or it would come through.
-        if ((people[tag].worn >> 1u) & (what >> 13u)) != 0u { rest -= outward(number) * TUCK_M; }
+        // Drawn in under what is over it, or it would come through.
+        let covered = u32(in.uv_b.y + 0.5);
+        if (over & covered) != 0u { rest += direction(number) * f32(covered >> 8u) / 255.0 * DEEP_M; }
         number = 0u;
     } else {
         rest += shaped(tag, number, right, false) * in.uv_b.y;
@@ -211,6 +219,11 @@ fn vertex(in: Vertex) -> VertexOutput {
     let at = swung(moved(bone, vec4(rest, 1.0)), in.position, extra.y, people[tag].swing.xy);
     out.world_position = world_from_local * vec4(at, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
+    if view.clip_from_view[3][3] == 0.0 {
+        // Depth is one over the distance.
+        let nearer = f32((what >> 13u) & 15u) * LAYER_M;
+        out.position.z *= out.position.w / max(out.position.w - nearer, 0.05);
+    }
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
@@ -280,6 +293,19 @@ fn fragment(in: VertexOutput) {
     let layer = i32(in.uv_b.x + 0.5) & 15;
     let alpha = strand(in.uv, layer).a;
     if is_hair(layer) && is_gap(alpha, in.position.xy) { discard; }
+}
+
+@if(!PREPASS_PIPELINE)
+// Freckles: spots of a millimetre or two, `share` of the places that could have one.
+@if(!PREPASS_PIPELINE)
+fn freckled(at: vec2<f32>, share: f32) -> f32 {
+    let i = floor(at);
+    let own = hashed(i + 17.0);
+    let mid = 0.5 + 0.5 * (vec2(hashed(i), hashed(i + 5.0)) - 0.5);
+    let r = 0.16 + 0.22 * hashed(i + 11.0);
+    let soft = max(fwidth(at.x) + fwidth(at.y), 0.12);
+    let spot = 1.0 - smoothstep(r - soft * 0.5, r + soft, length(fract(at) - mid));
+    return spot * step(own, share) * saturate(1.6 - soft);
 }
 
 @if(!PREPASS_PIPELINE)
@@ -456,12 +482,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let grey = dot(colour, vec3(0.2126, 0.7152, 0.0722));
         colour = mix(colour, vec3(grey) * vec3(1.12, 1.08, 0.98), 0.45 * pale);
         // The scans are of people from studios; these work in the open.
-        colour *= mix(vec3(0.94, 0.88, 0.82), vec3(0.80, 0.68, 0.58), sun) * (pages.w * 255.0 / 127.0);
+        colour *= mix(vec3(0.92, 0.81, 0.72), vec3(0.78, 0.62, 0.50), sun) * (pages.w * 255.0 / 127.0);
+        // Uneven, as skin is, and red where wind and sun get at it first.
+        let seed = f32((people[tag].worn >> 21u) & 127u);
+        let ruddy = 0.45 + 0.55 * hashed(vec2(seed, 7.0));
+        colour *= 1.0 + 0.10 * (cloudy(uv * vec2(42.0, 84.0) + seed) - 0.5) + 0.05 * (cloudy(uv * vec2(130.0, 260.0)) - 0.5);
+        let red = saturate(rub * (0.7 + 0.6 * cloudy(uv * vec2(60.0, 120.0) + seed)));
+        colour *= mix(vec3(1.0), vec3(1.06, 0.66, 0.60), red * ruddy * (1.0 - 0.8 * pale) * 0.8);
+        let speckled = saturate(hashed(vec2(seed, 3.0)) * 2.2 - 1.2) * smoothstep(0.10, 0.22, grey);
+        let spots = max(freckled(uv * vec2(270.0, 540.0), 0.5), freckled(uv * vec2(160.0, 320.0) + 9.0, 0.35));
+        colour *= mix(vec3(1.0), vec3(0.66, 0.50, 0.40), spots * speckled * (0.25 + 0.75 * rub) * step(0.5, high));
         // Roots under the hair, and what the razor left.
         let crown = f32(people[tag].worn >> 28u) / 15.0;
         colour = mix(colour, hair * 0.6, 0.80 * relief.b * crown);
         let stubble = extra(people[tag].iris);
-        colour = mix(colour, mix(hair, vec3(0.05), 0.4) + colour * 0.35, 0.42 * relief.a * stubble);
+        colour = mix(colour, mix(hair, vec3(0.05), 0.4) + colour * 0.35, (0.42 + 0.35 * step(0.99, stubble)) * relief.a * stubble);
         let n = relief.xy * 2.0 - 1.0;
         normal = bumped(N, in.world_position.xyz, uv, vec3(n, sqrt(max(1.0 - dot(n, n), 0.05))));
         rough = mix(0.50 + 0.10 * (1.0 - shade), 0.30, wet);
@@ -480,7 +515,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour = mix(inner, white, smoothstep(0.455, 0.515, r));
         colour *= mix(0.62, 1.0, smoothstep(0.42, 0.52, abs(r - 0.49) + 0.42));
         // The upper lid and its lashes throw their shadow.
-        colour *= mix(0.42, 1.0, smoothstep(0.62, 0.12, uv.y)) * shade;
+        colour *= mix(0.30, 1.0, smoothstep(0.55, 0.02, uv.y)) * shade;
         rough = 0.06;
         shine = 0.45;
     } else if is_hair(layer) {
@@ -502,15 +537,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour = vec3(0.55, 0.50, 0.42);
         rough = 0.35;
     }
-    colour *= mix(0.40, 1.0, shade);
 
     pbr.N = normal;
     pbr.material.base_color = vec4(colour, 1.0);
     pbr.material.perceptual_roughness = rough;
     pbr.material.reflectance = vec3(shine);
     pbr.material.metallic = 0.0;
-    pbr.diffuse_occlusion *= mix(0.35, 1.0, shade);
-    pbr.specular_occlusion *= mix(0.15, 1.0, shade);
+    // The baked shade and the one found on the screen are of the same folds: the darker counts, once.
+    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, vec3(mix(0.35, 1.0, shade)));
+    pbr.specular_occlusion = min(pbr.specular_occlusion, mix(0.15, 1.0, shade));
 
     var lit = apply_pbr_lighting(pbr);
     // The sun again: through ears, nostrils, linen and hair, softly round every

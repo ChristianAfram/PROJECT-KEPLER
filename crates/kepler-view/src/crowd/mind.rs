@@ -23,6 +23,8 @@ const EYE_RATE: f32 = 20.0;
 /// A blink, and the time in which there is one, seconds.
 const BLINK_S: f32 = 0.17;
 const BETWEEN_S: f32 = 3.8;
+/// How far the lids of an eye at rest are down, 0..1.
+const LIDS: f32 = 0.14;
 /// Seconds until rain has soaked through, and until the sun has dried it.
 const SOAK_S: f32 = 25.0;
 
@@ -235,10 +237,10 @@ impl Motion {
         life.before = life.now;
         life.now = solve(frame, &build, &from, &to, share);
         let mut set = |channel: usize, value: f32| life.does[channel - BLINK] = value;
-        set(BLINK, if near { blink(id, clock) } else { 0.0 });
+        set(BLINK, LIDS.max(if near { blink(id, clock) } else { 0.0 }));
         let says = (clock * 11.0).sin() * 0.35 + (clock * 6.7).sin() * 0.35 + 0.3;
         let voice = f32::from(self.mind.speaks && m.clip == Clip::Talk);
-        set(SPEAK, voice * says.max(0.0));
+        set(SPEAK, voice * says.max(0.0) * 0.7);
         let mood = 0.10 * (chance(id, 71) - 0.3);
         set(
             SMILE,
@@ -246,7 +248,7 @@ impl Motion {
         );
         set(
             BROWS,
-            0.35 * voice * (clock * 2.1).sin() + 0.25 * (chance(id, 73) - 0.5),
+            0.35 * voice * (clock * 2.1).sin() + 0.25 * (chance(id, 73) - 0.2),
         );
         // Into the wind, the rain or the sun.
         set(SQUINT, 0.12 + 0.35 * self.mind.sky.wet + 0.2 * dress.sun);

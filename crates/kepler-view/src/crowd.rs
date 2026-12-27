@@ -1376,7 +1376,8 @@ mod tests {
                 "{id} looks different every time"
             );
             bodies.insert(first.body as u8);
-            looks.insert((first.worn, first.coat, first.lower));
+            let dyes = [first.coat, first.lower].map(|c| c.to_srgba().to_u8_array());
+            looks.insert((first.worn, dyes));
             let child = matches!(first.body, Body::Boy | Body::Girl);
             assert_eq!(child, person.occupation == Occupation::Child);
 
