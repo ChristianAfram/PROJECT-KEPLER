@@ -1,0 +1,5 @@
+c_mega_day @grown mega 1880 {out} --distance 10000 --hour 10 --pitch 30 --month 8 --frames 9
+c_vil_day @grown village 400 {out} --distance 120 --hour 11 --pitch 20 --month 7 --frames 9
+c_day2 --width 1600 --height 900 --quality high --many 300 --seed 7 --place 2 --trip-month 7 --trip 0.4,0.03,0.03,0.03,0.4 --trip-hours 11,11,20,23,23
+c_day3 --width 1600 --height 900 --quality high --many 300 --seed 7 --place 3 --trip-month 7 --trip 0.4,0.03,0.03 --trip-hours 11,11,23
+c_snow3 --width 1600 --height 900 --quality high --many 300 --seed 7 --place 3 --trip 0.4 --trip-hours 12
