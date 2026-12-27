@@ -191,6 +191,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 116 | `m7/keep` 2229787: worlds of many kept, names, annals, with the descent merged in | | | all jobs green, page looked at: accepted; two tests to be confirmed, then hand-back |
 | 117 | Usage limit from 23:18 on 26 December, machine restarted, nothing lost; all twelve agents resumed at 06:00 on 27 December with notes on their pictures | orchestrator | | a check-in is set for 11:05 UTC |
 | 118 | M8 bonds, dues, loads both ways in the simulation (`m8/bonds`, from `m7/pace`) | opus | high | running. Second toy judged once on seeds 21 to 40: largest 10 times the middle on 18 of 20, W5 whole 15 of 20 and C5 14 of 20 (16 needed), 4 to 5 towns a planet; without bonds 0 of 6. The toy flatters: not proven until the sim is measured on 1 to 10 and once on 41 to 60 |
+| 119 | M8b the city drawn: night by points of light, day, windows with rooms, people by the counts (`m8/city` 41d5da7, all green) | opus | high | **accepted from pictures**; megacity 334,750 houses, 61 MB, first look 3.7 s off the frame; last round: ground between houses, shops, old houses leaving, hand-over over frames; then `Shown` from a real settlement |
+| 120 | 1.3: what goes back is told in the entry where it began, in worlds with and without gods (`m6/both` 0135687) | opus | high | read by the orchestrator: nothing left out, every change cited once; CI running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
