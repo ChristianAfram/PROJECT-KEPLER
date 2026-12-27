@@ -32,8 +32,9 @@ const LEAST: f32 = 1.0e-4;
 const HIGH: (f32, f32) = (0.42, 0.72);
 /// How much more goes on towards the eye than back to the sun.
 const FORWARD: f32 = 0.6;
-/// The sun counts as out from this many lux on.
-const OUT_LUX: f32 = 2_000.0;
+/// The sun counts as out from this many lux on, before the air takes its share: a
+/// closed sky lets a fourteenth of 130 000 through.
+const OUT_LUX: f32 = 30_000.0;
 
 /// What there is in the air near the ground, 0..=1 each.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -151,6 +152,7 @@ mod tests {
             thickness(DRY, 0.9, 1e5),
             thickness(DRY, -0.1, 5e4),
             thickness(DRY, low, 100.0),
+            thickness(DRY, low, crate::sky::sun::look(Vec3::Y, 1.0, 0.0).sun_lux),
             thickness(Stuff { wet: 1.0, ..DRY }, low, 5e4),
             thickness(Stuff::default(), low, 5e4),
         ] {

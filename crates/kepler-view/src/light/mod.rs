@@ -533,6 +533,7 @@ fn relight(
         mirror.intensity = since(shown);
         sky.strength = mirror.intensity;
     }
+    sky.wet = standing.season().wet;
     let share = bounce.shown.as_ref().map_or(1.0, since);
     *horizon = Horizon {
         towards: bounce.horizon.towards * share,

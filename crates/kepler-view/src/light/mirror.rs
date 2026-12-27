@@ -40,6 +40,8 @@ pub(super) struct Sky {
     pub cube: Handle<Image>,
     /// What it is multiplied by to keep step with the day.
     pub strength: f32,
+    /// How wet the land is, 0..=1.
+    pub wet: f32,
 }
 
 impl ExtractResource<RenderApp> for Sky {
@@ -68,7 +70,12 @@ fn aim(
     camera: Single<(Entity, &Transform, &Projection, &Exposure), With<MainCamera>>,
 ) {
     let (camera, eye, projection, exposure) = camera.into_inner();
-    let steps = setting.levers().mirror_steps;
+    // Nothing that is dry mirrors anything here, and then there is no pass.
+    let steps = if sky.wet > 0.0 {
+        setting.levers().mirror_steps
+    } else {
+        0
+    };
     let Projection::Perspective(lens) = projection else {
         return;
     };

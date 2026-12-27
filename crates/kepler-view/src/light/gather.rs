@@ -286,7 +286,7 @@ fn placed(seed: u64, at: Vec3) -> u64 {
 }
 
 impl Gathered<'_, '_> {
-    fn season(&self) -> Season {
+    pub fn season(&self) -> Season {
         let land = self.lands.get(&self.scans.land);
         land.map_or(
             Season {
