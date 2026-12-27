@@ -69,6 +69,7 @@ const NIGHT_RIM_TOWARDS: f32 = 5.0;
 // The clouds are marched above this height of the ray, read flat below that.
 const LEVEL_FROM: f32 = 0.12;
 const LEVEL_TO: f32 = 0.3;
+const STANDS_UP: f32 = 0.16;
 const DEEP_BLUE: vec3<f32> = vec3<f32>(0.68, 0.86, 1.08);
 // What is left of the moonlit sky.
 const NIGHT_SKY: vec3<f32> = vec3<f32>(0.3, 0.36, 0.5);
@@ -190,7 +191,8 @@ fn clouds(ray: vec3<f32>, noise: f32) -> vec4<f32> {
     let patch_ = map_at(ray.xz * (near + 300.0) * 1.7).g;
     light *= 1.0 + air.sun.w * (patch_ - 0.47) * 1.1 * (1.0 - level);
     if level > 0.0 {
-        let on = origin.xz + ray.xz * ((BASE + 300.0) / ray.y);
+        // Heaps have height: they are not squeezed as flat as a sheet would be.
+        let on = origin.xz + ray.xz * ((BASE + 300.0) / (ray.y + STANDS_UP));
         let broad = map_at(on);
         let fine = map_at(on * 2.7 + 900.0);
         let layer = clamp(0.15 + 0.9 * (broad.g - 0.3) + 0.7 * (fine.g - 0.5), 0.06, 1.0);

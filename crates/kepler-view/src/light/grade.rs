@@ -49,9 +49,9 @@ const DARK_CD: f32 = 60.0;
 /// [`PIVOT`]: the AgX curve is made flat to be graded, and a print is steeper.
 /// A power keeps shade above black, where a straight line would cut it off, and
 /// deepens colours a little as film does.
-const CONTRAST: f32 = 1.12;
+const CONTRAST: f32 = 1.16;
 /// More while the sun is low: there is less between its light and the shade.
-const LOW_SUN_CONTRAST: f32 = 0.08;
+const LOW_SUN_CONTRAST: f32 = 0.04;
 /// More in rain, whose wet shows its darks.
 const RAIN_CONTRAST: f32 = 0.08;
 /// The brightness that contrast leaves alone: a grey card in the light.

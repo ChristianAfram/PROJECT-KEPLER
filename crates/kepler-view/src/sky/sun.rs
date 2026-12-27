@@ -23,7 +23,7 @@ const EV100: [(f32, f32); 7] = [
     (0.0, 9.8),
     (6.0, 11.2),
     (18.0, 12.8),
-    (45.0, 14.3),
+    (45.0, 14.4),
 ];
 /// Exposure steps opened under a full overcast, as the eye would.
 const OVERCAST_EV: f32 = 0.8;
@@ -31,7 +31,7 @@ const OVERCAST_EV: f32 = 0.8;
 const RACING_NIGHT_EV: f32 = 0.8;
 
 /// Cloud below this leaves the sun alone; above the second value it is overcast.
-const OVERCAST: (f32, f32) = (0.45, 0.95);
+const OVERCAST: (f32, f32) = (0.55, 0.95);
 /// Share of the sun a full overcast takes away.
 const OVERCAST_LOSS: f32 = 0.93;
 /// The sun before the air filters it, lux.
@@ -47,6 +47,11 @@ const NIGHT_FILL: f32 = 2.2;
 /// Cool fill in the shade while the sun is low, cd/m2. Not physics, that sky is
 /// worked out: an eye used to golden light sees the shade bluer than it is.
 const LOW_SUN_FILL: f32 = 320.0;
+/// The same under a high sun, so that a face turned from it is still a face.
+const HIGH_SUN_FILL: f32 = 800.0;
+/// Noon a touch cooler than it is. The light on open ground comes out neutral, but
+/// the scanned soil is brown and fills half the picture.
+const NOON: Vec3 = Vec3::new(0.94, 1.0, 1.08);
 
 /// Unit vector towards the sun in render space (x east, y up, -z north).
 /// `minutes` is sim time, fraction included.
@@ -133,13 +138,14 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
     let grey = overcast(cloud);
     let day = smooth(-7.0, 9.0, elevation);
     let night = 1.0 - smooth(-9.0, -1.0, elevation);
-    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - smooth(6.0, 34.0, elevation));
+    let high = smooth(6.0, 34.0, elevation);
+    let golden = smooth(-6.0, 1.0, elevation) * (1.0 - high);
     // Mornings are rosy, evenings amber; east is +x.
     let evening = smooth(0.3, -0.3, sun.x);
     // A grey sky is only as bright as the sun behind it is high.
     let behind = (sun.y / 0.75).clamp(0.08, 1.0);
     let glow = Vec3::new(1.0, 0.88, 0.84).lerp(Vec3::new(1.0, 0.82, 0.71), evening);
-    let warm = Vec3::ONE.lerp(glow, golden);
+    let warm = Vec3::ONE.lerp(NOON, high).lerp(glow, golden);
     let fill_colour = Vec3::new(0.27, 0.47, 1.0)
         .lerp(Vec3::new(0.55, 0.7, 1.0), day)
         .lerp(Vec3::new(0.72, 0.78, 0.86), grey * day);
@@ -151,7 +157,8 @@ pub fn look(sun: Vec3, cloud: f32, racing: f32) -> Look {
         sun_colour: warm.lerp(Vec3::new(0.8, 0.85, 0.92), grey),
         grey,
         moon_lux: MOONLIGHT * night * (1.0 - 0.6 * grey),
-        fill: NIGHT_FILL * night + day * (LOW_SUN_FILL * golden).lerp(GREY_SKY * behind, grey),
+        fill: NIGHT_FILL * night
+            + day * (LOW_SUN_FILL * golden + HIGH_SUN_FILL * high).lerp(GREY_SKY * behind, grey),
         fill_colour,
         day,
         golden,
