@@ -1,0 +1,2 @@
+keep_n_page --many 400 --seed 7 --place 0 --width 1600 --height 900
+keep_n_young --many 400 --seed 7 --place 9 --width 1600 --height 900
