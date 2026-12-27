@@ -24,6 +24,8 @@ const CELL_M: f32 = 80.0;
 /// Cells come this much before they can be seen and go this much later, metres.
 const EARLY_M: f32 = 30.0;
 const LATE_M: f32 = 90.0;
+/// Further than the eye flies in one frame, metres.
+const JUMPED_M: f32 = 120.0;
 /// Entities brought per frame after the first fill, at least one cell.
 const PER_FRAME: usize = 400;
 
@@ -53,7 +55,8 @@ pub(super) struct Woods {
     changes: [(f32, f32); LODS],
     cells: HashMap<Cell, Vec<Plant>>,
     standing: HashMap<(Cell, usize), Vec<Entity>>,
-    filled: bool,
+    /// Where the eye was when plants were last brought.
+    seen_from: Option<Vec3>,
     /// The visit its plants are of.
     pub(super) of: OfLand,
 }
@@ -106,7 +109,7 @@ impl Woods {
             changes,
             cells: sorted(plants, CELL_M),
             standing: HashMap::new(),
-            filled: false,
+            seen_from: None,
             of: OfLand::default(),
         }
     }
@@ -181,8 +184,12 @@ pub(super) fn stream(
         }
         stays
     });
-    let mut left = if woods.filled { PER_FRAME } else { usize::MAX };
-    woods.filled = true;
+    // An eye that was just set down somewhere else wants everything at once.
+    let jumped = woods
+        .seen_from
+        .is_none_or(|from| from.distance(eye) > JUMPED_M);
+    woods.seen_from = Some(eye);
+    let mut left = if jumped { usize::MAX } else { PER_FRAME };
     for (cell, lod) in woods.wanted(eye, EARLY_M) {
         if left == 0 {
             break;
@@ -275,14 +282,26 @@ pub(super) fn width(tree: &Tree) -> f32 {
     0.92 + 0.24 * super::hash(cell.0, cell.1, 98)
 }
 
+/// The most a tree leans, radians, both ways together.
+const LEAN: f32 = 0.11;
+
 /// Where and how a tree stands.
 pub(super) fn placed(valley: &kepler_sim::valley::Valley, tree: &Tree) -> Plant {
     let wide = width(tree);
     let at = space::ground(valley, tree.at) - Vec3::Y * 0.05;
+    // Few grow quite upright.
+    let cell = (tree.at[0] as i32, tree.at[1] as i32);
+    let lean = |salt| LEAN * (super::hash(cell.0, cell.1, salt) - 0.5);
+    let upright = tree.variant.pictured();
+    let lean = if upright {
+        Quat::from_euler(EulerRot::XZY, lean(99), lean(101), 0.0)
+    } else {
+        Quat::IDENTITY
+    };
     Plant {
         variant: tree.variant,
         transform: Transform::from_translation(at)
-            .with_rotation(Quat::from_rotation_y(tree.turn))
+            .with_rotation(lean * Quat::from_rotation_y(tree.turn))
             .with_scale(Vec3::new(wide, 1.0, wide) * tree.size),
     }
 }

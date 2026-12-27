@@ -12,7 +12,7 @@ use bevy::render::render_resource::{
 };
 
 use super::Stock;
-use super::tree::{self, BROADLEAF, EVERGREEN, FRUIT, Skeleton, Species, WOOD, Wood};
+use super::tree::{self, BROADLEAF, EVERGREEN, FRUIT, LITTER, Skeleton, Species, WOOD, Wood};
 
 /// Texels per side of a picture, and samples per texel along each side.
 const SIZE: usize = 128;
@@ -100,6 +100,10 @@ impl Canvas {
         let high = p[0].0.max(p[1].0).max(p[2].0).ceil().max(Vec2::ZERO);
         let high = high.as_uvec2().min(UVec2::splat(WIDE as u32));
         let data = mesh.data[tri[0]];
+        // What lies on the ground is not part of the tree's outline.
+        if data[1].floor() == LITTER {
+            return;
+        }
         let leaf = data[1].floor() != WOOD;
         let card = data[1].fract();
         let evergreen = data[1].floor() == EVERGREEN;
