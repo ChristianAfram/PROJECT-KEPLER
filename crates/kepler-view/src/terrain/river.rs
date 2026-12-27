@@ -16,6 +16,7 @@ use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
+use crate::quality::Setting;
 use crate::scans::biome::{Biome, Shore};
 use crate::space;
 
@@ -162,6 +163,14 @@ fn depth(level_mm: i32) -> f32 {
     (level_mm as f32 / 1_000.0 * 1.4).clamp(0.25, 4.0)
 }
 
+/// How far the river has come where it is nearest to the village, metres.
+fn run_to_village(valley: &Valley, line: &[Reach]) -> f32 {
+    let off = |r: &Reach| apart(r.at, valley.square);
+    let nearest = (0..line.len()).min_by(|&a, &b| off(&line[a]).total_cmp(&off(&line[b])));
+    let before = &line[..nearest.map_or(0, |i| i + 1)];
+    before.windows(2).map(|w| apart(w[0].at, w[1].at)).sum()
+}
+
 /// The surface, a little higher in mid-stream than at the edge, and the shores.
 fn water_mesh(valley: &Valley, level_mm: i32) -> Mesh {
     /// Shares of the half width at which there are vertices; the outermost lie
@@ -172,7 +181,9 @@ fn water_mesh(valley: &Valley, level_mm: i32) -> Mesh {
     let mut mesh = Builder::default();
     let (mut uvs, mut sizes) = (Vec::new(), Vec::new());
     let last = line.len().saturating_sub(1);
-    let mut run = 0.0;
+    // Metres along the river, 0 at the village: counted from the edge of the map
+    // they would be too long for the shader to tell one pixel from the next.
+    let mut run = -run_to_village(valley, &line);
     for (i, &Reach { at: p, half }) in line.iter().enumerate() {
         let (before, after) = (line[i.saturating_sub(1)].at, line[(i + 1).min(last)].at);
         run += apart(p, before);
@@ -317,15 +328,42 @@ fn follow(
     }
 }
 
+/// Bevy hands the picture so far only to what claims to let light through.
+const READS_PICTURE: f32 = 0.01;
+
+/// Whether water mirrors the land, which costs a copy of the picture.
+fn mirror(setting: Res<Setting>, mut waters: ResMut<Assets<Water>>) {
+    let wanted = if setting.levers().mirror_steps > 0 {
+        READS_PICTURE
+    } else {
+        0.0
+    };
+    let other: Vec<_> = waters
+        .iter()
+        .filter(|(_, w)| w.base.specular_transmission != wanted)
+        .map(|(id, _)| id)
+        .collect();
+    for id in other {
+        if let Some(mut water) = waters.get_mut(id) {
+            water.base.specular_transmission = wanted;
+        }
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "river.wesl");
     on_arrival(app, spawn.in_set(ArriveSet::Build));
     app.add_plugins(MaterialPlugin::<Water>::default())
-        .add_systems(Update, follow.run_if(hour_passed).in_set(Phase::Show));
+        .add_systems(
+            Update,
+            (follow.run_if(hour_passed), mirror).in_set(Phase::Show),
+        );
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::mesh::VertexAttributeValues;
+
     use super::*;
 
     #[test]
@@ -351,6 +389,28 @@ mod tests {
         let line = course(&valley);
         for p in &valley.river {
             assert!(line.iter().any(|q| apart(*p, *q) < 0.1));
+        }
+    }
+
+    #[test]
+    fn near_the_village_the_shader_can_tell_a_millimetre_of_river() {
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let mesh = water_mesh(&valley, NORMAL_MM as i32);
+            let floats = |id| mesh.attribute(id).and_then(|a| a.as_float3());
+            let places = floats(Mesh::ATTRIBUTE_POSITION).expect("places");
+            let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("no uvs");
+            };
+            let mut near = 0;
+            for (at, [run, _]) in places.iter().zip(uvs) {
+                if Vec3::from(*at).with_y(0.0).length() < 1_500.0 {
+                    near += 1;
+                    assert!(run.abs().next_up() - run.abs() < 0.001, "{land}: {run}");
+                }
+            }
+            assert!(near > 20, "{land}: {near}");
         }
     }
 }

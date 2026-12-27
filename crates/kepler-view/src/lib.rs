@@ -13,6 +13,7 @@ pub mod companion;
 pub mod crowd;
 pub mod figures;
 pub mod keys;
+pub mod light;
 pub mod moving;
 pub mod notebook;
 mod pace;
@@ -47,7 +48,7 @@ impl Plugin for ViewPlugins {
             settlement::SettlementPlugin,
             figures::FiguresPlugin,
             (crowd::CrowdPlugin, road::RoadPlugin, animals::AnimalsPlugin),
-            (sky::SkyPlugin, sound::SoundPlugin),
+            (sky::SkyPlugin, light::LightPlugin, sound::SoundPlugin),
             ui::UiPlugin,
             capture::CapturePlugin,
             (quality::QualityPlugin, pace::PacePlugin),

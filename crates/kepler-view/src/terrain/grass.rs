@@ -86,6 +86,9 @@ struct GrassScans {
     #[texture(103)]
     #[sampler(104)]
     atlas: Handle<Image>,
+    /// What stands on the ground: plants are shaded at the foot of walls.
+    #[texture(105)]
+    contact: Handle<Image>,
 }
 
 impl MaterialExtension for GrassScans {
@@ -242,6 +245,7 @@ fn setup(
             look: Look::default(),
             ground,
             atlas,
+            contact: Handle::default(),
         },
     });
     commands.insert_resource(Meadow(material));
@@ -252,6 +256,7 @@ fn blow(
     scans: Res<Scans>,
     lands: Res<Assets<Land>>,
     meadow: Res<Meadow>,
+    worn: Res<Worn>,
     mut materials: ResMut<Assets<Grass>>,
 ) {
     let Some(land) = lands.get(&scans.land) else {
@@ -266,10 +271,11 @@ fn blow(
     // Every touch of the material makes the renderer look at all patches again.
     if materials
         .get(&meadow.0)
-        .is_some_and(|m| m.extension.look != now)
+        .is_some_and(|m| m.extension.look != now || m.extension.contact != worn.contact)
         && let Some(mut material) = materials.get_mut(&meadow.0)
     {
         material.extension.look = now;
+        material.extension.contact = worn.contact.clone();
     }
 }
 
