@@ -103,9 +103,14 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let p = on_screen(start + bounced * middle);
         if p.z > deep_at(p.xy) { far = middle; } else { before = middle; }
     }
-    let hit = on_screen(start + bounced * far).xy;
+    let last = on_screen(start + bounced * far);
+    let hit = last.xy;
+    // Where they meet the ray is as deep as what is seen; where it only passes behind
+    // a rail it is not, and what the rail hides is not known.
+    let gap = last.z - deep_at(hit);
+    let meets = 1.0 - smoothstep(0.12 * stride + 0.1, 0.25 * stride + 0.3, gap);
     let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-    let sure = smoothstep(0.0, EDGE, edge) * smoothstep(reach, 0.7 * reach, far);
+    let sure = smoothstep(0.0, EDGE, edge) * smoothstep(reach, 0.7 * reach, far) * meets;
     let seen = textureSampleLevel(screen, clamped, hit, 0.0).rgb;
     // The cube is left-handed.
     let was = textureSampleLevel(sky, clamped, bounced * vec3<f32>(1.0, 1.0, -1.0), 0.0).rgb * mirror.up.w;

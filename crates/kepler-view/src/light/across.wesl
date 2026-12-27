@@ -56,9 +56,14 @@ fn seen_along(start: vec3<f32>, ray: vec3<f32>, reach: f32, pixel: vec2<f32>) ->
         let ndc = position_world_to_ndc(start + ray * middle);
         if -depth_ndc_to_view_z(ndc.z) > deep_at(ndc_to_uv(ndc.xy)) { far = middle; } else { before = middle; }
     }
-    let hit = ndc_to_uv(position_world_to_ndc(start + ray * far).xy);
+    let last = position_world_to_ndc(start + ray * far);
+    let hit = ndc_to_uv(last.xy);
+    // Where they meet the ray is as deep as what is seen; where it only passes behind
+    // a rail it is not, and what the rail hides is not known.
+    let gap = -depth_ndc_to_view_z(last.z) - deep_at(hit);
+    let meets = 1.0 - smoothstep(0.12 * stride + 0.1, 0.25 * stride + 0.3, gap);
     let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-    let sure = smoothstep(0.0, EDGE, edge) * smoothstep(reach, 0.7 * reach, far);
+    let sure = smoothstep(0.0, EDGE, edge) * smoothstep(reach, 0.7 * reach, far) * meets;
     let seen = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit, 0.0).rgb;
     return vec4<f32>(min(seen, vec3<f32>(4.0)), sure);
 }
