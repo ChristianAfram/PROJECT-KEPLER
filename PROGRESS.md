@@ -182,12 +182,14 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 106 | M8b a city drawn from its history (`m8/city`, package P4) | opus | high | plans accepted by the orchestrator (20d4cc2: village to megacity, 339,289 houses in 2.1 s of processor time, from made-up histories); now woods, river, walls and centre, then the viewer |
 | 108 | M7 from orbit down into a village and back without a loading screen (`m7/down` a86e12d, W7) | opus | high | the whole flight works, six pictures and one trip looked at: river and ground agree. Open: the seam between 1.5 km and 400 m (season, how much wood, fields seen from above, brightness); then merged with `m7/keep` |
 | 109 | Realism, bar GTA 6 (`docs/briefs/BRIEF_REAL2.md`): trees, autumn meadow, lanes (`m7/trees`) | sonnet | medium | running |
-| 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light`) | opus | high | step 1 accepted (probe grids traced beside the frame, 3 MB, no extra pass; `High` is the governor's top now); sunset looked at: very good; night and noon at 25 m sent back (flat, grey); steps 2 to 5 written, being judged |
+| 110 | Realism, same bar: bounced light, exposure, air, reflections (`m7/light` 51fd4a3) | opus | high | **accepted from 21 pictures** (night, rain, desert, snow, October); last: noon under cloud, faces in the shade, the river's mirror |
 | 111 | Realism, same bar: people up close (`m7/people`) | opus | high | running |
 | 112 | M9 tales and lives joined, the founder's tale, S2 again (`m9/one`) | opus | high | joined (21e569e, CI running); courting now asks the marriage rule (18 to 45, unmarried, no close kin; read by the orchestrator); the founder's tale running |
 | 113 | M7 saving a world of many, names and a kept history in the simulation (`m7/keep`) | opus | high | saving stands (9799d06, all seven CI jobs green): same hash after loading at nine stops, on 1 and 4 threads; names and history running |
 | 114 | W3 of milestone 7 on an idle machine, `m7/found` d3b9068, seed 1 | orchestrator | | **fails by 15 %**: 129.7 s, limit 113.2 s; 1.88 ms a settlement and year, 45 s of it founding and weddings; 466 MB, audit clean |
-| 115 | W3 speed: founding and weddings (45 of 130 s), E1 on an idle machine (`m7/pace`) | opus | high | running |
+| 115 | W3 speed: founding and weddings, E1 on an idle machine (`m7/pace`) | opus | high | **W3 met, measured by the orchestrator on an idle machine, seed 1: 106.3 s** (limit 113.2; before 127.7), same hash, 551 MB; still to be committed; goes on to 90 s and to E1 |
+| 116 | `m7/keep` 2229787: worlds of many kept, names, annals, with the descent merged in | | | all jobs green, page looked at: accepted; two tests to be confirmed, then hand-back |
+| 117 | Usage limit from 23:18 on 26 December, machine restarted, nothing lost; all twelve agents resumed at 06:05 on 27 December with notes on their pictures | orchestrator | | a check-in is set for 11:05 UTC |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
