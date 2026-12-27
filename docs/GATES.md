@@ -151,10 +151,11 @@ Written before the works were built. "Grown" means a world with living customs a
 | Gate | Passes when | Command |
 |---|---|---|
 | T1 Ties have causes | Every tie (friendship, love, grudge, feud) cites what the two lived through; walking back ends in weather, a command or the founding. No tie to somebody who never shared the village. | `cargo test -p kepler-sim --test ties t1` |
-| T2 They matter | Against the same world without ties, over 40 runs: who marries, who shares food and whose idea is followed each differ in at least 20 % of cases, the way the tie should move them. | same, `t2` |
+| T2 They matter | Against the same world in which everybody has just met (month by month), over 40 runs: who marries, who shares food and whose idea is followed each differ in at least 20 % of cases, the way the tie should move them. | same, `t2` |
 | T3 They are inherited | In at least 20 of 40 runs of 100 years a feud outlives both people who began it, and at least half of all feuds end, each with its cause. | same, `t3` |
 | T4 Stories | Every land and seed gives at least 10 stories in 100 years: 4 or more linked events about the same people or houses, over at least 2 years, each with a turn. No two of a world are of the same events. | same, `t4` |
-| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace` |
+| T5 The old gates hold | All earlier gates pass; 100 years take at most 1.3 times as long as before. | `cargo test --workspace`, and the same with `KEPLER_GODS=on KEPLER_TIES=on`; runs that order powers keep ties but no gods there, since powers cost favour |
+| T6 Only adults court | Four lands, seeds 1 to 10, 100 years, every month end: no courting, love, wish or marriage with somebody under 18 or over 45, married elsewhere or close kin. | `cargo test -p kepler-sim --test ties` |
 
 ## Milestone 7: world (written before it was built)
 
@@ -181,6 +182,41 @@ planets 11 to 30, judged on 1 to 10. Terms are those of `docs/briefs/BRIEF_M8.md
 | A5 War adds up | People, food and silver exact at every month end, each fallen soul counted once; war is 1 to 10 % of deaths in 30 of 40 worlds; every war ends in 10 years, with its cause. | `ages --gate a5` | No wars: the 1 %. War that pays: in 70 of 100 both sides together have fewer people a year later than if the march is called off. |
 | A6 A choice | 40 runs of 200 years: who anoints ends with more believers than who only helps in 30 to 70 %, and loses half of them by a fall in 10 or more. | `ages --gate a6` | Tuned players: their scripts are frozen with the gate. B5 still holds. |
 | A7 True and cheap | 200 villages, a century, full against counted: shares that know each craft, have a bond, lost people to war differ by at most 15 points. Ages cost at most 0.15 ms. W3, E3, E4 and older gates pass. | `ages --gate a7`, `bench --world --years 1000` | 15 points is three standard errors at 200. Cheap because nothing happens: timed on the worlds of A3 to A5. |
+
+## Milestone 8b: cities (version 2.1b, ADR 0007)
+Written on 26 December 2026, before any code. Terms: `docs/briefs/BRIEF_CITIES.md`. Worlds of 10,000 sites; seeds 1 to 10 are for tuning, **11 to 20 are judged**, once per version. All numbers were proposed before anything was measured. Older gates stay as they are, G4 and W1 (works) for the lone valley.
+**Town** here: 2,000 heads, under half of hands in the fields, a third of the food from other settlements, all three for ten years running. A big farming village is none.
+
+**C1 failed on 26 December 2026** for quarters of three or six averaged bands, in the experiment made before building: hunger deaths fell by
+57 to 100 %. C1 and C2 stay here as failed for that design.
+
+Weighted homes instead: in a town at most K homes are kept, each standing for w. Limits as in C1, fixed after a first look at 20 to 30 seeds and
+before the 150 that judge them.
+
+| Gate | Passes when | Command |
+|---|---|---|
+| C1w Weights are true | Settlements of 8 and of 32 villages' homes, K = 400 against weight 1, 150 seeds a land: residents, births, hunger deaths: every mean within 10 %, every spread within 25 %. After 1,000 years residents within 10 %. | `kepler-cli bench` (weights) |
+| C2w Cheap at every size | 10 million people cost at most 30 times a village of today in the same run, and 1 MB; ten times the people at most 1.2 times the time. | same |
+
+First judgement, 26 December (3f4f207, seeds 1 to 150): **both failed**. C1w 23 of 24 lines, valley hunger deaths at 32 villages +14.4 %
+(limit 10); C2w ten times the people up to 1.29 times the time. Judged anew on seeds 151 to 300 once rules that ask "did anybody" are asked by
+ward, with a line more: hunger deaths of the last century after 1,000 years within 15 %, 150 seeds a land (40 until 27 December: two equal models would then miss it in up to 46 % of runs; changed before any judgement).
+27 December, seeds 1 to 150 (0f8ef4a): **C2w met** (16.1 villages, 0.93 to 1.04 times, 0.67 MB); **C1w not met**, 34 of 40 lines, see `BLOCKERS.md` B8. Seeds 151 to 300 unused.
+
+| Gate | Passes when | Command | Cheat or luck, closed by |
+|---|---|---|---|
+| C1 Quarters are true | 200 seeds a land, 100 years, against the stored lives of the **full** model: residents, births, hunger deaths: every mean within 10 %, every spread within 25 % (12 lines). After 1,000 years against `Counts`: residents within 10 %. | `kepler-cli bench --compare 200 --level quarters --years 100`; `--compare 50 --against counts --years 1000` | Tuning to the mean: the spread counts too. A stale table: it carries the hash of the model that made it, and ten seeds of it are run anew each time. |
+| C2 Cheap at every size | A quarter costs at most 0.02 ms a year, a village all in 0.05 ms, a city of 10 million 3 ms. Ten times the people in as many quarters: at most 1.2 times the time. At most 0.5 log entries a settlement and year are left in memory after a century. | `kepler-cli bench --cities` | Cheap because nothing happens: timed on the worlds of C5 and C6 while they run, with trade, moves, fever and log on; the city of 10 million has births and deaths within 10 % of its table. |
+| C3 Nobody lost, nobody changed | 100 rounds each at 300, 3,000, 30,000 and 10 million people: look at a ward, a month, look away, 1 to 120 years, look again, save and load in between; in half of them the place gains or loses a quarter meanwhile. Heads by sex and birth year, food and silver exact each month over all books. All who were seen have the same id, name, parents and past, or their logged death, **also those who moved elsewhere**. Same hash on one thread and four. | `cargo test -p kepler-sim --release --test who c3` | Seen people who conveniently die or leave: their yearly risk of both is within 15 % of the unseen of their age. |
+| C4 Growth has causes | Of the ten worlds at least 8 have a city (20,000) by year 1,500. The same worlds with moving switched off, with loads switched off, and with craft unpaid: at most 1 of 10 each. In 20 worlds whose first town loses all its ways ten years earlier, it is a town a century later in at most 5; uncut in at least 15. Every comer's entry cites work, price, kin or danger at one of the two ends, and the leaving entry in the other book. | `kepler-cli cities --gate c4` | Citing without effect: hence the worlds without the cause. Judged by cities, not towns: in the toy 6 of 8 worlds without moving still had a place of 2,000 by then. One reason for all: none is cited in more than 70 %. |
+| C5 A ladder, not a lift | At years 1,000 and 2,000, in 8 of 10: largest at least 10 times the middle one **and a town**; the middle one at most 600; at most 10 % of settlements are towns; the size of the tenth largest at most a third of the largest. | `kepler-cli cities --gate c5` | A big farming village (12 to 14 times the middle in the toy without moving): hence "and a town". One lucky giant: also with the largest left out, the next is at least 5 times the middle. Place decides nothing: W5's well placed sites hold twice their share of the largest tenth. Place decides all: with other luck the same site is the largest in at most 8 of 10 reruns. |
+| C6 Possible, not certain | 10 planets, 6,000 years: a megacity on at least 2 and at most 8. On the same planets without coal, ore and rivers over 100 m3/s: none. Each stands on at least 5 of the ten crafts, whose needs are in its chain of causes. | `kepler-cli cities --gate c6` (about 2 hours on 4 cores [est]) | By date: the first ones lie 500 years apart or more, earliest to latest. By size alone: taking the way or the craft that feeds it takes half its people within 50 years. |
+| C7 Falls for a reason | Of all cities in the worlds of C6 that lost half their people within 100 years, each has a chain to a cut way, fire, fever, raid, lost dues or drought; at least four kinds occur, none makes up more than half. Twins, 20 seeds: all ways cut: food price doubled within a year and 30 % gone in ten; uncut: at most 10 % gone. At least 20 % of ruins are settled again. | `cargo test -p kepler-sim --release --test falls c7` | Naming whatever happened lately: undoing the cited cause on the day it began saves the city in at least 12 of 20 falls; undoing one uncited trouble of the same years in at most 5. |
+| C8 Drawn is counted | 50 settlements from 100 to 10 million people, every 25 years of their lives: houses, empty houses and lights drawn for each quarter equal the counts; no standing house moves or turns when others are built; every street lies on an arm or leads to one; at most 100,000 houses in any picture; `Growth` at most 2.6 KB. | `cargo test -p kepler-view --release city` | A pretty picture of nothing: two cities with other histories differ in more than half their house places; one world drawn twice is equal. 60 fps, under 4 GB: `needs-human` (H5). |
+| C9 The first town comes in time | From the button to the waking god at most 60 s on 4 idle cores. Nothing is a town then, and the largest place has at most 1,500 people. At 5 years a second the first town stands within 5 real minutes in 8 of 10 worlds, and the clock slows for it. | `cargo test -p kepler-view --release first_town` | Starting with the town made: hence the state at waking. A speed only on the label: years counted against the clock on 4 cores with 450 settlements. |
+
+**If a gate fails after the ladder of `docs/SWARM.md`:** C1: six bands, then nothing unwatched switches and C2 is reported red. C2: fewer settlements, never smaller cities (ADR 0007). C5: rule 1's rate is the only number that may be tuned. C6: a planet without a megacity is a result; the limits stay and it is reported.
+**Weak spots, known:** C4, C5 and C9 rest on a toy model with 400 sites (first town 485 to 1,435 or never, by the rate of leaving; cities that shrink again if villages may clear 1,000 ha); C6's 2 to 8 is a wish, not an estimate.
 
 ## Milestone 9: myth (2.3), flesh and stars (3.0)
 Written on 26 December 2026, before any code; none of these limits has been tried yet. World: 40 villages, seeds 1..=10, 600 years, the
