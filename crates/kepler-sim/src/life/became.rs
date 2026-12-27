@@ -14,6 +14,7 @@ use crate::customs::{CustomKind, Form};
 use crate::events::EventKind;
 use crate::gods::God;
 use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::systems::customs::kept_for;
 use crate::world::World;
 
 /// How lasting something is, the most lasting first.
@@ -98,6 +99,7 @@ pub fn became(world: &World, chosen: EventId) -> Vec<Became> {
     for kind in CustomKind::ALL {
         let held = world.customs.get(kind);
         note(Lasting::Kept(kind, held.form), held.event);
+        note(Lasting::Kept(kind, held.form), kept_for(world, kind));
     }
     for god in world.gods.iter().flat_map(|_| God::ALL) {
         let lost = world.gods.as_ref().and_then(|g| g.of(god).lost);

@@ -280,6 +280,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::KeptCompany
         | K::Answered { .. }
         | K::TradeTaken { .. }
+        | K::CustomKept { .. }
         // Told by the shrine's ruin, if it comes to that.
         | K::ShrineWorn { .. }
         | K::PowerRefused { .. }

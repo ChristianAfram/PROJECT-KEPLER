@@ -15,13 +15,18 @@
 //!   lived through, unless it is told already. With [`MOST_HELD`] told, it is told
 //!   only if more people lived through it than know the least known, which is
 //!   forgotten for it.
+//!   How a custom came about is such a thing if it was somebody's doing more than that
+//!   of the times. That story stays fresh and says the same for as long as people keep
+//!   to the custom.
 //! - Old ruins, of which nobody knows the end, are read by the story that people know
 //!   best, or by what they remember. A custom so old that nobody saw it begin may be
 //!   given a story that never was.
 //! - Teaching. What most know, and what is told at a standing shrine, children are
 //!   brought up on, first of all that of which the like happened last:
 //!   `systems::customs` counts it and `systems::works` begins nothing that is
-//!   shunned. It has to be renewed within 12 years or it lapses, which is not logged.
+//!   shunned. How a custom that is kept came about is taught at home, by doing so,
+//!   and needs no shrine. A teaching has to be renewed within 12 years or it lapses,
+//!   which is not logged.
 //! - Told by one person, when the player who lives their life decides so ([`tell`]).
 //!   Those they stand beside know the story from then on, and it is fresh again. They
 //!   can have it another way, out of what they know themselves (`change::by_one`), and
@@ -368,13 +373,21 @@ fn run_together(world: &mut World, tales: &mut Tales) {
 
 // ---- new ones --------------------------------------------------------------
 
+/// Whether people live today as this story says they came to.
+fn is_lived_by(world: &World, tales: &Tales, held: &Held) -> bool {
+    let facts = tales.get(held.tale).and_then(|t| tales.facts(t));
+    let about = facts.map(|f| f.about);
+    matches!(about, Some(About::Way(form)) if world.customs.form(form.kind()) == form)
+}
+
 /// A free seat for a story that so many know, if need be that of the least known,
-/// which is still held then.
-fn seat_for(tales: &Tales, heads: usize) -> Option<u8> {
+/// which is still held then. Why they live as they do people do not forget for news.
+fn seat_for(world: &World, tales: &Tales, heads: usize) -> Option<u8> {
     let taken = |seat: &u8| tales.held.iter().any(|h| h.seat == *seat);
     let free = (0..MOST_HELD as u8).find(|s| !taken(s));
     free.or_else(|| {
-        let known = tales.held.iter().map(|h| (tales.knowing(h.seat), h.seat));
+        let others = tales.held.iter().filter(|h| !is_lived_by(world, tales, h));
+        let known = others.map(|h| (tales.knowing(h.seat), h.seat));
         let (least, seat) = known.min()?;
         (least < heads).then_some(seat)
     })
@@ -410,7 +423,9 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
     for at in 0..tales.held.len() {
         let tale = tales.get(tales.held[at].tale);
         let about = tale.and_then(|t| Some(tales.facts(t)?.about));
-        if news.iter().any(|new| Some(new.about) == about) {
+        // Whoever does as they were shown is told why.
+        let lived_by = is_lived_by(world, tales, &tales.held[at]);
+        if lived_by || news.iter().any(|new| Some(new.about) == about) {
             tales.held[at].fresh = now;
         }
     }
@@ -424,7 +439,7 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
     let greatest = news.into_iter().rev().max_by_key(|n| n.share);
     let Some(new) = greatest else { return };
     let knowing = new.witnesses(world);
-    let Some(seat) = seat_for(tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
         return;
     };
     let land = world.homeland;
@@ -528,7 +543,7 @@ fn find(world: &mut World, tales: &mut Tales) {
         return;
     };
     let knowing = grown(world, ELDER);
-    let Some(seat) = seat_for(tales, knowing.len()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()) else {
         return;
     };
     let find = Find::Work(index as u32);
@@ -592,7 +607,7 @@ fn explain(world: &mut World, tales: &mut Tales) {
         return;
     }
     let knowing = grown(world, ELDER);
-    let Some(seat) = seat_for(tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
+    let Some(seat) = seat_for(world, tales, knowing.len()).filter(|_| !knowing.is_empty()) else {
         return;
     };
     let power = change::power_here(world);
@@ -636,15 +651,18 @@ fn teach(world: &mut World, tales: &mut Tales) {
         last.is_some_and(|e| world.tick - e.tick < RENEWED)
     };
     let lesson = |held: &Held| Some(tales.get(held.tale)?.telling.lesson);
-    let going_on = tales.held.iter().filter(|h| still(h));
-    let mut taught: Vec<Moral> = going_on.filter_map(lesson).collect();
+    let going_on = || tales.held.iter().filter(|h| still(h));
+    let mut taught: Vec<Moral> = going_on().filter_map(lesson).collect();
+    let at_shrines = going_on().filter(|h| !is_lived_by(world, tales, h));
+    let mut at_shrines = at_shrines.count();
     let mut due: Vec<usize> = (0..tales.held.len())
         .filter(|at| !still(&tales.held[*at]))
         .collect();
     // Of equals one that is taught already.
     due.sort_by_key(|at| {
         let held = &tales.held[*at];
-        (Reverse(held.fresh), held.taught.is_none())
+        let lived_by = is_lived_by(world, tales, held);
+        (!lived_by, Reverse(held.fresh), held.taught.is_none())
     });
     for at in due {
         let held = tales.held[at];
@@ -654,16 +672,25 @@ fn teach(world: &mut World, tales: &mut Tales) {
         // At the shrine of the god in it, if that one stands.
         let of_doer = shrines.iter().find(|s| Some(s.0) == tale.telling.doer);
         let shrine = of_doer.or(shrines.first()).map(|s| s.1);
+        // Why people live as they do is taught by living so.
+        let lived_by = is_lived_by(world, tales, &held);
+        let place = if lived_by {
+            Some(None)
+        } else {
+            shrine.filter(|_| at_shrines < MOST_TAUGHT).map(Some)
+        };
         let most = tales.knowing(held.seat) * 100 >= all * TAUGHT_AT;
-        let room = taught.len() < MOST_TAUGHT && !taught.iter().any(|t| same_matter(*t, tale));
+        let room = !taught.iter().any(|t| same_matter(*t, tale));
         let teachable = most && room && tale.telling.lesson != Moral::Nothing;
-        let Some(shrine) = shrine.filter(|_| teachable) else {
+        let Some(shrine) = place.filter(|_| teachable) else {
             tales.held[at].taught = None;
             continue;
         };
         taught.push(tale.telling.lesson);
-        let causes: Vec<EventId> = [tale.event, shrine]
+        at_shrines += usize::from(!lived_by);
+        let causes: Vec<EventId> = [tale.event]
             .into_iter()
+            .chain(shrine)
             .chain(held.taught)
             .collect();
         let tale = id(world, held.tale);
@@ -680,6 +707,25 @@ fn same_matter(lesson: Moral, tale: Tale) -> bool {
     match (lesson, tale.telling.lesson) {
         (Moral::Keep(a), Moral::Keep(b)) => a.kind() == b.kind(),
         (a, b) => a == b,
+    }
+}
+
+/// How long a story that this teaching is about has been told, if it says how the
+/// custom came about that it speaks for.
+pub(super) fn told_for(world: &World, taught: EventId) -> Option<Tick> {
+    let taught = world.events.get(taught)?;
+    let (EventKind::TaleTaught { tale }
+    | EventKind::TeachingRenewed { tale }
+    | EventKind::TeachingSplit { tale, .. }) = taught.kind
+    else {
+        return None;
+    };
+    let tales = world.tales.as_ref()?;
+    let tale = tales.get(tale.nth)?;
+    let facts = tales.facts(tale)?;
+    match (facts.about, tale.telling.lesson) {
+        (About::Way(way), Moral::Keep(form)) if way == form => Some(taught.tick - facts.tick),
+        _ => None,
     }
 }
 
@@ -736,7 +782,8 @@ pub fn leaves(about: About) -> Feeling {
         | About::Gift
         | About::Newcomers
         | About::Raised(_)
-        | About::ShrineRaised(_) => Feeling::Trust,
+        | About::ShrineRaised(_)
+        | About::Way(_) => Feeling::Trust,
         About::Hunger
         | About::Fever
         | About::Fire
@@ -809,7 +856,9 @@ impl World {
             let mut dice = self.dice(&format!("told by e{}", came.0));
             let mut knowing: Vec<PersonId> = listeners(self).collect();
             knowing.retain(|p| dice.chance(LISTENS) || tellers.contains(p));
-            if let Some(seat) = seat_for(&tales, knowing.len()).filter(|_| !knowing.is_empty()) {
+            if let Some(seat) =
+                seat_for(self, &tales, knowing.len()).filter(|_| !knowing.is_empty())
+            {
                 let tale = next_id(self, &tales);
                 let heard = EventKind::TaleHeard {
                     tale,
@@ -1005,10 +1054,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::customs::Tradition;
+    use crate::customs::{Custom, Form, Lesson, Memory, Tradition};
     use crate::gods::WithGods;
+    use crate::life::Choice;
     use crate::sim::Sim;
-    use crate::tales::WithMyths;
+    use crate::tales::{Named, WithMyths};
     use crate::ties::Bonds;
     use crate::works::{Idea, WHOLE, Work};
 
@@ -1047,7 +1097,7 @@ mod tests {
         let event = world.emit(EventKind::TaleBorn { tale }, &[root]);
         tales.facts.insert(tale, facts);
         let knowing: Vec<PersonId> = listeners(world).collect();
-        let seat = seat_for(&tales, knowing.len()).unwrap();
+        let seat = seat_for(world, &tales, knowing.len()).unwrap();
         begin(
             world,
             &mut tales,
@@ -1057,6 +1107,95 @@ mod tests {
         );
         world.tales = Some(tales);
         world.tales.as_ref().unwrap().held.len() - 1
+    }
+
+    /// The village turns to a form because of these, of which that lesson counts most.
+    fn turn_to(world: &mut World, form: Form, lesson: Lesson, causes: &[EventId]) -> EventId {
+        let kind = form.kind();
+        let changed = EventKind::CustomChanged {
+            kind,
+            from: world.customs.form(kind),
+            to: form,
+            lesson,
+            years: 2,
+        };
+        let event = world.emit(changed, causes);
+        world.customs.held[kind as usize] = Custom {
+            form,
+            since: world.tick,
+            event,
+        };
+        event
+    }
+
+    #[test]
+    fn how_a_custom_came_about_is_told_if_it_was_somebodys_doing() {
+        let form = Form::PoorHelped;
+        let choice = Choice::SpeakForCustom(form);
+        let answered = EventKind::Answered { choice, yes: true };
+        let shown = EventKind::WayShown {
+            from: Homeland::Snow,
+            form,
+            kept: EventId(0),
+        };
+        let settled = EventKind::Settled {
+            from: Homeland::Snow,
+            set_out: EventId(0),
+        };
+        for (lesson, spoken) in [
+            (Lesson::Urged, true),
+            (Lesson::Shown, false),
+            (Lesson::LeftHungry, true),
+        ] {
+            let mut world = world(1);
+            let (asked, asker) = (world.residents[3], world.residents[5]);
+            let home = world.person(asker).household;
+            let heard = world.events.len();
+            let now = world.tick;
+            let deed = if spoken {
+                let who = [asked, asker];
+                let events = &mut world.events;
+                events.push(now, answered.clone(), &[EventId(0)], &who, None, false)
+            } else {
+                let (causes, home) = (&[EventId(0)], Some(home));
+                let came = world
+                    .events
+                    .push(now, settled.clone(), causes, &[], home, false);
+                world.emit(shown.clone(), &[came])
+            };
+            let changed = turn_to(&mut world, form, lesson, &[deed]);
+            let mut tales = world.tales.take().unwrap();
+            let news = news::since(&world, heard);
+            tell_of(&mut world, &mut tales, news);
+            let told = told_of(&tales, About::Way(form)).map(|(_, t)| *t);
+            if lesson == Lesson::LeftHungry {
+                assert_eq!(told, None, "the times did it");
+                continue;
+            }
+            let told = told.expect("told");
+            let who = if spoken {
+                Named::Person(asker)
+            } else {
+                Named::House(home)
+            };
+            assert_eq!(told.telling.hero.map(|h| h.who), Some(who));
+            assert_eq!(told.telling.lesson, Moral::Keep(form));
+            assert_eq!(world.events.get(told.event).unwrap().causes[0], changed);
+            // It says the same, whatever the years say, until they do otherwise.
+            for (n, lesson) in [Lesson::StoreEmpty; 6].into_iter().enumerate() {
+                world.customs.memories.push(Memory {
+                    lesson,
+                    tick: now - n as Tick * YEAR,
+                    event: deed,
+                    with: None,
+                });
+            }
+            let about = About::Way(form);
+            assert_eq!(lesson_here(&world, about, told.telling.lesson), None);
+            turn_to(&mut world, Form::ByPurse, Lesson::StoreEmpty, &[deed]);
+            let turned = lesson_here(&world, about, told.telling.lesson);
+            assert_eq!(turned.map(|l| l.0), Some(Moral::Keep(Form::HandsFirst)));
+        }
     }
 
     #[test]

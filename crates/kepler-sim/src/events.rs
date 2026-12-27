@@ -589,6 +589,14 @@ pub enum EventKind {
         from: Occupation,
         to: Occupation,
     },
+
+    /// People would have done otherwise after so many years of this lesson, but for what
+    /// their children are taught or somebody had asked, which is the cause.
+    CustomKept {
+        form: Form,
+        lesson: Lesson,
+        years: i32,
+    },
 }
 
 /// What is left of something that ended.

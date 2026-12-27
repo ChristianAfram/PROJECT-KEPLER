@@ -106,6 +106,7 @@ fn what(about: About, heads: Crowd) -> String {
         About::Lost(work) => format!("{who} saw the {} fall to ruin", work.title()),
         About::ShrineRaised(god) => format!("{who} saw a shrine to {} finished", title(god)),
         About::ShrineLost(god) => format!("{who} saw the shrine to {} fall to ruin", title(god)),
+        About::Way(_) => format!("{who} began to live as we do"),
     }
 }
 
@@ -121,6 +122,7 @@ fn deed(about: About, name: &str) -> String {
         About::Raised(_) => format!("{name} had thought of it"),
         About::Lost(_) => format!("{name} had once thought of it"),
         About::ShrineRaised(_) | About::ShrineLost(_) => format!("{name} prayed there"),
+        About::Way(_) => format!("{name} was the first to want it so"),
     }
 }
 
@@ -163,6 +165,7 @@ fn subject(about: About) -> String {
         About::Lost(work) => format!("how the {} was lost", work.title()),
         About::ShrineRaised(god) => format!("how the shrine to {} was built", title(god)),
         About::ShrineLost(god) => format!("how the shrine to {} was lost", title(god)),
+        About::Way(form) => format!("why the village {}", form.practised()),
     }
 }
 

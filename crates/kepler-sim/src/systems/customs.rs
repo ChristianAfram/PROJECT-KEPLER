@@ -25,9 +25,13 @@
 //!
 //! - Teachings. A story children are brought up on counts three for every step
 //!   towards the form it speaks for and against every step away from it, for as long
-//!   as it is renewed.
+//!   as it is renewed. If it is the story of how that very custom came about, it counts
+//!   more the older it is, up to a bound, and once however often it was renewed.
+//!   Where people would have turned to something else but for a teaching or a word,
+//!   `CustomKept` says so and cites it.
 //! - Listening. A word that somebody who is lived in spoke for a form, and that found
-//!   an ear, counts for the step towards it in the same way, but for more.
+//!   an ear, counts for the step towards it in the same way, but for more. One can also
+//!   speak for what the village does, when something speaks against it.
 //!
 //! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
 //!
@@ -43,7 +47,7 @@ use crate::gods::Verdict;
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::life::Choice;
-use crate::systems::{System, weather};
+use crate::systems::{System, tales, weather};
 use crate::tales::Moral;
 use crate::world::{BASE_PRICE, World};
 
@@ -68,6 +72,10 @@ const FOUNDING: EventId = EventId(0);
 /// What newcomers who keep to a form count for it, and what a teaching does.
 const SHOWN_WEIGHS: i64 = 1;
 const TAUGHT_WEIGHS: i64 = 3;
+/// A story of how a custom came about counts one more for every generation it has been
+/// told, but no more than so much: what five bad years in twelve say is stronger.
+const A_GENERATION: Tick = 22 * YEAR;
+const MOST_TAUGHT_WEIGHS: i64 = 8;
 /// Most events named for what the last years speak for.
 const MOST_NAMED: usize = 3;
 
@@ -165,10 +173,13 @@ impl System for Customs {
         hear(world);
         feel_the_season(world);
         for kind in CustomKind::ALL {
-            if now - world.customs.get(kind).since >= LEAST_HOLD
-                && let Some(turn) = drawn_to(world, kind)
-            {
+            if now - world.customs.get(kind).since < LEAST_HOLD {
+                continue;
+            }
+            if let Some(turn) = drawn_to(world, kind, true) {
                 change(world, kind, &turn);
+            } else if let Some(turn) = drawn_to(world, kind, false) {
+                keep(world, kind, &turn);
             }
         }
     }
@@ -242,10 +253,13 @@ fn taught_form(world: &World, kind: &EventKind) -> Option<Form> {
 }
 
 /// What a form that was shown, urged or taught counts for a step towards it.
-fn example(lesson: Lesson) -> i64 {
-    match lesson {
+fn example(world: &World, memory: &Memory) -> i64 {
+    match memory.lesson {
         Lesson::Shown => SHOWN_WEIGHS,
-        Lesson::Taught => TAUGHT_WEIGHS,
+        Lesson::Taught => {
+            let told_for = tales::told_for(world, memory.event).unwrap_or(0);
+            (TAUGHT_WEIGHS + told_for / A_GENERATION).min(MOST_TAUGHT_WEIGHS)
+        }
         Lesson::Urged => A_WORD,
         _ => 0,
     }
@@ -368,7 +382,8 @@ fn feel_the_season(world: &mut World) {
 // ---- weighing --------------------------------------------------------------
 
 /// The forms people would listen to somebody about: the ones a step away from what they
-/// do for which something they remember speaks already. With the latest that does.
+/// do for which something they remember speaks already, and what they do itself if that
+/// is so. With the latest that raises the question.
 pub(super) fn talked_of(world: &World) -> Vec<(Form, EventId)> {
     let memories = &world.customs.memories;
     let latest = |because: Reasons| {
@@ -379,7 +394,11 @@ pub(super) fn talked_of(world: &World) -> Vec<(Form, EventId)> {
     for kind in CustomKind::ALL {
         let held = world.customs.form(kind);
         let mut note = |form: Form, because: Reasons| {
-            talked.extend(latest(because).map(|event| (form, event)));
+            let Some(event) = latest(because) else { return };
+            talked.push((form, event));
+            if !talked.iter().any(|(f, _)| *f == held) {
+                talked.push((held, event));
+            }
         };
         match rule(kind) {
             Rule::Graded {
@@ -403,6 +422,21 @@ pub(super) fn talked_of(world: &World) -> Vec<(Form, EventId)> {
     talked
 }
 
+/// Whether this is the story of how a custom came about, and it has been taught anew
+/// since.
+fn is_said_again(world: &World, memory: &Memory) -> bool {
+    if memory.lesson != Lesson::Taught || tales::told_for(world, memory.event).is_none() {
+        return false;
+    }
+    let form = shown(world, memory);
+    let mut later = world.customs.memories.iter().filter(|m| {
+        m.tick > memory.tick
+            && m.lesson == Lesson::Taught
+            && tales::told_for(world, m.event).is_some()
+    });
+    later.any(|m| shown(world, m) == form)
+}
+
 struct Turn {
     to: Form,
     /// What counted most, and in how many years.
@@ -411,26 +445,40 @@ struct Turn {
     causes: Vec<EventId>,
 }
 
-/// What people turn to, if anything.
-fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
+/// Whether they have it from children's stories or from somebody's word.
+fn is_told(lesson: Lesson) -> bool {
+    matches!(lesson, Lesson::Taught | Lesson::Urged)
+}
+
+/// What people turn to, if anything, with or without what they are told to hold to.
+fn drawn_to(world: &World, kind: CustomKind, told: bool) -> Option<Turn> {
     let held = world.customs.get(kind);
     let lived: Vec<&Memory> = world
         .customs
         .memories
         .iter()
-        .filter(|m| m.tick > held.since)
+        .filter(|m| m.tick > held.since && !is_said_again(world, m))
         .collect();
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
         let leads_there = shown(world, m).is_some_and(|f| towards.contains(&f));
-        weight_of(m.lesson, because) + if leads_there { example(m.lesson) } else { 0 }
+        weight_of(m.lesson, because) + if leads_there { example(world, m) } else { 0 }
     };
-    // A teaching holds people back from what leads away from it.
+    // A teaching holds people back from what leads away from it. So does a word for what
+    // they do, once however often it is said, or no famine would ever break it.
+    let is_for_this = |m: &&Memory| m.lesson == Lesson::Urged && shown(world, m) == Some(held.form);
+    let word = lived.iter().copied().rfind(is_for_this);
+    let word = word.map_or(0, |m| example(world, m));
     let holds_back = |towards: &[Form]| {
+        if !told {
+            return 0;
+        }
         let taught = lived.iter().filter(|m| m.lesson == Lesson::Taught);
-        let forms = taught.filter_map(|m| shown(world, m));
-        let away = forms.filter(|f| f.kind() == kind && !towards.contains(f));
-        TAUGHT_WEIGHS * away.count() as i64
+        let away = taught.filter(|m| {
+            let form = shown(world, m);
+            form.is_some_and(|f| f.kind() == kind && !towards.contains(&f))
+        });
+        away.map(|m| example(world, m)).sum::<i64>() + word
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
@@ -539,7 +587,7 @@ fn weight_for(world: &World, memory: &Memory, form: Form) -> i64 {
         return 0;
     }
     let (because, against) = reasons(form, held);
-    let example = i64::from(shown(world, memory) == Some(form)) * example(memory.lesson);
+    let example = i64::from(shown(world, memory) == Some(form)) * example(world, memory);
     weight_of(memory.lesson, because) - weight_of(memory.lesson, against) + example
 }
 
@@ -627,6 +675,43 @@ fn change(world: &mut World, kind: CustomKind, turn: &Turn) {
     };
 }
 
+/// The times would have had people do otherwise, and what their children are taught or
+/// somebody's word kept them to it. Logged once for each that is the latest to do so.
+fn keep(world: &mut World, kind: CustomKind, turn: &Turn) {
+    let custom = *world.customs.get(kind);
+    let tells = |m: &&Memory| {
+        m.tick > custom.since && is_told(m.lesson) && shown(world, m) == Some(custom.form)
+    };
+    let latest = world.customs.memories.iter().rev().find(tells);
+    let Some(told) = latest.map(|m| m.event) else {
+        return;
+    };
+    let mut since = world.events.iter().rev();
+    let mut since = since.by_ref().take_while(|e| e.id > told);
+    let is_kept =
+        |e: &Event| matches!(e.kind, EventKind::CustomKept { form, .. } if form == custom.form);
+    if since.any(is_kept) {
+        return;
+    }
+    let kept = EventKind::CustomKept {
+        form: custom.form,
+        lesson: turn.lesson,
+        years: turn.years,
+    };
+    world.emit(kept, &[told]);
+}
+
+/// Why a custom is kept: the last time a teaching or a word held people to it against
+/// the times, or else what set it.
+pub fn kept_for(world: &World, kind: CustomKind) -> EventId {
+    let custom = world.customs.get(kind);
+    let since = world.events.iter().rev();
+    let mut since = since.take_while(|e| e.id > custom.event);
+    let kept =
+        since.find(|e| matches!(e.kind, EventKind::CustomKept { form, .. } if form == custom.form));
+    kept.map_or(custom.event, |e| e.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,6 +720,9 @@ mod tests {
     use crate::ledger::Food;
     use crate::people::Activity;
     use crate::sim::Sim;
+    use crate::tales::{
+        About, Crowd, Facts, Root, Scene, Spot, Tale, TaleId, Telling, When, WithMyths,
+    };
 
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
     const YEARS_BEFORE: i64 = 10;
@@ -738,6 +826,124 @@ mod tests {
         let total = |n: usize| runs.iter().map(|r| r[n]).sum::<f64>();
         let change = |n: usize| ((total(n) / total(0) - 1.0) * 1000.0) as i64;
         (1..=forms.len()).map(change).collect()
+    }
+
+    /// Whether a people that was taught for so long why it feeds its poor stops doing so
+    /// after so many years in which the store ran bare and people left for want of work, if
+    /// somebody spoke for it in each of so many years.
+    fn gives_in(told_for: Tick, times_taught: i64, words: i64, bad_years: i64) -> bool {
+        let sim = Sim::found_with(Homeland::Valley, 1, Tradition::Living);
+        let mut world = sim.with_myths(WithMyths::On).into_world();
+        let form = Form::PoorHelped;
+        world.tick = 700 * YEAR;
+        let now = world.tick;
+        let id = TaleId {
+            home: Homeland::Valley,
+            nth: 0,
+        };
+        let telling = Telling {
+            doer: None,
+            hero: None,
+            number: Crowd::All,
+            when: When::LongAgo,
+            place: Scene {
+                land: Homeland::Valley,
+                spot: Spot::Village,
+            },
+            lesson: Moral::Keep(form),
+        };
+        let last_taught = now - YEAR;
+        let facts = Facts {
+            root: Root::Lived,
+            about: About::Way(form),
+            at: world.here(FOUNDING),
+            tick: last_taught - told_for,
+            truly: None,
+            first: telling,
+        };
+        let tales = world.tales.as_mut().expect("tales");
+        tales.facts.insert(id, facts);
+        tales.made.push(Tale {
+            event: FOUNDING,
+            from: [None, None],
+            first: id,
+            telling,
+        });
+        world.customs.held[CustomKind::Sharing as usize] = Custom {
+            form,
+            since: now - 30 * YEAR,
+            event: FOUNDING,
+        };
+        let mut lived = |lesson, tick, event| {
+            world.customs.memories.push(Memory {
+                lesson,
+                tick,
+                event,
+                with: None,
+            });
+        };
+        for n in (0..times_taught).rev() {
+            let tick = last_taught - n * YEAR;
+            let kind = EventKind::TeachingRenewed { tale: id };
+            let taught = world.events.push(tick, kind, &[FOUNDING], &[], None, false);
+            lived(Lesson::Taught, tick, taught);
+        }
+        for n in (0..words).rev() {
+            let tick = now - n * YEAR;
+            let choice = Choice::SpeakForCustom(form);
+            let kind = EventKind::Answered { choice, yes: true };
+            let asked = world.events.push(tick, kind, &[FOUNDING], &[], None, false);
+            lived(Lesson::Urged, tick, asked);
+        }
+        for n in 0..bad_years {
+            // Any event that is not the founding.
+            lived(Lesson::StoreEmpty, now - n * YEAR, EventId(1));
+            lived(Lesson::LeftWorkless, now - n * YEAR, EventId(1));
+        }
+        let gives_in = drawn_to(&world, CustomKind::Sharing, true).is_some();
+        let from = world.events.len();
+        Customs::run(&mut world);
+        let kept = world.events.iter().skip(from).find(
+            |e| matches!(e.kind, EventKind::CustomKept { form, .. } if form == Form::PoorHelped),
+        );
+        // It is said when it is the teaching or the word that does it, and which.
+        let tempted = 3 * bad_years >= 5;
+        assert_eq!(
+            kept.is_some(),
+            tempted && !gives_in,
+            "{bad_years} bad years"
+        );
+        if let Some(kept) = kept {
+            let why = world.events.get(kept.causes[0]).expect("logged");
+            let is_word = matches!(why.kind, EventKind::Answered { .. });
+            assert_eq!(is_word, words > 0);
+            assert_eq!(kept_for(&world, CustomKind::Sharing), kept.id);
+            let events = world.events.len();
+            Customs::run(&mut world);
+            assert_eq!(world.events.len(), events, "said once");
+        }
+        gives_in
+    }
+
+    #[test]
+    fn a_story_of_how_it_came_about_holds_a_custom_until_the_fifth_bad_year() {
+        // How many bad years in the last twelve it takes.
+        let takes = |told_for, times, words| {
+            let mut years = 1..=12;
+            years.find(|bad| gives_in(told_for, times, words, *bad))
+        };
+        assert_eq!(takes(0, 0, 0), Some(2));
+        assert_eq!(takes(0, 1, 0), Some(3));
+        assert_eq!(takes(60 * YEAR, 1, 0), Some(4));
+        // A word for it helps, as much as one word does.
+        assert_eq!(takes(0, 0, 1), Some(3));
+        assert_eq!(takes(0, 0, 12), Some(3));
+        assert_eq!(takes(600 * YEAR, 2, 12), Some(5));
+        // And no more, however old it is and however often it was renewed.
+        for age in [110, 200, 600] {
+            assert_eq!(takes(age * YEAR, 1, 0), Some(5));
+            assert_eq!(takes(age * YEAR, 2, 0), Some(5));
+        }
     }
 
     #[test]
