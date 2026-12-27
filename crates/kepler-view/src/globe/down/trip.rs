@@ -11,7 +11,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use kepler_sim::clock::Date;
 
 use super::super::camera::{GlobeView, Orbit, rest_tilt};
-use super::super::many::{Ask, Many, Pace};
+use super::super::many::{Ask, Many};
 use super::super::{Atlas, Settled};
 use super::{BLEND_KM, CLEARS_KM, Down, HANDS_KM, OPENS_KM};
 use crate::bridge::Timeline;
@@ -41,6 +41,7 @@ pub(super) struct Leg {
     rested: u32,
     since: Option<Instant>,
     in_month: bool,
+    asked: bool,
 }
 
 /// The longest work of a frame since it was last asked for, milliseconds.
@@ -119,15 +120,11 @@ pub(super) fn go(
         && !leg.in_month
     {
         let now = Date::at(many.snapshot.tick).month;
-        let pace = if now == month {
-            Pace::Paused
-        } else {
-            Pace::Year
-        };
-        if many.snapshot.ready && many.snapshot.pace != pace {
-            many.ask(Ask::Pace(pace));
+        leg.in_month = many.snapshot.ready && now == month;
+        if many.snapshot.ready && !leg.in_month && !leg.asked {
+            leg.asked = true;
+            many.ask(Ask::Months(u32::from((month + 12 - now) % 12)));
         }
-        leg.in_month = now == month && many.snapshot.pace == Pace::Paused;
         return;
     }
     if timeline.speed() != 0 {

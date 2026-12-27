@@ -113,7 +113,7 @@ fn far_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, colour: vec4<f32>, lean: v
     let year = wither(dot(warmth, ground.season), dot(warmth, vec4<f32>(0.25)));
     // Woods are the dark green of what is painted.
     let leafy = smoothstep(0.075, 0.040, dot(base, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    let bare = mix(dulled(base, 0.75 * year.grass), mix(base, TWIGS, 0.6 * year.leaves * smoothstep(0.0, 9.0, dot(warmth, vec4<f32>(0.25)))), leafy);
+    let bare = mix(dulled(base, 0.75 * year.grass), mix(base, TWIGS * 0.9, 0.85 * year.leaves * smoothstep(0.0, 9.0, dot(warmth, vec4<f32>(0.25)))), leafy);
     base = mix(base, bare, 1.0 - water);
     let bump = vec3<f32>(
         grain(at + vec3<f32>(31.0, 0.0, 0.0), 3.0, pixel),
@@ -324,7 +324,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     var cover = smoothstep(-sharp, sharp, stand);
     // Scrub and young trees around it.
     let scrub = smoothstep(-0.65, 0.05, stand) * max(green, 0.25) * (1.0 - rock) * (1.0 - 0.95 * held);
-    base = mix(base, vec3<f32>(0.056, 0.066, 0.028) * (1.0 + 0.5 * small.w + 0.5 * clumps.w), 0.62 * scrub * (1.0 - 0.55 * year.leaves));
+    base = mix(base, mix(vec3<f32>(0.056, 0.066, 0.028), TWIGS, 0.8 * year.leaves) * (1.0 + 0.5 * small.w + 0.5 * clumps.w), 0.62 * scrub * (1.0 - 0.55 * year.leaves));
     let conifer = vec3<f32>(0.017, 0.029, 0.017);
     let broadleaf = mix(vec3<f32>(0.034, 0.050, 0.018), TWIGS, 0.9 * year.leaves);
     let jungle = vec3<f32>(0.018, 0.043, 0.015);

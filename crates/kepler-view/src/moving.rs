@@ -168,6 +168,8 @@ pub struct Moving {
     /// The panel is up for a world that is not here yet.
     waiting: bool,
     slow: Option<Slow>,
+    /// All was taken down, and nothing is to be put up until somebody comes again.
+    empty: bool,
 }
 
 /// A land that is changed behind another picture.
@@ -183,9 +185,9 @@ struct Slow {
     longest: f64,
 }
 
-/// No land is half built.
+/// There is a land, and it is not half built.
 pub(crate) fn stands(moving: Option<Res<Moving>>) -> bool {
-    moving.is_none_or(|m| !m.is_slow())
+    moving.is_none_or(|m| !m.is_slow() && !m.empty)
 }
 
 /// What a frame may spend on taking the old land down.
@@ -199,7 +201,7 @@ impl Moving {
 
     /// Build the land now shown behind the picture of the planet, a step in a frame.
     pub(crate) fn slowly(&mut self) {
-        self.slow = Some(Slow::default());
+        (self.slow, self.empty) = (Some(Slow::default()), false);
     }
 
     /// Take down what stands and build nothing in its place.
@@ -445,7 +447,8 @@ fn go_slowly(world: &mut World, mut slow: Slow) {
             slow.longest
         );
         let visit = world.resource::<Timeline>().visit();
-        world.resource_mut::<Moving>().built = visit;
+        let mut moving = world.resource_mut::<Moving>();
+        (moving.built, moving.empty) = (visit, slow.clears);
     } else {
         world.resource_mut::<Moving>().slow = Some(slow);
     }
@@ -492,7 +495,7 @@ fn go(world: &mut World) {
         return;
     }
     let mut moving = world.resource_mut::<Moving>();
-    moving.built = visit;
+    (moving.built, moving.empty) = (visit, false);
     moving.since.get_or_insert_with(Instant::now);
     let _ = world.try_run_schedule(Leave);
     let mut old = world.query_filtered::<Entity, With<OfLand>>();
