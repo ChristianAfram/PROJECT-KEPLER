@@ -886,40 +886,84 @@ pub(super) fn pine(rng: &mut Rng, c: &Crown) -> Skeleton {
 
 /// A Lombardy poplar: a narrow flame of upright wood from near the ground.
 fn poplar(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
-    let c = Crown {
-        height,
-        spread,
-        base: 0.0,
-        trunk: height * 0.015,
-        lead: 0.93,
-        lobes: 23,
-        cards: 5_200,
-        flat: 2.0,
-    };
+    const LIMBS: usize = 30;
+    const CARDS: usize = 4_800;
     let bark = Vec3::new(0.95, 0.96, 0.9);
     let mut tree = bare(Species::Aspen, BROADLEAF, [layer::POPLAR; 2], bark, 0.0);
     tree.trunk_bark = layer::BARK_OAK;
-    let mut tree = crowned(rng, &c, tree);
-    // Drawn in towards the top and the foot.
-    let pinch = |p: &mut Vec3| {
-        let t = (p.y / height).clamp(0.0, 1.0);
-        let k = 0.35 + 1.0 * (t * PI * 0.85 + 0.25).sin().max(0.0);
-        p.x *= k;
-        p.z *= k;
+    tree.litter = spread;
+    let lean = Vec3::new(rng.within(-0.4, 0.4), 0.0, rng.within(-0.4, 0.4));
+    let top = Vec3::Y * height + lean;
+    let stem = height * 0.015;
+    let trunk: Vec<_> = curve(rng, Vec3::Y * -0.4, top, lean * 0.4, stem * 0.1, 9)
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (p, stem * (1.0 - 0.95 * (i as f32 / 9.0).powf(1.1))))
+        .collect();
+    // Widest a third of the way up, drawn in towards the top and the foot.
+    let wide = |y: f32| {
+        let t = (y / height).clamp(0.0, 1.0);
+        spread * (0.12 + 0.88 * (t.powf(0.62) * PI).sin().max(0.0).powf(0.7))
     };
-    for limb in &mut tree.limbs {
-        limb.path.iter_mut().for_each(|(p, _)| pinch(p));
+    let turn = rng.within(0.0, TAU);
+    for i in 0..LIMBS {
+        let t = (i as f32 + rng.within(0.1, 0.9)) / LIMBS as f32;
+        let a = turn + i as f32 * 2.4 + rng.within(-0.4, 0.4);
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let y = height * (0.07 + 0.8 * t);
+        let place = (y + 0.4) / (height + 0.4) * 9.0;
+        let (k, part) = (place as usize, place.fract());
+        let from = trunk[k].0.lerp(trunk[k + 1].0, part);
+        let own = trunk[k].1 + (trunk[k + 1].1 - trunk[k].1) * part;
+        let long = height * rng.within(0.2, 0.3) * (1.0 - 0.5 * t);
+        let tip = (y + long).min(height * 1.02);
+        let reach = wide(y + 0.8 * long) * rng.within(0.72, 1.05);
+        let to = Vec3::new(from.x, tip, from.z) + out * reach;
+        let thick = own * rng.within(0.35, 0.5);
+        let main = limb(rng, from, own, to, thick, 0.12);
+        // Where on this limb the leaves may grow: all along, not at its end alone.
+        let mut wood: Vec<(Vec3, Vec3)> = main.path[2..]
+            .windows(2)
+            .map(|w| (w[0].0, w[1].0))
+            .collect();
+        for b in 0..3 {
+            let (foot, thick) = main.path[2 + 2 * b];
+            let side = Quat::from_rotation_y(rng.within(-1.5, 1.5)) * out;
+            let end = foot + Vec3::Y * long * rng.within(0.25, 0.42) + side * reach * 0.42;
+            let branch = curve(rng, foot, end, side * 0.2, 0.06, 4);
+            for w in branch.windows(2) {
+                wood.push((w[0], w[1]));
+            }
+            for from in &branch[1..4] {
+                let way = (side + rng.direction() * 0.7 + Vec3::Y * 1.6).normalize();
+                let end = *from + way * rng.within(0.6, 1.1);
+                let twig = curve(rng, *from, end, Vec3::ZERO, 0.04, 2);
+                wood.push((twig[0], twig[2]));
+                tree.limbs.push(tapered(twig, 0.014, 0.006, 3));
+            }
+            tree.limbs
+                .push(tapered(branch, (thick * 0.6).max(0.02), 0.012, 2));
+        }
+        tree.limbs.push(main);
+        for k in 0..CARDS / LIMBS {
+            let (a, b) = wood[k % wood.len()];
+            let at = a.lerp(b, rng.next());
+            let axis = Vec3::Y * at.y + lean * (at.y / height);
+            let deep = smooth01((at - axis).length() / wide(at.y).max(0.3) * 1.15 - 0.1);
+            // Every twig strives up beside the stem, no two alike.
+            let way = Vec3::Y * 1.5 + (at - axis).normalize_or(out) * 0.8 + rng.direction() * 0.7;
+            let light =
+                0.36 + 0.48 * deep + 0.14 * (2.0 * at.y / height - 1.0) + rng.within(-0.06, 0.06);
+            let span = tree.species.span() * rng.within(0.75, 1.1);
+            let core = axis - Vec3::Y * 0.8;
+            tree.cards
+                .push(spray(rng, at, way, span, core, light.clamp(0.2, 1.05)));
+        }
     }
-    for card in &mut tree.cards {
-        pinch(&mut card.foot);
-        pinch(&mut card.core);
-        // Every twig strives up beside the stem.
-        let long = card.along.length();
-        card.along = (card.along + Vec3::Y * long * 1.3).normalize_or(Vec3::Y) * long;
-        let across = card.across.reject_from(card.along);
-        card.across =
-            across.normalize_or(card.along.any_orthonormal_vector()) * card.across.length();
-    }
+    tree.limbs.push(Limb {
+        path: trunk,
+        order: 0,
+    });
     tree
 }
 

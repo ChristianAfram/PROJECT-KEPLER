@@ -1,0 +1,2 @@
+tr6_poplar --years 5 --month 6 --hour 12 --distance 150 --pitch 4 --at 620,1100 --turn 270 --quality high
+tr6_poplarjan --years 4 --month 1 --day 12 --hour 12 --distance 150 --pitch 4 --at 620,1100 --turn 270 --quality high
