@@ -30,8 +30,7 @@ use crate::ledger::{Food, Money};
 use crate::locale::Locale;
 use crate::people::{Activity, Occupation, Person, Place, Sex, Status};
 use crate::systems::livings::full_stock;
-use crate::valley::Valley;
-use crate::world::{BASE_PRICE, StoreBand, World};
+use crate::world::{BASE_PRICE, Land, StoreBand, World};
 
 /// Fewer cannot clear, sow and build, and find nobody to marry.
 const LEAST_FOUNDERS: usize = 50;
@@ -178,10 +177,15 @@ impl Founding {
     }
 
     /// The village on its first day.
-    pub(super) fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>) -> World {
+    pub(super) fn world(
+        &self,
+        seed: u64,
+        (homeland, land): (Homeland, Land),
+        locale: Option<Locale>,
+    ) -> World {
         let founding = EventId(0);
-        let valley = Valley::generate_in(land, seed);
-        let mut world = World::untouched(seed, &valley, locale, Tradition::Living, self.tick);
+        let mut world =
+            World::untouched(seed, (homeland, land), locale, Tradition::Living, self.tick);
         for (custom, form) in world.customs.held.iter_mut().zip(self.customs) {
             (custom.form, custom.since) = (form, self.tick);
         }
@@ -229,7 +233,7 @@ impl Founding {
         let (money, food) = (&mut world.money, &mut world.food);
         money.transfer(Money::Founding, Money::Treasury, self.treasury);
         food.transfer(Food::Founding, Food::Granary, self.store_g);
-        let livings = land.profile().livings.iter();
+        let livings = homeland.profile().livings.iter();
         for (living, stock) in livings.zip(&mut world.livings.stocks) {
             if living.source == FoodSource::Herd {
                 stock.grams = (self.beasts + self.beasts_bought) as f64;
@@ -577,7 +581,7 @@ impl Unwatched {
         me: SettlementId,
         village: SettlementId,
         land: Homeland,
-        who: &dyn Fn(u32) -> Who,
+        who: &dyn Fn(&Counts, u32) -> Who,
     ) -> Founding {
         let names = self.names_of(&wish.souls(&self.counts));
         let goodbye = wish.goodbye(village);
@@ -635,7 +639,7 @@ impl Unwatched {
                 if soul.id < UNSEEN {
                     counts.fates.moved.push((soul.id, counts.tick, land));
                 }
-                let mut founder = Founder::of(soul, &names, who);
+                let mut founder = Founder::of(soul, &names, &|n| who(counts, n));
                 if founder.trade.works() {
                     founder.trade = trade_in(land, founder.trade, hands);
                     hands += 1;
@@ -711,10 +715,12 @@ impl Unwatched {
     /// Given name and surname of these, by number.
     pub(super) fn names_of(&self, souls: &[&Soul]) -> BTreeMap<u32, (String, String)> {
         let counts = &self.counts;
-        let gone = counts.away.iter().chain(&counts.fates.lost);
-        let away = gone.flat_map(|g| &g.souls);
-        let here = counts.homes.iter().flat_map(|h| &h.souls);
-        let known: BTreeMap<u32, &Soul> = here.chain(away).map(|s| (s.id, s)).collect();
+        let known = |number: u32| {
+            let gone = counts.away.iter().chain(&counts.fates.lost);
+            let away = gone.flat_map(|g| &g.souls);
+            let here = counts.homes.iter().flat_map(|h| &h.souls);
+            here.chain(away).find(|s| s.id == number)
+        };
         // Making the first day again takes a while, so only if nothing else tells.
         let mut before = None;
         let mut on_record = |id: u32| {
@@ -744,7 +750,7 @@ impl Unwatched {
                 if let Some((_, surname)) = on_record(from) {
                     break surname;
                 }
-                match known.get(&from) {
+                match known(from) {
                     Some(parent) if parent.id != elder.id => elder = parent,
                     _ => break surname_drawn(counts, from),
                 }

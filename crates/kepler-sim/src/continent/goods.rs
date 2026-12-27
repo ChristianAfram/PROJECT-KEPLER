@@ -379,7 +379,6 @@ impl Continent {
 
     /// The silver changes hands, on the books of both, and the loads go their way.
     fn settle_up(&mut self, fair: &Fair, sales: &[Sale]) {
-        let now = self.tick();
         // By village: paid, of that at home, got.
         let mut books = vec![[0; 3]; fair.stalls.len()];
         for sale in sales {
@@ -388,14 +387,8 @@ impl Continent {
             if home == buyer {
                 books[home.index()][1] += sale.pence;
             } else {
-                let site = |id: SettlementId| self.villages.all()[id.index()].site;
-                let (from, to) = (site(home), site(buyer));
                 let loads = sale.minutes / good.rank().minutes_a_load();
-                if self
-                    .ways
-                    .carry(&self.planet, from, to, loads, now)
-                    .is_none()
-                {
+                if self.carry(home, buyer, loads).is_none() {
                     continue;
                 }
             }

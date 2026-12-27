@@ -88,12 +88,14 @@ impl Unwatched {
         seed: u64,
         locale: Locale,
         founding: Arc<Founding>,
+        threads: usize,
     ) -> Self {
-        let gods = match founding.creed {
-            Some(_) => WithGods::On,
-            None => WithGods::Off,
-        };
-        Self::begun(land, seed, Some(locale), Began::Founded(founding), gods)
+        let ground = Valley::land_in(land, seed, threads);
+        Self {
+            counts: Counts::of(&founding.world(seed, (land, ground), Some(locale))),
+            left: None,
+            began: Began::Founded(founding),
+        }
     }
 
     fn begun(
@@ -240,7 +242,9 @@ impl Began {
                 }
                 world
             }
-            Self::Founded(founding) => founding.world(land, seed, locale),
+            Self::Founded(founding) => {
+                founding.world(seed, (land, Valley::land_in(land, seed, 1)), locale)
+            }
         }
     }
 }
@@ -303,26 +307,36 @@ pub(super) fn given_name(counts: &Counts, soul: &Soul) -> String {
     (*dice.pick(given)).to_string()
 }
 
-/// The entry about those they came with, by the first number of them.
+/// The entry about those they came with, by the first number of them. Whoever came
+/// later has a higher number, so half of the history is ruled out at each step.
 fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
-    let mut entries = counts.log.entries().iter().zip(0..);
-    entries.find_map(|(entry, n)| match entry.told {
+    let nth = number.checked_sub(UNSEEN)?;
+    let entries = counts.log.entries();
+    let arrival = |entry: &Entry| match entry.told {
         Told::WedHere { heads, first }
         | Told::Came {
             heads,
             back: 0,
             first,
             ..
-        } if (first..first + u32::from(heads)).contains(&(number - UNSEEN)) => {
-            Some((first, EventId(n)))
-        }
-        Told::CameFrom { heads, first, .. }
-            if (first..first + heads).contains(&(number - UNSEEN)) =>
-        {
-            Some((first, EventId(n)))
-        }
+        } => Some((first, u32::from(heads))),
+        Told::CameFrom { heads, first, .. } => Some((first, heads)),
         _ => None,
-    })
+    };
+    let (mut from, mut to, mut last) = (0, entries.len(), None);
+    while from < to {
+        let middle = usize::midpoint(from, to);
+        let mut later = entries[middle..to].iter().zip(middle..);
+        match later.find_map(|(entry, n)| Some((arrival(entry)?, n))) {
+            Some(((first, heads), n)) if first <= nth => {
+                last = Some((first, heads, EventId(n as u32)));
+                from = n + 1;
+            }
+            _ => to = middle,
+        }
+    }
+    let (first, heads, event) = last?;
+    (nth < first + heads).then_some((first, event))
 }
 
 /// Of all who are called after the one with this number. Strangers who came together

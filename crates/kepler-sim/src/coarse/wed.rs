@@ -163,7 +163,7 @@ impl Unwatched {
         &mut self,
         number: u32,
         land: Homeland,
-        who: &dyn Fn(u32) -> Who,
+        who: &dyn Fn(&Counts, u32) -> Who,
     ) -> Option<(Party, Option<Creed>)> {
         let (h, n) = self.counts.find(number)?;
         let names = self.names_of(&[&self.counts.homes[h].souls[n]]);
@@ -175,7 +175,7 @@ impl Unwatched {
         let people: Vec<Founder> = gone
             .souls
             .iter()
-            .map(|soul: &Soul| Founder::of(soul, &names, who))
+            .map(|soul: &Soul| Founder::of(soul, &names, &|n| who(counts, n)))
             .collect();
         counts.census.sent += people.len() as i64;
         counts.moves.gone(people.len() as i64);
