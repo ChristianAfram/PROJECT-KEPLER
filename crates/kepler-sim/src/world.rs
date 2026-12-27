@@ -1142,6 +1142,29 @@ impl World {
             }
             self.enrol(child);
         }
+        if self.ties.is_some() {
+            self.wed_grown(home);
+        }
+    }
+
+    /// Whoever comes married came to it grown: nobody is younger than 19, nor was at
+    /// the birth of a child. Worlds without ties keep whom they drew: they are kept for
+    /// comparison with older versions only, and the game founds none.
+    pub(crate) fn wed_grown(&mut self, home: HouseholdId) {
+        const GROWN: Tick = 19 * YEAR;
+        let members = self.household(home).members.clone();
+        let of_couple = |p: &PersonId| self.person(*p).partner.is_some();
+        let (couple, children): (Vec<PersonId>, Vec<PersonId>) =
+            members.into_iter().partition(of_couple);
+        for p in &couple {
+            let born = &mut self.people[p.index()].born;
+            *born = (*born).min(self.tick - GROWN);
+        }
+        let youngest = couple.iter().map(|p| self.person(*p).born).max();
+        for p in children {
+            let born = &mut self.people[p.index()].born;
+            *born = youngest.map_or(*born, |y| (*born).max(y + GROWN));
+        }
     }
 
     /// Close the month: one summary row.

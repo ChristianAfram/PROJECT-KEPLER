@@ -14,7 +14,7 @@ use bevy::input_focus::{FocusCause, InputFocus, InputFocusSystems};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui_widgets::{Activate, ScrollArea, ScrollIntoView};
-use kepler_sim::{Bonds, Homeland, WithGods};
+use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
@@ -75,7 +75,6 @@ enum Do {
     Land(Homeland),
     Past(i64),
     Gods(WithGods),
-    Ties(Bonds),
     Found,
     Open(usize),
     Remove(usize),
@@ -113,7 +112,6 @@ struct Draft {
     land: Homeland,
     past: i64,
     gods: WithGods,
-    ties: Bonds,
     copy: String,
 }
 
@@ -443,7 +441,6 @@ fn act_on(world: &mut World, what: Do) {
                 name: name_for(seed).into(),
                 seed: seed.to_string(),
                 gods: WithGods::On,
-                ties: Bonds::On,
                 ..default()
             };
             menu.open(Page::NewWorld, what);
@@ -498,7 +495,6 @@ fn act_on(world: &mut World, what: Do) {
         Do::Land(land) => world.resource_mut::<Menu>().draft.land = land,
         Do::Past(past) => world.resource_mut::<Menu>().draft.past = past,
         Do::Gods(gods) => world.resource_mut::<Menu>().draft.gods = gods,
-        Do::Ties(ties) => world.resource_mut::<Menu>().draft.ties = ties,
         Do::Found => {
             let draft = world.resource::<Menu>().draft.clone();
             let wish = Founding {
@@ -507,7 +503,6 @@ fn act_on(world: &mut World, what: Do) {
                 first: draft.land,
                 past: draft.past,
                 gods: draft.gods,
-                ties: draft.ties,
             };
             begin(world, Then::Found(wish));
         }

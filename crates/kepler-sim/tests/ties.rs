@@ -41,6 +41,9 @@ struct Century {
     /// What is wrong with a tie that was there on some day.
     wrong: Vec<String>,
     looked_at: usize,
+    /// Who courted, loved or married at the end of some month and must not.
+    unfit: BTreeSet<String>,
+    couples: usize,
 }
 
 impl Century {
@@ -85,9 +88,15 @@ fn centuries() -> &'static [Century] {
         everywhere(|land, seed| {
             let mut sim = Sim::found(land, seed).with_ties(Bonds::On);
             let (mut wrong, mut looked_at) = (Vec::new(), 0);
-            for _ in 0..YEARS / LOOK_EVERY {
-                sim.advance_years(LOOK_EVERY);
+            let (mut unfit, mut couples, mut heard) = (BTreeSet::new(), 0, 0);
+            for month in 1..=YEARS * YEAR / MONTH {
+                sim.advance(MONTH);
                 let world = sim.world();
+                couples += look_at_couples(world, heard, &mut unfit);
+                heard = world.events.len();
+                if month % (LOOK_EVERY * YEAR / MONTH) != 0 {
+                    continue;
+                }
                 for tie in ties(world).all() {
                     looked_at += 1;
                     if let Err(what) = has_its_reason(world, tie) {
@@ -104,9 +113,117 @@ fn centuries() -> &'static [Century] {
                 sim,
                 wrong,
                 looked_at,
+                unfit,
+                couples,
             }
         })
     })
+}
+
+/// Why these two may not court, love or marry at this time, if so.
+fn too_near_or_too_young(world: &World, a: PersonId, b: PersonId, at: Tick) -> Option<String> {
+    let ages = [a, b].map(|p| world.person(p).age(at));
+    if ages.iter().any(|age| !(18..=45).contains(age)) {
+        return Some(format!("are {ages:?}"));
+    }
+    let of = |p: PersonId| {
+        let parents = |p: PersonId| [world.person(p).mother, world.person(p).father];
+        let mut all = vec![p];
+        all.extend(parents(p).into_iter().flatten());
+        let grand: Vec<PersonId> = all[1..]
+            .iter()
+            .flat_map(|q| parents(*q))
+            .flatten()
+            .collect();
+        all.extend(grand);
+        all
+    };
+    let of_b = of(b);
+    let kin = of(a).iter().any(|p| of_b.contains(p));
+    kin.then(|| "are close kin".into())
+}
+
+/// All who court, love or are married now, and who came to love or married since
+/// `heard`. What is wrong goes to `unfit`, how many there were comes back.
+fn look_at_couples(world: &World, heard: usize, unfit: &mut BTreeSet<String>) -> usize {
+    let mut seen = 0;
+    let now = world.tick;
+    let mut look = |what: &str, a: PersonId, b: PersonId, at: Tick, free: bool| {
+        seen += 1;
+        let elsewhere = free && [a, b].iter().any(|p| world.person(*p).partner.is_some());
+        let wrong = if elsewhere {
+            Some("are not free".into())
+        } else {
+            too_near_or_too_young(world, a, b, at)
+        };
+        if let Some(wrong) = wrong {
+            let land = (world.homeland, world.seed);
+            unfit.insert(format!("{land:?} {what}: {a} and {b} {wrong}"));
+        }
+    };
+    for c in ties(world).courting() {
+        look("courting", c.pair[0], c.pair[1], now, true);
+        look("began to court", c.pair[0], c.pair[1], c.since, false);
+    }
+    for tie in ties(world).all() {
+        // Husband and wife may grow old together.
+        if tie.kind == TieKind::Love && world.person(tie.from).partner != Some(tie.to) {
+            look("love", tie.from, tie.to, now, true);
+        }
+    }
+    for event in world.events.iter().skip(heard) {
+        let loves = matches!(event.kind, EventKind::FellInLove { .. });
+        if !loves && event.kind != EventKind::Married {
+            continue;
+        }
+        let [a, b] = event.people[..] else {
+            panic!("{event:?}");
+        };
+        look("couple", a, b, event.tick, false);
+        // Nor may anything they lived through before both were grown have led to it.
+        // What kept one of them from somebody else brought these two no closer.
+        let origins = [a, b].map(|p| world.person(p).origin);
+        for cause in event.causes.iter().filter(|c| !origins.contains(c)) {
+            let cause = world.events.get(*cause).expect("logged");
+            let of_these = [a, b].iter().all(|p| cause.people.contains(p));
+            let hostile = matches!(
+                cause.kind,
+                EventKind::FellOut | EventKind::FeudBegan { .. } | EventKind::FeudTakenUp { .. }
+            );
+            if of_these || !hostile {
+                look("reason to be a couple", a, b, cause.tick, false);
+            }
+        }
+    }
+    // Who comes married came to it grown.
+    for p in world.residents.iter().map(|p| world.person(*p)) {
+        let age = p.age(now);
+        if p.partner.is_some() && age < 18 {
+            unfit.insert(format!("{} is married at {age}", p.name()));
+        }
+        for parent in [p.mother, p.father].into_iter().flatten() {
+            let age = world.person(parent).age(p.born);
+            if age < 18 {
+                unfit.insert(format!(
+                    "{} was a parent at {age}",
+                    world.person(parent).name()
+                ));
+            }
+        }
+    }
+    seen
+}
+
+/// The rule without exception: only two grown people of 18 to 45, free and no close
+/// kin, court, love and marry, and nothing from before both were grown leads to it.
+#[test]
+fn only_grown_and_free_people_court_love_and_marry() {
+    let couples: usize = centuries().iter().map(|run| run.couples).sum();
+    let unfit: Vec<&String> = centuries().iter().flat_map(|run| &run.unfit).collect();
+    println!("{couples} looks at a couple");
+    assert!(couples > 10_000, "{couples}");
+    let some = &unfit[..unfit.len().min(8)];
+    assert!(unfit.is_empty(), "{}: {some:#?}", unfit.len());
 }
 
 /// Whether somebody lived in the village at this time, read from the log.

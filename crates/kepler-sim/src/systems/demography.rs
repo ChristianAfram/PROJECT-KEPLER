@@ -384,13 +384,18 @@ fn births(world: &mut World, dice: &mut Dice) {
 // ---- marriage ----------------------------------------------------------------
 
 pub(super) fn may_marry(world: &World, p: &Person) -> bool {
-    let age = p.age(world.tick);
     let well = world.powers.illness(p.id).is_none();
-    p.is_resident()
-        && well
-        && p.partner.is_none()
-        && age >= MARRYING_AGES.0
-        && age <= MARRYING_AGES.1
+    p.is_resident() && well && p.partner.is_none() && of_age(p, world.tick)
+}
+
+pub(super) fn of_age(p: &Person, at: Tick) -> bool {
+    (MARRYING_AGES.0..=MARRYING_AGES.1).contains(&p.age(at))
+}
+
+/// Whether these two are of an age to court at this time and no close kin.
+pub(crate) fn may_court(world: &World, pair: [PersonId; 2], at: Tick) -> bool {
+    let [a, b] = pair.map(|p| world.person(p));
+    of_age(a, at) && of_age(b, at) && !share_forebears(world, a, b)
 }
 
 pub(super) fn is_parent(a: &Person, b: &Person) -> bool {

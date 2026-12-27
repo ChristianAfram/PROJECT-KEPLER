@@ -536,14 +536,12 @@ pub fn world_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods
     world_bound(homeland, seed, moment, gods, Bonds::Off)
 }
 
-/// The same, with or without ties between people.
-pub fn world_bound(
-    homeland: Homeland,
-    seed: u64,
-    moment: Moment,
-    gods: WithGods,
-    ties: Bonds,
-) -> Sim {
+/// The land as a player founds it, where people make friends, love and feud.
+pub fn new_world(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Sim {
+    world_bound(homeland, seed, moment, gods, Bonds::On)
+}
+
+fn world_bound(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods, ties: Bonds) -> Sim {
     let mut sim = Sim::found_among(homeland, seed, Tradition::Living, gods).with_ties(ties);
     moment.reach(&mut sim, Sim::advance, |sim| is_dry(sim.world()));
     sim
@@ -560,8 +558,12 @@ pub fn realm_among(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods
     realm_bound(homeland, seed, moment, gods, Bonds::Off)
 }
 
-/// The same, with or without ties between people.
-pub fn realm_bound(
+/// The four lands as a player founds them, where people make friends, love and feud.
+pub fn new_realm(homeland: Homeland, seed: u64, moment: Moment, gods: WithGods) -> Realm {
+    realm_bound(homeland, seed, moment, gods, Bonds::On)
+}
+
+fn realm_bound(
     homeland: Homeland,
     seed: u64,
     moment: Moment,
@@ -578,6 +580,24 @@ pub fn realm_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_world_founded_to_be_played_always_has_ties() {
+        let moment = || Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        for gods in [WithGods::On, WithGods::Off] {
+            for land in Homeland::ALL {
+                let sim = new_world(land, 1, moment(), gods);
+                assert!(sim.world().ties.is_some(), "{land} alone");
+            }
+            let realm = new_realm(Homeland::Snow, 1, moment(), gods);
+            assert!(realm.lands().iter().all(|w| w.ties.is_some()));
+        }
+    }
 
     #[test]
     fn real_time_maps_to_sim_time() {

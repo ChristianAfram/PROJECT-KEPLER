@@ -160,7 +160,6 @@ pub struct Founding {
     /// Years lived before the player arrives.
     pub past: i64,
     pub gods: WithGods,
-    pub ties: Bonds,
 }
 
 struct Opened {
@@ -318,7 +317,7 @@ impl Worlds {
         self.start(words, move |done| {
             let mut realm =
                 Realm::found_among(wish.seed, Tradition::Living, Roads::Open, wish.gods)
-                    .with_ties(wish.ties);
+                    .with_ties(Bonds::On);
             for year in 0..wish.past {
                 realm.advance_on(THREADS, YEAR);
                 tell(done, year + 1, wish.past);
@@ -937,7 +936,6 @@ mod tests {
             first: Homeland::Valley,
             past: 0,
             gods: WithGods::Off,
-            ties: Bonds::Off,
         });
         rest(&mut app);
         (app, Folder(folder))

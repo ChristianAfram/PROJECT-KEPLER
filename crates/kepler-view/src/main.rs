@@ -8,9 +8,9 @@ use bevy::render::RenderPlugin;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use clap::{Parser, ValueEnum};
 use kepler_sim::continent::keep::Card;
-use kepler_sim::{Bonds, Homeland, WithGods};
+use kepler_sim::{Homeland, WithGods};
 use kepler_view::bridge::worlds::{Worlds, install_file};
-use kepler_view::bridge::{Moment, install, install_realm, realm_bound, world_bound};
+use kepler_view::bridge::{Moment, install, install_realm, new_realm, new_world};
 use kepler_view::camera::{Rig, View};
 use kepler_view::capture::{Capture, Tour};
 use kepler_view::globe::Start;
@@ -63,9 +63,6 @@ struct Args {
     /// Whether there are gods who live on belief: on or off.
     #[arg(long, default_value = "on", conflicts_with = "world")]
     gods: WithGods,
-    /// Whether people make friends, love and feud: on or off.
-    #[arg(long, default_value = "on", conflicts_with = "world")]
-    ties: Bonds,
     /// Visit these lands during the run, like desert,snow, and end in the last.
     #[arg(
         long,
@@ -257,10 +254,10 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     } else if args.alone {
-        let sim = world_bound(args.land, args.seed, moment, args.gods, args.ties);
+        let sim = new_world(args.land, args.seed, moment, args.gods);
         install(&mut app, sim, args.speed);
     } else {
-        let realm = realm_bound(args.land, args.seed, moment, args.gods, args.ties);
+        let realm = new_realm(args.land, args.seed, moment, args.gods);
         install_realm(&mut app, realm, args.land, args.speed);
     }
     settings::install(&mut app, unattended);

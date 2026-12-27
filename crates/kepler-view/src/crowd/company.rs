@@ -1,4 +1,4 @@
-//! Seen on the ground: friends and lovers with nothing to do stand together
+//! Seen on the ground: grown friends and lovers with nothing to do stand together
 //! and turn to each other, and houses at feud keep apart.
 //!
 //! Who feels what for whom is the sim's. Where they stand because of it is
@@ -40,7 +40,11 @@ pub(super) fn keep(world: &World, free: &BTreeSet<PersonId>, spots: &mut BTreeMa
     for &a in free {
         for tie in ties.of(a) {
             let dear = matches!(tie.kind, TieKind::Friend | TieKind::Love);
-            if dear && free.contains(&tie.to) && !at_feud(a, tie.to) {
+            // Nobody under age is shown as one of a pair.
+            let grown = [a, tie.to]
+                .iter()
+                .all(|p| world.person(*p).age(world.tick) >= 18);
+            if dear && grown && free.contains(&tie.to) && !at_feud(a, tie.to) {
                 let pair = (a.min(tie.to), a.max(tie.to));
                 pairs.push((Reverse(tie.warmth), pair));
             }
@@ -136,6 +140,7 @@ mod tests {
         let world = sim.world();
         let ties = world.ties.as_ref().expect("ties");
         let house = |id: PersonId| world.person(id).household;
+        let grown = |id: PersonId| world.person(id).age(world.tick) >= 18;
         let dear = world
             .residents
             .iter()
@@ -143,6 +148,8 @@ mod tests {
             .find(|t| {
                 matches!(t.kind, TieKind::Friend | TieKind::Love)
                     && world.person(t.to).is_resident()
+                    && grown(t.from)
+                    && grown(t.to)
                     && ties
                         .feud_between(world, house(t.from), house(t.to))
                         .is_none()
@@ -158,6 +165,13 @@ mod tests {
             let way = direction(from.at, to.at);
             assert!(way[0] * from.facing[0] + way[1] * from.facing[1] > 0.99);
         }
+        // Were one of them under age, they would not be shown as a pair.
+        let mut young = world.clone();
+        young.people[b.index()].born = young.tick - 17 * YEAR;
+        let apart = BTreeMap::from([(a, at(0.0, 0.0)), (b, at(40.0, 30.0))]);
+        let mut spots = apart.clone();
+        keep(&young, &free, &mut spots);
+        assert_eq!(spots, apart);
         // Who is busy, or too far off, stays where the day has put them.
         let mut far = BTreeMap::from([(a, at(0.0, 0.0)), (b, at(400.0, 0.0))]);
         keep(world, &free, &mut far);
