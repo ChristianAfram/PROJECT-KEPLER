@@ -28,13 +28,9 @@ jobs:
       # The runners are shared with everybody else's checks.
       max-parallel: 5
       matrix:
-        # Eight villages in one agreed on these seeds, so only the larger is asked again.
-        villages: [32]
+        villages: [8, 32]
         years: [100, 1000]
         part: [0, 1, 2, 3, 4, 5]
-        exclude:
-          - { years: 1000, part: 4 }
-          - { years: 1000, part: 5 }
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -42,7 +38,6 @@ jobs:
       - name: Lives
         # A part alone is too few to be judged, so not met is no failure here.
         run: |
-          seeds=${{ matrix.years == 100 && 25 || 10 }}
-          ./target/release/kepler-cli bench --compare $seeds --keep 400 \
+          ./target/release/kepler-cli bench --compare 25 --keep 400 \
             --villages ${{ matrix.villages }} --years ${{ matrix.years }} \
-            --from $((FIRST + seeds * ${{ matrix.part }})) --threads 4 || test $? -eq 1
+            --from $((FIRST + 25 * ${{ matrix.part }})) --threads 4 || test $? -eq 1

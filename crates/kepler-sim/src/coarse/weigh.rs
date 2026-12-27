@@ -42,6 +42,13 @@ pub struct Owed {
     pub men: Vec<i64>,
 }
 
+/// Most whom hunger kills die when their health is gone, and then all homes behind one do
+/// at once. A year teaches a thing only once, so people learn less from as many dead if
+/// they die in large lots. Reckoned from single homes of 32 villages, good and bad years
+/// are as frequent (within a tenth) if no more than three homes are struck as one. That
+/// is one in so many of all homes.
+const FINE: f64 = 1_280.0;
+
 /// So many generations of three years, after which the numbers are used again.
 const GENERATIONS: i32 = 40;
 
@@ -296,7 +303,7 @@ fn join<T>(
     }
     let mut kinds: Vec<Kind> = all.iter().map(kind).collect();
     while all.len() > keep {
-        let pairs = pair(&kinds, all.len() - keep, dice, owed);
+        let pairs = pair(&kinds, all.len() - keep, finest(&kinds, keep), dice, owed);
         if pairs.is_empty() {
             break;
         }
@@ -370,9 +377,29 @@ fn place_of(soul: &Soul) -> (usize, i64) {
 /// So many of the next in line each is held against.
 const NEXT: usize = 6;
 
+/// For how many homes one in need may stand. If all in need are too many for that they
+/// share one half of those that are kept, and the others have the other half. One that
+/// was heavy before it came to be in need stays so: equal parts of it would fall together.
+fn finest(kinds: &[Kind], keep: usize) -> i64 {
+    let sum = |of: &dyn Fn(&Kind) -> bool| {
+        let homes = kinds.iter().filter(|k| of(k)).map(|k| k.weight);
+        homes.sum::<i64>() as f64
+    };
+    let mean = (sum(&|_| true) / FINE).max(2.0 * sum(&|k| k.needy) / keep.max(1) as f64);
+    // Joined up to a limit they stand for three quarters of it on the average.
+    (mean * 4.0 / 3.0) as i64
+}
+
 /// At most `many` pairs of homes to be joined: who stays and who goes. The light and
-/// the like are joined first; who stays is drawn by weight.
-fn pair(kinds: &[Kind], many: usize, dice: &mut Dice, owed: &mut Vec<i64>) -> Vec<(usize, usize)> {
+/// the like are joined first, and those in need beyond their `fine` weight only if there
+/// is nobody else; who stays is drawn by weight.
+fn pair(
+    kinds: &[Kind],
+    many: usize,
+    fine: i64,
+    dice: &mut Dice,
+    owed: &mut Vec<i64>,
+) -> Vec<(usize, usize)> {
     owed.resize(GENERATIONS as usize, 0);
     let mut order: Vec<usize> = (0..kinds.len()).collect();
     order.sort_unstable_by_key(|n| {
@@ -380,6 +407,7 @@ fn pair(kinds: &[Kind], many: usize, dice: &mut Dice, owed: &mut Vec<i64>) -> Ve
         (kind.heads, kind.fares, kind.trades, kind.oldest, *n)
     });
     let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    let mut too_heavy = Vec::new();
     for (at, a) in order.iter().enumerate() {
         for b in order[at + 1..].iter().take(NEXT) {
             let (one, other) = (&kinds[*a], &kinds[*b]);
@@ -387,8 +415,15 @@ fn pair(kinds: &[Kind], many: usize, dice: &mut Dice, owed: &mut Vec<i64>) -> Ve
                 break;
             }
             let apart = one.weight as f64 * other.weight as f64 * one.unlike(other);
-            pairs.push((apart, *a, *b));
+            if (one.needy || other.needy) && one.weight + other.weight > fine {
+                too_heavy.push((apart, *a, *b));
+            } else {
+                pairs.push((apart, *a, *b));
+            }
         }
+    }
+    if pairs.is_empty() {
+        pairs = too_heavy;
     }
     let nearest = |a: &(f64, usize, usize), b: &(f64, usize, usize)| {
         a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2)))
@@ -446,6 +481,9 @@ struct Kind {
     heads: u32,
     /// Whether they lack food, work or strength.
     fares: u8,
+    /// Whether hunger may strike here within half a year: they are short, have no work or
+    /// no silver for a month's food. So it was with 85 in 100 homes that it struck.
+    needy: bool,
     /// How many of each trade, four bits each.
     trades: u32,
     oldest: i32,
@@ -488,11 +526,13 @@ impl Kind {
     fn of_home(home: &Home, now: i32, price: i64, strict: u32) -> Self {
         let ails = home.souls.iter().any(|s| s.hungry || s.weak);
         let need = home.need.max(1);
+        let silver = (home.purse * 1000 / price) as f64 / need as f64;
         Self {
             weight: home.weight,
             fares: u8::from(home.short) + 2 * u8::from(ails) + 4 * u8::from(home.workless),
+            needy: home.short || home.workless || silver < 30.0,
             food: home.pantry as f64 / need as f64,
-            silver: (home.purse * 1000 / price) as f64 / need as f64,
+            silver,
             ..Self::of(&home.souls, now, strict)
         }
     }
@@ -592,7 +632,7 @@ mod tests {
         let (kinds, throws) = (kinds(weights), 40_000);
         let mut stayed = [0; 6];
         for _ in 0..throws {
-            for (stays, _) in pair(&kinds, 3, &mut dice, &mut Vec::new()) {
+            for (stays, _) in pair(&kinds, 3, 0, &mut dice, &mut Vec::new()) {
                 stayed[stays] += 1;
             }
         }
@@ -601,6 +641,30 @@ mod tests {
             let share = f64::from(stayed) / f64::from(throws);
             assert!((share - meant).abs() < 0.0125, "{n}: {share} for {meant}");
         }
+    }
+
+    /// Those in need are not joined beyond their limit as long as there are others.
+    #[test]
+    fn those_in_need_are_joined_last() {
+        let of = |needy, weight| Kind {
+            needy,
+            weight,
+            heads: u32::from(needy),
+            ..Kind::default()
+        };
+        let mut dice = Dice::new(2, "need", 0);
+        let mut joined = |kinds: &[Kind], fine| {
+            let pairs = pair(kinds, 9, fine, &mut dice, &mut Vec::new());
+            let needy = pairs.iter().filter(|(stays, _)| kinds[*stays].needy);
+            [needy.count(), pairs.len()]
+        };
+        let town = [of(true, 2), of(true, 3), of(false, 20), of(false, 30)];
+        assert_eq!(joined(&town, 4), [0, 1]);
+        assert_eq!(joined(&town, 5), [1, 2]);
+        assert_eq!(joined(&town[..2], 4), [1, 1]);
+        // Three homes in 3,840, or an equal share of half the rows; both by a third more.
+        assert_eq!(finest(&[of(true, 384), of(false, 3_456)], 400), 4);
+        assert_eq!(finest(&[of(true, 1_800), of(false, 2_040)], 400), 12);
     }
 
     /// A man too many makes it less likely that another stays, but on the average it is
@@ -632,7 +696,7 @@ mod tests {
         let (mut dice, mut owed) = (Dice::new(4, "sons", 0), Vec::new());
         let kinds = [of(5, &[(3, 1), (5, -1)]), of(5, &[(3, -1), (5, 1)])];
         for _ in 0..2_000 {
-            pair(&kinds, 1, &mut dice, &mut owed);
+            pair(&kinds, 1, 0, &mut dice, &mut owed);
             assert!(owed[3].abs() <= 20, "{}", owed[3]);
         }
     }
