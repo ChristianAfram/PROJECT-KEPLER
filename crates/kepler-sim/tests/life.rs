@@ -903,6 +903,8 @@ const S2_BEFORE: i64 = 2;
 const S2_LONGEST_CHAIN: usize = 40;
 const S2_RERUNS: u64 = 10;
 const S2_WITH: usize = 7;
+/// Of the ten. The job `life-lasts-sum` asks for as many.
+const S2_SEEDS_HOLD: usize = 8;
 const S2_WITHOUT: usize = 3;
 /// Worlds with yet other luck in which nobody is lived in. What none of them keeps to
 /// at the end is what circumstances do not favour there.
@@ -1007,14 +1009,17 @@ fn s2_seeds() -> Vec<u64> {
     std::env::var("S2_SEEDS").map_or_else(all, some)
 }
 
+/// Takes hours. Under a few of the seeds it only counts, for they are too few to judge
+/// by: the job `life-lasts-sum` adds the counts up. `S2_YEARS` makes it shorter.
 #[test]
-#[ignore = "an experiment of hours: S2_SEEDS=1 S2_YEARS=200 cargo test --test life s2 -- --ignored --nocapture"]
 fn s2_a_choice_lasts() {
     let years = std::env::var("S2_YEARS").map_or(500, |y| y.parse().expect("years"));
     let seeds = s2_seeds();
     let held = seeds.iter().filter(|seed| s2_of(**seed, years)).count();
     println!("S2 over {years} years: {held} of {} seeds", seeds.len());
-    assert!(held * 10 >= seeds.len() * 8, "{held} seeds");
+    if seeds.len() == SEEDS.count() {
+        assert!(held >= S2_SEEDS_HOLD, "a choice lasts in {held} seeds");
+    }
 }
 
 fn s2_of(seed: u64, years: i64) -> bool {

@@ -65,7 +65,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli
+      - name: All but gate S2, which has the job `life-lasts`
+        run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli -- --skip s2_a_choice_lasts
 
   # S1 and S3 with their numbers printed. Goes when this branch is merged.
   life-numbers:
@@ -77,11 +78,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p kepler-sim --test life -- --nocapture
+      - run: cargo test --release -p kepler-sim --test life -- --nocapture --skip s2_a_choice_lasts
 
-  # Gate S2 over 500 years, a seed each. Red means that the choice did not last.
+  # Gate S2 over 500 years. One seed says nothing about eight of ten, so these only
+  # count and `life-lasts-sum` judges.
   life-lasts:
-    if: github.ref == 'refs/heads/m9/one'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -95,7 +96,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p kepler-sim --test life s2 -- --ignored --nocapture
+      - shell: bash
+        run: cargo test --release -p kepler-sim --test life s2_a_choice_lasts -- --nocapture | tee s2.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: life-lasts-${{ matrix.seed }}
+          path: s2.txt
+
+  life-lasts-sum:
+    needs: life-lasts
+    # A part that broke is a seed that is missing here.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: life-lasts-*
+          path: parts
+      - name: Gate S2, a choice lasts in 8 of 10 seeds
+        run: |
+          grep -rhoE 'S2 .* (holds|fails), .*|S2 .* nothing lasts .*' parts || true
+          grep -rhoE 'S2 over 500 years: [0-9]+ of [0-9]+ seeds' parts |
+            awk '{ held += $5; seeds += $7 }
+              END {
+                printf "S2: a choice lasts in %d of %d seeds, 8 of 10 needed\n", held, seeds
+                exit !(seeds == 10 && held >= 8)
+              }'
 
   windows:
     runs-on: windows-latest
