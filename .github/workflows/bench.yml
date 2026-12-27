@@ -2,58 +2,25 @@ name: bench
 on:
   push:
     branches: ['bench/**']
-concurrency:
-  group: bench-${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
-  w3:
+  e1:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Build
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          one() { # name commit [patch]
-            git worktree add -f --detach "$RUNNER_TEMP/$1" "$2"
-            cd "$RUNNER_TEMP/$1"
-            if [ -n "$3" ]; then git apply "$3"; fi
-            CARGO_TARGET_DIR="$RUNNER_TEMP/t_$1" cargo build --release -p kepler-cli
-            cp "$RUNNER_TEMP/t_$1/release/kepler-cli" "$RUNNER_TEMP/bin/$1"
-            rm -rf "$RUNNER_TEMP/t_$1"
-            cd "$GITHUB_WORKSPACE"
-          }
-          one base d3b9068
-          one v4 c76c40a
-          one new 0223f26
-          one phases 0223f26 "$GITHUB_WORKSPACE/phase.patch"
-      - name: W3 in turns
-        run: |
-          lscpu | grep -E "Model name|^CPU\(s\)|Thread"
-          for i in 1 2 3; do
-            for b in base v4 new; do
-              echo "== $b $i load $(cut -d' ' -f1 /proc/loadavg)"
-              "$RUNNER_TEMP/bin/$b" bench --world --years 1000 --seed 1 --threads 4 \
-                | grep -E "wall|CPU|founding|memory|audit|hash|PASS|FAIL" || true
-            done
-          done
-      - name: By phase
-        run: |
-          "$RUNNER_TEMP/bin/phases" bench --world --years 1000 --seed 1 --threads 4 || true
-  e1:
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - run: git checkout --detach 0223f26
       - run: cargo build --release -p kepler-cli
-      - name: E1
+      - name: Planet 1 and E1 on one machine
         run: |
           lscpu | grep -E "Model name|^CPU\(s\)|Thread"
-          ./target/release/kepler-cli bench --settlements 1000 --years 1000 --seed 1 --threads 4 || true
+          k=./target/release/kepler-cli
+          for i in 1 2; do
+            echo "== W3 $i"
+            $k bench --world --years 1000 --seed 1 --threads 4 || true
+            echo "== E1 $i"
+            $k bench --settlements 1000 --years 1000 --seed 1 --threads 4 || true
+          done
