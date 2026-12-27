@@ -147,7 +147,18 @@ impl Counts {
     }
 
     fn drawn_to(&self, kind: CustomKind, held: &Custom) -> Option<(Form, c::Reasons)> {
-        let lived = || self.customs.memories.iter().filter(|m| m.tick > held.since);
+        let all = &self.customs.memories;
+        // Thanks for the gift that filled the store are the same good year, not another.
+        let year = |m: &Memory| m.tick.div_euclid(YEAR);
+        let refilled = |of: &Memory| {
+            let mut filled = all.iter().filter(|m| m.lesson == Lesson::Refilled);
+            filled.any(|m| year(m) == year(of))
+        };
+        let counts = |m: &&Memory| m.lesson != Lesson::Blessed || !refilled(m);
+        let lived = || {
+            let since = all.iter().filter(|m| m.tick > held.since);
+            since.filter(counts)
+        };
         let weight = |lesson: Lesson, reasons: c::Reasons| {
             let row = reasons.iter().find(|(l, _)| *l == lesson);
             row.map_or(0, |(_, weight)| *weight)
@@ -290,9 +301,16 @@ impl Counts {
 
     /// `neglected` is a work that stands and that nobody has the time for.
     fn keep_up(&mut self, index: usize, neglected: bool, pressed: bool, labour: &mut i64) {
-        let work = self.works.built[index];
+        let work = &self.works.built[index];
         let mut condition = work.condition;
         let day = self.tick / DAY + index as i64;
+        let worn =
+            matches!(self.log.get(work.event), Some(e) if matches!(e.told, Told::Worn { .. }));
+        // Most of what stands is as good as new, on most days.
+        if work.stands() && !neglected && condition == WHOLE && day % w::WEAR_DAYS != 0 && !worn {
+            return;
+        }
+        let work = *work;
         let points = |every: i64| i32::from(day % every == 0);
         match work.stage {
             Stage::Ruined => return,
@@ -317,8 +335,6 @@ impl Counts {
         let condition = condition.max(0);
         self.works.built[index].condition = condition;
         let (kind, nth) = (work.kind, work.nth as u8);
-        let worn =
-            matches!(self.log.get(work.event), Some(e) if matches!(e.told, Told::Worn { .. }));
         let told = if condition == 0 {
             Told::Ruined { work: kind, nth }
         } else if work.stands() && !worn && condition < SOUND {

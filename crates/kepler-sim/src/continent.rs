@@ -20,14 +20,16 @@
 
 pub mod bonds;
 pub mod goods;
+pub mod keep;
 pub mod moves;
+pub mod names;
 pub mod silver;
 pub mod trade;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use self::bonds::Bonds;
+use self::bonds::Realms;
 use self::goods::Goods;
 use self::moves::Moves;
 use self::silver::Silver;
@@ -43,8 +45,9 @@ use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
 use crate::rules::Rules;
 use crate::settlements::{
-    Cited, Crew, Order, Place, Settlement, Settlements, Settling, Turn, crew,
+    Cited, Crew, LoggedOrder, Order, Place, Settlement, Settlements, Settling, Turn, crew,
 };
+use crate::ties::Bonds;
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -66,6 +69,18 @@ pub struct Far {
     pub past: Place,
 }
 
+/// The number from which the hills and the river of a place are made. Those of the four
+/// first villages are made from the planet's own.
+pub fn seed_at(planet: u64, site: SiteId) -> u64 {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&planet.to_le_bytes());
+    hash.update(&site.0.to_le_bytes());
+    let mut seed = [0; 8];
+    hash.finalize_xof().fill(&mut seed);
+    // Half of them all, so that a few can be added to it.
+    u64::from_le_bytes(seed) >> 1
+}
+
 #[derive(Clone, Debug)]
 pub struct Continent {
     planet: Planet,
@@ -78,7 +93,7 @@ pub struct Continent {
     goods: Goods,
     /// Empty but by the rule of bonds.
     silver: Silver,
-    bonds: Bonds,
+    realms: Realms,
     /// Follows from the ways. Forgotten when they change.
     reach: Reach,
 }
@@ -115,7 +130,7 @@ impl Continent {
         let mut villages = Settlements::first(planet.seed, &sites, gods);
         let rules = rules.whole();
         villages.rules = rules;
-        Some(Self {
+        let mut continent = Self {
             villages,
             at: first
                 .iter()
@@ -131,10 +146,25 @@ impl Continent {
             } else {
                 Silver::default()
             },
-            bonds: Bonds::default(),
+            realms: Realms::default(),
             reach: Reach::default(),
             planet,
-        })
+        };
+        continent.name_villages();
+        Some(continent)
+    }
+
+    /// The same founding, with or without ties between people.
+    ///
+    /// `approximate`: whoever goes to another village, to found it, to marry or to live
+    /// there, brings none but those to the people of the same house.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        self.villages = self.villages.with_ties(bonds);
+        self
+    }
+
+    pub fn bonds(&self) -> Bonds {
+        self.villages.bonds()
     }
 
     pub fn planet(&self) -> &Planet {
@@ -168,19 +198,41 @@ impl Continent {
         self.villages.apply(order)
     }
 
-    /// Hash of the complete state, history included.
+    pub fn orders(&self) -> &[LoggedOrder] {
+        self.villages.orders()
+    }
+
+    /// See [`Settlements::run_ahead`].
+    pub fn run_ahead(&mut self, id: SettlementId, minutes: Tick) -> bool {
+        self.villages.run_ahead(id, minutes)
+    }
+
+    /// The land and the number from which the hills and the river of a village are made.
+    pub fn ground_of(&self, id: SettlementId) -> Option<(Homeland, u64)> {
+        let village = self.villages.get(id)?;
+        let seed = match village.mother {
+            Some(_) => self.seed_of(village.site),
+            None => self.planet.seed,
+        };
+        Some((village.life.homeland(), seed))
+    }
+
+    /// Hash of the complete state, history and annals included.
     pub fn hash(&self) -> StateHash {
         let mut all = blake3::Hasher::new();
         all.update(&self.villages.hash().0);
         all.update(&self.ways.hash().0);
         all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
+        for village in self.villages() {
+            all.update(&postcard::to_stdvec(village.annals()).expect("annals serialise"));
+        }
         let rules = self.villages.rules;
         if rules != Rules::default() {
             let more = (rules.moves, rules.goods, &self.moves, &self.goods);
             all.update(&postcard::to_stdvec(&more).expect("moves serialise"));
         }
         if rules.bonds {
-            let more = postcard::to_stdvec(&(&self.silver, &self.bonds));
+            let more = postcard::to_stdvec(&(&self.silver, &self.realms));
             all.update(&more.expect("bonds serialise"));
         }
         StateHash(*all.finalize().as_bytes())
@@ -214,6 +266,8 @@ impl Continent {
                     self.turn_bonds();
                 }
                 new = self.turn_of_the_year(&mut crew);
+                self.turn_annals(&mut crew);
+                self.name_those_who_go(&mut new);
             }
         }
         self.villages.settle(new, &mut crew);
@@ -264,6 +318,8 @@ impl Continent {
                     locale: Locale::of(&place, self.planet.seed),
                     founding: Arc::new(founding),
                     sent_by,
+                    bonds: self.villages.bonds(),
+                    name: String::new(),
                 });
             }
         }
@@ -340,13 +396,7 @@ impl Continent {
 
     /// A place keeps its hills and its river, whoever settles there and when.
     fn seed_of(&self, site: SiteId) -> u64 {
-        let mut hash = blake3::Hasher::new();
-        hash.update(&self.planet.seed.to_le_bytes());
-        hash.update(&site.0.to_le_bytes());
-        let mut seed = [0; 8];
-        hash.finalize_xof().fill(&mut seed);
-        // Half of them all, so that a few can be added to it.
-        u64::from_le_bytes(seed) >> 1
+        seed_at(self.planet.seed, site)
     }
 
     // ---- why ---------------------------------------------------------------

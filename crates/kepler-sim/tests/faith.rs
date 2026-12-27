@@ -1,11 +1,13 @@
 //! Milestone 5: gates B1 to B5 and the hash part of B7, and what all of faith rests on.
 //! The wording and the numbers are those of `docs/GATES.md`.
 
+mod common;
 mod players;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use common::Gated;
 use kepler_sim::clock::{DAY, MONTH, Tick, YEAR};
 use kepler_sim::events::Far;
 use kepler_sim::gods::{
@@ -19,11 +21,11 @@ use kepler_sim::{Command, EventKind, Homeland, Realm, Roads, Sim, Tradition, Wit
 use players::Player;
 
 fn sim(land: Homeland, seed: u64) -> Sim {
-    Sim::found_among(land, seed, Tradition::Living, WithGods::On)
+    Sim::found_among(land, seed, Tradition::Living, WithGods::On).ordered()
 }
 
 fn realm(seed: u64) -> Realm {
-    Realm::found_among(seed, Tradition::Living, Roads::Open, WithGods::On)
+    Realm::found_among(seed, Tradition::Living, Roads::Open, WithGods::On).ordered()
 }
 
 fn held(world: &World, god: God) -> i64 {
@@ -224,7 +226,7 @@ fn gods_survive_saving_and_the_past_can_be_lived_again() {
     }
     assert_eq!(loaded.hash(), sim.hash());
     // A world without gods is another world.
-    let without = Sim::found(Homeland::Woods, 5);
+    let without = Sim::found(Homeland::Woods, 5).ordered();
     assert!(archive.put(TRUNK, without).is_err());
 }
 
@@ -350,6 +352,8 @@ struct Lived {
     /// Believers in the player at the end, and in the rival.
     believers: usize,
     of_rival: usize,
+    /// Whether the rival is feared more than trusted at the end.
+    dreads_rival: bool,
     credited: Credits,
     /// When which god did what, and how long the log is after `years`.
     deeds: Vec<(Tick, God, Command)>,
@@ -364,6 +368,7 @@ struct Credits {
 }
 
 struct Mood {
+    residents: usize,
     trust: i32,
     fear: i32,
     stands: Vec<String>,
@@ -421,6 +426,10 @@ fn live_through(player: Player, land: Homeland, seed: u64, years: i64) -> Lived 
         then,
         believers: gods(world).believers(God::You),
         of_rival: gods(world).believers(God::Rival),
+        dreads_rival: {
+            let (trust, fear) = gods(world).mean(God::Rival);
+            fear > trust
+        },
         credited: {
             worship_has_reasons(world);
             marked_as_it_is(world)
@@ -441,6 +450,7 @@ fn mood(world: &World) -> Mood {
     let shrines = gods(world).shrines.iter().filter(|s| s.stands());
     let shrines = shrines.map(|s| format!("{:?} {:?}", s.god, s.built_of));
     Mood {
+        residents: world.residents.len(),
         trust,
         fear,
         stands: shrines.collect(),
@@ -542,8 +552,9 @@ fn moves(world: &World, person: PersonId, why: Far, god: God, feeling: Feeling, 
             days == 0
                 && match (feeling, up) {
                     (Feeling::Trust, true) => of == god && thanks,
-                    // Who thanks one god has less left for the other.
-                    (Feeling::Trust, false) => (of == god) != thanks,
+                    // Who thanks one god has less left for the other, and whom one
+                    // struck, the other did not guard.
+                    (Feeling::Trust, false) => of != god || !thanks,
                     (Feeling::Fear, true) => of == god && !thanks,
                     (Feeling::Fear, false) => of == god && thanks,
                 }
@@ -736,13 +747,47 @@ fn b5_the_rival_is_a_match_for_a_kind_player() {
     assert!((12..=28).contains(&ahead.len()), "{} of 40", ahead.len());
 }
 
+/// What rivals of ten characters do in forty centuries. Some would rather be feared.
+#[test]
+fn the_rival_has_more_than_one_idea() {
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let deeds = kind().iter().flat_map(|r| &r.deeds);
+    for (_, _, command) in deeds.filter(|d| d.1 == God::Rival) {
+        let shown = format!("{command:?}");
+        let name = shown.split(' ').next().unwrap_or_default();
+        *kinds.entry(name.into()).or_default() += 1;
+    }
+    let all: usize = kinds.values().sum();
+    let most = kinds.values().max().copied().unwrap_or(0);
+    let dreaded = kind().iter().filter(|r| r.dreads_rival).count();
+    println!("{all} deeds: {kinds:?}; it is feared more than trusted in {dreaded} of 40");
+    assert!(
+        all > 0 && most * 10 <= all * 6,
+        "{most} of {all} are one kind"
+    );
+    assert!((1..20).contains(&dreaded), "feared in {dreaded} of 40");
+}
+
+/// Cruelty wins believers, but people who live in dread go sooner and strangers stay
+/// away (`systems::migration`).
+#[test]
+fn a_cruel_god_has_a_smaller_village() {
+    let residents = |runs: &[Lived]| -> usize {
+        let then = runs.iter().filter_map(|r| r.then.as_ref());
+        then.map(|m| m.residents).sum()
+    };
+    let (kind, cruel) = (residents(kind()), residents(cruel()));
+    println!("{kind} residents with a kind player, {cruel} with a cruel one");
+    assert!(cruel * 10 < kind * 9, "{cruel} against {kind}");
+}
+
 /// The deeds of both gods on the same days in a world that knows of none, to tell what
 /// faith adds to the log from what the gods do to the village. Against a world with
 /// the player's deeds alone it is more, for whom the rival feeds has more to log.
 #[test]
 fn faith_makes_the_log_of_a_century_at_most_a_quarter_longer() {
     let without = |run: &Lived, rival: bool| {
-        let mut sim = Sim::found(run.land, run.seed);
+        let mut sim = Sim::found(run.land, run.seed).ordered();
         for (tick, _, command) in run.deeds.iter().filter(|d| rival || d.1 == God::You) {
             sim.advance(tick - sim.world().tick);
             sim.apply(*command);

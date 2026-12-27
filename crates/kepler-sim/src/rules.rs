@@ -26,4 +26,18 @@ impl Rules {
             ..self
         }
     }
+
+    /// As files have them, which are older than the rule of bonds: that is told by what
+    /// it brings.
+    pub(crate) fn tried(self) -> (bool, bool) {
+        (self.moves, self.goods)
+    }
+
+    pub(crate) fn of((moves, goods): (bool, bool), bonds: bool) -> Self {
+        Self {
+            moves,
+            goods,
+            bonds,
+        }
+    }
 }

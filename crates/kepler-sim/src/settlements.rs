@@ -12,7 +12,11 @@
 //! shared out evenly over the villages where anybody lives. The player can spend all of
 //! it in one. A god is forgotten when nobody anywhere has believed in it for a year.
 //!
-//! How they found each other and trade is up to [`crate::continent`].
+//! How they found each other and trade is up to [`crate::continent`]; how one may be
+//! ahead of the others within a month is in [`ahead`].
+
+pub mod ahead;
+mod keep;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use crate::annals::Annals;
 use crate::clock::{DAY, MONTH, Tick};
 use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
@@ -43,6 +48,7 @@ pub use crate::planet::SiteId;
 use crate::rules::Rules;
 use crate::sim::Sim;
 use crate::systems::economy::{self, Outlook};
+use crate::ties::Bonds;
 use crate::world::{StateHash, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +191,10 @@ impl Life {
 
     fn pass(&mut self, months: u32, room: &mut Hearths) {
         match self {
-            Self::Full(sim) => sim.advance(Tick::from(months) * MONTH),
+            Self::Full(sim) => {
+                let ahead = sim.world().tick.rem_euclid(MONTH);
+                sim.advance(Tick::from(months) * MONTH - ahead);
+            }
             Self::Coarse(far) => far.counts.step_months(i64::from(months), room),
         }
     }
@@ -219,6 +228,8 @@ pub struct Settlement {
     numbers: BTreeMap<Place, u32>,
     /// What is between it and the others, by the rule of bonds.
     pub ties: Ties,
+    /// Not in its hash but in that of the continent, which begins them.
+    pub(crate) annals: Annals,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -281,6 +292,7 @@ impl Settlement {
             cited: Vec::new(),
             numbers: BTreeMap::new(),
             ties: Ties::default(),
+            annals: Annals::default(),
         }
     }
 
@@ -303,6 +315,7 @@ impl Settlement {
         let Life::Coarse(far) = &self.life else {
             return false;
         };
+        self.annals.read(&self.life);
         self.numbered = far.counts.numbers_given();
         let found = far.as_ref().clone().look_and_find();
         let came = far.counts.incomers();
@@ -317,6 +330,7 @@ impl Settlement {
         let cited = self.cited.iter().copied();
         self.numbers = cited.zip(0..).collect();
         self.life = Life::Full(Box::new(found.sim));
+        self.told_anew(&found.events);
         true
     }
 
@@ -324,9 +338,15 @@ impl Settlement {
         let Life::Full(sim) = &self.life else {
             return false;
         };
+        // People are counted by the month: the one begun is lived to its end first.
+        if self.ahead() > 0 {
+            return false;
+        }
+        self.annals.read(&self.life);
         let mut far = Unwatched::leave(sim.as_ref().clone());
         far.counts.number_from(self.numbered);
         self.life = Life::Coarse(Box::new(far));
+        self.told_anew(&[]);
         true
     }
 
@@ -584,6 +604,13 @@ impl Settlement {
         Some(counts.stall())
     }
 
+    pub(crate) fn bonds(&self) -> Bonds {
+        match &self.life {
+            Life::Full(sim) => sim.world().bonds(),
+            Life::Coarse(far) => far.bonds,
+        }
+    }
+
     pub fn beginning(&self) -> Place {
         match self.seen() {
             Some(_) => Place::World(self.founding),
@@ -829,18 +856,27 @@ pub(crate) struct Settling {
     pub locale: Locale,
     pub founding: Arc<Founding>,
     pub sent_by: Cited,
+    /// Whether they mean something to each other, as in the village they leave.
+    pub bonds: Bonds,
+    /// What the place will be called. Empty where nobody keeps annals.
+    pub name: String,
 }
 
 impl Settling {
     fn settle(self, id: SettlementId, threads: usize) -> Settlement {
         let by = Arc::clone(&self.founding);
-        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, threads);
-        Settlement {
+        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
+        let now = self.founding.tick;
+        let mut new = Settlement {
             mother: Some(self.founding.mother),
             founded: Some(self.founding),
             sent_by: Some(self.sent_by),
             ..Settlement::new(id, self.site, far)
+        };
+        if !self.name.is_empty() {
+            new.begin_annals(self.name, now);
         }
+        new
     }
 }
 
@@ -953,12 +989,31 @@ impl Settlements {
         &mut self.all
     }
 
+    /// The same founding, with or without ties between people everywhere.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        for settlement in &mut self.all {
+            if let Life::Coarse(far) = &mut settlement.life {
+                **far = far.as_ref().clone().with_ties(bonds);
+            }
+        }
+        self
+    }
+
+    /// Whether people have ties, which they have everywhere or nowhere.
+    pub fn bonds(&self) -> Bonds {
+        self.all.first().map_or(Bonds::Off, Settlement::bonds)
+    }
+
     pub fn all(&self) -> &[Settlement] {
         &self.all
     }
 
     pub fn get(&self, id: SettlementId) -> Option<&Settlement> {
         self.all.get(id.index())
+    }
+
+    pub fn has_gods(&self) -> bool {
+        self.pot.is_some()
     }
 
     pub fn orders(&self) -> &[LoggedOrder] {
@@ -970,8 +1025,8 @@ impl Settlements {
     }
 
     /// `false`, and nothing is logged, for an order that has no effect: to look where
-    /// somebody looks already or nobody lives, or to use a power that a counted village
-    /// does not feel or that costs more than there is.
+    /// somebody looks already or nobody lives, to look away within a month, or to use a
+    /// power that a counted village does not feel or that costs more than there is.
     pub fn apply(&mut self, order: Order) -> bool {
         let (Order::Look(id) | Order::LookAway(id) | Order::Give(id, _)) = order;
         if let Order::Give(id, command) = order {
@@ -994,7 +1049,7 @@ impl Settlements {
         if !done {
             return false;
         }
-        let tick = self.tick;
+        let tick = self.tick + settlement.ahead();
         self.orders.push(LoggedOrder { tick, order });
         true
     }
@@ -1260,6 +1315,7 @@ impl Settlements {
     pub fn replay(mut self, orders: &[LoggedOrder], until: Tick, threads: usize) -> Self {
         for logged in orders {
             self.advance_to(logged.tick, threads);
+            self.run_to(logged);
             self.apply(logged.order);
         }
         self.advance_to(until, threads);

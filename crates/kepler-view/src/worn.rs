@@ -10,12 +10,15 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use kepler_sim::World;
 use kepler_sim::valley::Valley;
 
+use crate::made::Made;
 use crate::road::track as road;
+use crate::settlement::contact;
 use crate::settlement::projects::{self, Marks};
 use crate::settlement::shrines::{self, Sanctuaries};
-use crate::settlement::{plan, ways};
+use crate::settlement::{self, plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
 pub const SPAN_M: f32 = 2_048.0;
@@ -32,6 +35,9 @@ pub const YARD: usize = 3;
 #[derive(Resource)]
 pub struct Worn {
     pub image: Handle<Image>,
+    /// What stands on the ground, see [`contact`].
+    pub contact: Handle<Image>,
+    stands: Vec<u8>,
     texels: Vec<[u8; 4]>,
     /// South-west corner, valley metres.
     corner: Vec2,
@@ -58,19 +64,51 @@ pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
         .collect()
 }
 
+/// The map as a land is found, and its picture for the graphics card.
+pub(crate) struct Drawn {
+    worn: Worn,
+    picture: Image,
+    footings: Image,
+}
+
+impl Drawn {
+    pub fn of(valley: &Valley, world: &World) -> Self {
+        let built = settlement::built(world, valley);
+        let mut marks = projects::marks(valley, &world.works, built);
+        shrines::mark(&mut marks, valley, &Sanctuaries::of(world), built);
+        let mut worn = Worn::blank(valley);
+        worn.works = marks;
+        worn.draw(valley, built);
+        let (picture, footings) = (worn.picture(), worn.footings());
+        Self {
+            worn,
+            picture,
+            footings,
+        }
+    }
+}
+
 impl Worn {
+    #[cfg(test)]
     pub(crate) fn new(valley: &Valley, images: &mut Assets<Image>) -> Self {
-        let mut worn = Self {
+        let mut worn = Self::blank(valley);
+        worn.draw(valley, 0);
+        worn.image = images.add(worn.picture());
+        worn.contact = images.add(worn.footings());
+        worn
+    }
+
+    fn blank(valley: &Valley) -> Self {
+        Self {
             image: Handle::default(),
+            contact: Handle::default(),
+            stands: Vec::new(),
             texels: Vec::new(),
             corner: Vec2::from(valley.square) - SPAN_M * 0.5,
             built: None,
             works: Marks::default(),
             revision: 0,
-        };
-        worn.draw(valley, 0);
-        worn.image = images.add(worn.picture());
-        worn
+        }
     }
 
     /// The four channels at a valley position; all 0 beyond the map.
@@ -169,6 +207,22 @@ impl Worn {
             });
         }
         self.works = works;
+        self.stands = contact::draw(valley, built);
+    }
+
+    fn footings(&self) -> Image {
+        let side = contact::SIDE as u32;
+        Image::new(
+            Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.stands.clone(),
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
     }
 
     fn picture(&self) -> Image {
@@ -202,6 +256,7 @@ impl Worn {
             self.draw(valley, built);
             // Same handle, so every material keeps showing it.
             let _ = images.insert(&self.image, self.picture());
+            let _ = images.insert(&self.contact, self.footings());
         }
     }
 }
@@ -210,14 +265,17 @@ pub(crate) fn load(
     mut commands: Commands,
     timeline: Res<crate::bridge::Timeline>,
     mut images: ResMut<Assets<Image>>,
+    made: Option<ResMut<Made>>,
 ) {
-    let valley = timeline.valley();
-    let mut worn = Worn::new(valley, &mut images);
+    let made = made.and_then(|mut m| m.worn.take());
     // The works are there before anything grows.
-    let mut marks = projects::marks(valley, &timeline.world().works, 0);
-    shrines::mark(&mut marks, valley, &Sanctuaries::of(timeline.world()), 0);
-    worn.set_works(marks);
-    worn.follow(valley, 0, &mut images);
+    let Drawn {
+        mut worn,
+        picture,
+        footings,
+    } = made.unwrap_or_else(|| Drawn::of(timeline.valley(), timeline.world()));
+    worn.image = images.add(picture);
+    worn.contact = images.add(footings);
     commands.insert_resource(worn);
 }
 

@@ -370,7 +370,7 @@ fn silver(text: &mut String, land: &Continent) {
 }
 
 fn bonds(text: &mut String, land: &Continent) {
-    let bonds = land.bonds();
+    let bonds = land.realms();
     let mut states = land.states();
     states.sort_by_key(|(id, n, _)| (std::cmp::Reverse(*n), *id));
     let people: i64 = land.living().map(|v| v.life.residents()).sum();

@@ -188,6 +188,23 @@ pub struct Goods {
     cost: Vec<[f64; GOODS]>,
 }
 
+impl Goods {
+    /// Whom it tells of.
+    pub(super) fn villages(&self) -> impl Iterator<Item = SettlementId> + '_ {
+        let of = |s: &'_ Shop| -> Vec<SettlementId> {
+            let buyers = s.sold.keys().chain(s.best.keys());
+            buyers.copied().chain([s.home]).collect()
+        };
+        self.shops.iter().flat_map(of)
+    }
+
+    pub(super) fn cited(&self) -> impl Iterator<Item = Cited> + '_ {
+        let of =
+            |s: &'_ Shop| -> Vec<Cited> { s.for_whom.iter().copied().chain([s.opened]).collect() };
+        self.shops.iter().flat_map(of)
+    }
+}
+
 /// Silver for a good from one village to another.
 #[derive(Clone, Copy)]
 struct Sale {

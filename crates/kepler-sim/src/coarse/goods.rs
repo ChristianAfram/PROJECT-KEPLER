@@ -27,7 +27,7 @@ pub(crate) const MINUTES_A_DAY: i64 = 440;
 const LIVING_PERCENT: i64 = 140;
 
 /// Silver on its way from those who buy goods to those who make them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Wares {
     /// Laid aside for goods since the last fair, pence.
     pub orders: i64,
@@ -39,7 +39,7 @@ pub struct Wares {
 
 /// Pence since the counting began, by the rule of bonds: part of what
 /// [`super::MoneyBook`] counts as earned and spent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Silver {
     /// Dug out of the ground.
     pub mined: i64,

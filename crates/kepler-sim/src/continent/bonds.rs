@@ -328,7 +328,7 @@ struct Under {
 
 /// What nobody's own ties tell of the bonds between settlements.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bonds {
+pub struct Realms {
     /// Loads since the last turn of the year, by who was in need of them and who sent
     /// them: grams, and the last of them.
     helped: BTreeMap<(SettlementId, SettlementId), (i64, Cited)>,
@@ -394,8 +394,8 @@ impl Settlement {
 }
 
 impl Continent {
-    pub fn bonds(&self) -> &Bonds {
-        &self.bonds
+    pub fn realms(&self) -> &Realms {
+        &self.realms
     }
 
     /// Years since the beginning.
@@ -411,7 +411,7 @@ impl Continent {
         grams: i64,
         sent: Cited,
     ) {
-        let help = self.bonds.helped.entry((to, from)).or_insert((0, sent));
+        let help = self.realms.helped.entry((to, from)).or_insert((0, sent));
         *help = (help.0 + grams, sent);
     }
 
@@ -448,7 +448,7 @@ impl Continent {
     // ---- what is remembered ------------------------------------------------
 
     fn remember_year(&mut self, year: u16) {
-        for ((to, from), (grams, sent)) in std::mem::take(&mut self.bonds.helped) {
+        for ((to, from), (grams, sent)) in std::mem::take(&mut self.realms.helped) {
             let Some(village) = self.villages.get_mut(to).filter(|v| v.over.is_none()) else {
                 continue;
             };
@@ -575,7 +575,7 @@ impl Continent {
                 continue;
             };
             village.ties.bond = None;
-            self.bonds.broke[what as usize] += 1;
+            self.realms.broke[what as usize] += 1;
             self.lose(year, id, event, lords);
             lords[n] = None;
         }
@@ -585,7 +585,7 @@ impl Continent {
     fn lose(&mut self, year: u16, id: SettlementId, event: Cited, lords: &[Option<SettlementId>]) {
         let heads = self.villages()[id.index()].life.residents();
         let above = std::iter::successors(lords[id.index()], |l| lords[l.index()]);
-        self.bonds.losses.extend(above.map(|lord| Loss {
+        self.realms.losses.extend(above.map(|lord| Loss {
             lord,
             year,
             heads,
@@ -637,7 +637,7 @@ impl Continent {
                 what,
             });
             lords[id.index()] = Some(lord);
-            self.bonds.knelt[what as usize] += 1;
+            self.realms.knelt[what as usize] += 1;
         }
     }
 
@@ -678,25 +678,25 @@ impl Continent {
     }
 
     fn count_states(&mut self, year: u16, lords: &[Option<SettlementId>], under: &[u32]) {
-        let bonds = &mut self.bonds;
-        bonds
+        let realms = &mut self.realms;
+        realms
             .losses
             .retain(|l| usize::from(year - l.year) < FALL_YEARS);
         for (id, now) in (0..).map(SettlementId).zip(under) {
             if *now > 1 {
-                bonds.under.entry(id).or_insert(Under {
+                realms.under.entry(id).or_insert(Under {
                     counts: VecDeque::new(),
                     since: None,
                 });
             }
         }
         let mut fallen = Vec::new();
-        bonds.under.retain(|id, state| {
+        realms.under.retain(|id, state| {
             let now = under[id.index()];
             let stands = now >= STATE && lords[id.index()].is_none();
             state.since = state.since.or(Some(year)).filter(|_| stands);
             if state.since.is_some_and(|since| year - since >= LASTED) {
-                bonds.lasted.insert(*id);
+                realms.lasted.insert(*id);
             }
             if lords[id.index()].is_some() {
                 // Part of another state now, and what it loses is that one's loss.
@@ -716,7 +716,7 @@ impl Continent {
             had > 1
         });
         for (root, had, left) in fallen {
-            let losses = self.bonds.losses.iter().filter(|l| l.lord == root);
+            let losses = self.realms.losses.iter().filter(|l| l.lord == root);
             let first = losses.max_by_key(|l| (l.heads, Reverse(l.event)));
             let village = &mut self.villages.all_mut()[root.index()];
             let (Some(first), None) = (first.map(|l| l.event), village.over) else {
@@ -728,7 +728,7 @@ impl Continent {
                 first,
             };
             if let Some(event) = village.enter(told, &[]) {
-                self.bonds.falls.push(Fall {
+                self.realms.falls.push(Fall {
                     root,
                     year,
                     had,
@@ -759,6 +759,44 @@ impl Continent {
             }
         }
         wrong
+    }
+
+    /// Whether all that a file says of bonds can be: whom it names is there, what it
+    /// cites is told, and nothing lies in years to come.
+    pub(super) fn has_possible_bonds(&self) -> bool {
+        let (year, all) = (self.year(), self.villages());
+        let there = |id: SettlementId| id.index() < all.len();
+        let told = |cited| self.find(cited).is_some();
+        let ties = all.iter().map(|v| &v.ties).all(|ties| {
+            let dealings = ties.dealings.iter();
+            let mut bonds = ties.bond.iter();
+            ties.dealings.len() <= Ties::MOST
+                && dealings
+                    .into_iter()
+                    .all(|d| there(d.who) && d.year <= year && told(d.event))
+                && bonds.all(|b| there(b.to) && b.since <= year && told(b.knelt))
+                && ties.rule.is_none_or(|r| r.since <= year)
+        });
+        let Realms {
+            helped,
+            under,
+            losses,
+            knelt: _,
+            broke: _,
+            falls,
+            lasted,
+        } = &self.realms;
+        ties && helped
+            .iter()
+            .all(|((to, from), (_, sent))| there(*to) && there(*from) && told(*sent))
+            && under
+                .iter()
+                .all(|(id, state)| there(*id) && state.since.is_none_or(|y| y <= year))
+            && losses
+                .iter()
+                .all(|l| there(l.lord) && l.year <= year && told(l.event))
+            && falls.iter().all(|f| there(f.root) && told(f.event))
+            && lasted.iter().all(|id| there(*id))
     }
 
     /// Everybody who rules others and is bound to nobody: how many settlements that
@@ -967,7 +1005,7 @@ mod tests {
     fn a_fall_leads_back_to_what_once_bound_them() {
         let (land, root) = realm();
         let mut land = land.clone();
-        let falls = land.bonds.falls.len();
+        let falls = land.realms.falls.len();
         // In a turn of the year they forget all that the state ever did for them, the
         // water too, which binds anew each year.
         let year = land.year();
@@ -982,7 +1020,7 @@ mod tests {
         land.part(year, &mut lords);
         land.kneel(year, &mut lords);
         land.rule(year, &lords);
-        let fall = land.bonds.falls[falls..].iter().find(|f| f.root == *root);
+        let fall = land.realms.falls[falls..].iter().find(|f| f.root == *root);
         let fall = fall.expect("it fell");
         assert!(fall.had >= STATE && fall.left * 2 <= fall.had);
         let event = far(&land, fall.event);

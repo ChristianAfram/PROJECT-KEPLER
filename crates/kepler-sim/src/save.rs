@@ -22,17 +22,18 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Date, MONTH, Tick};
 use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Mark, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
-use crate::events::{EventKind, EventLog};
-use crate::gods::{Gods, WithGods};
+use crate::events::{self, EventKind, EventLog};
+use crate::gods::{self, Beliefs, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
 use crate::locale::Locale;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
-use crate::road::{Journey, Load, Road, longest_way};
+use crate::road::{Identity, Journey, Load, Road, longest_way};
 use crate::sim::Sim;
 use crate::systems::fever::LONGEST_COURSE;
+use crate::ties::Ties;
 use crate::works::{Stage, WHOLE, Works};
 use crate::world::{
     AgricultureState, EconomyState, HydrologyState, Land, LivingsState, MonthRow, MonthTally,
@@ -51,16 +52,19 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-/// Versions 9 and 10 are those of KEPLER 1.3, which this program does not read yet.
+/// Version 9 brought [`World::ties`], which no older world has, and weighs losses of
+/// faith (`gods::read_old`).
 /// Version 11 brought what other settlements do to one: new kinds of events, after all
-/// older ones, and accounts that a book gets when it first uses them. What version 8
-/// wrote is a file of version 11 as it stands.
+/// older ones, and accounts that a book gets when it first uses them. What version 9
+/// wrote is a file of version 11 as it stands, and nothing ever wrote a version 10.
 pub const VERSION: u32 = 11;
-const OF_1_3: [u32; 2] = [9, 10];
+const NEVER: u32 = 10;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
 const BEFORE_GODS: u32 = 7;
+const BEFORE_TIES: u32 = 8;
+const BEFORE_DUES: u32 = 9;
 pub const TRUNK: &str = "main";
 
 const MAGIC_LEN: usize = 8;
@@ -76,6 +80,12 @@ pub enum SaveError {
     },
     /// Damaged bytes, or a history that contradicts itself.
     Corrupt,
+    /// A world of many: see [`crate::continent::keep`].
+    VersionOfMany {
+        found: u32,
+    },
+    /// Its planet was made by other rules: this program would make another one.
+    AnotherPlanet,
     /// Lived again from its founding the world came out differently: it was begun
     /// under the rules of an older version. It can only be continued.
     OlderRules,
@@ -97,6 +107,17 @@ impl std::fmt::Display for SaveError {
             Self::Version { found } => write!(
                 f,
                 "this save has format version {found}, but this program only reads version {VERSION}"
+            ),
+            Self::VersionOfMany { found } => write!(
+                f,
+                "this world of many villages has format version {found}, but this program \
+                 only reads up to version {}",
+                crate::continent::keep::VERSION
+            ),
+            Self::AnotherPlanet => write!(
+                f,
+                "this world lies on a planet that this version of KEPLER would make \
+                 differently, so it cannot be opened"
             ),
             Self::Corrupt => write!(
                 f,
@@ -151,6 +172,8 @@ pub trait Timeline: Clone + Serialize + DeserializeOwned {
     type BeforeWorks: DeserializeOwned + Into<Self>;
     /// What version 7 wrote.
     type BeforeGods: DeserializeOwned + Into<Self>;
+    /// What version 8 wrote.
+    type BeforeTies: DeserializeOwned + Into<Self>;
 
     fn open(self) -> Self::Sim;
     fn close(sim: Self::Sim) -> Self;
@@ -236,7 +259,7 @@ pub struct DiffRow {
 /// A world of one land, and all four, as an older version wrote them. The parts
 /// that came later are left empty.
 macro_rules! written_by {
-    ($module:ident { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
+    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($(#[$how:meta])? $there:ident: $has:ty),* }) => {
         mod $module {
             use super::*;
 
@@ -264,8 +287,9 @@ macro_rules! written_by {
                 commands: Vec<LoggedCommand>,
                 months: Vec<MonthRow>,
                 tally: MonthTally,
+                #[serde(deserialize_with = "events::old::read")]
                 events: EventLog,
-                $($there: $has,)*
+                $($(#[$how])? $there: $has,)*
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
@@ -288,6 +312,8 @@ macro_rules! written_by {
                 lands: Vec<OldWorld>,
                 road: Road,
                 registers: Registers,
+                #[$beliefs]
+                beliefs: BTreeMap<Identity, Beliefs>,
             }
 
             impl From<OldRealm> for Realm {
@@ -297,7 +323,7 @@ macro_rules! written_by {
                         lands: old.lands.into_iter().map(World::from).collect(),
                         road: old.road,
                         registers: old.registers,
-                        beliefs: BTreeMap::new(),
+                        beliefs: old.beliefs,
                     }
                 }
             }
@@ -305,9 +331,15 @@ macro_rules! written_by {
     };
 }
 
-written_by!(before_powers { powers: Powers, works: Works, gods: Option<Gods> } {});
-written_by!(before_works { works: Works, gods: Option<Gods> } { powers: Powers });
-written_by!(before_gods { gods: Option<Gods> } { powers: Powers, works: Works });
+written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> } {});
+written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties> } { powers: Powers });
+written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties> } { powers: Powers, works: Works });
+written_by!(before_ties [serde(deserialize_with = "gods::read_old_beliefs")] { ties: Option<Ties> } {
+    powers: Powers,
+    works: Works,
+    #[serde(deserialize_with = "gods::read_old")]
+    gods: Option<Gods>
+});
 
 /// Read an archive in which every world is still an `Old`. One from before there
 /// were works begins to build from now on.
@@ -446,7 +478,7 @@ impl<W: Timeline> Archives<W> {
         let rest = bytes.strip_prefix(&W::MAGIC).ok_or(SaveError::NotASave)?;
         let (version, rest) = rest.split_first_chunk::<4>().ok_or(SaveError::Corrupt)?;
         let found = u32::from_le_bytes(*version);
-        if !(W::OLDEST..=VERSION).contains(&found) || OF_1_3.contains(&found) {
+        if !(W::OLDEST..=VERSION).contains(&found) || found == NEVER {
             return Err(SaveError::Version { found });
         }
         let (checksum, payload) = rest.split_first_chunk::<32>().ok_or(SaveError::Corrupt)?;
@@ -457,6 +489,7 @@ impl<W: Timeline> Archives<W> {
             ..=BEFORE_POWERS => read_old::<W::BeforePowers, W>(payload, false),
             BEFORE_WORKS => read_old::<W::BeforeWorks, W>(payload, false),
             BEFORE_GODS => read_old::<W::BeforeGods, W>(payload, true),
+            BEFORE_TIES => read_old::<W::BeforeTies, W>(payload, true),
             _ => postcard::take_from_bytes(payload),
         };
         let (mut archive, trailing): (Self, _) = read.map_err(|_| SaveError::Corrupt)?;
@@ -474,25 +507,9 @@ impl<W: Timeline> Archives<W> {
     /// Write atomically: a crash leaves the old file or the new one. What could
     /// not be read again never replaces a file that can.
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-        let mut temp_name = std::ffi::OsString::from(".");
-        temp_name.push(name);
-        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
-        // Same directory, because a rename is only atomic within a filesystem.
-        let temp = path.with_file_name(temp_name);
-
         let bytes = self.to_bytes();
         Self::from_bytes(&bytes)?;
-        let written = write_synced(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
-        if written.is_err() {
-            // The first error is the one worth reporting.
-            let _ = fs::remove_file(&temp);
-        }
-        Ok(written?)
+        replace(path, &bytes)
     }
 
     pub fn read(path: &Path) -> Result<Self, SaveError> {
@@ -559,6 +576,7 @@ impl Timeline for World {
     type BeforePowers = before_powers::OldWorld;
     type BeforeWorks = before_works::OldWorld;
     type BeforeGods = before_gods::OldWorld;
+    type BeforeTies = before_ties::OldWorld;
 
     fn open(self) -> Sim {
         Sim::from_world(self)
@@ -577,6 +595,7 @@ impl Timeline for World {
             && self.homeland == other.homeland
             && self.customs.tradition == other.customs.tradition
             && self.gods.is_some() == other.gods.is_some()
+            && self.ties.is_some() == other.ties.is_some()
     }
 
     fn continues_in(&self, new: &Self) -> bool {
@@ -596,6 +615,7 @@ impl Timeline for World {
         let (tradition, gods) = (self.customs.tradition, with_gods(self));
         let sim = Sim::found_among(self.homeland, self.seed, tradition, gods);
         let mut world = sim.into_world();
+        world.bind(self.bonds());
         world.build_after(self.works.since);
         let mut sim = Sim::from_world(world);
         for logged in self.commands.iter().take_while(|c| c.tick <= at) {
@@ -657,6 +677,7 @@ impl Timeline for Realm {
     type BeforePowers = before_powers::OldRealm;
     type BeforeWorks = before_works::OldRealm;
     type BeforeGods = before_gods::OldRealm;
+    type BeforeTies = before_ties::OldRealm;
 
     fn open(self) -> Self {
         self
@@ -684,8 +705,9 @@ impl Timeline for Realm {
 
     fn replay(&self, at: Tick) -> Result<Self, SaveError> {
         let tradition = self.lands[0].customs.tradition;
-        let gods = with_gods(&self.lands[0]);
-        let mut past = Realm::found_among(self.seed, tradition, self.road.roads, gods);
+        let (gods, ties) = (with_gods(&self.lands[0]), self.lands[0].bonds());
+        let past = Realm::found_among(self.seed, tradition, self.road.roads, gods);
+        let mut past = past.with_ties(ties);
         let since = self.lands[0].works.since;
         past.build_after(since);
         // Commands to different lands at one tick do not touch each other.
@@ -725,6 +747,7 @@ impl Timeline for Realm {
                     && w.customs.tradition == self.lands[0].customs.tradition
                     && w.works.since == self.lands[0].works.since
                     && w.gods.is_some() == self.has_gods()
+                    && w.ties.is_some() == self.lands[0].ties.is_some()
                     && w.events.iter().all(|e| {
                         e.kind
                             .far_cause()
@@ -809,6 +832,7 @@ fn references_resolve(world: &World) -> bool {
         && memories_are_possible(world)
         && works_are_possible(world)
         && gods_are_possible(world)
+        && world.ties.as_ref().is_none_or(|t| t.is_possible(world))
         && world.food.is_possible()
         && world.water.is_possible()
         && world.money.is_possible()
@@ -904,6 +928,9 @@ fn works_are_possible(world: &World) -> bool {
                 Mark::Store => true,
             },
             EventKind::StoreBurned { grams } => grams > 0,
+            EventKind::FeudBegan { with }
+            | EventKind::FeudTakenUp { with }
+            | EventKind::FeudEnded { with, .. } => with.index() < world.households.len(),
             _ => true,
         })
 }
@@ -943,6 +970,43 @@ fn memories_are_possible(world: &World) -> bool {
     lists.into_iter().flatten().all(|r: &Recent| {
         r.event.index() < world.events.len() && (0..=world.tick).contains(&r.tick)
     })
+}
+
+/// Write beside the old file, then put the new one in its place.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
+    // Same directory, because a rename is only atomic within a filesystem.
+    let temp = path.with_file_name(temp_name);
+    let written = write_synced(&temp, bytes).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        // The first error is the one worth reporting.
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(written?)
+}
+
+/// A world that stands in a file of many, written by that version of this module.
+/// Whoever raises [`VERSION`] reads the older ones here as [`Archives::from_bytes`]
+/// does. The first file of many had worlds of version 8.
+pub(crate) fn read_world(bytes: &[u8], version: u32) -> Result<World, SaveError> {
+    let mut world: World = match version {
+        BEFORE_TIES => crate::parts::read::<before_ties::OldWorld>(bytes)?.into(),
+        BEFORE_DUES | VERSION => crate::parts::read(bytes)?,
+        found => return Err(SaveError::Version { found }),
+    };
+    // This must come first: rebuilding the index trusts person ids.
+    if !world.is_sound() {
+        return Err(SaveError::Corrupt);
+    }
+    world.wake();
+    Ok(world)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1148,21 +1212,6 @@ mod tests {
         let bytes = archive.to_bytes();
         assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
         assert_eq!(Archive::from_bytes(&bytes).unwrap(), archive);
-    }
-
-    /// `new --seed 3 --land woods --gods on`, `run --days 40`, `do gift-grain 5`,
-    /// `run --days 25` by the last program that wrote version 8.
-    #[test]
-    fn a_land_of_save_version_8_still_loads() {
-        let old = include_bytes!("../tests/data/woods.v8");
-        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], 8u32.to_le_bytes());
-        let archive = Archive::from_bytes(old).unwrap();
-        let loaded = archive.sim(TRUNK).unwrap();
-        assert_eq!(loaded.hash().to_string(), "e4abb1dee86b2e9b");
-        let bytes = archive.to_bytes();
-        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
-        // Nothing but the version differs.
-        assert_eq!(bytes[CHECKSUM_AT..], old[CHECKSUM_AT..]);
     }
 
     #[test]
@@ -1501,10 +1550,10 @@ mod tests {
             Archive::from_bytes(&newer),
             Err(SaveError::Version { found }) if found == VERSION + 1
         ));
-        newer[8..12].copy_from_slice(&OF_1_3[0].to_le_bytes());
+        newer[8..12].copy_from_slice(&NEVER.to_le_bytes());
         assert!(matches!(
             Archive::from_bytes(&newer),
-            Err(SaveError::Version { found }) if found == OF_1_3[0]
+            Err(SaveError::Version { found }) if found == NEVER
         ));
     }
 

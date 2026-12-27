@@ -12,6 +12,9 @@
 //! took up their trade: those fields stay empty, and the log says so. All that was
 //! counted is told `approximate`. What people believe is dealt out again so that as
 //! many believe as were counted.
+//!
+//! Ties and feuds rest in the world as it was left. When somebody looks they fade and
+//! grow by what is told of the years between: see `systems::ties::catch_up`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,6 +38,8 @@ use crate::locale::Locale;
 use crate::names::Names;
 use crate::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status};
 use crate::sim::Sim;
+use crate::systems::ties;
+use crate::ties::Bonds;
 use crate::valley::Valley;
 use crate::works::Idea;
 use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, World};
@@ -44,13 +49,16 @@ use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, 
 pub struct Unwatched {
     pub counts: Counts,
     /// As it was left. `None` if nobody ever looked: then its beginning tells.
-    left: Option<Box<World>>,
-    began: Began,
+    /// Ties and feuds rest in it: counting neither needs nor changes them.
+    pub(super) left: Option<Box<World>>,
+    pub(super) began: Began,
+    /// Whether its people have ties.
+    pub(crate) bonds: Bonds,
 }
 
 /// How a settlement began. Its first day can be made again from this and its seed.
 #[derive(Clone, Debug, PartialEq)]
-enum Began {
+pub(super) enum Began {
     /// By people from the wide world, from where others go on coming.
     InTheWorld,
     /// As one of the first villages of a land where nobody else lives.
@@ -88,6 +96,7 @@ impl Unwatched {
         seed: u64,
         locale: Locale,
         founding: Arc<Founding>,
+        bonds: Bonds,
         threads: usize,
     ) -> Self {
         let ground = Valley::land_in(land, seed, threads);
@@ -95,6 +104,7 @@ impl Unwatched {
             counts: Counts::of(&founding.world(seed, (land, ground), Some(locale))),
             left: None,
             began: Began::Founded(founding),
+            bonds,
         }
     }
 
@@ -109,7 +119,18 @@ impl Unwatched {
             counts: Counts::of(&began.world(land, seed, locale, gods)),
             left: None,
             began,
+            bonds: Bonds::Off,
         }
+    }
+
+    /// The same founding, with or without ties between people.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        assert!(
+            self.left.is_none() && self.counts.tick == 0,
+            "ties are chosen at the founding"
+        );
+        self.bonds = bonds;
+        self
     }
 
     /// Stop watching, at the end of a day. Not for a world with roads: who is on the
@@ -118,6 +139,7 @@ impl Unwatched {
         let world = sim.into_world();
         Self {
             counts: Counts::of(&world),
+            bonds: world.bonds(),
             left: Some(Box::new(world)),
             began: Began::InTheWorld,
         }
@@ -129,6 +151,8 @@ impl Unwatched {
         both.update(&self.counts.hash().0);
         if let Some(world) = &self.left {
             both.update(&world.hash().0);
+        } else if self.bonds == Bonds::On {
+            both.update(b"ties");
         }
         StateHash(*both.finalize().as_bytes())
     }
@@ -141,6 +165,9 @@ impl Unwatched {
     /// Also what became of whom and what the counts knew by a number.
     pub(crate) fn look_and_find(self) -> Found {
         let mut world = self.before();
+        if self.left.is_none() {
+            world.bind(self.bonds);
+        }
         let mut counts = self.counts;
         // Powers can be used on it the moment it is left, and people go from it.
         let used = counts.log.entries().len() > counts.origin.index() + 2;
@@ -430,6 +457,7 @@ impl<'a> Look<'a> {
         look.village(&homes);
         look.trouble();
         look.believe();
+        ties::catch_up(&mut look.world, counts.since, look.looked);
         look.world.customs.heard = look.world.events.len();
         look.world.begin_month();
         look

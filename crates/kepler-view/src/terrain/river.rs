@@ -9,12 +9,13 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use kepler_sim::Homeland;
-use kepler_sim::valley::Valley;
+use kepler_sim::valley::{GRID, SIZE_M, Valley};
 use kepler_sim::world::RiverBand;
 
 use super::ground::Snow;
 use super::{Builder, apart, noise, smooth, srgb};
 use crate::bridge::{Phase, Timeline, hour_passed};
+use crate::made::Made;
 use crate::moving::{ArriveSet, OfLand, Visited, on_arrival};
 use crate::scans::biome::{Biome, Shore};
 use crate::space;
@@ -212,6 +213,46 @@ fn water_mesh(valley: &Valley, level_mm: i32) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, sizes)
 }
 
+/// Deeper than any river, metres: by this the shader knows the sea and the lakes.
+const SEA_DEEP_M: f32 = 20.0;
+/// Standing water lies this much over the ground, which is drawn coarsely there.
+const SEA_LIFT_M: f32 = 0.8;
+
+/// The sea and the lakes of the land about a village of the planet, flat on their
+/// levels, from the samples of the ground that lie under them. The valley itself has
+/// none.
+pub(crate) fn sea(valley: &Valley, waters: &[usize]) -> Option<Mesh> {
+    let mut under = vec![false; GRID * GRID];
+    waters.iter().for_each(|i| under[*i] = true);
+    let cell = SIZE_M / (GRID - 1) as f32;
+    let mut mesh = Builder::default();
+    let (mut uvs, mut sizes) = (Vec::new(), Vec::new());
+    for i in (0..GRID * (GRID - 1)).filter(|i| i % GRID < GRID - 1) {
+        let corners = [i, i + 1, i + GRID + 1, i + GRID];
+        let wet = corners.map(|c| under[c]);
+        let levels = corners.iter().zip(wet).filter(|(_, wet)| *wet);
+        let Some(level) = levels.map(|(c, _)| valley.heights[*c]).reduce(f32::min) else {
+            continue;
+        };
+        let first = uvs.len() as u32;
+        for (c, wet) in corners.into_iter().zip(wet) {
+            let p = [(c % GRID) as f32 * cell, (c / GRID) as f32 * cell];
+            let at = space::ground(valley, p);
+            let up = if wet { 0.0 } else { level - valley.heights[c] };
+            mesh.vertex(at + Vec3::Y * (up + SEA_LIFT_M), Vec3::Y, Vec3::ONE);
+            // The shore runs between what is wet and what is not.
+            uvs.push([at.x, if wet { 0.0 } else { 2.0 }]);
+            sizes.push([0.5 * cell, SEA_DEEP_M]);
+        }
+        mesh.quad([first, first + 1, first + 2, first + 3]);
+    }
+    let mesh = mesh.build();
+    (!uvs.is_empty()).then(|| {
+        mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, sizes)
+    })
+}
+
 /// The level in steps, so that the river is not rebuilt for a hair's breadth.
 pub(super) fn level(timeline: &Timeline) -> i32 {
     timeline.world().hydrology.river_level_mm / STEP_MM * STEP_MM
@@ -264,11 +305,21 @@ fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut waters: ResMut<Assets<Water>>,
+    made: Option<ResMut<Made>>,
 ) {
     let valley = timeline.valley();
+    let material = waters.add(water(&server, stream(&timeline, &snow)));
+    if let Some(sea) = made.and_then(|mut m| m.sea.take()) {
+        commands.spawn((
+            Mesh3d(meshes.add(sea)),
+            MeshMaterial3d(material.clone()),
+            NotShadowCaster,
+            OfLand::of(&timeline),
+        ));
+    }
     commands.spawn((
         Mesh3d(meshes.add(water_mesh(valley, level(&timeline)))),
-        MeshMaterial3d(waters.add(water(&server, stream(&timeline, &snow)))),
+        MeshMaterial3d(material),
         River,
         NotShadowCaster,
         OfLand::of(&timeline),

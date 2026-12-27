@@ -52,6 +52,17 @@ pub struct Moves {
     short: Vec<Option<i64>>,
 }
 
+impl Moves {
+    /// Whom it tells of.
+    pub(super) fn villages(&self) -> impl Iterator<Item = SettlementId> + '_ {
+        self.went.keys().flat_map(|(from, to)| [*from, *to])
+    }
+
+    pub(super) fn cited(&self) -> impl Iterator<Item = Cited> + '_ {
+        self.went.values().map(|kin| kin.last)
+    }
+}
+
 /// A village as others hear of it.
 #[derive(Clone, Copy)]
 struct Heard {
