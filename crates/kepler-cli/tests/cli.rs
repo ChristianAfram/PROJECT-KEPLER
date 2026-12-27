@@ -636,6 +636,28 @@ fn w3_the_villages_of_a_planet_are_timed_and_their_books_agree() {
     assert!(!cli(&dir, "bench --world --land snow").status.success());
 }
 
+#[test]
+fn the_growth_of_the_villages_is_told_with_its_reasons() {
+    let dir = Dir::new("cities");
+    let told = |threads: u32, rules: &str| {
+        let line = format!("cities --seed 2 --years 60 --every 30 --threads {threads}{rules}");
+        ok(&dir, &line)
+    };
+    let one = told(1, " --moves --goods");
+    for what in [
+        "seed 2 year 30:",
+        "seed 2 year 60:",
+        "the largest, v",
+        "Everyday goods:",
+        "audit: clean",
+    ] {
+        assert!(one.contains(what), "{one}");
+    }
+    assert_eq!(one, told(2, " --moves --goods"));
+    let hash = |text: &str| text.lines().last().map(String::from);
+    assert_ne!(hash(&one), hash(&told(2, "")));
+}
+
 /// Whoever runs a gate by this command must see a miss in the exit code too.
 #[test]
 fn a_comparison_fails_openly_when_it_is_not_met() {

@@ -99,6 +99,8 @@ impl Counts {
         if came > 0 {
             let first = self.numbered - u32::from(came);
             self.tell(Told::WedHere { heads: came, first }, &life);
+        }
+        if came > 0 || self.rules.moves && !self.incomers.is_empty() {
             let here: std::collections::BTreeSet<u32> = self.numbers().collect();
             let away = self.away.iter().flat_map(|g| &g.souls);
             let away: std::collections::BTreeSet<u32> = away.map(|s| s.id).collect();

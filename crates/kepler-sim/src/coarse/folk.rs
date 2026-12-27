@@ -89,7 +89,8 @@ impl Counts {
             self.forget_empty_homes();
             self.recount(false);
         }
-        if !anyone_short && self.arriving(&mut dice, now) {
+        // By that rule all who come are from other villages.
+        if !self.rules.moves && !anyone_short && self.arriving(&mut dice, now) {
             self.recount(false);
         }
         self.moves.close_month();
@@ -413,7 +414,7 @@ impl Counts {
                 ) else {
                     continue;
                 };
-                let mut chance = d::WEDDING_CHANCE;
+                let mut chance = d::WEDDING_CHANCE * self.dares([bride_home, groom_home]);
                 if !ample {
                     chance *= d::SHORT_STORE_FACTOR;
                 }

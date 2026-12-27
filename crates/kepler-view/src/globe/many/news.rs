@@ -222,10 +222,14 @@ pub fn left(annals: &Annals) -> Option<String> {
         .map(|(heads, words)| format!("{heads} {words}"))
         .collect();
     let (last, rest) = told.split_last()?;
-    Some(if rest.is_empty() {
+    let told = if rest.is_empty() {
         format!("Left so far: {last}.")
     } else {
         format!("Left so far: {} and {last}.", rest.join(", "))
+    };
+    Some(match sum(&|w| *w == Whither::Moved) {
+        0 => told,
+        moved => format!("{told} Of these {moved} found a place in other villages."),
     })
 }
 

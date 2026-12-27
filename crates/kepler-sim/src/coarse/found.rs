@@ -862,7 +862,8 @@ impl Counts {
         self.homes.clear();
         let store = std::mem::take(&mut self.market.store_g);
         self.food.spoiled += store;
-        self.money.spent += std::mem::take(&mut self.market.treasury);
+        let wares = std::mem::take(&mut self.wares);
+        self.money.spent += std::mem::take(&mut self.market.treasury) + wares.orders + wares.till;
         for gone in std::mem::take(&mut self.away) {
             self.lose_sight(gone);
         }

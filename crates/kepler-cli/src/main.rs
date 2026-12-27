@@ -10,6 +10,7 @@
 //! lock: files are replaced whole.
 
 mod believe;
+mod cities;
 mod compare;
 mod many;
 mod planet;
@@ -29,6 +30,7 @@ use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::gods::{God, Gods};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
+use kepler_sim::rules::Rules;
 use kepler_sim::save::{
     Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
 };
@@ -309,6 +311,25 @@ enum Action {
         #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
+    /// Let the villages of a planet live, and tell how large they grow and what holds
+    /// them back. Changes no world.
+    Cities {
+        #[arg(long)]
+        seed: u64,
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        years: u32,
+        /// Years from one table to the next.
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(10..=10_000))]
+        every: u32,
+        /// By the rule of moves, which is on trial.
+        #[arg(long)]
+        moves: bool,
+        /// By the rule of goods, which is on trial.
+        #[arg(long)]
+        goods: bool,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
+    },
     /// Make up a planet from a seed: its main numbers, and a map of it. Changes no
     /// world.
     Planet {
@@ -452,6 +473,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Road { .. }
         | Action::Diff { .. }
         | Action::Bench { .. }
+        | Action::Cities { .. }
         | Action::Planet { .. } => None,
     };
     let text = match &cli.action {
@@ -613,6 +635,20 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 (None, Lands::One(land)) => bench(*years, *seed, *land),
                 (None, Lands::All) => realm::bench(*years, *seed),
             });
+        }
+        Action::Cities {
+            seed,
+            years,
+            every,
+            moves,
+            goods,
+            threads,
+        } => {
+            let rules = Rules {
+                moves: *moves,
+                goods: *goods,
+            };
+            cities::show(*seed, *years, *every, rules, *threads as usize)?
         }
         Action::Planet { seed, map, json } => planet::show(*seed, map.as_deref(), *json)?,
     };

@@ -278,7 +278,7 @@ impl Hearths {
 
 impl Counts {
     /// The common store pays every day for what was done for it, by the hour; what
-    /// crafters make is sold beyond the map.
+    /// crafters make is sold beyond the map, or by the rule of goods at the fairs.
     pub(super) fn pay_wages(&mut self, gains: &Gains, hearths: &mut Hearths) {
         let worked = self.hours.iter().zip(self.hands);
         let total_hours: i64 = worked.map(|(hours, hands)| hands * hours[0]).sum();
@@ -292,13 +292,23 @@ impl Counts {
             sales_for[slot] = per_minute(craft * (PENNY / 1000) / 100_000);
         }
         // Only crafters and woodcutters sell.
-        let sales_for = [sales_for[4], sales_for[5]];
+        let mut sales_for = [sales_for[4], sales_for[5]];
+        if self.rules.goods {
+            let own = [self.hours[4][1], self.hours[5][1]];
+            let minutes = (self.hands[4] * own[0] + self.hands[5] * own[1]) / 1000;
+            let pay = self.craft_pay(minutes);
+            sales_for = own.map(|own| per_minute(pay * own / 1000));
+        }
         let (mut wages, mut sales) = (Row::default(), Row::default());
         for block in &mut hearths.blocks {
             block.earn(&wages_for, &sales_for, &mut wages, &mut sales);
         }
         self.market.treasury -= total(&wages);
-        self.money.earned += total(&sales);
+        if self.rules.goods {
+            self.wares.till -= total(&sales);
+        } else {
+            self.money.earned += total(&sales);
+        }
     }
 
     pub(super) fn feed_homes(&mut self, ration: i64, hearths: &mut Hearths) {
@@ -371,7 +381,7 @@ impl Counts {
         self.market.store_g -= total(&sums.taken);
         self.market.treasury += total(&sums.paid);
         self.food.eaten += total(&sums.eaten);
-        self.money.spent += total(&sums.spent);
+        self.pay_out(total(&sums.spent));
         hearths.short = (hearths.short as i64 + total(&sums.short)) as usize;
         if total(&sums.fell_short) > 0 {
             self.live_through(Lived::WentShort, self.market.band_event);

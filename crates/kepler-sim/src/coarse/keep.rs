@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use super::found::Founding;
+use super::goods::Wares;
 use super::log::{Log, Told};
 use super::look::{Began, Unwatched};
 use super::sky::HERE;
@@ -16,6 +17,7 @@ use crate::customs::CustomKind;
 use crate::ids::EventId;
 use crate::locale::Locale;
 use crate::parts::{Parts, fill, put};
+use crate::rules::Rules;
 use crate::save::SaveError;
 use crate::world::World;
 
@@ -26,6 +28,8 @@ const VILLAGE: u8 = 18;
 const PEOPLE: u8 = 19;
 const LOG: u8 = 20;
 const BELIEF: u8 = 21;
+/// By the rules on trial. Not there where nobody lives by them.
+const TRIED: u8 = 22;
 
 impl Unwatched {
     /// All but the world as it was left, its founding and its locale, which the
@@ -126,6 +130,8 @@ impl Counts {
             hands,
             of_trade,
             loads,
+            wares,
+            rules,
             locale: _,
             belief,
         } = self;
@@ -141,6 +147,10 @@ impl Counts {
         if let Some(belief) = belief {
             put(out, BELIEF, belief);
         }
+        let tried = (wares, rules);
+        if tried != (&Wares::default(), &Rules::default()) {
+            put(out, TRIED, &tried);
+        }
     }
 
     fn read(parts: &mut Parts, locale: Option<Locale>) -> Result<Self, SaveError> {
@@ -152,6 +162,7 @@ impl Counts {
         let (homes, away, incomers, fates, heads, sums) = parts.take(PEOPLE)?;
         let (census, moves, year, numbered, nameless) = heads;
         let (need, hands, of_trade) = sums;
+        let (wares, rules) = parts.find(TRIED)?.unwrap_or_default();
         Ok(Self {
             seed,
             luck,
@@ -188,6 +199,8 @@ impl Counts {
             hands,
             of_trade,
             loads,
+            wares,
+            rules,
             locale,
             belief: parts.find(BELIEF)?,
         })
@@ -241,6 +254,7 @@ impl Counts {
             && self.stocks.len() == self.homeland.profile().livings.len()
             && market.store_g >= 0
             && market.treasury >= 0
+            && self.wares.orders >= 0
             && [sky.regime_event, market.band_event, market.haul]
                 .into_iter()
                 .all(event)
