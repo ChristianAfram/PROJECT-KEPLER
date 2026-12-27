@@ -339,6 +339,10 @@ pub enum Told {
         pence: u32,
         left: u8,
     },
+    /// So many could not live by a craft and work on the land from now on.
+    TookToTheLand {
+        heads: u32,
+    },
 }
 
 /// Why dues are paid.
@@ -597,6 +601,10 @@ impl Told {
                 "silver for {} was dug within a year; {left} in a hundred parts are left",
                 pounds(pence)
             ),
+            Self::TookToTheLand { heads } => format!(
+                "{} could not live by a craft and took to the land",
+                people(heads)
+            ),
             Self::LoadsSent { called_by, kg, ask } => format!(
                 "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
                 tonnes(kg),
@@ -815,6 +823,9 @@ impl Told {
             Self::SilverDug {
                 pence: 250,
                 left: 80,
+            },
+            Self::TookToTheLand {
+                heads: heads.into(),
             },
             Self::StateFell {
                 had: 9,

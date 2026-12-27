@@ -121,20 +121,35 @@ impl Census {
             would += 1;
             could += u32::from(c.can_provide(&wish, c.homeland));
         }
-        let penniless = land
-            .living()
-            .filter_map(counts)
-            .filter(|c| c.silver_held() == 0);
+        let mut homes = [0; 4];
+        let mut idle = 0.0;
+        for c in land.living().filter_map(counts) {
+            idle += c.idle_land();
+            for home in &c.homes {
+                let made =
+                    |t: Occupation| matches!(t, Occupation::Crafter | Occupation::Woodcutter);
+                let gathers = home.souls.iter().any(|s| s.trade.works() && !made(s.trade));
+                let at = 2 * usize::from(gathers) + usize::from(home.workless);
+                homes[at] += i32::from(home.souls.iter().any(|s| s.trade.works()));
+            }
+        }
+        let percent = |of: [i32; 2]| 100 * of[1] / (of[0] + of[1]).max(1);
+        let [crafts, gathers] = [[homes[0], homes[1]], [homes[2], homes[3]]];
         let _ = writeln!(
             text,
             "  people: of 1000 in a year {:.1} are born, {:.1} die, {:.1} of them of hunger, and {:.1} \
              leave for good; villages founded for {founded:?}; {would} would found one now and {could} \
-             have the food; {} have no silver at all",
+             have the food; of {} homes that live by crafts alone {} % are without work, of {} \
+             others {} %; {:.0} % of the land has no hands",
             a_year(self.born, was.born),
             a_year(self.died, was.died),
             a_year(self.starved, was.starved),
             a_year(self.lost, was.lost),
-            penniless.count(),
+            crafts[0] + crafts[1],
+            percent(crafts),
+            gathers[0] + gathers[1],
+            percent(gathers),
+            100.0 * idle / land.living().count().max(1) as f64,
         );
     }
 }

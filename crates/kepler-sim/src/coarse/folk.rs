@@ -287,6 +287,12 @@ impl Counts {
         let profile = self.homeland.profile();
         let gains = self.works.gains();
         let trades = &profile.trades;
+        if self.rules.bonds
+            && self.crafts_do_not_pay()
+            && let Some(living) = self.place_on_the_land()
+        {
+            return living;
+        }
         let parents: Vec<Occupation> = home
             .souls
             .iter()
@@ -337,7 +343,11 @@ impl Counts {
         }
     }
 
-    fn room_for_hands(&self, living: &crate::homeland::Living, gains: &crate::works::Gains) -> f64 {
+    pub(super) fn room_for_hands(
+        &self,
+        living: &crate::homeland::Living,
+        gains: &crate::works::Gains,
+    ) -> f64 {
         if living.of_the_land {
             living.hands * gains.land as f64 / 1000.0
         } else {
@@ -575,6 +585,7 @@ impl Counts {
         let (mut hungry, mut workless) = (0, 0);
         let dread = self.dread();
         let mut fled = [false; 2];
+        let mut to_the_land = 0;
         for h in 0..self.homes.len() {
             let home = &self.homes[h];
             if !home.short && !home.workless {
@@ -602,6 +613,11 @@ impl Counts {
             if !home.workless || home.idle_days < m::IDLE_AFTER_DAYS || home.purse > month {
                 continue;
             }
+            if self.rules.bonds && self.takes_to_the_land(h) {
+                to_the_land += 1;
+                continue;
+            }
+            let home = &self.homes[h];
             let lone: Vec<usize> = fit
                 .iter()
                 .copied()
@@ -615,6 +631,10 @@ impl Counts {
                 fled[1] |= dreads;
                 workless += self.depart(h, &fit, now);
             }
+        }
+        if to_the_land > 0 {
+            let because = [self.market.band_event, self.market.haul];
+            self.tell(Told::TookToTheLand { heads: to_the_land }, &because);
         }
         let reasons = [
             (hungry, LeaveReason::Hunger, Lesson::LeftHungry),
@@ -716,7 +736,8 @@ impl Counts {
         self.welcome(reason, dice, now)
     }
 
-    pub(super) fn idle_land(&self) -> f64 {
+    /// The share of its land for which the village has no hands.
+    pub fn idle_land(&self) -> f64 {
         let profile = self.homeland.profile();
         let gains = self.works.gains();
         let livings = profile.livings.iter();

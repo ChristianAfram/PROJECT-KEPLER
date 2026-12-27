@@ -76,6 +76,27 @@ fn villages_feed_and_supply_each_other() {
     assert!(short * 10 < homes().count());
 }
 
+/// Nobody beyond the map buys what crafters make, so no more of them stay at it than
+/// those on the planet pay for, as long as the land lacks hands.
+#[test]
+fn whoever_no_craft_feeds_takes_to_the_land() {
+    let land = lively();
+    let mut took = 0;
+    for c in counts(land) {
+        for entry in c.log.entries() {
+            if matches!(entry.told, Told::TookToTheLand { heads } if heads > 0) {
+                assert!(entry.causes().count() > 0);
+                took += 1;
+            }
+        }
+    }
+    assert!(took > 0, "nobody took to the land");
+    let homes = || counts(land).flat_map(|c| &c.homes);
+    let workless = homes().filter(|h| h.workless).count();
+    let all = homes().count();
+    assert!(workless * 4 < all, "{workless} of {all} are without work");
+}
+
 #[test]
 fn the_books_stay_right_where_somebody_looks() {
     let mut land = lively().clone();

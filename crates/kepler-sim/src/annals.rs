@@ -592,7 +592,8 @@ impl Noted {
             | Told::DuesPaid { .. }
             | Told::DuesMissed { .. }
             | Told::DuesCame { .. }
-            | Told::SilverDug { .. } => return Self::default(),
+            | Told::SilverDug { .. }
+            | Told::TookToTheLand { .. } => return Self::default(),
         };
         what.into()
     }

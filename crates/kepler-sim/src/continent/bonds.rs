@@ -698,9 +698,9 @@ impl Continent {
             if state.since.is_some_and(|since| year - since >= LASTED) {
                 realms.lasted.insert(*id);
             }
-            if lords[id.index()].is_some() {
-                // Part of another state now, and what it loses is that one's loss.
-                state.counts.clear();
+            let bound = lords[id.index()].is_some();
+            if bound && state.counts.is_empty() {
+                // Part of another state, and what it loses is that one's loss.
                 return now > 1;
             }
             if state.counts.len() == FALL_YEARS {
@@ -712,6 +712,11 @@ impl Continent {
                 fallen.push((*id, had, now));
                 // Whatever it loses from here on is another fall.
                 state.counts = VecDeque::from([now]);
+            }
+            if bound {
+                // It put itself under another this year, whether it had fallen or not.
+                state.counts.clear();
+                return now > 1;
             }
             had > 1
         });

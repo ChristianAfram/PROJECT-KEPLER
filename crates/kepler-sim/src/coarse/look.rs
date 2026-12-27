@@ -786,6 +786,7 @@ impl<'a> Look<'a> {
             | Told::DuesMissed { .. }
             | Told::DuesCame { .. }
             | Told::SilverDug { .. }
+            | Told::TookToTheLand { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }
