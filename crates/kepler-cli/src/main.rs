@@ -9,6 +9,11 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod believe;
+mod cities;
+mod compare;
+mod many;
+mod planet;
 mod realm;
 
 use std::fmt::Write as _;
@@ -25,6 +30,7 @@ use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::gods::{God, Gods};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
+use kepler_sim::rules::Rules;
 use kepler_sim::save::{
     Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
 };
@@ -49,7 +55,7 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const MAX_BRANCH_NAME: usize = 40;
 const GRAMS_PER_TONNE: f64 = 1e6;
 
-const KINDS: [&str; 84] = [
+const KINDS: [&str; 85] = [
     "founding",
     "command",
     "weather-turned",
@@ -134,6 +140,7 @@ const KINDS: [&str; 84] = [
     "feud-taken-up",
     "feud-ended",
     "idea-passed-over",
+    "counted",
 ];
 
 #[derive(Parser)]
@@ -299,7 +306,9 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5.
+    /// Time a fresh world against gate G5, many far settlements against gate E1 or the
+    /// villages of a planet against gate W3, or hold the coarse model against the full
+    /// one.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -308,6 +317,56 @@ enum Action {
         /// The homeland, or all of them.
         #[arg(long, default_value = "valley")]
         land: Lands,
+        /// Time so many settlements of the coarse model, in all lands by turns, the
+        /// first of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land", value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        settlements: Option<u32>,
+        /// Whether there are gods: on or off. With them `--compare` holds what people
+        /// believe against the full model, for three players each.
+        #[arg(long, default_value_t, requires = "many")]
+        gods: WithGods,
+        /// Hold the coarse model against the full one over so many seeds of every land,
+        /// gates E2 and E2b. A century of one seed takes the full model some ten seconds.
+        #[arg(long, group = "many", conflicts_with_all = ["land", "seed"], value_parser = clap::value_parser!(u32).range(2..=10_000))]
+        compare: Option<u32>,
+        /// Time the villages that found each other on the planet of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land")]
+        world: bool,
+        /// Threads for `--settlements`, `--compare` and `--world`. The result is the
+        /// same on any number.
+        #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
+    },
+    /// Let the villages of a planet live, and tell how large they grow and what holds
+    /// them back. Changes no world.
+    Cities {
+        #[arg(long)]
+        seed: u64,
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        years: u32,
+        /// Years from one table to the next.
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(10..=10_000))]
+        every: u32,
+        /// By the rule of moves, which is on trial.
+        #[arg(long)]
+        moves: bool,
+        /// By the rule of goods, which is on trial.
+        #[arg(long)]
+        goods: bool,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
+    },
+    /// Make up a planet from a seed: its main numbers, and a map of it. Changes no
+    /// world.
+    Planet {
+        #[arg(long)]
+        seed: u64,
+        /// Write a map to this file, as a PPM picture.
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print the numbers as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -440,7 +499,9 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Why { .. }
         | Action::Road { .. }
         | Action::Diff { .. }
-        | Action::Bench { .. } => None,
+        | Action::Bench { .. }
+        | Action::Cities { .. }
+        | Action::Planet { .. } => None,
     };
     let text = match &cli.action {
         Action::New {
@@ -593,12 +654,46 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             saved.write(file).map_err(|e| explain(e, file))?;
             format!("loaded {} into {}\n", from.display(), file.display())
         }
-        Action::Bench { years, seed, land } => {
-            return Ok(match land {
-                Lands::One(land) => bench(*years, *seed, *land),
-                Lands::All => realm::bench(*years, *seed),
+        Action::Bench {
+            years,
+            seed,
+            land,
+            settlements,
+            gods,
+            compare,
+            world,
+            threads,
+        } => {
+            if *world {
+                return many::world(*years, *seed, *threads, *gods);
+            }
+            if let Some(seeds) = compare {
+                return Ok(match gods {
+                    WithGods::Off => compare::bench(*seeds, *years, *threads),
+                    WithGods::On => believe::bench(*seeds, *years, *threads),
+                });
+            }
+            return Ok(match (settlements, land) {
+                (Some(settlements), _) => many::bench(*settlements, *years, *seed, *threads, *gods),
+                (None, Lands::One(land)) => bench(*years, *seed, *land),
+                (None, Lands::All) => realm::bench(*years, *seed),
             });
         }
+        Action::Cities {
+            seed,
+            years,
+            every,
+            moves,
+            goods,
+            threads,
+        } => {
+            let rules = Rules {
+                moves: *moves,
+                goods: *goods,
+            };
+            cities::show(*seed, *years, *every, rules, *threads as usize)?
+        }
+        Action::Planet { seed, map, json } => planet::show(*seed, map.as_deref(), *json)?,
     };
     Ok(Report { text, passed: true })
 }
@@ -664,6 +759,7 @@ fn explain(error: SaveError, path: &Path) -> String {
             format!("{path} has save version {found}, but this build reads version {VERSION}")
         }
         SaveError::Corrupt => format!("{path} is damaged"),
+        SaveError::VersionOfMany { .. } | SaveError::AnotherPlanet => format!("{path}: {error}"),
         SaveError::OlderRules => format!("{path}: {error}"),
         SaveError::NoSuchBranch(name) => {
             format!("{path} has no branch named '{}'", name.escape_debug())
@@ -1392,6 +1488,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::FeudTakenUp { .. } => 81,
         EventKind::FeudEnded { .. } => 82,
         EventKind::IdeaPassedOver { .. } => 83,
+        EventKind::Counted(_) => 84,
     };
     KINDS[index]
 }

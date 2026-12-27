@@ -13,8 +13,9 @@
 //! strip along the river through dunes and rock.
 
 use std::f64::consts::TAU;
+use std::sync::{Mutex, PoisonError};
 
-use noise::{NoiseFn, Perlin};
+use noise::permutationtable::{NoiseHasher, PermutationTable};
 
 use crate::dice::Dice;
 use crate::gods::{Feeling, God};
@@ -99,6 +100,10 @@ const FLANK_M: f64 = 15_000.0;
 
 /// Gradient above which nothing but rock holds.
 const ROCK_SLOPE: f32 = 0.55;
+/// Metres by which the edges of woods and rock are ragged, for a grain of one.
+const RAGGED_M: f64 = 90.0;
+/// And more than that ever comes to: noise lies within one and [`fbm`] within 1.6.
+const RAGGED_MOST_M: f32 = 150.0;
 
 const HOMES: usize = 120;
 /// Closest two houses or workshops may stand, metres.
@@ -134,9 +139,25 @@ impl Valley {
     }
 
     pub fn generate_in(homeland: Homeland, seed: u64) -> Self {
+        let mut valley = Self::laid_out(homeland, seed, 1);
+        // Last, with dice of their own: nothing above depends on them (gate L4).
+        valley.clearings = place_clearings(seed, &valley);
+        valley.sites = place_sites(seed, &valley);
+        valley.shrines = place_shrines(seed, &valley);
+        valley
+    }
+
+    /// The land of such a valley, for those who need to know no more of it. How many
+    /// threads survey it never matters.
+    pub(crate) fn land_in(homeland: Homeland, seed: u64, threads: usize) -> crate::world::Land {
+        Self::laid_out(homeland, seed, threads).land()
+    }
+
+    /// All but the places where something may be built or cleared one day.
+    fn laid_out(homeland: Homeland, seed: u64, threads: usize) -> Self {
         let ground = &homeland.profile().terrain;
         let course = Course::new(seed);
-        let (heights, cover, river_dist) = terrain(seed, &course, ground);
+        let (heights, cover, river_dist) = terrain(seed, &course, ground, threads);
         let river = course.clipped();
         let square = place_square(seed, &course, &river, field_river_m(ground));
         let mut valley = Self {
@@ -159,10 +180,6 @@ impl Valley {
         valley.fields = place_fields(seed, &valley, course.angle);
         valley.clear_around_village(&river_dist);
         valley.forest_sites = plant_forest_sites(seed, &mut valley, &river_dist);
-        // Last, with dice of their own: nothing above depends on them (gate L4).
-        valley.clearings = place_clearings(seed, &valley);
-        valley.sites = place_sites(seed, &valley);
-        valley.shrines = place_shrines(seed, &valley);
         valley
     }
 
@@ -275,7 +292,7 @@ impl Course {
     fn new(seed: u64) -> Self {
         let mut dice = Dice::new(seed, "valley-course", 0);
         let angle = dice.below(4) as f64 * TAU / 4.0 + dice.range(-0.4, 0.4);
-        let wander = perlin(&mut dice);
+        let wander = Noise::drawn(&mut dice);
         let sweep_m = dice.range(2_500.0, 6_000.0);
         let meander_m = dice.range(220.0, 520.0);
         let wavelength = dice.range(3_000.0, 4_800.0);
@@ -285,12 +302,12 @@ impl Course {
         let (mut v, mut axis) = (Vec::new(), Vec::new());
         for n in 0..count {
             let u = -REACH_M + n as f64 * RIVER_STEP_M;
-            let a = offset + sweep_m * wander.get([u / 34_000.0, 0.37]);
+            let a = offset + sweep_m * wander.at(u / 34_000.0, 0.37);
             // Uneven loops: drifting phase and strength.
-            let loops = meander_m * (1.0 + 1.3 * wander.get([u / 7_000.0, 5.3]));
-            let turn = TAU * u / wavelength + phase + 7.5 * wander.get([u / 6_000.0, 9.1]);
+            let loops = meander_m * (1.0 + 1.3 * wander.at(u / 7_000.0, 5.3));
+            let turn = TAU * u / wavelength + phase + 7.5 * wander.at(u / 6_000.0, 9.1);
             axis.push(a);
-            v.push(a + loops * turn.sin() + 900.0 * wander.get([u / 8_000.0, 13.7]));
+            v.push(a + loops * turn.sin() + 900.0 * wander.at(u / 8_000.0, 13.7));
         }
         let (sin, cos) = angle.sin_cos();
         Self {
@@ -376,16 +393,63 @@ impl Course {
     }
 }
 
-fn perlin(dice: &mut Dice) -> Perlin {
-    Perlin::new(dice.below(u32::MAX as usize) as u32)
+/// `noise::Perlin` in two dimensions, to the last bit. The land of every village that
+/// is founded asks it a million times, so it takes no step aside for the sake of a
+/// direction, of which any is as likely as the next.
+struct Noise([u8; 256]);
+
+impl Noise {
+    fn drawn(dice: &mut Dice) -> Self {
+        Self::new(dice.below(u32::MAX as usize) as u32)
+    }
+
+    fn new(seed: u32) -> Self {
+        let table = PermutationTable::new(seed);
+        Self(std::array::from_fn(|n| table.hash(&[n as isize]) as u8))
+    }
+
+    #[inline]
+    fn at(&self, x: f64, y: f64) -> f64 {
+        /// The greatest slope comes to one.
+        const SCALE: f64 = 2.0 / std::f64::consts::SQRT_2;
+        const SIGN: [f64; 2] = [1.0, -1.0];
+        // The corner below, which for a whole number that is not above zero is the
+        // one before it.
+        let corner = |c: f64| {
+            let whole = c as i32 - i32::from(c <= 0.0);
+            let far = c - f64::from(whole);
+            (whole as u8, far, ease(far.clamp(0.0, 1.0)))
+        };
+        let ((cx, dx, ex), (cy, dy, ey)) = (corner(x), corner(y));
+        let (west, east) = (self.0[cx as usize], self.0[cx.wrapping_add(1) as usize]);
+        let (south, north) = (cy, cy.wrapping_add(1));
+        let slope = |column: u8, row: u8, x: f64, y: f64| {
+            let way = self.0[(column ^ row) as usize];
+            SIGN[(way & 1) as usize] * x + SIGN[(way >> 1 & 1) as usize] * y
+        };
+        let (px, py) = (dx - 1.0, dy - 1.0);
+        let left = between(slope(west, south, dx, dy), slope(west, north, dx, py), ey);
+        let right = between(slope(east, south, px, dy), slope(east, north, px, py), ey);
+        (between(left, right, ex) * SCALE).clamp(-1.0, 1.0)
+    }
+}
+
+#[inline]
+fn ease(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline]
+fn between(a: f64, b: f64, share: f64) -> f64 {
+    b * share + a * (1.0 - share)
 }
 
 /// Summed octaves of noise, roughly in -1..1.
-fn fbm(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+fn fbm(noise: &Noise, x: f64, y: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         let shift = f64::from(o) * 17.31;
-        sum += amp * noise.get([x * freq + shift, y * freq - shift]);
+        sum += amp * noise.at(x * freq + shift, y * freq - shift);
         total += amp;
         amp *= 0.5;
         freq *= 2.03;
@@ -394,11 +458,11 @@ fn fbm(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
 }
 
 /// Sharp crests and rounded hollows, in 0..1.
-fn ridged(noise: &Perlin, x: f64, y: f64, octaves: u32) -> f64 {
+fn ridged(noise: &Noise, x: f64, y: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut freq, mut total) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         let shift = f64::from(o) * 29.7;
-        let n = 1.0 - (1.5 * noise.get([x * freq + shift, y * freq + shift])).abs();
+        let n = 1.0 - (1.5 * noise.at(x * freq + shift, y * freq + shift)).abs();
         sum += amp * n.max(0.0).powi(2);
         total += amp;
         amp *= 0.5;
@@ -412,12 +476,53 @@ fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Something for every sample, which looks at no other, on so many threads. Each takes
+/// the next rows that nobody has taken: hills take longer than plains.
+fn survey<T: Copy + Send>(blank: T, threads: usize, of: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    const SHARE: usize = 8 * GRID;
+    let mut all = vec![blank; GRID * GRID];
+    let waiting = Mutex::new(all.chunks_mut(SHARE).enumerate());
+    let next = || {
+        let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.next()
+    };
+    let work = || {
+        while let Some((part, rows)) = next() {
+            for (n, one) in rows.iter_mut().enumerate() {
+                *one = of(part * SHARE + n);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(work);
+        }
+        work();
+    });
+    all
+}
+
+/// Of a sample: height without the hills, hills yet to be scaled, the river bed there
+/// and the distance to the river.
+#[derive(Clone, Copy, Default)]
+struct Ground {
+    low: f64,
+    hills: f64,
+    bed: f64,
+    river_dist: f32,
+}
+
 /// Heights, natural cover and each sample's distance to the river.
-fn terrain(seed: u64, course: &Course, ground: &Terrain) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
+fn terrain(
+    seed: u64,
+    course: &Course,
+    ground: &Terrain,
+    threads: usize,
+) -> (Vec<f32>, Vec<Cover>, Vec<f32>) {
     let mut dice = Dice::new(seed, "valley-terrain", 0);
-    let shape = perlin(&mut dice);
-    let ridge = perlin(&mut dice);
-    let woods = perlin(&mut dice);
+    let shape = Noise::drawn(&mut dice);
+    let ridge = Noise::drawn(&mut dice);
+    let woods = Noise::drawn(&mut dice);
     let relief = dice.range(ground.relief.0, ground.relief.1);
     let drop = dice.range(BED_DROP_M.0, BED_DROP_M.1);
     let mouth = dice.range(MOUTH_M.0, MOUTH_M.1);
@@ -431,11 +536,7 @@ fn terrain(seed: u64, course: &Course, ground: &Terrain) -> (Vec<f32>, Vec<Cover
     };
     let woodiness = dice.range(ground.woodiness.0, ground.woodiness.1);
 
-    let n = GRID * GRID;
-    let (mut low, mut hills) = (vec![0.0f64; n], vec![0.0f64; n]);
-    let mut beds = vec![0.0f64; n];
-    let mut river_dist = vec![0.0f32; n];
-    for i in 0..n {
+    let samples = survey(Ground::default(), threads, |i| {
         let at = sample_pos(i % GRID, i / GRID);
         let (x, y) = (f64::from(at[0]), f64::from(at[1]));
         let (u, v) = course.to_frame(x, y);
@@ -454,66 +555,69 @@ fn terrain(seed: u64, course: &Course, ground: &Terrain) -> (Vec<f32>, Vec<Cover
 
         let dry = smooth(BANK_TOP_M, RIVER_FAR_M, d);
         let swell = 0.5 + 0.5 * fbm(&shape, x / 2_600.0, y / 2_600.0, 2).clamp(-1.0, 1.0);
-        low[i] = bed
+        let low = bed
             + BANK_M * smooth(BED_HALF_M, BANK_TOP_M, d)
             + dry * ground.swell * swell
             + dry * 0.003 * across.abs();
+        let mut hills = 0.0;
         if into > 0.0 {
             let up = smooth(0.0, FLANK_M, into);
             let crests = ridged(&ridge, x / 13_000.0, y / 13_000.0, 3);
             // Side streams cut across the flank, so stretch the noise that way.
             let gullies = ridged(&ridge, u / 4_200.0 + 40.0, v / 12_000.0, 2);
             let foothills = smooth(0.0, 2_500.0, into);
-            hills[i] = tall[side]
+            hills = tall[side]
                 * (up * (0.55 + 0.65 * crests) * (1.12 - 0.3 * gullies)
                     + 0.07 * foothills * (1.0 - gullies));
         }
-        beds[i] = bed;
-        river_dist[i] = d as f32;
-    }
+        Ground {
+            low,
+            hills,
+            bed,
+            river_dist: d as f32,
+        }
+    });
 
     // Scale the hills so the whole map spans exactly the chosen relief.
-    let lowest = low.iter().copied().fold(f64::MAX, f64::min);
-    let scale = low
+    let lowest = samples.iter().map(|s| s.low).fold(f64::MAX, f64::min);
+    let scale = samples
         .iter()
-        .zip(&hills)
-        .filter(|(_, h)| **h > 0.01)
-        .map(|(l, h)| (lowest + relief - l) / h)
+        .filter(|s| s.hills > 0.01)
+        .map(|s| (lowest + relief - s.low) / s.hills)
         .fold(f64::MAX, f64::min);
     let scale = if scale < f64::MAX { scale } else { 0.0 };
-    let heights: Vec<f32> = low
+    let heights: Vec<f32> = samples
         .iter()
-        .zip(&hills)
-        .map(|(l, h)| (l + h * scale) as f32)
+        .map(|s| (s.low + s.hills * scale) as f32)
         .collect();
+    let river_dist: Vec<f32> = samples.iter().map(|s| s.river_dist).collect();
 
-    let cover = (0..n)
-        .map(|i| {
-            let (x, y) = (i % GRID, i / GRID);
-            let at = sample_pos(x, y);
-            let (px, py) = (f64::from(at[0]), f64::from(at[1]));
-            let rise = heights[i] - beds[i] as f32;
-            let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
-            let ragged = (90.0 * grain) as f32;
-            if f64::from(river_dist[i]) < ground.water_half {
-                Cover::Water
-            } else if rise + ragged > ground.rock_rise
-                || slope(&heights, x, y) > ROCK_SLOPE
-                || !ground.is_green(river_dist[i] + ragged)
-            {
-                Cover::Rock
+    let cover = survey(Cover::Meadow, threads, |i| {
+        let (x, y) = (i % GRID, i / GRID);
+        let at = sample_pos(x, y);
+        let (px, py) = (f64::from(at[0]), f64::from(at[1]));
+        let rise = heights[i] - samples[i].bed as f32;
+        if f64::from(river_dist[i]) < ground.water_half {
+            return Cover::Water;
+        }
+        if rise - RAGGED_MOST_M > ground.rock_rise || slope(&heights, x, y) > ROCK_SLOPE {
+            return Cover::Rock;
+        }
+        let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
+        let ragged = (RAGGED_M * grain) as f32;
+        if rise + ragged > ground.rock_rise || !ground.is_green(river_dist[i] + ragged) {
+            Cover::Rock
+        } else {
+            // Thick on the lower slopes, scattered on the floor and up high.
+            let belt = f64::from(smooth(15.0, 90.0, f64::from(rise)) as f32)
+                * (1.0 - smooth(380.0, 700.0, f64::from(rise + ragged)));
+            if grain + woodiness + ground.wooded_slopes * belt > 0.48 {
+                Cover::Forest
             } else {
-                // Thick on the lower slopes, scattered on the floor and up high.
-                let belt = f64::from(smooth(15.0, 90.0, f64::from(rise)) as f32)
-                    * (1.0 - smooth(380.0, 700.0, f64::from(rise + ragged)));
-                if grain + woodiness + ground.wooded_slopes * belt > 0.48 {
-                    Cover::Forest
-                } else {
-                    Cover::Meadow
-                }
+                Cover::Meadow
             }
-        })
-        .collect();
+        }
+    });
     (heights, cover, river_dist)
 }
 
@@ -1011,9 +1115,36 @@ mod tests {
     }
 
     #[test]
+    fn the_noise_is_that_of_the_library() {
+        use noise::{NoiseFn, Perlin};
+        for seed in [0, 1, 7, 12_345, u32::MAX] {
+            let (own, theirs) = (Noise::new(seed), Perlin::new(seed));
+            let mut dice = Dice::new(u64::from(seed), "points", 0);
+            let whole = (-6..6).flat_map(|x| (-6..6).map(move |y| [x, y]));
+            let whole = whole.map(|p| p.map(|c| f64::from(c) / 2.0));
+            let drawn = (0..100_000).map(|_| [(); 2].map(|()| dice.range(-300.0, 300.0)));
+            for [x, y] in whole.chain(drawn) {
+                let (own, theirs) = (own.at(x, y), theirs.get([x, y]));
+                assert_eq!(own.to_bits(), theirs.to_bits(), "seed {seed}, {x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn same_seed_same_valley_and_seeds_differ() {
         assert_eq!(Valley::generate(3), Valley::generate(3));
         assert_ne!(Valley::generate(3).heights, Valley::generate(4).heights);
+    }
+
+    #[test]
+    fn however_many_survey_a_valley_it_is_the_same() {
+        for land in Homeland::ALL {
+            let alone = Valley::laid_out(land, 5, 1);
+            for threads in [2, 3, 7] {
+                assert!(Valley::laid_out(land, 5, threads) == alone, "{land}");
+            }
+            assert_eq!(Valley::generate_in(land, 5).land(), alone.land());
+        }
     }
 
     #[test]

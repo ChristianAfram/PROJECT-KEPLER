@@ -4,9 +4,12 @@
 //! smaller ids than their effect, so the graph is acyclic by construction.
 //! Only the weather, the player and the founding itself may have no cause.
 
+pub(crate) mod old;
+
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
+use crate::coarse::log::Told;
 use crate::commands::{Command, Mark};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::gods::{Feeling, God, Verdict};
@@ -70,7 +73,7 @@ pub enum DeathReason {
     Fever,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LeaveReason {
     Hunger,
     NoWork,
@@ -498,6 +501,10 @@ pub enum EventKind {
     IdeaPassedOver {
         work: WorkKind,
     },
+
+    /// From the time in which the settlement was counted and nobody looked, see
+    /// [`crate::coarse`]: what only heads and sums are known of.
+    Counted(Told),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,6 +527,7 @@ impl EventKind {
             Self::Founding
                 | Self::Command(_)
                 | Self::PowerRefused { god: God::You, .. }
+                | Self::Counted(Told::Deed { god: God::You, .. })
                 | Self::WeatherTurned { .. }
                 | Self::HeavyRain { .. }
         )
@@ -534,6 +542,7 @@ impl EventKind {
             | Self::Thanked { god, favour, .. }
             | Self::OfferingMade { god, favour, .. } => Some((*god, *favour)),
             Self::PowerPaid { god, favour } => Some((*god, -favour)),
+            Self::Counted(told) => told.favour(),
             _ => None,
         }
     }
@@ -543,6 +552,7 @@ impl EventKind {
         match self {
             Self::Command(command) => Some((God::You, *command)),
             Self::RivalDeed(command) => Some((God::Rival, *command)),
+            Self::Counted(Told::Deed { god, command }) => Some((*god, *command)),
             _ => None,
         }
     }
@@ -571,6 +581,7 @@ impl EventKind {
             Self::Command(_)
                 | Self::RivalDeed(_)
                 | Self::PowerRefused { god: God::You, .. }
+                | Self::Counted(Told::Deed { .. })
                 | Self::WeatherTurned { .. }
                 | Self::HeavyRain { .. }
         )
@@ -579,7 +590,8 @@ impl EventKind {
     /// Whether a chain of causes that looks for an end stops here. What moved the
     /// rival is in the log, but the choice was its own.
     pub(crate) fn ends_chain(&self, is_end: fn(&Self) -> bool, has_causes: bool) -> bool {
-        is_end(self) && (!has_causes || matches!(self, Self::RivalDeed(_)))
+        let by_rival = matches!(self.deed(), Some((God::Rival, _)));
+        is_end(self) && (!has_causes || by_rival)
     }
 }
 
@@ -651,8 +663,9 @@ impl EventLog {
                 unique.push(*cause);
             }
         }
+        let elsewhere = || matches!(&kind, EventKind::Counted(t) if t.elsewhere().is_some());
         assert!(
-            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some(),
+            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some() || elsewhere(),
             "{kind:?} at {tick} has no cause"
         );
         let event = Event {

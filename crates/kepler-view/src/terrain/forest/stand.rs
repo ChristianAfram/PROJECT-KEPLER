@@ -44,6 +44,8 @@ pub(super) struct Plant {
 }
 
 type Cell = (i32, i32);
+/// The far pictures of one tile.
+pub(super) type Far = (Cell, Mesh, Aabb, Transform);
 
 #[derive(Resource)]
 pub(super) struct Woods {
@@ -83,28 +85,48 @@ fn gap(eye: Vec3, cell: Cell, plants: &[Plant]) -> f32 {
     flat.length().hypot((eye.y - top).max(0.0))
 }
 
+/// All that [`Woods`] needs, before anything is given to the graphics card.
+pub(super) struct Seedlings {
+    levels: Vec<(Variant, Vec<Mesh>)>,
+    cells: HashMap<Cell, Vec<Plant>>,
+}
+
+impl Seedlings {
+    pub fn of(plants: &[Plant], stock: &Stock) -> Self {
+        let grown = stock.variants.iter().zip(&stock.skeletons);
+        let levels = grown.map(|(&v, grown)| {
+            let of = (0..levels_of(v)).map(|lod| tree::mesh(grown, lod).build());
+            (v, of.collect())
+        });
+        Self {
+            levels: levels.collect(),
+            cells: sorted(plants, CELL_M),
+        }
+    }
+}
+
 impl Woods {
+    #[cfg(test)]
     pub fn new(
         plants: &[Plant],
         stock: &Stock,
         changes: [(f32, f32); LODS],
         meshes: &mut Assets<Mesh>,
     ) -> Self {
-        let levels = stock
-            .variants
-            .iter()
-            .zip(&stock.skeletons)
-            .map(|(&v, grown)| {
-                let of = (0..levels_of(v))
-                    .map(|lod| meshes.add(tree::mesh(grown, lod).build()))
-                    .collect();
-                (v, of)
-            })
-            .collect();
+        Self::plant(Seedlings::of(plants, stock), changes, meshes)
+    }
+
+    pub fn plant(
+        seedlings: Seedlings,
+        changes: [(f32, f32); LODS],
+        meshes: &mut Assets<Mesh>,
+    ) -> Self {
+        let levels = seedlings.levels.into_iter();
+        let levels = levels.map(|(v, of)| (v, of.into_iter().map(|m| meshes.add(m)).collect()));
         Self {
-            levels,
+            levels: levels.collect(),
             changes,
-            cells: sorted(plants, CELL_M),
+            cells: seedlings.cells,
             standing: HashMap::new(),
             filled: false,
             of: OfLand::default(),
@@ -212,11 +234,7 @@ pub(super) fn stream(
 
 /// The far pictures of all plants, a tile at a time. They are always there; the
 /// shader folds away those whose grown plant is near enough to be seen.
-pub(super) fn pictures(
-    plants: &[Plant],
-    stock: &Stock,
-    frames: &[Option<Picture>],
-) -> Vec<(Cell, Mesh, Aabb, Transform)> {
+pub(super) fn pictures(plants: &[Plant], stock: &Stock, frames: &[Option<Picture>]) -> Vec<Far> {
     sorted(plants, TILE_M)
         .into_iter()
         .filter_map(|(cell, plants)| {
@@ -251,7 +269,7 @@ pub(super) fn pictures(
 
 pub(super) fn spawn_pictures(
     commands: &mut Commands,
-    tiles: Vec<(Cell, Mesh, Aabb, Transform)>,
+    tiles: Vec<Far>,
     meshes: &mut Assets<Mesh>,
     material: &Handle<Greenery>,
     of: OfLand,

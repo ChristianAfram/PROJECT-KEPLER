@@ -89,9 +89,9 @@ impl System for Weather {
 
         let midnight = start - start.rem_euclid(DAY);
         let hour = ((start - midnight) / HOUR) as usize;
-        let climate = &world.homeland.profile().climate;
+        let climate = &world.climate();
         let regime = world.weather.regime;
-        let plan = DayPlan::draw(climate, world.seed, midnight, regime);
+        let plan = DayPlan::draw(climate, world.sky(), midnight, regime);
 
         let rain = plan.rain_in(hour);
         fall(world, hour, rain);
@@ -154,7 +154,7 @@ fn update_regime(world: &mut World, start: Tick) {
         .get(turned)
         .and_then(|e| e.causes.first().copied());
 
-    let climate = &world.homeland.profile().climate;
+    let climate = &world.climate();
     if let Some(held) = world.weather.held.first() {
         let (command, regime) = (held.event, held.regime);
         if forced_by.is_none() {
@@ -165,13 +165,13 @@ fn update_regime(world: &mut World, start: Tick) {
         return;
     }
     if world.weather.held_until.take().is_some() && forced_by.is_some() {
-        let regime = draw_regime(climate, &mut world.dice("weather-regime"));
+        let regime = draw_regime(climate, &mut sky_dice(world));
         turn(world, regime, &[]);
         return;
     }
 
     if start.rem_euclid(MONTH) == 0 {
-        let mut dice = world.dice("weather-regime");
+        let mut dice = sky_dice(world);
         if !dice.chance(REGIME_STAY) {
             let regime = draw_regime(climate, &mut dice);
             if regime != world.weather.regime {
@@ -184,6 +184,10 @@ fn update_regime(world: &mut World, start: Tick) {
 fn turn(world: &mut World, regime: Regime, causes: &[EventId]) {
     world.weather.regime = regime;
     world.weather.regime_event = world.emit(EventKind::WeatherTurned { regime }, causes);
+}
+
+fn sky_dice(world: &World) -> Dice {
+    Dice::new(world.sky(), "weather-regime", world.tick)
 }
 
 fn draw_regime(climate: &Climate, dice: &mut Dice) -> Regime {

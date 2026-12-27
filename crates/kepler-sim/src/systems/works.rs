@@ -45,7 +45,10 @@
 
 use std::cmp::Reverse;
 
+use serde::{Deserialize, Serialize};
+
 use crate::clock::{DAY, MONTH, Tick, YEAR};
+use crate::coarse::log::Told;
 use crate::commands::Mark;
 use crate::customs::Lesson;
 use crate::dice::Dice;
@@ -412,8 +415,8 @@ fn recovery_since(world: &World, since: EventId) -> Option<EventId> {
 // ---- ideas -----------------------------------------------------------------
 
 /// Something lived through that can speak for a work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lived {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lived {
     Learnt(Lesson),
     /// Dry soil, or a low river where the fields drink from it.
     Drought,
@@ -536,6 +539,7 @@ fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
         EventKind::CaravanCame { .. } => Some(Lived::TradersCame),
         EventKind::HouseholdShort { .. } => Some(Lived::WentShort),
         EventKind::FieldsSown { ha, of_ha } if ha >= of_ha => Some(Lived::AllSown),
+        EventKind::Counted(Told::Lived { what }) => Some(what),
         _ => None,
     }
 }

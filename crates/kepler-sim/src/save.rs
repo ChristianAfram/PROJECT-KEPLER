@@ -22,11 +22,12 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{Date, MONTH, Tick};
 use crate::commands::{LoggedCommand, MAX_FEVER, MAX_OPEN_MONTHS, Mark, Powers, Recent};
 use crate::customs::{CustomKind, Customs};
-use crate::events::{EventKind, EventLog};
-use crate::gods::{Beliefs, Gods, WithGods};
+use crate::events::{self, EventKind, EventLog};
+use crate::gods::{self, Beliefs, Gods, WithGods};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Book, Census, Food, Money, Water};
+use crate::locale::Locale;
 use crate::people::{Household, Person, Place};
 use crate::realm::{Realm, Registers};
 use crate::road::{Identity, Journey, Load, Road, longest_way};
@@ -51,7 +52,8 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-/// Version 9 brought [`World::ties`], which no older world has.
+/// Version 9 brought [`World::ties`], which no older world has, and weighs losses of
+/// faith (`gods::read_old`).
 pub const VERSION: u32 = 9;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
@@ -73,6 +75,12 @@ pub enum SaveError {
     },
     /// Damaged bytes, or a history that contradicts itself.
     Corrupt,
+    /// A world of many: see [`crate::continent::keep`].
+    VersionOfMany {
+        found: u32,
+    },
+    /// Its planet was made by other rules: this program would make another one.
+    AnotherPlanet,
     /// Lived again from its founding the world came out differently: it was begun
     /// under the rules of an older version. It can only be continued.
     OlderRules,
@@ -94,6 +102,17 @@ impl std::fmt::Display for SaveError {
             Self::Version { found } => write!(
                 f,
                 "this save has format version {found}, but this program only reads version {VERSION}"
+            ),
+            Self::VersionOfMany { found } => write!(
+                f,
+                "this world of many villages has format version {found}, but this program \
+                 only reads up to version {}",
+                crate::continent::keep::VERSION
+            ),
+            Self::AnotherPlanet => write!(
+                f,
+                "this world lies on a planet that this version of KEPLER would make \
+                 differently, so it cannot be opened"
             ),
             Self::Corrupt => write!(
                 f,
@@ -235,7 +254,7 @@ pub struct DiffRow {
 /// A world of one land, and all four, as an older version wrote them. The parts
 /// that came later are left empty.
 macro_rules! written_by {
-    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($there:ident: $has:ty),* }) => {
+    ($module:ident [$beliefs:meta] { $($missing:ident: $kind:ty),* } { $($(#[$how:meta])? $there:ident: $has:ty),* }) => {
         mod $module {
             use super::*;
 
@@ -263,11 +282,14 @@ macro_rules! written_by {
                 commands: Vec<LoggedCommand>,
                 months: Vec<MonthRow>,
                 tally: MonthTally,
+                #[serde(deserialize_with = "events::old::read")]
                 events: EventLog,
-                $($there: $has,)*
+                $($(#[$how])? $there: $has,)*
                 $(#[serde(skip)] $missing: $kind,)*
                 #[serde(skip)]
                 on_a_road: bool,
+                #[serde(skip)]
+                locale: Option<Locale>,
             }
 
             #[derive(Deserialize)]
@@ -307,7 +329,12 @@ macro_rules! written_by {
 written_by!(before_powers [serde(skip)] { powers: Powers, works: Works, gods: Option<Gods>, ties: Option<Ties> } {});
 written_by!(before_works [serde(skip)] { works: Works, gods: Option<Gods>, ties: Option<Ties> } { powers: Powers });
 written_by!(before_gods [serde(skip)] { gods: Option<Gods>, ties: Option<Ties> } { powers: Powers, works: Works });
-written_by!(before_ties [serde(default)] { ties: Option<Ties> } { powers: Powers, works: Works, gods: Option<Gods> });
+written_by!(before_ties [serde(deserialize_with = "gods::read_old_beliefs")] { ties: Option<Ties> } {
+    powers: Powers,
+    works: Works,
+    #[serde(deserialize_with = "gods::read_old")]
+    gods: Option<Gods>
+});
 
 /// Read an archive in which every world is still an `Old`. One from before there
 /// were works begins to build from now on.
@@ -475,25 +502,9 @@ impl<W: Timeline> Archives<W> {
     /// Write atomically: a crash leaves the old file or the new one. What could
     /// not be read again never replaces a file that can.
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-        let mut temp_name = std::ffi::OsString::from(".");
-        temp_name.push(name);
-        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
-        // Same directory, because a rename is only atomic within a filesystem.
-        let temp = path.with_file_name(temp_name);
-
         let bytes = self.to_bytes();
         Self::from_bytes(&bytes)?;
-        let written = write_synced(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
-        if written.is_err() {
-            // The first error is the one worth reporting.
-            let _ = fs::remove_file(&temp);
-        }
-        Ok(written?)
+        replace(path, &bytes)
     }
 
     pub fn read(path: &Path) -> Result<Self, SaveError> {
@@ -954,6 +965,43 @@ fn memories_are_possible(world: &World) -> bool {
     lists.into_iter().flatten().all(|r: &Recent| {
         r.event.index() < world.events.len() && (0..=world.tick).contains(&r.tick)
     })
+}
+
+/// Write beside the old file, then put the new one in its place.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
+    // Same directory, because a rename is only atomic within a filesystem.
+    let temp = path.with_file_name(temp_name);
+    let written = write_synced(&temp, bytes).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        // The first error is the one worth reporting.
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(written?)
+}
+
+/// A world that stands in a file of many, written by that version of this module.
+/// Whoever raises [`VERSION`] reads the older ones here as [`Archives::from_bytes`]
+/// does. The first file of many had worlds of version 8.
+pub(crate) fn read_world(bytes: &[u8], version: u32) -> Result<World, SaveError> {
+    let mut world: World = match version {
+        BEFORE_TIES => crate::parts::read::<before_ties::OldWorld>(bytes)?.into(),
+        VERSION => crate::parts::read(bytes)?,
+        found => return Err(SaveError::Version { found }),
+    };
+    // This must come first: rebuilding the index trusts person ids.
+    if !world.is_sound() {
+        return Err(SaveError::Corrupt);
+    }
+    world.wake();
+    Ok(world)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
