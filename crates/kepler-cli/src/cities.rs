@@ -8,6 +8,7 @@ use kepler_sim::WithGods;
 use kepler_sim::clock::{Tick, YEAR};
 use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
+use kepler_sim::continent::bonds::{STATE, What};
 use kepler_sim::continent::goods::Rank;
 use kepler_sim::continent::{Continent, Far};
 use kepler_sim::events::LeaveReason;
@@ -206,6 +207,9 @@ fn table(
     own.tell(text, &format!("the largest, {}", first.id));
     gates(text, land, &all, before);
     silver(text, land);
+    if land.rules().bonds {
+        bonds(text, land);
+    }
     shops(text, land);
     who_moved(text, land);
     why_there(text, land, first);
@@ -296,6 +300,37 @@ fn silver(text: &mut String, land: &Continent) {
         held / heads.max(1),
         sold / 1_000_000,
         bought / 1_000_000,
+    );
+}
+
+fn bonds(text: &mut String, land: &Continent) {
+    let bonds = land.bonds();
+    let mut states = land.states();
+    states.sort_by_key(|(id, n, _)| (std::cmp::Reverse(*n), *id));
+    let people: i64 = land.living().map(|v| v.life.residents()).sum();
+    let bound = land.living().filter(|v| v.ties.bond.is_some()).count();
+    let most = states.iter().map(|s| s.2).max().unwrap_or(0);
+    let of = |n: &[u32]| {
+        let some = What::ALL.into_iter().zip(n).filter(|(_, n)| **n > 0);
+        some.map(|(what, n)| format!("{what:?} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let largest = states.iter().take(5);
+    let largest: Vec<_> = largest
+        .map(|(id, n, heads)| format!("{id} {n} with {heads}"))
+        .collect();
+    let _ = writeln!(
+        text,
+        "  bonds: {bound} settlements are bound; {} states of 5 or more, one holds {:.0} % of all people; \
+         largest {}; {} lasted 50 years, {} fell; knelt: {}; broke away: {}",
+        states.iter().filter(|s| s.1 >= STATE).count(),
+        100.0 * most as f64 / people.max(1) as f64,
+        largest.join(", "),
+        bonds.lasted.len(),
+        bonds.falls.len(),
+        of(&bonds.knelt),
+        of(&bonds.broke),
     );
 }
 

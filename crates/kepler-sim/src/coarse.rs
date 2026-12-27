@@ -21,6 +21,7 @@
 //! by order of birth or arrival. [`look`] makes a full world of it all again.
 
 pub mod belief;
+mod bonds;
 mod folk;
 pub mod food;
 pub mod found;

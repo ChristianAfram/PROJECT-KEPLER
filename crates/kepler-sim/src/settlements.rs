@@ -707,7 +707,7 @@ impl Settlement {
         Some(self.number(place))
     }
 
-    fn number(&mut self, place: Place) -> Cited {
+    pub(crate) fn number(&mut self, place: Place) -> Cited {
         let nth = *self.numbers.entry(place).or_insert_with(|| {
             self.cited.push(place);
             self.cited.len() as u32 - 1
@@ -873,6 +873,10 @@ impl Settlements {
             far.counts.end();
             settlement.over = Some(self.tick);
         }
+    }
+
+    pub(crate) fn all_mut(&mut self) -> &mut [Settlement] {
+        &mut self.all
     }
 
     pub fn all(&self) -> &[Settlement] {

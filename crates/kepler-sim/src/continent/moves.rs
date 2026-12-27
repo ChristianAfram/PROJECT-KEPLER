@@ -198,6 +198,9 @@ impl Continent {
         let kin = self.moves.went.entry((from, to));
         let kin = kin.or_insert(Kin { heads: 0, last });
         (kin.heads, kin.last) = (kin.heads + heads, last);
+        if self.villages.rules.bonds {
+            self.note_kin(from, to, heads, last);
+        }
         Some(())
     }
 }

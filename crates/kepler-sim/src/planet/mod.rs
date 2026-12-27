@@ -154,6 +154,12 @@ impl Planet {
     }
 
     /// Whether the warm half of the year is the other half of the calendar.
+    /// Whether the water of one cell passes another on its way down.
+    pub fn runs_to(&self, from: CellId, to: CellId) -> bool {
+        let down = |c: &CellId| self.drain[c.index()];
+        std::iter::successors(down(&from), down).any(|c| c == to)
+    }
+
     pub fn is_southern(&self, d: Dir) -> bool {
         d[2] < 0.0
     }

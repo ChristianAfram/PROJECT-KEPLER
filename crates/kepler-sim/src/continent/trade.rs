@@ -287,9 +287,13 @@ impl Continent {
         let (from, to) = (site(seller), site(buyer));
         self.ways
             .carry(&self.planet, from, to, deal.loads() as f64, now)?;
-        let called_by = self.villages.get_mut(buyer)?.why_buy();
+        let village = self.villages.get_mut(buyer)?;
+        let (called_by, in_need) = (village.why_buy(), village.is_in_need());
         let sent = self.villages.get_mut(seller)?.sell(deal, called_by)?;
         self.villages.get_mut(buyer)?.buy(deal, sent);
+        if in_need && self.villages.rules.bonds {
+            self.note_help(buyer, seller, deal.grams, sent);
+        }
         let dealt = self.trade.dealt.entry((seller, buyer)).or_insert(Dealt {
             loads: 0,
             grams: 0,

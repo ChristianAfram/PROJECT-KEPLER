@@ -27,6 +27,7 @@ pub mod trade;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use self::bonds::Bonds;
 use self::goods::Goods;
 use self::moves::Moves;
 use self::silver::Silver;
@@ -76,6 +77,7 @@ pub struct Continent {
     goods: Goods,
     /// Empty but by the rule of bonds.
     silver: Silver,
+    bonds: Bonds,
 }
 
 impl Continent {
@@ -116,6 +118,7 @@ impl Continent {
             } else {
                 Silver::default()
             },
+            bonds: Bonds::default(),
             planet,
         })
     }
@@ -163,8 +166,8 @@ impl Continent {
             all.update(&postcard::to_stdvec(&more).expect("moves serialise"));
         }
         if rules.bonds {
-            let more = postcard::to_stdvec(&self.silver);
-            all.update(&more.expect("silver serialises"));
+            let more = postcard::to_stdvec(&(&self.silver, &self.bonds));
+            all.update(&more.expect("bonds serialise"));
         }
         StateHash(*all.finalize().as_bytes())
     }
@@ -191,6 +194,9 @@ impl Continent {
             }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
+                if self.villages.rules.bonds {
+                    self.turn_bonds();
+                }
                 self.turn_of_the_year(threads);
             }
         }
@@ -395,6 +401,7 @@ impl Continent {
         }
         wrong.extend(self.audit_loads());
         wrong.extend(self.audit_silver());
+        wrong.extend(self.audit_bonds());
         let mut lived_in: Vec<SiteId> = self.living().map(|v| v.site).collect();
         lived_in.sort_unstable();
         if !self.ways.history().settled.keys().eq(&lived_in) {
