@@ -18,6 +18,7 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+mod crafts;
 pub mod goods;
 pub mod keep;
 pub mod moves;
@@ -37,6 +38,7 @@ use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
+use crate::planet::lode::Lodes;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
 use crate::rules::Rules;
@@ -89,6 +91,11 @@ pub struct Continent {
     goods: Goods,
     /// Follows from the ways. Forgotten when they change.
     reach: Reach,
+    /// The rock of the planet, by the rule of crafts.
+    lodes: Option<Lodes>,
+    /// Sets the throws that concern people apart from those of the same planet with
+    /// another. 0 is the first.
+    luck: u64,
 }
 
 /// Two who marry: one goes to live where the other stays.
@@ -134,9 +141,14 @@ impl Continent {
             moves: Moves::default(),
             goods: Goods::default(),
             reach: Reach::default(),
+            lodes: None,
+            luck: 0,
             planet,
         };
         continent.name_villages();
+        if rules.crafts {
+            continent.begin_crafts();
+        }
         Some(continent)
     }
 
@@ -151,6 +163,19 @@ impl Continent {
 
     pub fn bonds(&self) -> Bonds {
         self.villages.bonds()
+    }
+
+    /// The same planet under the same sky, where people have other luck. Before any time
+    /// has passed.
+    pub fn with_luck(mut self, luck: u64) -> Self {
+        self.luck = luck;
+        for n in 0..self.villages().len() {
+            let village = self.villages.get_mut(SettlementId(n as u32));
+            if let Some(counts) = village.and_then(Settlement::counted_mut) {
+                counts.set_luck(luck);
+            }
+        }
+        self
     }
 
     pub fn planet(&self) -> &Planet {
@@ -210,8 +235,11 @@ impl Continent {
         }
         let rules = self.villages.rules;
         if rules != Rules::default() {
-            let more = postcard::to_stdvec(&(rules, &self.moves, &self.goods));
-            all.update(&more.expect("moves serialise"));
+            let more = (rules.moves, rules.goods, &self.moves, &self.goods);
+            all.update(&postcard::to_stdvec(&more).expect("moves serialise"));
+        }
+        if self.luck != 0 {
+            all.update(&self.luck.to_le_bytes());
         }
         StateHash(*all.finalize().as_bytes())
     }
@@ -239,6 +267,9 @@ impl Continent {
             }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
+                if self.villages.rules.crafts {
+                    self.turn_crafts(&mut crew);
+                }
                 new = self.turn_of_the_year(&mut crew);
                 self.turn_annals(&mut crew);
                 self.name_those_who_go(&mut new);
@@ -285,6 +316,7 @@ impl Continent {
                 && self.ways.settle(&self.planet, place.id, now)
             {
                 self.at.insert(place.id, next);
+                let crafts = self.crafts_for(id, place.id).map(Box::new);
                 new.push(Settling {
                     site: place.id,
                     land: place.homeland,
@@ -294,6 +326,8 @@ impl Continent {
                     sent_by,
                     bonds: self.villages.bonds(),
                     name: String::new(),
+                    crafts,
+                    luck: self.luck,
                 });
             }
         }

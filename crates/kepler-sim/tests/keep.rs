@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use kepler_sim::clock::{DAY, HOUR, MONTH, YEAR};
+use kepler_sim::coarse::log::{Entry, Told};
 use kepler_sim::commands::Command;
 use kepler_sim::continent::Continent;
 use kepler_sim::continent::keep::{Card, MAGIC, VERSION};
@@ -128,10 +129,28 @@ fn a_world_by_the_rules_on_trial_goes_on_as_if_it_had_not_been_saved() {
     let rules = Rules {
         moves: true,
         goods: true,
+        ..Rules::default()
     };
     let lived = is_the_same_life(&begun(WithGods::Off, rules));
     assert!(!lived.moves().went.is_empty(), "nobody moved");
     assert!(!lived.goods().shops.is_empty(), "nothing was sold");
+}
+
+/// With the crafts of a village set aside while somebody looks, and another luck.
+#[test]
+fn a_world_that_knows_crafts_goes_on_as_if_it_had_not_been_saved() {
+    let rules = Rules {
+        moves: true,
+        goods: true,
+        crafts: true,
+    };
+    let lived = is_the_same_life(&begun(WithGods::Off, rules).with_luck(2));
+    let told = lived.villages().iter().filter_map(|v| match &v.life {
+        Life::Coarse(far) => Some(far.counts.log.entries()),
+        Life::Full(_) => None,
+    });
+    let found = |e: &Entry| matches!(e.told, Told::CraftFound { .. });
+    assert!(told.flatten().any(found), "nothing was found out");
 }
 
 /// As people are founded in version 1.3.

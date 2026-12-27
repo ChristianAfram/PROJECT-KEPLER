@@ -431,6 +431,16 @@ pub enum Lived {
     AllSown,
     /// Traders came to sell their grain.
     TradersCame,
+    // By the rule of crafts alone:
+    HouseBurned,
+    /// Much of the common store went bad.
+    StoreSpoiled,
+    PoorHarvest,
+    /// Loads went out or came in month after month.
+    ManyLoads,
+    Raided,
+    /// It was in dispute who owed what.
+    DuesDisputed,
 }
 
 /// Weight of one year of each.
@@ -471,6 +481,7 @@ fn reasons(kind: WorkKind) -> Reasons {
             (Learnt(L::LeftAlone), 1),
             (Learnt(L::Shown), 2),
         ],
+        _ => &[],
     }
 }
 
@@ -504,8 +515,10 @@ fn look_back(world: &World) -> Lookback {
     let lately = world.events.iter().rev();
     for event in lately.take_while(|e| now - e.tick < MEMORY) {
         if let EventKind::IdeaCame { work } = event.kind {
-            let last = &mut back.thought_of[work as usize];
-            *last = (*last).max(event.tick);
+            // One of a planet's own was thought of before anybody looked.
+            if let Some(last) = back.thought_of.get_mut(work as usize) {
+                *last = (*last).max(event.tick);
+            }
         } else if let Some(lived) = taught_by(event, drinks) {
             remember(&mut back.lived, (lived, event.tick, event.id));
         }
@@ -656,7 +669,7 @@ fn champions(world: &World, kind: WorkKind, causes: &[EventId]) -> Vec<PersonId>
         WorkKind::Barn => &[Occupation::Herder, Occupation::Hunter, Occupation::Farmer],
         WorkKind::Smithy => &[Occupation::Crafter, Occupation::Farmer],
         WorkKind::Hall => &[Occupation::Crafter, Occupation::Woodcutter],
-        WorkKind::Storehouse | WorkKind::Healer => &[Occupation::Elder],
+        _ => &[Occupation::Elder],
     };
     let mut dice = world.dice("idea");
     let adults: Vec<PersonId> = world.residents.iter().copied().filter(heard).collect();

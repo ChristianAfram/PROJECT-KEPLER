@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ages::crafts::Crafts;
 use crate::annals::Annals;
 use crate::clock::{DAY, MONTH, Tick};
 use crate::coarse::belief::Creed;
@@ -48,6 +49,7 @@ use crate::rules::Rules;
 use crate::sim::Sim;
 use crate::systems::economy::{self, Outlook};
 use crate::ties::Bonds;
+use crate::works::{Work, WorkKind};
 use crate::world::{StateHash, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +229,16 @@ pub struct Settlement {
     numbers: BTreeMap<Place, u32>,
     /// Not in its hash but in that of the continent, which begins them.
     pub(crate) annals: Annals,
+    /// While somebody looks: what the four lands do not know, see [`Aside`].
+    aside: Option<Box<Aside>>,
+}
+
+/// `approximate`: works that only a planet has, and what its people know, stand still
+/// while somebody looks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Aside {
+    crafts: Crafts,
+    works: Vec<Work>,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -289,7 +301,16 @@ impl Settlement {
             cited: Vec::new(),
             numbers: BTreeMap::new(),
             annals: Annals::default(),
+            aside: None,
         }
+    }
+
+    /// The event by which others see that it uses a craft.
+    pub(crate) fn shows(&mut self, craft: WorkKind) -> Option<Cited> {
+        let works = self.counted()?.works.built.iter();
+        let event = works.rev().find(|w| w.kind == craft && w.stands())?.event;
+        let beginning = self.beginning();
+        self.cite(event).or_else(|| Some(self.number(beginning)))
     }
 
     /// As it would be counted if nobody looked.
@@ -313,7 +334,12 @@ impl Settlement {
         };
         self.annals.read(&self.life);
         self.numbered = far.counts.numbers_given();
-        let found = far.as_ref().clone().look_and_find();
+        let mut still = far.as_ref().clone();
+        self.aside = still.counts.lay_aside().map(|(crafts, works)| {
+            let aside = Aside { crafts, works };
+            Box::new(aside)
+        });
+        let found = still.look_and_find();
         let came = far.counts.incomers();
         let came = came.filter_map(|(n, who)| Some((found.people.get(&n)?.0, who)));
         self.came.extend(came);
@@ -341,6 +367,9 @@ impl Settlement {
         self.annals.read(&self.life);
         let mut far = Unwatched::leave(sim.as_ref().clone());
         far.counts.number_from(self.numbered);
+        if let Some(aside) = self.aside.take() {
+            far.counts.take_back(aside.crafts, aside.works);
+        }
         self.life = Life::Coarse(Box::new(far));
         self.told_anew(&[]);
         true
@@ -559,6 +588,12 @@ impl Settlement {
             Life::Coarse(far) => far.counts.pay_bridge(pence),
         };
         self.cite(event)
+    }
+
+    /// Loads that a driver takes along where a cart can go.
+    pub(crate) fn carts(&self) -> i64 {
+        let counts = self.counted().filter(|c| c.crafts().is_some());
+        counts.map_or(1, |c| c.works.gains().carts)
     }
 
     /// Grams and pence of loads sent, then of those that came, by its own books. `None`
@@ -786,6 +821,9 @@ impl Settlement {
         if !self.cited.is_empty() {
             all.update(&postcard::to_stdvec(&self.cited).expect("state serialises"));
         }
+        if let Some(aside) = &self.aside {
+            all.update(&postcard::to_stdvec(aside).expect("state serialises"));
+        }
         all.update(&self.life.hash().0);
         StateHash(*all.finalize().as_bytes())
     }
@@ -853,12 +891,22 @@ pub(crate) struct Settling {
     pub bonds: Bonds,
     /// What the place will be called. Empty where nobody keeps annals.
     pub name: String,
+    /// What they know and will find there, by the rule of crafts.
+    pub crafts: Option<Box<Crafts>>,
+    pub luck: u64,
 }
 
 impl Settling {
     fn settle(self, id: SettlementId, threads: usize) -> Settlement {
         let by = Arc::clone(&self.founding);
-        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
+        let mut far =
+            Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
+        if self.luck != 0 {
+            far.counts.set_luck(self.luck);
+        }
+        if let Some(crafts) = self.crafts {
+            far.counts.begin_crafts(*crafts);
+        }
         let now = self.founding.tick;
         let mut new = Settlement {
             mother: Some(self.founding.mother),

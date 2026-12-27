@@ -11,4 +11,8 @@ pub struct Rules {
     /// Goods are paid by those who buy them, in all villages, and no longer beyond the
     /// map.
     pub goods: bool,
+    /// Only what people know how to make is built: they find it out of need, are shown
+    /// it, bring it along and forget it. Files say it by keeping what is known.
+    #[serde(skip)]
+    pub crafts: bool,
 }

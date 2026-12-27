@@ -51,7 +51,7 @@ pub struct Deal {
     pub grams: i64,
     /// Pence a kilogram, the way included.
     pub ask: i64,
-    /// Of the way there.
+    /// Of the way there, by driver and load: with carts it is half of it.
     pub days: f64,
     /// Whether a road leads all the way.
     pub by_cart: bool,
@@ -134,6 +134,8 @@ pub(super) struct Store {
     worth: i64,
     /// Worth once a load is gone.
     without_a_load: i64,
+    /// Loads that a driver takes along where a cart can go.
+    carts: i64,
 }
 
 impl Store {
@@ -142,7 +144,17 @@ impl Store {
         Self {
             worth: outlook.worth(0),
             without_a_load: outlook.worth(-LOAD_G),
+            carts: village.carts(),
             outlook,
+        }
+    }
+
+    /// The way of its loads: with carts a driver goes it once for two.
+    fn haul(&self, way: Way) -> Way {
+        let carts = if way.for_carts { self.carts } else { 1 };
+        Way {
+            days: way.days / carts as f64,
+            ..way
         }
     }
 }
@@ -159,6 +171,8 @@ type Offer = (f64, SettlementId, Way);
 pub(super) struct Way {
     days: f64,
     by_cart: bool,
+    /// Whether a cart gets through at all.
+    for_carts: bool,
 }
 
 /// The last of `1..=most` for which this holds, if it holds for all before it, or 0.
@@ -211,6 +225,7 @@ impl Continent {
             let way = Way {
                 days: route.map_or(n.back, |r| r.0),
                 by_cart: route.is_some_and(|r| r.1 == Grade::Road),
+                for_carts: route.is_some_and(|r| r.1 >= Grade::Path),
             };
             Some((*self.at.get(&n.site)?, way))
         });
@@ -236,6 +251,17 @@ impl Continent {
         // Who asks less than food is worth here, with what a kilogram costs once it is
         // here.
         let price = worth[buyer.index()] as f64;
+        // Who sells sends the drivers. Carts were there at the beginning of the month.
+        let mut hauled = Vec::new();
+        let ways = if self.villages.rules.crafts {
+            hauled.extend(ways.iter().map(|(seller, way)| {
+                let store = stores[seller.index()].as_ref();
+                (*seller, store.map_or(*way, |s| s.haul(*way)))
+            }));
+            &hauled
+        } else {
+            ways
+        };
         let offers = |(seller, way): &(SettlementId, Way)| {
             let there = worth[seller.index()] as f64 + way_costs(*way);
             (there < price).then_some((there, *seller, *way))

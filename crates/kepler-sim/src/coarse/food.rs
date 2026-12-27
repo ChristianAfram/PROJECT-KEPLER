@@ -454,6 +454,9 @@ impl Counts {
         because.push(self.market.haul);
         let before = self.fields.harvested_at.and_then(|_| self.last_harvest());
         let event = self.tell(told, &because);
+        if share * 1000.0 < f64::from(s::POOR_HARVEST) {
+            self.note_for_crafts(Lived::PoorHarvest, event);
+        }
         self.judge_harvest(event, (share * 1000.0).round() as i32, before);
         self.fields.stage = FieldStage::Fallow;
         self.fields.standing_g = 0;

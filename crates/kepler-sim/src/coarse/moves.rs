@@ -139,13 +139,16 @@ impl Counts {
         if heads > 0 {
             self.census.returned += heads as i64;
             self.moves.come(heads as i64, true);
-            let left = self.left_last().unwrap_or(self.origin);
-            let told = Told::CameBack {
-                heads: heads as u32,
-            };
-            self.tell(told, &[left]);
+            self.tell_return(heads as i64);
             self.recount(true);
         }
+    }
+
+    /// They had left, and are here again.
+    pub(super) fn tell_return(&mut self, heads: i64) {
+        let left = self.left_last().unwrap_or(self.origin);
+        let heads = heads as u32;
+        self.tell(Told::CameBack { heads }, &[left]);
     }
 
     fn left_last(&self) -> Option<EventId> {

@@ -1,0 +1,59 @@
+# What people find out on many planets with many lucks, side by side. Starts when its
+# list changes and at no other time. The list holds the planets, the lucks, and options of
+# `kepler-cli ages`.
+name: ages
+on:
+  push:
+    branches: ['m[0-9]*/**']
+    paths: [scripts/ages.txt]
+
+concurrency:
+  group: ages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      planets: ${{ steps.list.outputs.planets }}
+      options: ${{ steps.list.outputs.options }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - id: list
+        run: |
+          planets=$(sed -n 's/^planets //p' scripts/ages.txt)
+          options=$(sed -n 's/^options //p' scripts/ages.txt)
+          [[ $planets =~ ^[0-9\ ]+$ && $options =~ ^[a-z0-9\ -]+$ ]]
+          echo "planets=$(jq -cn '$ARGS.positional' --args $planets)" >> "$GITHUB_OUTPUT"
+          echo "options=$options" >> "$GITHUB_OUTPUT"
+      - run: cargo build --release -p kepler-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ages-cli
+          path: target/release/kepler-cli
+          retention-days: 3
+
+  planet:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        planet: ${{ fromJSON(needs.build.outputs.planets) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ages-cli
+      - env:
+          OPTIONS: ${{ needs.build.outputs.options }}
+          PLANET: ${{ matrix.planet }}
+        run: |
+          chmod +x kepler-cli
+          time ./kepler-cli ages --planet "$PLANET" --threads 4 $OPTIONS

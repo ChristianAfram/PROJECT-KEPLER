@@ -135,6 +135,8 @@ pub fn plan(kind: WorkKind, land: Homeland) -> Vec<Bay> {
         },
         WorkKind::Channel => bay(0.0, 0.0, 2.1, 1.3, 0.0, 1.3, Top::Flat),
         WorkKind::Clearing => bay(0.0, 0.0, 6.0, 6.0, 0.0, 0.0, Top::Flat),
+        // What only the villages of a planet build is never in a land that is seen.
+        _ => bay(0.0, 0.0, 2.1, 1.3, 0.0, 1.3, Top::Flat),
     }]
 }
 
@@ -229,7 +231,7 @@ fn openings(kind: WorkKind, bay: &Bay) -> [Vec<Hole>; 4] {
                 lights(d, &[0.3, 0.7]),
             ]
         }
-        WorkKind::Channel | WorkKind::Clearing => Default::default(),
+        _ => Default::default(),
     }
 }
 
@@ -1431,7 +1433,7 @@ fn gear(
             put(s, Prop::Bench, c.x - 3.0, front + 0.7, 0.0);
             put(s, Prop::Bench, c.x + 3.0, front + 0.7, 0.0);
         }
-        WorkKind::Channel | WorkKind::Clearing => {}
+        _ => {}
     }
     None
 }

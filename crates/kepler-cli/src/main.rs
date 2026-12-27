@@ -9,6 +9,7 @@
 //! write, so that of two at once neither undoes the other. Reading needs no
 //! lock: files are replaced whole.
 
+mod ages;
 mod believe;
 mod cities;
 mod compare;
@@ -353,6 +354,39 @@ enum Action {
         /// By the rule of goods, which is on trial.
         #[arg(long)]
         goods: bool,
+        /// By the rule of crafts, which is on trial.
+        #[arg(long)]
+        crafts: bool,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
+    },
+    /// What the people of a planet found out, learned from each other and forgot, and
+    /// the ages that got their names from it. Changes no world.
+    Ages {
+        /// The first planet and the first luck, and how many of each.
+        #[arg(long, default_value_t = 1)]
+        planet: u64,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=1000))]
+        planets: u64,
+        #[arg(long, default_value_t = 0)]
+        luck: u64,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=1000))]
+        lucks: u64,
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        years: u32,
+        /// Judge a gate: a1 or a2.
+        #[arg(long)]
+        gate: Option<ages::Gate>,
+        /// Judge from the lines that other runs printed, instead of living the worlds.
+        #[arg(long)]
+        read: Option<PathBuf>,
+        /// Finds of each world for which the need is taken away, to see whether they
+        /// still come.
+        #[arg(long, default_value_t = 3)]
+        cases: u32,
+        /// Tell the story of each craft, or of the one named.
+        #[arg(long, num_args = 0..=1, default_missing_value = "all")]
+        story: Option<String>,
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
@@ -501,6 +535,7 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Diff { .. }
         | Action::Bench { .. }
         | Action::Cities { .. }
+        | Action::Ages { .. }
         | Action::Planet { .. } => None,
     };
     let text = match &cli.action {
@@ -679,17 +714,47 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 (None, Lands::All) => realm::bench(*years, *seed),
             });
         }
+        Action::Ages {
+            planet,
+            planets,
+            luck,
+            lucks,
+            years,
+            gate,
+            read,
+            cases,
+            story,
+            threads,
+        } => {
+            let asked = ages::Asked {
+                planets: *planet..planet + planets,
+                lucks: *luck..luck + lucks,
+                years: *years,
+                cases: *cases,
+                threads: *threads as usize,
+            };
+            match (gate, read, story) {
+                (_, _, Some(craft)) => ages::story(&asked, craft)?,
+                (Some(gate), Some(lines), _) => {
+                    let lines = std::fs::read_to_string(lines);
+                    ages::judge(*gate, &lines.map_err(|e| e.to_string())?)?
+                }
+                (gate, _, _) => ages::run(&asked, *gate)?,
+            }
+        }
         Action::Cities {
             seed,
             years,
             every,
             moves,
             goods,
+            crafts,
             threads,
         } => {
             let rules = Rules {
                 moves: *moves,
                 goods: *goods,
+                crafts: *crafts,
             };
             cities::show(*seed, *years, *every, rules, *threads as usize)?
         }

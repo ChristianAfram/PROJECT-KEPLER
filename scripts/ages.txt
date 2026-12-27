@@ -1,0 +1,2 @@
+planets 11 12 13 14 15 16
+options --years 1000 --cases 3 --story

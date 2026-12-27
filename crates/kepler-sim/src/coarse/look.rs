@@ -596,8 +596,10 @@ impl<'a> Look<'a> {
             tell(tick, EventKind::FieldsSown { ha, of_ha }, harvest);
         }
         for (what, tick, event) in &counts.lived {
+            // Of a whole year it is told at its end.
+            let known = counts.log.get(*event).map_or(0, |e| e.tick());
             tell(
-                *tick,
+                known.max(*tick),
                 EventKind::Counted(Told::Lived { what: *what }),
                 *event,
             );
@@ -779,6 +781,11 @@ impl<'a> Look<'a> {
             | Told::ShopClosed { .. }
             | Told::GoodsSold { .. }
             | Told::GoodsBought { .. }
+            | Told::CraftFound { .. }
+            | Told::CraftShown { .. }
+            | Told::CraftLost { .. }
+            | Told::CraftsBrought { .. }
+            | Told::BoatsWon { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }

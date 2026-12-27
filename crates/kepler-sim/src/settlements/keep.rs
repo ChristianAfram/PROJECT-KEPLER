@@ -23,6 +23,8 @@ const FULL: u8 = 5;
 const LEFT: u8 = 6;
 /// Since version 2.
 const ANNALS: u8 = 7;
+/// Since version 12: crafts of a village that somebody looks at.
+const ASIDE: u8 = 8;
 
 impl Settlement {
     pub(crate) fn write(&self) -> Vec<u8> {
@@ -40,6 +42,7 @@ impl Settlement {
             cited,
             numbers: _,
             annals,
+            aside,
         } = self;
         let mut out = Vec::new();
         let how = (site, founding, mother, sent_by, over, numbered);
@@ -63,6 +66,9 @@ impl Settlement {
         };
         put(&mut out, LOCALE, &locale);
         put(&mut out, ANNALS, annals);
+        if let Some(aside) = aside {
+            put(&mut out, ASIDE, aside);
+        }
         out
     }
 
@@ -104,6 +110,7 @@ impl Settlement {
             1 => Annals::default(),
             _ => parts.take(ANNALS)?,
         };
+        let aside = parts.find(ASIDE)?;
         parts.end()?;
         let numbers: BTreeMap<Place, u32> = cited.iter().copied().zip(0..).collect();
         let settlement = Self {
@@ -120,17 +127,25 @@ impl Settlement {
             cited,
             numbers,
             annals,
+            aside,
         };
         let sound = settlement.founding == EventId(0)
             && settlement.founded.as_ref().map(|f| f.mother) == settlement.mother
             && settlement.mother.is_none_or(|m| m < id)
             && settlement.sent_by.map(|c| c.home) == settlement.mother
+            && (settlement.aside.is_none() || matches!(settlement.life, Life::Full(_)))
             && (version == 1 || settlement.has_possible_annals())
             && settlement
                 .cited
                 .iter()
                 .all(|p| settlement.tale(*p).is_some());
         sound.then_some(settlement).ok_or(SaveError::Corrupt)
+    }
+
+    /// Whether it lives by the rule of crafts.
+    fn knows_crafts(&self) -> bool {
+        let counts = self.counted().is_some_and(|c| c.crafts().is_some());
+        counts || self.aside.is_some()
     }
 
     /// Whether it is as far as others are at `now`.
@@ -180,6 +195,7 @@ impl Settlements {
                 };
                 s.is_at(whole.tick)
                     && s.bonds() == whole.bonds()
+                    && s.knows_crafts() == rules.crafts
                     && gods == whole.pot.is_some()
                     && s.sent_by.is_none_or(|c| whole.told(c).is_some())
             });

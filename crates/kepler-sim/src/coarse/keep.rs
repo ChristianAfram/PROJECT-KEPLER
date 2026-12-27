@@ -12,6 +12,7 @@ use super::log::{Log, Told};
 use super::look::{Began, Unwatched};
 use super::sky::HERE;
 use super::{Counts, Gone, Home, NOBODY, Soul, UNSEEN};
+use crate::ages::crafts::Crafts;
 use crate::clock::MONTH;
 use crate::customs::CustomKind;
 use crate::ids::EventId;
@@ -34,6 +35,8 @@ const TRIED: u8 = 22;
 /// Only where people have ties and nobody ever looked: else the world as it was left
 /// has them.
 const BONDS: u8 = 23;
+/// Since version 12: by the rule of crafts.
+const CRAFTS: u8 = 24;
 
 impl Unwatched {
     /// All but the world as it was left, its founding and its locale, which the
@@ -147,6 +150,7 @@ impl Counts {
             of_trade,
             loads,
             wares,
+            crafts,
             rules,
             locale: _,
             belief,
@@ -163,6 +167,9 @@ impl Counts {
         if let Some(belief) = belief {
             put(out, BELIEF, belief);
         }
+        if let Some(crafts) = crafts {
+            put(out, CRAFTS, crafts);
+        }
         let tried = (wares, rules);
         if tried != (&Wares::default(), &Rules::default()) {
             put(out, TRIED, &tried);
@@ -178,7 +185,12 @@ impl Counts {
         let (homes, away, incomers, fates, heads, sums) = parts.take(PEOPLE)?;
         let (census, moves, year, numbered, nameless) = heads;
         let (need, hands, of_trade) = sums;
-        let (wares, rules) = parts.find(TRIED)?.unwrap_or_default();
+        let (wares, rules): (Wares, Rules) = parts.find(TRIED)?.unwrap_or_default();
+        let crafts: Option<Box<Crafts>> = parts.find(CRAFTS)?;
+        let rules = Rules {
+            crafts: crafts.is_some(),
+            ..rules
+        };
         Ok(Self {
             seed,
             luck,
@@ -216,6 +228,7 @@ impl Counts {
             of_trade,
             loads,
             wares,
+            crafts,
             rules,
             locale,
             belief: parts.find(BELIEF)?,
@@ -294,6 +307,8 @@ impl Counts {
             && (self.fates.deaths.iter()).all(|d| person(d.id) && some(d.event))
             && self.fates.ended.iter().all(|(h, _)| house(*h))
             && self.fates.moved.iter().all(|(p, ..)| person(*p))
+            && (self.crafts.as_ref())
+                .is_none_or(|c| c.cites().all(event) && c.read as usize <= told)
             && (self.belief.as_ref()).is_none_or(|b| b.reasons().all(event))
     }
 }

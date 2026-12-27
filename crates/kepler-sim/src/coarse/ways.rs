@@ -261,7 +261,13 @@ impl Counts {
         let cared_for = hearths.heads / w::PEOPLE_PER_WORK as i64;
         let mut older = 0;
         for index in 0..self.works.built.len() {
-            self.keep_up(index, pressed || older >= cared_for, pressed, &mut labour);
+            let cold = self.lacks_for(self.works.built[index].kind);
+            self.keep_up(
+                index,
+                cold || pressed || older >= cared_for,
+                pressed,
+                &mut labour,
+            );
             older += i64::from(self.works.built[index].stands());
         }
         let Some(work) = self
@@ -343,7 +349,13 @@ impl Counts {
         } else {
             return;
         };
-        let event = self.tell(told, &[self.market.band_event, work.event]);
+        let mut because = vec![self.market.band_event, work.event];
+        if self.lacks_for(kind)
+            && let Some(load) = self.failed_way(kind)
+        {
+            because.insert(0, load);
+        }
+        let event = self.tell(told, &because);
         let work = &mut self.works.built[index];
         work.event = event;
         if condition == 0 {
@@ -374,7 +386,9 @@ impl Counts {
 
     fn think(&mut self) {
         let now = self.tick;
-        let latest = self.thought_of.iter().copied().max().unwrap_or(-1);
+        let new = self.crafts.iter().flat_map(|c| c.thought_of);
+        let latest = self.thought_of.iter().copied().chain(new).max();
+        let latest = latest.unwrap_or(-1);
         if self.works.idea.is_some()
             || self.works.under_way().is_some()
             || self.builds_a_shrine()
@@ -383,6 +397,12 @@ impl Counts {
             || (latest >= 0 && now - latest < BETWEEN_IDEAS)
             || self.homes.is_empty()
         {
+            return;
+        }
+        if self.crafts.is_some() {
+            if let Some((kind, because)) = self.next_craft() {
+                self.have_idea(kind, &because);
+            }
             return;
         }
         let needs = &self.homeland.profile().building.needs;
@@ -409,12 +429,16 @@ impl Counts {
         let because: Vec<EventId> = most
             .map(|(lived, _)| self.times(*lived, since).collect())
             .unwrap_or_default();
-        let event = self.tell(Told::Idea { work: kind }, &because);
-        self.thought_of[kind as usize] = now;
+        self.have_idea(kind, &because);
+    }
+
+    fn have_idea(&mut self, kind: WorkKind, because: &[EventId]) {
+        let event = self.tell(Told::Idea { work: kind }, because);
+        self.think_of(kind, self.tick);
         self.works.idea = Some(Idea {
             kind,
             person: crate::ids::PersonId(0),
-            since: now,
+            since: self.tick,
             event,
         });
     }
@@ -434,7 +458,8 @@ impl Counts {
             return;
         };
         let nth = self.next_of(idea.kind);
-        let Some(nth) = nth.filter(|_| self.tick - idea.since < PATIENCE) else {
+        let given_up = self.tick - idea.since >= PATIENCE || self.lacks_for(idea.kind);
+        let Some(nth) = nth.filter(|_| !given_up) else {
             self.works.idea = None;
             return;
         };
@@ -532,7 +557,8 @@ impl Counts {
     }
 
     fn burn_house(&mut self, day: &Day, dice: &mut Dice, cause: EventId, hearths: &mut Hearths) {
-        let chance = self.tinder(day.wet_hours & (1 << 23) != 0);
+        let tiles = hearths.gains.fire as f64 / 1000.0;
+        let chance = self.tinder(day.wet_hours & (1 << 23) != 0) * tiles;
         let n = dice.below(self.homes.len());
         if !dice.chance(chance) || self.homes[n].souls.is_empty() {
             // Nobody hurt, but everybody frightened.
@@ -545,6 +571,7 @@ impl Counts {
         };
         self.food.burnt += hearths.burn(n, &self.homes[n], self.months(), night);
         let event = self.tell(Told::HouseBurned, &[cause]);
+        self.note_for_crafts(Lived::HouseBurned, event);
         self.works.burnt.push(Burnt {
             plot: n as u32,
             left: f::REBUILD_MINUTES,

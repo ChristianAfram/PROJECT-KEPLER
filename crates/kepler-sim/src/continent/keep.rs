@@ -21,8 +21,10 @@ use super::trade::Reach;
 use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::parts::{Parts, add_row, fill, on_threads, put, row};
+use crate::planet::lode::Lodes;
 use crate::planet::ways::History;
 use crate::planet::{self, CellId, Planet, Ways};
+use crate::rules::Rules;
 use crate::save::{self, SaveError};
 use crate::settlements::{Settlement, Settlements};
 
@@ -32,7 +34,9 @@ use crate::settlements::{Settlement, Settlements};
 ///
 /// 1: before villages had names and annals. They get them when it is read.
 /// 2: before there were rules on trial and ties. Nobody lives by them or has any.
-pub const VERSION: u32 = 3;
+/// 3: before there were crafts and lucks. Every village can build all, by the first luck.
+/// 4 to 11: of branches that were written at the same time.
+pub const VERSION: u32 = 12;
 pub const MAGIC: [u8; 8] = *b"KEPLERPL";
 
 const CHECKSUM_AT: usize = MAGIC.len() + 4;
@@ -48,6 +52,8 @@ const WAYS: u8 = 4;
 const TRADE: u8 = 5;
 /// Since version 3.
 const TRIED: u8 = 6;
+/// Since version 12: whether they live by the rule of crafts, and their luck.
+const CRAFTS: u8 = 7;
 
 /// What can be said of a world without reading all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +109,7 @@ fn version_of(bytes: &[u8]) -> Result<u32, SaveError> {
     let rest = bytes.strip_prefix(&MAGIC).ok_or(SaveError::NotASave)?;
     let version = rest.first_chunk().ok_or(SaveError::Corrupt)?;
     match u32::from_le_bytes(*version) {
-        found @ 1..=VERSION => Ok(found),
+        found @ (1..=3 | VERSION) => Ok(found),
         found => Err(SaveError::VersionOfMany { found }),
     }
 }
@@ -134,6 +140,8 @@ impl Continent {
             moves,
             goods,
             reach: _,
+            lodes: _,
+            luck,
         } = self;
         let written = on_threads(villages.all(), threads, |_, village| {
             let bytes = village.write();
@@ -152,6 +160,7 @@ impl Continent {
         put(&mut out, WAYS, ways.history());
         put(&mut out, TRADE, trade);
         put(&mut out, TRIED, &(villages.rules, moves, goods));
+        put(&mut out, CRAFTS, &(villages.rules.crafts, luck));
         fill(&mut out, VILLAGES, |out| add_row(out, &written));
         let checksum = blake3::hash(&out[PAYLOAD_AT..]);
         out[CHECKSUM_AT..PAYLOAD_AT].copy_from_slice(checksum.as_bytes());
@@ -185,10 +194,15 @@ impl Continent {
         });
         let villages = villages.into_iter().collect::<Result<Vec<_>, _>>()?;
         let frame = parts.bytes(FRAME).ok_or(SaveError::Corrupt)?;
-        let (rules, moves, goods) = match version {
+        let (rules, moves, goods): (Rules, _, _) = match version {
             ..3 => <_>::default(),
             _ => parts.take(TRIED)?,
         };
+        let (crafts, luck) = match version {
+            ..12 => <_>::default(),
+            _ => parts.take(CRAFTS)?,
+        };
+        let rules = Rules { crafts, ..rules };
         let villages = Settlements::from_frame(villages, frame, rules)?;
         let ways = parts.take(WAYS)?;
         let trade = parts.take(TRADE)?;
@@ -203,7 +217,6 @@ impl Continent {
         let living = villages.all().iter().filter(|v| v.over.is_none());
         let at = living.map(|v| (v.site, v.id)).collect();
         let mut continent = Self {
-            planet,
             ways,
             villages,
             at,
@@ -211,6 +224,9 @@ impl Continent {
             moves,
             goods,
             reach: Reach::default(),
+            lodes: crafts.then(|| Lodes::new(&planet)),
+            luck,
+            planet,
         };
         let now = Card {
             worlds: card.worlds,

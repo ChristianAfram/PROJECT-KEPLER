@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::Lived;
 use super::found::Why;
 use super::moves::Draw;
+use crate::ages::crafts::{Known, Via};
 use crate::clock::{DAY, Tick};
 use crate::commands::Command;
 use crate::continent::goods::Good;
@@ -19,6 +20,7 @@ use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
 use crate::gods::{Feeling, God, Verdict, price};
 use crate::ids::{EventId, SettlementId};
+use crate::planet::lode::Thing;
 use crate::settlements::Cited;
 use crate::works::WorkKind;
 use crate::world::Regime;
@@ -293,6 +295,33 @@ pub enum Told {
         /// The opening of the workshop that sold most.
         made_by: Cited,
     },
+    // By the rule of crafts:
+    /// Nobody showed it to them. After so many `years` of what was lived through most of
+    /// all that spoke for it.
+    CraftFound {
+        craft: WorkKind,
+        thing: Thing,
+        lived: Lived,
+        years: u8,
+    },
+    /// `by` is what became last of the one that stands there.
+    CraftShown {
+        craft: WorkKind,
+        by: Cited,
+        via: Via,
+    },
+    /// None has stood for a lifetime.
+    CraftLost {
+        craft: WorkKind,
+    },
+    /// What founders knew.
+    CraftsBrought {
+        crafts: Known,
+    },
+    /// A year of fish from beyond the shallows.
+    BoatsWon {
+        kg: u32,
+    },
 }
 
 impl Told {
@@ -304,6 +333,7 @@ impl Told {
             Self::GoodsBought { made_by, .. } => Some(made_by),
             Self::ShopClosed { lost, .. } => lost,
             Self::ShopOpened { called_by, .. } => called_by,
+            Self::CraftShown { by, .. } => Some(by),
             Self::WentTo { called_by, .. } => called_by,
             Self::LoadsCame { sent, .. } | Self::CameFrom { sent, .. } => Some(sent),
             _ => None,
@@ -505,6 +535,36 @@ impl Told {
                 "the last {} gave up and left the village empty",
                 people(heads.into())
             ),
+            Self::CraftFound {
+                craft,
+                thing,
+                lived,
+                years,
+            } => format!(
+                "the village found out by itself how to make a {}: {} {}, with {} at hand",
+                craft.title(),
+                of(years.into(), "year", "years"),
+                in_which(lived),
+                thing.title()
+            ),
+            Self::CraftShown { craft, by, via } => format!(
+                "the village learned how to make a {}: {} {}",
+                craft.title(),
+                via.how(),
+                by.home
+            ),
+            Self::CraftLost { craft } => format!(
+                "nobody is left who knows how to make a {}, for none has stood in thirty years",
+                craft.title()
+            ),
+            Self::CraftsBrought { crafts } => {
+                let all: Vec<String> = crafts.iter().map(|c| format!("a {}", c.title())).collect();
+                format!("the founders knew how to make {}", all.join(", "))
+            }
+            Self::BoatsWon { kg } => format!(
+                "a year of fishing beyond the shallows brought {}",
+                tonnes(kg)
+            ),
             Self::Lived { what } => match what {
                 Lived::Learnt(lesson) => format!("a year passed {}", lesson.lived()),
                 Lived::Drought => "the fields went dry".into(),
@@ -514,6 +574,7 @@ impl Told {
                 Lived::WentShort => "a household could not get enough to eat".into(),
                 Lived::AllSown => "every hectare was under the plough".into(),
                 Lived::TradersCame => "traders came to sell their grain".into(),
+                other => format!("a year passed {}", in_which(other)),
             },
             Self::Deed { god, command } => {
                 format!("{} used a power: {}", god.title(), of_power(command))
@@ -698,6 +759,22 @@ impl Told {
                 ask: 120,
             },
             Self::Bridge { pence: 250 },
+            Self::CraftFound {
+                craft: work,
+                thing: Thing::Stream,
+                lived: Lived::Drought,
+                years: 3,
+            },
+            Self::CraftShown {
+                craft: WorkKind::Kiln,
+                by: far,
+                via: Via::Marriage,
+            },
+            Self::CraftLost { craft: work },
+            Self::CraftsBrought {
+                crafts: Known::default(),
+            },
+            Self::BoatsWon { kg },
             Self::Over { heads: 0 },
             Self::Over { heads },
             Self::Fever { ill: 9, died: 1 },
@@ -746,9 +823,31 @@ impl Told {
             Lived::WentShort,
             Lived::AllSown,
             Lived::TradersCame,
+            Lived::HouseBurned,
+            Lived::Raided,
         ];
         all.extend(lived.map(|what| Self::Lived { what }));
         all
+    }
+}
+
+/// To follow "a year" or "three years".
+fn in_which(lived: Lived) -> &'static str {
+    match lived {
+        Lived::Learnt(lesson) => lesson.lived(),
+        Lived::Drought => "in which the fields went dry",
+        Lived::Cold => "in which it was colder than it should be",
+        Lived::ChildDied => "in which a small child died",
+        Lived::FeverKilled => "in which a fever killed",
+        Lived::WentShort => "in which a household could not get enough to eat",
+        Lived::AllSown => "in which every hectare was under the plough",
+        Lived::TradersCame => "in which traders came to sell their grain",
+        Lived::HouseBurned => "in which a house burned down",
+        Lived::StoreSpoiled => "in which much of the common store went bad",
+        Lived::PoorHarvest => "in which the harvest was poor",
+        Lived::ManyLoads => "in which loads went or came month after month",
+        Lived::Raided => "in which the village was raided",
+        Lived::DuesDisputed => "in which it was in dispute who owed what",
     }
 }
 

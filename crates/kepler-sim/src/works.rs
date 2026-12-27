@@ -29,6 +29,23 @@ pub enum WorkKind {
     Barn,
     /// Where the village meets, learns and trades.
     Hall,
+    // Only villages of a planet that live by the rule of crafts have what follows:
+    /// Burns clay to bricks, tiles and jars with lids.
+    Kiln,
+    /// Dung and straw, turned and carted to the fields.
+    DungYard,
+    /// Sea water dried to salt, which keeps meat and fish.
+    SaltPans,
+    /// Water for the fields from under the ground.
+    Wells,
+    /// Boats that go out beyond the shallows.
+    Boatyard,
+    /// Carts that take twice what the same beasts carry.
+    CartShed,
+    /// Stone or timber around the village.
+    Walls,
+    /// Notches and knots: who owes what to whom.
+    TallyHouse,
 }
 
 impl WorkKind {
@@ -42,6 +59,31 @@ impl WorkKind {
         Self::Barn,
         Self::Hall,
     ];
+
+    /// With those that only the villages of a planet can come to know.
+    pub const EVERY: [Self; 16] = [
+        Self::Storehouse,
+        Self::Channel,
+        Self::Mill,
+        Self::Smithy,
+        Self::Clearing,
+        Self::Healer,
+        Self::Barn,
+        Self::Hall,
+        Self::Kiln,
+        Self::DungYard,
+        Self::SaltPans,
+        Self::Wells,
+        Self::Boatyard,
+        Self::CartShed,
+        Self::Walls,
+        Self::TallyHouse,
+    ];
+
+    /// Whether the four lands know it, too.
+    pub fn is_of_all(self) -> bool {
+        (self as usize) < Self::ALL.len()
+    }
 
     /// How many of them a village can have, one after the other.
     pub fn most(self) -> u32 {
@@ -62,6 +104,14 @@ impl WorkKind {
             Self::Healer => "healer",
             Self::Barn => "barn",
             Self::Hall => "hall",
+            Self::Kiln => "kiln",
+            Self::DungYard => "dung-yard",
+            Self::SaltPans => "salt-pans",
+            Self::Wells => "wells",
+            Self::Boatyard => "boatyard",
+            Self::CartShed => "cart-shed",
+            Self::Walls => "walls",
+            Self::TallyHouse => "tally-house",
         }
     }
 
@@ -76,6 +126,14 @@ impl WorkKind {
             Self::Healer => "healer's house",
             Self::Barn => "great barn",
             Self::Hall => "village hall",
+            Self::Kiln => "kiln",
+            Self::DungYard => "dung yard",
+            Self::SaltPans => "row of salt pans",
+            Self::Wells => "ring of deep wells",
+            Self::Boatyard => "boatyard",
+            Self::CartShed => "cart shed",
+            Self::Walls => "ring of walls",
+            Self::TallyHouse => "tally house",
         }
     }
 }
@@ -99,6 +157,14 @@ impl WorkKind {
             Self::Healer => (1_000, 3_500),
             Self::Barn => (900, 5_500),
             Self::Hall => (1_600, 7_000),
+            Self::Kiln => (700, 2_500),
+            Self::DungYard => (300, 2_500),
+            Self::SaltPans => (600, 4_000),
+            Self::Wells => (600, 4_000),
+            Self::Boatyard => (1_000, 4_500),
+            Self::CartShed => (900, 3_000),
+            Self::Walls => (2_400, 16_000),
+            Self::TallyHouse => (1_400, 5_000),
         };
         Cost {
             pence: pounds * 100,
@@ -111,8 +177,10 @@ impl WorkKind {
         match self {
             // Silt, thatch and timber.
             Self::Channel | Self::Barn | Self::Mill | Self::Healer => 1,
+            Self::DungYard | Self::SaltPans | Self::Boatyard | Self::CartShed => 1,
             // Scrub comes back slowly, and stone stands long.
             Self::Clearing | Self::Smithy | Self::Hall | Self::Storehouse => 2,
+            Self::Kiln | Self::Wells | Self::Walls | Self::TallyHouse => 2,
         }
     }
 
@@ -154,6 +222,33 @@ impl WorkKind {
                 caravans: 2,
                 ..none
             },
+            Self::Kiln => Gains {
+                fire: 500,
+                spoiling: 900,
+                ..none
+            },
+            Self::DungYard => Gains {
+                harvest: 1_080,
+                ..none
+            },
+            Self::SaltPans => Gains {
+                spoiling: 800,
+                ..none
+            },
+            Self::Wells => Gains {
+                drought_loss: 750,
+                ..none
+            },
+            Self::Boatyard => Gains {
+                boats: 4_000,
+                ..none
+            },
+            Self::CartShed => Gains { carts: 2, ..none },
+            Self::Walls => Gains {
+                defence: 2_000,
+                ..none
+            },
+            Self::TallyHouse => Gains { reach: 2, ..none },
         }
     }
 }
@@ -318,6 +413,16 @@ pub struct Gains {
     pub hay: i64,
     /// Not permille: how many caravans call at once, where any do.
     pub caravans: i64,
+    /// Chance that a struck house burns.
+    pub fire: i64,
+    /// Not permille: minutes of a day for which there are places in the boats.
+    pub boats: i64,
+    /// Not permille: loads that a driver takes along where a cart can go.
+    pub carts: i64,
+    /// What a fighter behind walls counts for.
+    pub defence: i64,
+    /// Not permille: days of travel that a rule reaches further.
+    pub reach: i64,
 }
 
 impl Gains {
@@ -332,6 +437,11 @@ impl Gains {
         herd_loss: 1000,
         hay: 1000,
         caravans: 1,
+        fire: 1000,
+        boats: 0,
+        carts: 1,
+        defence: 1000,
+        reach: 0,
     };
 }
 
@@ -369,8 +479,13 @@ impl Works {
             add(&mut sum.risk, worth.risk);
             add(&mut sum.herd_loss, worth.herd_loss);
             add(&mut sum.hay, worth.hay);
+            add(&mut sum.fire, worth.fire);
+            add(&mut sum.defence, worth.defence);
+            sum.boats += worth.boats * left / 1000;
             if left == 1000 {
                 sum.caravans += worth.caravans - Gains::NONE.caravans;
+                sum.carts += worth.carts - Gains::NONE.carts;
+                sum.reach += worth.reach;
             }
         }
         sum
@@ -409,11 +524,23 @@ mod tests {
             assert_eq!(kind.name().parse(), Ok(kind));
             assert!(kind.most() >= 1);
         }
+        for (n, kind) in WorkKind::EVERY.into_iter().enumerate() {
+            assert_eq!((kind as usize, kind.is_of_all()), (n, n < 8));
+        }
         assert!("tower".parse::<WorkKind>().is_err());
     }
 
     #[test]
     fn without_works_nothing_is_gained() {
         assert_eq!(Works::default().gains(), Gains::NONE);
+    }
+
+    #[test]
+    fn all_works_together_leave_something_to_be_lost() {
+        let of = |gain: fn(&Gains) -> i64| {
+            let all = WorkKind::EVERY.iter().map(|k| gain(&k.worth()) - 1000);
+            1000 + all.sum::<i64>()
+        };
+        assert!(of(|g| g.spoiling) > 0 && of(|g| g.drought_loss) > 0 && of(|g| g.fire) > 0);
     }
 }

@@ -21,6 +21,7 @@
 //! by order of birth or arrival. [`look`] makes a full world of it all again.
 
 pub mod belief;
+pub(crate) mod crafts;
 mod folk;
 pub mod food;
 pub mod found;
@@ -42,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use self::goods::Wares;
 use self::trade::Loads;
+use crate::ages::crafts::Crafts;
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::Customs;
@@ -61,6 +63,7 @@ use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 pub use homes::Hearths;
 use log::{Log, Told};
 pub use numbers::works::Lived;
+pub(crate) use numbers::works::reasons as reasons_of_works;
 use sky::{Day, Ground, Sky, Waters};
 
 /// Those who work, first the four who fill the common store.
@@ -383,6 +386,9 @@ pub struct Counts {
     pub(crate) loads: Loads,
     #[serde(skip)]
     pub(crate) wares: Wares,
+    /// What it knows how to make, by the rule of crafts.
+    #[serde(skip)]
+    pub(crate) crafts: Option<Box<Crafts>>,
     /// Those of the whole planet, which hashes them.
     #[serde(skip)]
     pub(crate) rules: Rules,
@@ -541,6 +547,7 @@ impl Counts {
             of_trade: [0; 6],
             loads: Loads::default(),
             wares: Wares::default(),
+            crafts: None,
             rules: Rules::default(),
             locale: world.locale,
             belief: None,
@@ -584,8 +591,12 @@ impl Counts {
     /// The same settlement under the same sky with other luck, to see how much of
     /// what happens to it is chance.
     pub fn with_luck(mut self, luck: u64) -> Self {
-        self.luck = self.seed ^ luck.rotate_left(32);
+        self.set_luck(luck);
         self
+    }
+
+    pub(crate) fn set_luck(&mut self, luck: u64) {
+        self.luck = self.seed ^ luck.rotate_left(32);
     }
 
     // ---- reading -----------------------------------------------------------
@@ -697,6 +708,9 @@ impl Counts {
         }
         if self.wares != Wares::default() {
             bytes = postcard::to_extend(&self.wares, bytes).expect("state serialises");
+        }
+        if let Some(crafts) = &self.crafts {
+            bytes = postcard::to_extend(crafts, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -821,6 +835,7 @@ impl Counts {
         }
         minutes[0] = self.till(minutes[0], gains);
         self.gather(&mut minutes, gains);
+        self.go_out(&minutes, gains);
         self.storm(&day, hearths);
         if self.belief.is_some() {
             self.pray_today();
@@ -836,14 +851,16 @@ impl Counts {
             self.tell(Told::Born { heads: year.born }, &life);
         }
         if year.died > 0 {
-            self.tell(Told::Died { heads: year.died }, &life);
+            let event = self.tell(Told::Died { heads: year.died }, &life);
+            self.remember_by(event);
         }
         if year.wed > 0 {
             self.tell(Told::Wed { couples: year.wed }, &life);
         }
         if year.taken_in > 0 {
             let heads = year.taken_in;
-            self.tell(Told::TakenIn { heads }, &life);
+            let event = self.tell(Told::TakenIn { heads }, &life);
+            self.remember_by(event);
         }
         if year.bought_g > 0 {
             let told = Told::Traders {
@@ -860,7 +877,8 @@ impl Counts {
             spoiled: kg(now[1] - before[1]),
             sold: kg(now[2] - before[2]),
         };
-        self.tell(told, &food);
+        let kept = self.tell(told, &food);
+        self.close_crafts(now[0] - before[0], now[1] - before[1], kept);
     }
 
     // ---- plumbing ----------------------------------------------------------
@@ -1031,8 +1049,10 @@ fn lived_of(world: &World, origin: EventId) -> LivedThrough {
     let mut thought_of = [-1; WorkKind::ALL.len()];
     let drinks = world.homeland.profile().crop.drinks;
     for event in world.events.iter() {
-        if let EventKind::IdeaCame { work } = event.kind {
-            thought_of[work as usize] = event.tick;
+        if let EventKind::IdeaCame { work } = event.kind
+            && let Some(last) = thought_of.get_mut(work as usize)
+        {
+            *last = event.tick;
         }
         let Some(taught) = taught_by(event, drinks) else {
             continue;

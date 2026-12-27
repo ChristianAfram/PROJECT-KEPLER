@@ -610,6 +610,10 @@ impl Unwatched {
             });
         }
         let returned: i64 = back.iter().map(|h| h.souls.len() as i64).sum();
+        if counts.rules.crafts && returned > 0 {
+            // So that who reads the history can count its people.
+            counts.tell_return(returned);
+        }
         let heads = counts.heads() + returned;
         let first_new = counts.homes.len();
         for [his, hers] in &wish.pairs {

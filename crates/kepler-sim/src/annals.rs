@@ -558,6 +558,11 @@ impl Noted {
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }
+            | Told::CraftFound { .. }
+            | Told::CraftShown { .. }
+            | Told::CraftLost { .. }
+            | Told::CraftsBrought { .. }
+            | Told::BoatsWon { .. }
             | Told::Lived { .. }
             | Told::Looked { .. }
             | Told::Deed { .. }

@@ -14,6 +14,7 @@ mod grain;
 pub mod ground;
 pub mod life;
 pub mod local;
+pub mod lode;
 pub mod sites;
 pub mod sphere;
 pub mod surface;

@@ -426,6 +426,7 @@ pub(super) mod works {
                 (Learnt(L::LeftAlone), 1),
                 (Learnt(L::Shown), 2),
             ],
+            _ => &[],
         }
     }
 }

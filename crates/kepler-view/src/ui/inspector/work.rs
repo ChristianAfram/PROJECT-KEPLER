@@ -100,6 +100,16 @@ pub fn about(kind: WorkKind) -> &'static str {
         WorkKind::Hall => {
             "The village meets, learns and trades there, so its craft and timber sell better."
         }
+        WorkKind::Kiln => {
+            "Bricks and tiles that do not burn, and jars that keep food from going bad."
+        }
+        WorkKind::DungYard => "The dung of the herd rots there and feeds the fields.",
+        WorkKind::SaltPans => "Salt keeps meat and fish through the year.",
+        WorkKind::Wells => "They reach water that a dry summer does not.",
+        WorkKind::Boatyard => "Boats that go out beyond the shallows for fish.",
+        WorkKind::CartShed => "Where there is a path, a driver takes two loads instead of one.",
+        WorkKind::Walls => "They are twice as hard to storm.",
+        WorkKind::TallyHouse => "Who owes what is written down there.",
     }
 }
 
@@ -114,6 +124,14 @@ fn good_for(kind: WorkKind) -> &'static str {
         WorkKind::Healer => "Fewer die of illness and birth",
         WorkKind::Barn => "More hay, fewer animals lost",
         WorkKind::Hall => "Craft and timber sell better",
+        WorkKind::Kiln => "Fewer fires, less food spoiled",
+        WorkKind::DungYard => "More from each field",
+        WorkKind::SaltPans => "Less of the store spoils",
+        WorkKind::Wells => "Water for the fields in dry years",
+        WorkKind::Boatyard => "Fish from beyond the shallows",
+        WorkKind::CartShed => "Two loads for every driver",
+        WorkKind::Walls => "Harder to storm",
+        WorkKind::TallyHouse => "Debts are written down",
     }
 }
 
