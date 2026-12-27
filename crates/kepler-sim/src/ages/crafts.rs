@@ -8,6 +8,10 @@
 //! ([`Told::CraftFound`]). No dice, and no craft ever asks for another craft: only need,
 //! things and neighbours decide, so the order is that of the place and its history.
 //!
+//! What they lived through before they had the things does not count towards a find: who
+//! has no path does not wish for a cart. So it is always the need that decides, and never
+//! a thing that turns up after years of need.
+//!
 //! *Shown* is a craft by a year in which loads went between the two villages, or
 //! somebody came from there to live or to marry. *Brought* is what the mother village
 //! uses when its founders go. *Lost* is it when none has stood for [`FORGOTTEN`] years:
@@ -48,6 +52,9 @@ pub const SUPPLIED: u8 = 3;
 pub const MANY_LOADS: i64 = 4;
 /// Of what is eaten, percent, so much must spoil to be a grievance.
 pub const SPOILED_PERCENT: i64 = 18;
+
+/// For a craft that wants a thing which is not there.
+pub(crate) const NEVER: u16 = u16::MAX;
 
 const KINDS: usize = WorkKind::EVERY.len();
 /// How many kinds of [`Lived`] there are.
@@ -234,6 +241,8 @@ pub struct Crafts {
     pub(crate) events: [EventId; KINDS],
     /// Years in which none has stood, by craft.
     pub(crate) idle: [u8; KINDS],
+    /// The year since which it could be made with what is at hand, [`NEVER`] if it cannot.
+    pub(crate) able: [u16; KINDS],
     /// What the planet gave it.
     pub(crate) lode: Things,
     /// That, and what else it has this year.
@@ -257,6 +266,7 @@ impl Crafts {
             known,
             events: [EventId(0); KINDS],
             idle: [0; KINDS],
+            able: [NEVER; KINDS],
             lode,
             things: lode,
             supply: [None; 2],

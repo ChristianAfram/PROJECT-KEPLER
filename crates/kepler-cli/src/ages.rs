@@ -139,7 +139,21 @@ impl Proof {
             u32::from(again.iter().any(same))
         };
         self.tried += 1;
-        self.without += comes(&cited);
+        let without = comes(&cited);
+        if without > 0 {
+            // To see what it was that they did not need.
+            let far = Far {
+                village: find.village,
+                past: Place::Counts(find.event),
+            };
+            let words = after.tell(far).map(|t| t.1).unwrap_or_default();
+            eprintln!(
+                "came all the same at {} in {}: {words}",
+                far.village,
+                year(entry.tick())
+            );
+        }
+        self.without += without;
         self.others += comes(&others);
     }
 }

@@ -5,8 +5,8 @@ use super::log::Told;
 use super::numbers::works::PEOPLE_PER_WORK;
 use super::{Counts, Lived};
 use crate::ages::crafts::{
-    Board, Crafts, FORGOTTEN, Known, MANY_LOADS, SPOILED_PERCENT, SUPPLIED, UNSHOWN, Via, Weights,
-    at_hand, usual_need,
+    Board, Crafts, FORGOTTEN, Known, MANY_LOADS, NEVER, SPOILED_PERCENT, SUPPLIED, UNSHOWN, Via,
+    Weights, at_hand, usual_need,
 };
 use crate::clock::{Tick, YEAR};
 use crate::continent::trade::LOAD_G;
@@ -210,6 +210,7 @@ impl Counts {
             let came = met.iter().rev().find(|(from, via, event)| {
                 let sent = || self.log.get(*event).map(|e| e.told);
                 *via == Via::Loads
+                    && !crafts.forgotten.contains(event)
                     && board.get(from.index()).is_some_and(|b| b.digs.has(thing))
                     && matches!(sent(), Some(Told::LoadsCame { .. }))
             });
@@ -223,6 +224,15 @@ impl Counts {
             }
         }
         crafts.things = things;
+        let year = (self.tick / YEAR) as u16;
+        for craft in WorkKind::EVERY {
+            let able = &mut crafts.able[craft as usize];
+            if at_hand(craft, things).is_none() {
+                *able = NEVER;
+            } else if *able == NEVER {
+                *able = year;
+            }
+        }
     }
 
     fn forget_crafts(&mut self, crafts: &mut Crafts) {
@@ -297,7 +307,9 @@ impl Counts {
                 };
                 seen.push((speaks[n] * 1000 / usual_need(craft), what));
             } else if speaks[n] >= UNSHOWN * need {
-                let because = because();
+                // Only what came after there was something to make it of, this year too.
+                let able = (Tick::from(crafts.able[n]) - 1) * YEAR;
+                let because = self.why_craft(craft, since[n].max(able), &crafts.forgotten);
                 let weight: i64 = because.iter().map(|s| s.weight).sum();
                 let first = because.first().filter(|_| weight >= UNSHOWN * need);
                 let Some(first) = first else {

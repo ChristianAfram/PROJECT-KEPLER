@@ -109,9 +109,21 @@ fn a_find_cites_what_was_lived_through_and_has_what_it_takes() {
         let village = &land.villages()[find.village.index()];
         let log = &counts(village).expect("nobody looks").log;
         let entry = log.get(find.event).expect("it is told");
-        let Told::CraftFound { thing, years, .. } = entry.told else {
+        let Told::CraftFound {
+            thing,
+            lived,
+            years,
+            ..
+        } = entry.told
+        else {
             panic!("no find");
         };
+        // Not after years of need that waited for a thing: what it cites decided it.
+        let weight = crafts::speaks(find.craft).iter().find(|s| s.0 == lived);
+        let (_, weight) = weight.expect("it speaks for it");
+        let rest = i64::from(years) - entry.causes().count() as i64;
+        let enough = crafts::UNSHOWN * crafts::usual_need(find.craft);
+        assert!(rest * weight < enough, "{:?} after {years}", find.craft);
         assert!(entry.causes().next().is_some() && years > 0);
         for cause in entry.causes() {
             let cause = log.get(cause).expect("it is told");
