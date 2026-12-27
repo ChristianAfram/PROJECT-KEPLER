@@ -7,6 +7,7 @@
 
 use std::cmp::Reverse;
 
+use super::kin::WED_FROM;
 use super::log::Told;
 use super::numbers::{demography as d, fever as v, migration as m, people as p};
 use super::{
@@ -376,7 +377,10 @@ impl Counts {
                 let id = next_number(&mut self.numbered);
                 let mut child = Soul::new(id, now, sex, Occupation::Child, mother.family);
                 child.mother = mother.id;
-                child.father = home.husband(&mother).map_or(NOBODY, |f| f.id);
+                let father = home.husband(&mother);
+                child.father = father.map_or(NOBODY, |f| f.id);
+                self.kin.begets(&mother);
+                father.into_iter().for_each(|f| self.kin.begets(f));
                 home.souls.push(child);
                 home.settled = false;
                 born += 1;
@@ -453,7 +457,9 @@ impl Counts {
                 {
                     chance *= d::HUNGRY_FACTOR;
                 }
-                if !dice.chance(chance) {
+                // Whoever would have their own kin looks for another next month.
+                let close = || self.are_kin([(bride_home, bride), (groom_home, groom)]);
+                if !dice.chance(chance) || close() {
                     continue;
                 }
                 let room = |host: usize, guest: usize, who: usize| {
@@ -912,7 +918,7 @@ impl Counts {
     }
 
     /// `World::newcomers`: a couple with children, or one adult.
-    fn strangers(&mut self, dice: &mut Dice, now: i32) -> Home {
+    pub(super) fn strangers(&mut self, dice: &mut Dice, now: i32) -> Home {
         let profile = self.homeland.profile();
         let couple = dice.chance(m::COUPLE_SHARE);
         let children = if couple {
@@ -923,8 +929,11 @@ impl Counts {
         let months = |years: f64| (years * 12.0) as i32;
         let age = dice.range(20.0, 34.0);
         let mut home = Home::default();
+        let mut youngest = age;
         for n in 0..1 + usize::from(couple) {
             let own = age + if n == 0 { 0.0 } else { dice.range(-3.0, 3.0) };
+            let own = own.max(f64::from(WED_FROM));
+            youngest = youngest.min(own);
             let sex = if couple && n == 0 || !couple && dice.chance(0.5) {
                 Sex::Female
             } else {
@@ -936,7 +945,7 @@ impl Counts {
             soul.wed = couple;
             home.souls.push(soul);
         }
-        let oldest = (age - 19.0).clamp(0.2, 13.5);
+        let oldest = (youngest - f64::from(WED_FROM)).min(13.5);
         for _ in 0..children {
             let born = now - months(dice.range(0.0, oldest));
             let sex = if dice.chance(0.5) {

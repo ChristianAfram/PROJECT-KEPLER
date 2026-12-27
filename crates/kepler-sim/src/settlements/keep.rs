@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::{Annals, Life, Place, Settlement, Settlements};
 use crate::clock::{MONTH, Tick};
+use crate::coarse::kin::Kin;
 use crate::coarse::look::Unwatched;
 use crate::ids::{EventId, SettlementId};
 use crate::parts::{Parts, put};
@@ -23,6 +24,8 @@ const FULL: u8 = 5;
 const LEFT: u8 = 6;
 /// Since version 2.
 const ANNALS: u8 = 7;
+/// Whose parents are elsewhere, while somebody looks.
+const KIN: u8 = 8;
 
 impl Settlement {
     pub(crate) fn write(&self) -> Vec<u8> {
@@ -37,6 +40,7 @@ impl Settlement {
             over,
             numbered,
             came,
+            kin,
             cited,
             numbers: _,
             annals,
@@ -48,6 +52,9 @@ impl Settlement {
             put(&mut out, FOUNDING, founding.as_ref());
         }
         put(&mut out, CITED, &(came, cited));
+        if *kin != Kin::default() {
+            put(&mut out, KIN, kin);
+        }
         let locale = match life {
             Life::Full(sim) => {
                 put(&mut out, FULL, sim.world());
@@ -104,6 +111,7 @@ impl Settlement {
             1 => Annals::default(),
             _ => parts.take(ANNALS)?,
         };
+        let kin = parts.find(KIN)?.unwrap_or_default();
         parts.end()?;
         let numbers: BTreeMap<Place, u32> = cited.iter().copied().zip(0..).collect();
         let settlement = Self {
@@ -117,6 +125,7 @@ impl Settlement {
             over,
             numbered,
             came,
+            kin,
             cited,
             numbers,
             annals,

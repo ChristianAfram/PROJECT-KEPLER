@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::belief::Creed;
+use super::kin::{Elders, WED_FROM};
 use super::log::{MAX_CAUSES, Told};
 use super::look::{Unwatched, given_name, surname_drawn};
 use super::numbers::{demography as d, migration as m};
@@ -134,6 +135,9 @@ pub struct Party {
     /// Grams, pence.
     pub food: i64,
     pub money: i64,
+    /// Whose children and grandchildren they are, for as long as it takes to get there.
+    #[serde(skip)]
+    pub(crate) elders: Vec<Elders>,
 }
 
 /// What left one village and founded another: the same in the books of both.
@@ -161,6 +165,12 @@ pub struct Founding {
 }
 
 impl Founding {
+    /// Of all people in a row.
+    pub(crate) fn take_elders(&mut self) -> Vec<Elders> {
+        let homes = self.homes.iter_mut();
+        homes.flat_map(|h| std::mem::take(&mut h.elders)).collect()
+    }
+
     /// In the order of their numbers in the new village.
     pub fn people(&self) -> impl Iterator<Item = &Founder> {
         self.homes.iter().flat_map(|h| &h.people)
@@ -257,6 +267,10 @@ impl Counts {
         let grown = |g: &&usize| {
             let mut souls = self.away[**g].souls.iter();
             souls.any(|s| s.age(self.months()) >= m::ADULT_AGE)
+                && self.away[**g]
+                    .souls
+                    .iter()
+                    .all(|s| s.may_settle(self.months()))
         };
         let away: Vec<usize> = (0..self.away.len()).collect();
         let away: Vec<usize> = away.iter().filter(grown).copied().collect();
@@ -344,7 +358,8 @@ impl Counts {
                 let Some(family) = home.younger_family().filter(|_| !parted[h]) else {
                     continue;
                 };
-                let fit = family.iter().all(|n| !home.souls[*n].weak);
+                let fit = |n: &usize| !home.souls[*n].weak && home.souls[*n].may_settle(now);
+                let fit = family.iter().all(fit);
                 if fit && home.may_travel(&family, now) && wish.heads + family.len() <= most {
                     wish.heads += family.len();
                     parted[h] = true;
@@ -357,7 +372,7 @@ impl Counts {
                 let home = &self.homes[*h];
                 let all: Vec<usize> = (0..home.souls.len()).collect();
                 !parted[*h]
-                    && home.souls.iter().all(|s| !s.weak)
+                    && home.souls.iter().all(|s| !s.weak && s.may_settle(now))
                     && home.works()
                     && home.may_travel(&all, now)
                     && self.is_driven(home, wish.why)
@@ -405,7 +420,7 @@ impl Counts {
                 for (n, soul) in home.souls.iter().enumerate() {
                     let age = soul.age(now);
                     let free = !soul.wed && !soul.weak && soul.sex == sex;
-                    if free && (d::MARRYING_AGES.0..=m::LONE_LEAVER_MAX_AGE).contains(&age) {
+                    if free && (WED_FROM..=m::LONE_LEAVER_MAX_AGE).contains(&age) {
                         all.push((soul.born, h, n));
                     }
                 }
@@ -418,8 +433,11 @@ impl Counts {
         for (born, h, n) in single(Sex::Male) {
             // One a home: whom the first leaves behind is not thought of twice.
             let taken = |home: usize| pairs.iter().flatten().any(|(other, _)| *other == home);
-            let suits = |(b, home, _): &(i32, usize, usize)| {
-                *home != h && !taken(*home) && (b - born).abs() <= 12 * d::MARRIAGE_AGE_GAP
+            let suits = |(b, home, her): &(i32, usize, usize)| {
+                *home != h
+                    && !taken(*home)
+                    && (b - born).abs() <= 12 * d::MARRIAGE_AGE_GAP
+                    && !self.are_kin([(h, n), (*home, *her)])
             };
             if taken(h) || !self.homes[h].may_travel(&self.homes[h].movers(n), now) {
                 continue;
@@ -635,6 +653,7 @@ impl Unwatched {
             counts.fates.end(home.house, counts.tick);
             gone += home.souls.len() as i64;
             let mut people = Vec::with_capacity(home.souls.len());
+            let elders = home.souls.iter().map(|s| counts.elders(s, who)).collect();
             for soul in &home.souls {
                 if soul.id < UNSEEN {
                     counts.fates.moved.push((soul.id, counts.tick, land));
@@ -649,6 +668,7 @@ impl Unwatched {
             let (food, money) = (home.pantry, home.purse);
             homes.push(Party {
                 people,
+                elders,
                 food,
                 money,
             });
@@ -797,7 +817,7 @@ impl Founder {
         }
     }
 
-    /// In a village where neither parent is known.
+    /// In a village where neither parent is known: see `super::kin`.
     pub(super) fn soul(&self, id: u32, land: Homeland) -> Soul {
         let trade = trade_in(land, self.trade, id as usize);
         let mut soul = Soul::new(id, self.born, self.sex, trade, self.family);

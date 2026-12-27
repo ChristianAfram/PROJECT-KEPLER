@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::found::Founding;
 use super::goods::Wares;
+use super::kin::Kin;
 use super::log::{Log, Told};
 use super::look::{Began, Unwatched};
 use super::sky::HERE;
@@ -34,6 +35,8 @@ const TRIED: u8 = 22;
 /// Only where people have ties and nobody ever looked: else the world as it was left
 /// has them.
 const BONDS: u8 = 23;
+/// Who is kin of whom, where somebody is.
+const KIN: u8 = 24;
 
 impl Unwatched {
     /// All but the world as it was left, its founding and its locale, which the
@@ -150,6 +153,7 @@ impl Counts {
             rules,
             locale: _,
             belief,
+            kin,
         } = self;
         let place = (seed, luck, homeland, tick, since, origin);
         put(out, LAND, &(place, land, sky, waters, fields, stocks));
@@ -166,6 +170,9 @@ impl Counts {
         let tried = (wares, rules);
         if tried != (&Wares::default(), &Rules::default()) {
             put(out, TRIED, &tried);
+        }
+        if *kin != Kin::default() {
+            put(out, KIN, kin);
         }
     }
 
@@ -219,6 +226,7 @@ impl Counts {
             rules,
             locale,
             belief: parts.find(BELIEF)?,
+            kin: parts.find(KIN)?.unwrap_or_default(),
         })
     }
 

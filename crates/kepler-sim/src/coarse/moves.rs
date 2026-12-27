@@ -112,7 +112,8 @@ impl Counts {
     /// Those on the road, by their place among all who are away.
     pub(crate) fn travellers(&self) -> Vec<usize> {
         let now = self.months();
-        let grown = |n: &usize| self.away[*n].is_grown(now);
+        let settles = |n: &usize| self.away[*n].souls.iter().all(|s| s.may_settle(now));
+        let grown = |n: &usize| self.away[*n].is_grown(now) && settles(n);
         (0..self.away.len()).filter(grown).collect()
     }
 
@@ -191,9 +192,10 @@ impl Counts {
             purse: party.money,
             ..Home::default()
         };
-        for person in party.people {
+        for (person, elders) in party.people.into_iter().zip(party.elders) {
             let id = self.number();
             home.souls.push(person.soul(id, self.homeland));
+            self.kin.miss(id, elders);
             let Founder {
                 who,
                 given,
@@ -267,7 +269,9 @@ impl Unwatched {
             .souls
             .iter()
             .map(|s| Founder::of(s, &names, &|n| who(counts, n)));
+        let elders = gone.souls.iter().map(|s| counts.elders(s, who)).collect();
         let party = Party {
+            elders,
             people: people.collect(),
             food: 0,
             money: gone.purse,

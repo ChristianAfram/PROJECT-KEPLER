@@ -29,6 +29,7 @@ use crate::clock::{DAY, MONTH, Tick};
 use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
 use crate::coarse::goods::Stall;
+use crate::coarse::kin::{Elders, Kin};
 use crate::coarse::log::{Entry, Told};
 use crate::coarse::look::{Unwatched, told_favour};
 use crate::coarse::moves::{Draw, Prospect, Reason};
@@ -220,6 +221,8 @@ pub struct Settlement {
     /// Who came from other settlements while nobody looked, by the id they got when
     /// somebody did.
     came: BTreeMap<u32, Who>,
+    /// Their parents and those of the founders, while somebody looks.
+    kin: Kin,
     /// Of its events that are cited from elsewhere: where each is told now, by the
     /// number it was given.
     cited: Vec<Place>,
@@ -286,6 +289,7 @@ impl Settlement {
             over: None,
             numbered: 0,
             came: BTreeMap::new(),
+            kin: Kin::default(),
             cited: Vec::new(),
             numbers: BTreeMap::new(),
             annals: Annals::default(),
@@ -317,6 +321,8 @@ impl Settlement {
         let came = far.counts.incomers();
         let came = came.filter_map(|(n, who)| Some((found.people.get(&n)?.0, who)));
         self.came.extend(came);
+        let kin = &far.counts.kin;
+        self.kin = kin.renumbered(|n| Some(found.people.get(&n)?.0));
         for place in &mut self.cited {
             if let Place::Counts(entry) = *place {
                 *place = Place::World(found.events[entry.index()]);
@@ -341,6 +347,7 @@ impl Settlement {
         self.annals.read(&self.life);
         let mut far = Unwatched::leave(sim.as_ref().clone());
         far.counts.number_from(self.numbered);
+        far.counts.kin.absent = std::mem::take(&mut self.kin.absent);
         self.life = Life::Coarse(Box::new(far));
         self.told_anew(&[]);
         true
@@ -409,7 +416,10 @@ impl Settlement {
     /// Whoever found nobody to marry at home. Nobody comes or goes while somebody looks.
     pub(crate) fn seekers(&self) -> [Vec<Seeker>; 2] {
         match &self.life {
-            Life::Coarse(far) if self.over.is_none() => far.counts.seekers(),
+            Life::Coarse(far) if self.over.is_none() => {
+                let who = names(self.id, &self.came, self.founded.as_deref());
+                far.counts.seekers(&who)
+            }
             _ => Default::default(),
         }
     }
@@ -496,12 +506,16 @@ impl Settlement {
             return None;
         };
         let event = far.counts.take_in_band(party, creed, sent, draw);
+        far.counts
+            .meet_kin(&names(self.id, &self.came, self.founded.as_deref()));
         self.cite(event)
     }
 
     pub(crate) fn wed_here(&mut self, party: Party, creed: Option<&Creed>, number: u32) {
+        let who = names(self.id, &self.came, self.founded.as_deref());
         if let Life::Coarse(far) = &mut self.life {
             far.counts.wed_here(party, creed, number);
+            far.counts.meet_kin(&who);
         }
     }
 
@@ -783,6 +797,9 @@ impl Settlement {
         );
         let mut all = blake3::Hasher::new();
         all.update(&postcard::to_stdvec(&(who, since)).expect("state serialises"));
+        if self.kin != Kin::default() {
+            all.update(&postcard::to_stdvec(&self.kin).expect("state serialises"));
+        }
         if !self.cited.is_empty() {
             all.update(&postcard::to_stdvec(&self.cited).expect("state serialises"));
         }
@@ -848,6 +865,7 @@ pub(crate) struct Settling {
     pub seed: u64,
     pub locale: Locale,
     pub founding: Arc<Founding>,
+    pub elders: Vec<Elders>,
     pub sent_by: Cited,
     /// Whether they mean something to each other, as in the village they leave.
     pub bonds: Bonds,
@@ -858,7 +876,9 @@ pub(crate) struct Settling {
 impl Settling {
     fn settle(self, id: SettlementId, threads: usize) -> Settlement {
         let by = Arc::clone(&self.founding);
-        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
+        let mut far =
+            Unwatched::founded_by(self.land, self.seed, self.locale, by, self.bonds, threads);
+        far.counts.kin.of_founders(self.elders);
         let now = self.founding.tick;
         let mut new = Settlement {
             mother: Some(self.founding.mother),
@@ -866,6 +886,11 @@ impl Settling {
             sent_by: Some(self.sent_by),
             ..Settlement::new(id, self.site, far)
         };
+        let who = names(new.id, &new.came, new.founded.as_deref());
+        if let Life::Coarse(far) = &mut new.life {
+            far.counts.meet_kin(&who);
+        }
+        drop(who);
         if !self.name.is_empty() {
             new.begin_annals(self.name, now);
         }

@@ -100,8 +100,9 @@ impl Unwatched {
         threads: usize,
     ) -> Self {
         let ground = Valley::land_in(land, seed, threads);
+        let counts = Counts::of(&founding.world(seed, (land, ground), Some(locale)));
         Self {
-            counts: Counts::of(&founding.world(seed, (land, ground), Some(locale))),
+            counts,
             left: None,
             began: Began::Founded(founding),
             bonds,

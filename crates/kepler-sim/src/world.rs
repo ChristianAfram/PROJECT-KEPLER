@@ -1142,14 +1142,15 @@ impl World {
             }
             self.enrol(child);
         }
-        if self.ties.is_some() {
+        if self.ties.is_some() || self.locale.is_some() {
             self.wed_grown(home);
         }
     }
 
     /// Whoever comes married came to it grown: nobody is younger than 19, nor was at
-    /// the birth of a child. Worlds without ties keep whom they drew: they are kept for
-    /// comparison with older versions only, and the game founds none.
+    /// the birth of a child. Worlds without ties keep whom they drew, but for the villages
+    /// of a planet: they are kept for comparison with older versions only, and the game
+    /// founds none.
     pub(crate) fn wed_grown(&mut self, home: HouseholdId) {
         const GROWN: Tick = 19 * YEAR;
         let members = self.household(home).members.clone();

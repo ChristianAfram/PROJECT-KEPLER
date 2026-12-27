@@ -102,7 +102,8 @@ struct Match {
 }
 
 impl Continent {
-    /// The first four villages. `None` if no continent has room for them.
+    /// The first four villages, where people have ties to each other. `None` if no
+    /// continent has room for them.
     pub fn new(planet: Planet) -> Option<Self> {
         Self::among(planet, WithGods::Off)
     }
@@ -120,7 +121,8 @@ impl Continent {
             ways.settle(&planet, site.id, 0);
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
-        let mut villages = Settlements::first(planet.seed, &sites, gods);
+        let villages = Settlements::first(planet.seed, &sites, gods);
+        let mut villages = villages.with_ties(Bonds::On);
         villages.rules = rules;
         let mut continent = Self {
             villages,
@@ -140,7 +142,7 @@ impl Continent {
         Some(continent)
     }
 
-    /// The same founding, with or without ties between people.
+    /// The same founding, with or without the ties between people that a planet else has.
     ///
     /// `approximate`: whoever goes to another village, to found it, to marry or to live
     /// there, brings none but those to the people of the same house.
@@ -281,7 +283,7 @@ impl Continent {
             };
             let next = SettlementId((known + new.len()) as u32);
             let founding = self.villages.send(id, wish, next, place.homeland);
-            if let Some((founding, sent_by)) = founding
+            if let Some((mut founding, sent_by)) = founding
                 && self.ways.settle(&self.planet, place.id, now)
             {
                 self.at.insert(place.id, next);
@@ -290,6 +292,7 @@ impl Continent {
                     land: place.homeland,
                     seed: self.seed_of(place.id),
                     locale: Locale::of(&place, self.planet.seed),
+                    elders: founding.take_elders(),
                     founding: Arc::new(founding),
                     sent_by,
                     bonds: self.villages.bonds(),

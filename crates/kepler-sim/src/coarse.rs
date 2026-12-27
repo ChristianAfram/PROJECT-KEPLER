@@ -27,6 +27,7 @@ pub mod found;
 pub mod goods;
 mod homes;
 mod keep;
+pub(crate) mod kin;
 pub mod log;
 pub mod look;
 pub mod moves;
@@ -59,6 +60,7 @@ use crate::world::{Land, StateHash, World};
 use belief::Belief;
 use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 pub use homes::Hearths;
+use kin::Kin;
 use log::{Log, Told};
 pub use numbers::works::Lived;
 use sky::{Day, Ground, Sky, Waters};
@@ -393,6 +395,9 @@ pub struct Counts {
     /// it is hashed apart.
     #[serde(skip)]
     belief: Option<Box<Belief>>,
+    /// Hashed apart as well: most villages of old saves have none.
+    #[serde(skip)]
+    pub(crate) kin: Kin,
 }
 
 impl Counts {
@@ -544,6 +549,7 @@ impl Counts {
             rules: Rules::default(),
             locale: world.locale,
             belief: None,
+            kin: Kin::default(),
         };
         let gods = world.gods.as_ref();
         counts.belief = gods.map(|g| Box::new(Belief::counted(world, g, origin)));
@@ -573,6 +579,17 @@ impl Counts {
             }
         }
         counts.away.sort_by_key(|g| g.since);
+        for person in world
+            .people
+            .iter()
+            .filter_map(|p| Some([p.mother?, p.father?]))
+        {
+            for parent in person.map(|p| world.person(p)) {
+                let of = [parent.mother, parent.father].map(|p| p.map_or(NOBODY, |p| p.0));
+                counts.kin.know(parent.id.0, of);
+            }
+        }
+        counts.forget_lines();
         counts.recount(true);
         counts.census.opening = counts.heads();
         counts.census.opening_away = counts.heads_away();
@@ -697,6 +714,9 @@ impl Counts {
         }
         if self.wares != Wares::default() {
             bytes = postcard::to_extend(&self.wares, bytes).expect("state serialises");
+        }
+        if self.kin != Kin::default() {
+            bytes = postcard::to_extend(&self.kin, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -828,6 +848,7 @@ impl Counts {
     }
 
     fn close_year(&mut self) {
+        self.forget_lines();
         let year = std::mem::take(&mut self.year);
         let kg = |grams: i64| (grams / 1000) as u32;
         let life = [self.origin];

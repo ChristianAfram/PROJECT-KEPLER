@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::belief::Creed;
 use super::found::{Founder, Party};
+use super::kin::{Forebears, are_kin};
 use super::log::Told;
 use super::look::Unwatched;
 use super::numbers::{demography as d, migration as m};
@@ -35,19 +36,21 @@ pub(crate) struct Seeker {
     pub born: i32,
     /// Whether two could live here.
     pub has_room: bool,
+    pub kin: Forebears,
 }
 
 impl Seeker {
     pub fn suits(&self, other: &Self) -> bool {
         (self.born - other.born).abs() <= 12 * d::MARRIAGE_AGE_GAP
             && (self.has_room || other.has_room)
+            && !are_kin(&self.kin, &other.kin)
     }
 }
 
 impl Counts {
     /// Women and men, the eldest first, who are left when all who suit each other here
     /// are taken as promised.
-    pub(crate) fn seekers(&self) -> [Vec<Seeker>; 2] {
+    pub(crate) fn seekers(&self, who: &dyn Fn(&Self, u32) -> Who) -> [Vec<Seeker>; 2] {
         let now = self.months();
         let plots = self.free_plots() > 0;
         let mut single: [Vec<(Seeker, usize)>; 2] = [Vec::new(), Vec::new()];
@@ -65,6 +68,7 @@ impl Counts {
                         number: soul.id,
                         born: soul.born,
                         has_room: plots || roof,
+                        kin: self.forebears_known_as(soul, who),
                     };
                     single[usize::from(soul.sex == Sex::Male)].push((seeker, h));
                 }
@@ -101,11 +105,9 @@ impl Counts {
             self.tell(Told::WedHere { heads: came, first }, &life);
         }
         if came > 0 || self.rules.moves && !self.incomers.is_empty() {
-            let here: std::collections::BTreeSet<u32> = self.numbers().collect();
-            let away = self.away.iter().flat_map(|g| &g.souls);
-            let away: std::collections::BTreeSet<u32> = away.map(|s| s.id).collect();
-            self.incomers
-                .retain(|n, _| here.contains(n) || away.contains(n));
+            // Who is dead is still known as the parent they were.
+            let known = self.on_record();
+            self.incomers.retain(|n, _| known.contains(n));
         }
         if went + came > 0 {
             self.forget_empty_homes();
@@ -125,9 +127,10 @@ impl Counts {
             purse: party.money,
             ..Home::default()
         };
-        for person in party.people {
+        for (person, elders) in party.people.into_iter().zip(party.elders) {
             let id = self.number();
             guest.souls.push(person.soul(id, self.homeland));
+            self.kin.miss(id, elders);
             self.census.received += 1;
             self.moves.come(1, true);
             let Founder {
@@ -181,8 +184,10 @@ impl Unwatched {
         counts.moves.gone(people.len() as i64);
         counts.food.sent += gone.pantry;
         counts.money.sent += gone.purse;
+        let elders = gone.souls.iter().map(|s| counts.elders(s, who)).collect();
         let party = Party {
             people,
+            elders,
             food: gone.pantry,
             money: gone.purse,
         };
