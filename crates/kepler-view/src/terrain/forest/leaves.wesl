@@ -302,7 +302,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
 struct Texel { colour: vec4<f32>, layer: f32, kind: f32 }
 
 // The scan under a fragment; discards what the leaves leave open.
-fn texel(uv: vec2<f32>, packed: f32) -> Texel {
+fn texel(uv: vec2<f32>, packed: f32, world: vec3<f32>) -> Texel {
     let all = floor(packed + 0.5);
     let kind = floor(all / LAYERS);
     let layer = i32(all - LAYERS * kind);
@@ -332,6 +332,14 @@ fn texel(uv: vec2<f32>, packed: f32) -> Texel {
             let from_level = select(2.0, 0.0, thin);
             cut = mix(select(0.5, 0.42, thin), clamp(grain, 0.04, 0.96),
                 smoothstep(from_level, from_level + 1.0, level));
+            // A card seen on its edge would be a stroke in the air. Not for shadows,
+            // whose view has no perspective, nor for leaves lying on the ground.
+            if kind != LITTER && view.clip_from_view[3][3] == 0.0 {
+                let face = cross(dpdx(world), dpdy(world));
+                let sight = view.world_position - world;
+                let open = abs(dot(face, sight)) / max(length(face) * length(sight), 1e-12);
+                out.colour.a *= smoothstep(0.03, 0.2, open);
+            }
         }
     }
     if kind != WOOD && out.colour.a < cut {
@@ -346,7 +354,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     @if(VISIBILITY_RANGE_DITHER) {
         visibility_range_dither(in.position, in.visibility_range_dither);
     }
-    let found = texel(in.uv, in.uv_b.x);
+    let found = texel(in.uv, in.uv_b.x, in.world_position.xyz);
     var out: FragmentOutput;
     @if(NORMAL_PREPASS) {
         out.normal = vec4(normalize(in.world_normal) * 0.5 + 0.5, 1.0);
@@ -368,7 +376,7 @@ fn fragment(in: VertexOutput) {
     @if(VISIBILITY_RANGE_DITHER) {
         visibility_range_dither(in.position, in.visibility_range_dither);
     }
-    let found = texel(in.uv, in.uv_b.x);
+    let found = texel(in.uv, in.uv_b.x, in.world_position.xyz);
 }
 
 // The normal of bark, turned by the slope of its height, which is in the scan's
@@ -394,7 +402,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     @if(VISIBILITY_RANGE_DITHER) {
         visibility_range_dither(in.position, in.visibility_range_dither);
     }
-    let found = texel(in.uv, in.uv_b.x);
+    let found = texel(in.uv, in.uv_b.x, in.world_position.xyz);
     var pbr = pbr_input_from_standard_material(in, is_front);
     let pictured = found.kind == PICTURE || found.kind == PICTURE_EVERGREEN;
     let wood = found.kind == WOOD;

@@ -1,0 +1,8 @@
+tr4_oak5 --years 5 --month 6 --hour 15 --distance 12 --pitch 2 --at 159,-63 --quality high
+tr4_oak45 --years 5 --month 6 --hour 10 --distance 45 --pitch 5 --at 159,-63 --turn 90 --quality high
+tr4_oak150 --years 5 --month 6 --hour 12 --distance 150 --pitch 6 --at 159,-63 --quality high
+tr4_edge --years 5 --month 6 --hour 12 --distance 130 --pitch 4 --at 690,970 --quality high
+tr4_birchoct --years 5 --month 10 --hour 15 --distance 32 --pitch 6 --at 1232,224 --quality high
+tr4_oakjan --years 4 --month 1 --day 12 --hour 12 --distance 50 --pitch 5 --at 159,-63 --turn 90 --quality high
+tr4_desert --years 3 --month 6 --hour 10 --land desert --distance 60 --pitch 6 --at 139,340 --quality high
+tr4_snow --years 3 --month 7 --hour 10 --land snow --distance 60 --pitch 5 --at -1550,-790 --quality high
