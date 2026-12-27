@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR, is_due, next_due};
+use crate::coarse::kin::WED_FROM;
 use crate::commands::{HeldWeather, LoggedCommand, Powers, Recent};
 use crate::customs::{Customs, Tradition};
 use crate::dice::Dice;
@@ -1152,17 +1153,22 @@ impl World {
     /// of a planet: they are kept for comparison with older versions only, and the game
     /// founds none.
     pub(crate) fn wed_grown(&mut self, home: HouseholdId) {
-        const GROWN: Tick = 19 * YEAR;
+        const GROWN: Tick = WED_FROM as Tick * YEAR;
         let members = self.household(home).members.clone();
         let of_couple = |p: &PersonId| self.person(*p).partner.is_some();
-        let (couple, children): (Vec<PersonId>, Vec<PersonId>) =
+        let (couple, others): (Vec<PersonId>, Vec<PersonId>) =
             members.into_iter().partition(of_couple);
         for p in &couple {
             let born = &mut self.people[p.index()].born;
             *born = (*born).min(self.tick - GROWN);
         }
-        let youngest = couple.iter().map(|p| self.person(*p).born).max();
-        for p in children {
+        // The old and other kin may live under the same roof.
+        for p in others {
+            let Person { mother, father, .. } = self.person(p);
+            let parents = couple
+                .iter()
+                .filter(|c| [*mother, *father].contains(&Some(**c)));
+            let youngest = parents.map(|p| self.person(*p).born).max();
             let born = &mut self.people[p.index()].born;
             *born = youngest.map_or(*born, |y| (*born).max(y + GROWN));
         }

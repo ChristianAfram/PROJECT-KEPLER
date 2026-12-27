@@ -350,6 +350,8 @@ impl Counts {
 
     fn births(&mut self, dice: &mut Dice, now: i32) {
         let mut born = 0;
+        // As in `demography::births`.
+        let least = if self.locale.is_some() { WED_FROM } else { 0 };
         for home in &mut self.homes {
             for n in 0..home.souls.len() {
                 let mother = &home.souls[n];
@@ -360,6 +362,10 @@ impl Counts {
                     continue;
                 }
                 let mother = *mother;
+                let young = |s: &Soul| s.age(now) < least;
+                if young(&mother) || home.husband(&mother).is_some_and(young) {
+                    continue;
+                }
                 let odds = fertility(
                     mother.age(now),
                     i32::from(mother.hunger),

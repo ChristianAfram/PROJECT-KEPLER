@@ -22,7 +22,8 @@ pub(crate) type Elders = [Option<Who>; 6];
 /// Those of this village by the numbers they have in the counts.
 const HERE: SettlementId = SettlementId(u32::MAX);
 
-/// Youngest age at which somebody comes to live elsewhere married, or has had a child.
+/// Youngest age at which somebody comes to live elsewhere married, or has a child: in
+/// the villages of a planet always, elsewhere before they came.
 pub(crate) const WED_FROM: i32 = 19;
 
 /// What the souls themselves do not say of their descent.
@@ -254,15 +255,37 @@ mod tests {
         let mut now = Continent::new(Planet::new(7)).expect("room for four villages");
         let mut register = Register::default();
         let mut before: BTreeSet<Who> = BTreeSet::new();
-        let (mut watched, mut weddings) = (0, 0);
+        // Who lived in which village a year ago, and when everybody was born.
+        let mut lived: BTreeSet<(SettlementId, Who)> = BTreeSet::new();
+        let mut born: BTreeMap<Who, i32> = BTreeMap::new();
+        let (mut watched, mut weddings, mut arrived, mut births) = (0, 0, 0, 0);
         while watched < 100 {
             now.advance_years(1, 4);
             let full = now.living().count() >= 50;
             watched += i32::from(full || watched > 0);
             let mut wed: BTreeSet<Who> = BTreeSet::new();
+            let mut living = BTreeSet::new();
             for village in now.villages() {
                 let counts = village.counted().expect("nobody looks");
                 register.read(village, counts);
+                for soul in counts.everybody() {
+                    let who = village.who(soul.id);
+                    living.insert((village.id, who));
+                    let new = born.insert(who, soul.born).is_none();
+                    let [_, mother, father, ..] = register.forebears(who);
+                    for parent in [mother, father].into_iter().flatten().filter(|_| new) {
+                        // Who died before the first look has no age here.
+                        let Some(then) = born.get(&parent) else {
+                            continue;
+                        };
+                        births += 1;
+                        let age = (soul.born - then).div_euclid(12);
+                        assert!(
+                            age >= WED_FROM,
+                            "{parent:?} was {age} when {who:?} was born"
+                        );
+                    }
+                }
                 for soul in counts.everybody() {
                     let who = village.who(soul.id);
                     let known = counts.forebears_known_as(soul, &|_, n| village.who(n));
@@ -276,7 +299,10 @@ mod tests {
                     let ages = couple.map(|s| s.age(month));
                     let who = couple.map(|s| village.who(s.id));
                     assert!(ages.iter().all(|a| *a >= 18), "{who:?} are {ages:?}");
-                    if begun {
+                    // Both new to this village: they came to it married.
+                    let both = who.iter().all(|w| !lived.contains(&(village.id, *w)));
+                    arrived += i32::from(both && !lived.is_empty());
+                    if begun || both {
                         assert!(ages.iter().all(|a| *a >= WED_FROM), "{who:?} are {ages:?}");
                     }
                     wed.extend(who);
@@ -291,8 +317,10 @@ mod tests {
                 }
             }
             before = wed;
+            lived = living;
         }
-        assert!(weddings > 1000, "{weddings}");
+        println!("{weddings} weddings, {arrived} couples arrived, {births} parents of children");
+        assert!(weddings > 1000 && arrived > 1000 && births > 10_000);
     }
 
     #[test]

@@ -201,25 +201,25 @@ fn how_time_is_cut_up_and_on_how_many_threads_never_matters() {
 fn a_village_with_gods_founds_villages_that_believe() {
     let land = Continent::among(Planet::new(1), WithGods::On);
     let mut now = land.expect("room for four villages");
-    let mut before = now.clone();
-    while now.villages().len() < 6 {
-        before.clone_from(&now);
-        now.advance_months(12, 4);
-        assert!(now.tick() < 300 * YEAR, "none founded in 300 years");
-    }
-    assert_eq!(now.audit(), NOTHING);
     let belief = |v: &Settlement| match &v.life {
         Life::Coarse(far) => far.counts.belief().expect("gods").clone(),
         Life::Full(_) => panic!("nobody looks"),
     };
-    for daughter in &now.villages()[4..] {
-        let mother = daughter.mother.expect("a mother");
-        let (theirs, own) = (belief(&before.villages()[mother.index()]), belief(daughter));
-        for god in God::ALL {
-            let (was, is) = (theirs.of(god).trust.mean(), own.of(god).trust.mean());
-            assert!((was - is).abs() < 120.0, "{god}: {was} and {is}");
+    while now.villages().len() < 6 {
+        let before = now.clone();
+        now.advance_months(12, 4);
+        assert!(now.tick() < 300 * YEAR, "none founded in 300 years");
+        // Each in the year of its founding: what befalls it later is its own.
+        for daughter in &now.villages()[before.villages().len()..] {
+            let mother = daughter.mother.expect("a mother");
+            let (theirs, own) = (belief(&before.villages()[mother.index()]), belief(daughter));
+            for god in God::ALL {
+                let (was, is) = (theirs.of(god).trust.mean(), own.of(god).trust.mean());
+                assert!((was - is).abs() < 120.0, "{god}: {was} and {is}");
+            }
         }
     }
+    assert_eq!(now.audit(), NOTHING);
     let id = now.villages()[4].id;
     assert!(now.apply(Order::Look(id)));
     assert_eq!(now.audit(), NOTHING);

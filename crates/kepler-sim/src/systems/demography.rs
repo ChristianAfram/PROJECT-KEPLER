@@ -21,7 +21,8 @@
 //!   Causes: `origin`, plus `agriculture.last_sowing`, or the last season of the
 //!   living, if that made one of its people of someone who would have become
 //!   something else.
-//! - Births. Women 18-42 with a living, resident partner in the same household:
+//! - Births. Women 18-42 (on a planet both parents 19 or older) with a living, resident
+//!   partner in the same household:
 //!   about 1 in 50 a month at best, falling with age over 32, with hunger (from
 //!   100, zero from 500) and with health under 500; none within 20 months of the
 //!   last birth. Causes: `married` or, if none, `origin`.
@@ -42,6 +43,7 @@
 use std::cmp::Reverse;
 
 use crate::clock::{MONTH, Tick};
+use crate::coarse::kin::WED_FROM;
 use crate::dice::Dice;
 use crate::events::{DeathReason, EventKind};
 use crate::homeland::Living;
@@ -370,6 +372,10 @@ fn births(world: &mut World, dice: &mut Dice) {
         }) else {
             continue;
         };
+        let young = |p: &Person| p.age(world.tick) < WED_FROM;
+        if world.locale.is_some() && (young(mother) || young(world.person(father))) {
+            continue;
+        }
         let fed = hunger_fertility(mother.hunger);
         let well = health_fertility(mother.health);
         let chance = BIRTH_CHANCE * age_fertility(mother.age(world.tick)) * fed * well;
