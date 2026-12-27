@@ -627,7 +627,7 @@ mod tests {
 
         fn of(&self, shown: f32) -> f32 {
             let part = self.grading.midtones;
-            ((shown * part.gain).powf(1.0 / part.gamma) / 0.18).log2()
+            ((shown * part.gain + part.lift).powf(1.0 / part.gamma) / 0.18).log2()
         }
     }
 

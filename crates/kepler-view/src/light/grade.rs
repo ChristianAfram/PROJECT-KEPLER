@@ -53,9 +53,12 @@ const CONTRAST: f32 = 1.16;
 /// More while the sun is low: there is less between its light and the shade.
 const LOW_SUN_CONTRAST: f32 = 0.04;
 /// More in rain, whose wet shows its darks.
-const RAIN_CONTRAST: f32 = 0.08;
+const RAIN_CONTRAST: f32 = 0.04;
 /// The brightness that contrast leaves alone: a grey card in the light.
 const PIVOT: f32 = 0.20;
+/// Stray light in the lens on a bright day: dark cloth in the shade keeps its
+/// folds. A low sun and the night have none, their black is meant.
+const VEIL: f32 = 0.003;
 /// Steps by which rain is shown darker than a dry grey sky.
 const RAIN_EV: f32 = 0.55;
 /// Colour after the tone curve, which washes it out: by day, under grey sky, in
@@ -153,9 +156,11 @@ fn adapt(
 pub fn grade(look: &Look, wet: f32) -> ColorGrading {
     let grey = look.grey * look.day;
     let power = CONTRAST + LOW_SUN_CONTRAST * look.golden + RAIN_CONTRAST * wet;
+    let veil = VEIL * look.day * (1.0 - look.golden);
     let section = ColorGradingSection {
         gamma: 1.0 / power,
-        gain: PIVOT.powf(1.0 / power - 1.0),
+        gain: (PIVOT.powf(1.0 / power) - veil) / PIVOT,
+        lift: veil,
         ..default()
     };
     let colour = COLOUR_NIGHT.lerp(COLOUR_DAY.lerp(COLOUR_GREY, grey), look.day);
@@ -198,7 +203,8 @@ mod tests {
 
     /// What becomes of a brightness before the tone curve.
     fn graded(grading: &ColorGrading, v: f32) -> f32 {
-        (v * grading.midtones.gain).powf(1.0 / grading.midtones.gamma)
+        let section = &grading.midtones;
+        (v * section.gain + section.lift).powf(1.0 / section.gamma)
     }
 
     #[test]

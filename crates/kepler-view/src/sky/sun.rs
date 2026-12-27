@@ -48,7 +48,7 @@ const NIGHT_FILL: f32 = 2.2;
 /// worked out: an eye used to golden light sees the shade bluer than it is.
 const LOW_SUN_FILL: f32 = 320.0;
 /// The same under a high sun, so that a face turned from it is still a face.
-const HIGH_SUN_FILL: f32 = 800.0;
+const HIGH_SUN_FILL: f32 = 2_400.0;
 /// Noon a touch cooler than it is. The light on open ground comes out neutral, but
 /// the scanned soil is brown and fills half the picture.
 const NOON: Vec3 = Vec3::new(0.94, 1.0, 1.08);
