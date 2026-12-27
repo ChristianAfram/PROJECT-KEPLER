@@ -1,0 +1,112 @@
+diff --git a/crates/kepler-cli/src/many.rs b/crates/kepler-cli/src/many.rs
+index dca77a4..4f50094 100644
+--- a/crates/kepler-cli/src/many.rs
++++ b/crates/kepler-cli/src/many.rs
+@@ -95,6 +95,10 @@ pub fn world(years: i64, seed: u64, threads: u32, gods: WithGods) -> Result<Repo
+         }
+     }
+     let wall = started.elapsed().as_secs_f64();
++    for (name, l) in ["outside", "pass", "loads", "ways", "wed", "told+turns", "year", "settle", "matches", "x"].iter().zip(kepler_sim::continent::LAPS.lock().unwrap().1) {
++        println!("{name}: wall {:.2} main cpu {:.2}", l[0], l[1]);
++    }
++    println!("weddings {:?} rounds {:?}", kepler_sim::continent::ROUNDS, kepler_sim::continent::SPLIT);
+     let (peak_kb, cpu) = (peak_kb(), cpu_seconds());
+     let cpu = cpu.zip(cpu_before).map(|(all, before)| all - before);
+ 
+diff --git a/crates/kepler-sim/src/continent.rs b/crates/kepler-sim/src/continent.rs
+index 22a89b2..6d22588 100644
+--- a/crates/kepler-sim/src/continent.rs
++++ b/crates/kepler-sim/src/continent.rs
+@@ -171,11 +171,14 @@ impl Continent {
+     pub fn advance_months(&mut self, months: u32, threads: usize) {
+         let mut crew = crew(threads);
+         // Who goes at the turn of a year settles down while the others live on.
++        lap(0);
+         let mut new = Vec::new();
+         for _ in 0..months {
+             let coming = std::mem::take(&mut new);
+             let seen = self.villages.advance_and_see(&mut crew, coming, Store::of);
++            lap(1);
+             self.send_loads(&mut crew, seen);
++            lap(2);
+             if self.villages.rules.moves {
+                 self.find_places();
+             }
+@@ -186,11 +189,15 @@ impl Continent {
+                 }
+             }
+             if self.tick() % YEAR == 0 {
++                lap(9);
+                 self.turn_ways();
++                lap(3);
+                 new = self.turn_of_the_year(&mut crew);
++                lap(6);
+             }
+         }
+         self.villages.settle(new, &mut crew);
++        lap(7);
+     }
+ 
+     pub fn advance_years(&mut self, years: u32, threads: usize) {
+@@ -201,9 +208,11 @@ impl Continent {
+     fn turn_of_the_year(&mut self, crew: &mut Crew) -> Vec<Settling> {
+         let now = self.tick();
+         self.marry_between(crew);
++        lap(5);
+         // Whatever one village does here leaves the others as they are, but for the
+         // place that is taken or free again.
+         let turns = self.villages.see(crew, Settlement::turn);
++        lap(5);
+         let known = turns.len();
+         let mut new = Vec::new();
+         for (n, turn) in turns.into_iter().enumerate() {
+@@ -249,6 +258,7 @@ impl Continent {
+     /// two, else he to her.
+     fn marry_between(&mut self, crew: &mut Crew) {
+         let matches = self.find_matches(crew);
++        lap(8);
+         let wed = self.villages.pairwise(
+             crew,
+             matches.iter().map(|m| (m.from, m.to)).collect(),
+@@ -262,6 +272,8 @@ impl Continent {
+                 false
+             },
+         );
++        lap(4);
++        ROUNDS.fetch_add(matches.len() as u64, std::sync::atomic::Ordering::Relaxed);
+         let mut moved = vec![(0u16, 0u16); self.villages().len()];
+         for (m, _) in matches
+             .iter()
+@@ -451,3 +463,20 @@ fn place_for<'p>(
+     })
+     .map(|f| f.site)
+ }
++
++pub static LAPS: std::sync::Mutex<(Option<(std::time::Instant, u64)>, [[f64; 2]; 10])> =
++    std::sync::Mutex::new((None, [[0.0; 2]; 10]));
++pub fn lap(n: usize) {
++    let mut l = LAPS.lock().unwrap();
++    let cpu: u64 = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap()
++        .split(' ').next().unwrap().parse().unwrap();
++    let now = std::time::Instant::now();
++    if let Some((w, c)) = l.0 {
++        l.1[n][0] += (now - w).as_secs_f64();
++        l.1[n][1] += (cpu - c) as f64 / 1e9;
++    }
++    l.0 = Some((now, cpu));
++}
++
++pub static ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub static SPLIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+diff --git a/crates/kepler-sim/src/settlements.rs b/crates/kepler-sim/src/settlements.rs
+index dc489d1..5625e66 100644
+--- a/crates/kepler-sim/src/settlements.rs
++++ b/crates/kepler-sim/src/settlements.rs
+@@ -1216,6 +1216,7 @@ impl Settlements {
+         }
+         let mut done: Vec<Option<R>> = Vec::new();
+         done.resize_with(pairs.len(), || None);
++        crate::continent::SPLIT.fetch_add(rounds.len() as u64, std::sync::atomic::Ordering::Relaxed);
+         for round in rounds {
+             let mut all: Vec<_> = self.all.iter_mut().map(Some).collect();
+             let tasks = round.iter().filter_map(|n| {
