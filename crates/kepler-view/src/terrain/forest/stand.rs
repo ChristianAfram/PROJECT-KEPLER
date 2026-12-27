@@ -5,14 +5,17 @@
 use std::collections::HashMap;
 
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use kepler_sim::valley::Valley;
 
 use super::impostor::Picture;
 use super::material::Greenery;
 use super::tree::{LODS, Variant};
 use super::{Planted, Stock, Tree, range};
 use super::{impostor, tree};
+use crate::bridge::Timeline;
 use crate::camera::MainCamera;
 use crate::moving::OfLand;
 use crate::space;
@@ -28,6 +31,9 @@ const LATE_M: f32 = 90.0;
 const JUMPED_M: f32 = 120.0;
 /// Entities brought per frame after the first fill, at least one cell.
 const PER_FRAME: usize = 400;
+/// Fallen leaves are laid this far from the eye, metres, in so many cells a frame.
+const LITTER_M: f32 = 110.0;
+const LITTER_CELLS: usize = 3;
 
 /// The square of far pictures an entity draws.
 #[derive(Component)]
@@ -49,12 +55,15 @@ type Cell = (i32, i32);
 
 #[derive(Resource)]
 pub(super) struct Woods {
-    /// Meshes of each variant, nearest level first, without the picture.
-    levels: Vec<(Variant, Vec<Handle<Mesh>>)>,
+    /// Meshes of each variant, nearest level first, without the picture, and how
+    /// wide it drops its leaves.
+    levels: Vec<(Variant, Vec<Handle<Mesh>>, f32)>,
     /// Where the levels give way in this land.
     changes: [(f32, f32); LODS],
     cells: HashMap<Cell, Vec<Plant>>,
     standing: HashMap<(Cell, usize), Vec<Entity>>,
+    /// The fallen leaves of a cell, `None` where nothing sheds any.
+    littered: HashMap<Cell, Option<Entity>>,
     /// Where the eye was when plants were last brought.
     seen_from: Option<Vec3>,
     /// The visit its plants are of.
@@ -101,7 +110,7 @@ impl Woods {
                 let of = (0..levels_of(v))
                     .map(|lod| meshes.add(tree::mesh(grown, lod).build()))
                     .collect();
-                (v, of)
+                (v, of, grown.litter)
             })
             .collect();
         Self {
@@ -109,6 +118,7 @@ impl Woods {
             changes,
             cells: sorted(plants, CELL_M),
             standing: HashMap::new(),
+            littered: HashMap::new(),
             seen_from: None,
             of: OfLand::default(),
         }
@@ -126,6 +136,9 @@ impl Woods {
             for entity in self.standing.remove(&(cell, lod)).into_iter().flatten() {
                 commands.entity(entity).despawn();
             }
+        }
+        if let Some(Some(entity)) = self.littered.remove(&cell) {
+            commands.entity(entity).despawn();
         }
         self.cells.insert(cell, plants);
     }
@@ -200,7 +213,7 @@ pub(super) fn stream(
         let entities: Vec<_> = woods.cells[&cell]
             .iter()
             .filter_map(|plant| {
-                let (_, of) = woods.levels.iter().find(|l| l.0 == plant.variant)?;
+                let (_, of, _) = woods.levels.iter().find(|l| l.0 == plant.variant)?;
                 let mesh = of.get(lod)?;
                 let entity = commands.spawn((
                     Mesh3d(mesh.clone()),
@@ -215,6 +228,82 @@ pub(super) fn stream(
         left = left.saturating_sub(entities.len());
         woods.standing.insert((cell, lod), entities);
     }
+}
+
+/// Lay the leaves that the trees of the nearest cells have dropped on the ground
+/// as it lies there, a mesh for each cell; the shader shows them in their season.
+pub(super) fn litter(
+    mut commands: Commands,
+    camera: Single<&Transform, With<MainCamera>>,
+    timeline: Res<Timeline>,
+    planted: Res<Planted>,
+    mut woods: ResMut<Woods>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let eye = camera.translation;
+    let woods = &mut *woods;
+    let cells = &woods.cells;
+    woods.littered.retain(|cell, entity| {
+        let stays = gap(eye, *cell, &cells[cell]) < LITTER_M + LATE_M;
+        if !stays && let Some(entity) = entity {
+            commands.entity(*entity).despawn();
+        }
+        stays
+    });
+    let valley = timeline.valley();
+    let mut left = LITTER_CELLS;
+    for (&cell, plants) in cells {
+        if left == 0 {
+            break;
+        }
+        if woods.littered.contains_key(&cell) || gap(eye, cell, plants) > LITTER_M {
+            continue;
+        }
+        let of = |plant: &Plant| {
+            let level = woods.levels.iter().find(|l| l.0 == plant.variant);
+            level.map_or(0.0, |l| l.2) * plant.transform.scale.x
+        };
+        let wood = fallen(valley, cell, plants, of);
+        let entity = (!wood.0.is_empty()).then(|| {
+            left -= 1;
+            let range = VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: (LITTER_M - 15.0)..LITTER_M,
+                use_aabb: false,
+            };
+            let parts = (
+                Mesh3d(meshes.add(wood.0.build())),
+                MeshMaterial3d(planted.0.clone()),
+                Transform::from_translation(wood.1),
+                range,
+                NotShadowCaster,
+                woods.of,
+            );
+            commands.spawn(parts).id()
+        });
+        woods.littered.insert(cell, entity);
+    }
+}
+
+/// The scatters of one cell, and where its mesh stands.
+fn fallen(
+    valley: &Valley,
+    cell: Cell,
+    plants: &[Plant],
+    radius: impl Fn(&Plant) -> f32,
+) -> (tree::Wood, Vec3) {
+    let ground = |at: Vec2| space::height(valley, Vec3::new(at.x, 0.0, at.y));
+    let middle = (Vec2::new(cell.0 as f32, cell.1 as f32) + 0.5) * CELL_M;
+    let origin = Vec3::new(middle.x, ground(middle), middle.y);
+    let mut out = tree::Wood::default();
+    for plant in plants {
+        let wide = radius(plant);
+        if wide > 0.0 {
+            let foot = plant.transform.translation - origin;
+            out.litter(foot, wide, |at| ground(at + middle) - origin.y);
+        }
+    }
+    (out, origin)
 }
 
 /// The far pictures of all plants, a tile at a time. They are always there; the
@@ -286,7 +375,7 @@ pub(super) fn width(tree: &Tree) -> f32 {
 const LEAN: f32 = 0.11;
 
 /// Where and how a tree stands.
-pub(super) fn placed(valley: &kepler_sim::valley::Valley, tree: &Tree) -> Plant {
+pub(super) fn placed(valley: &Valley, tree: &Tree) -> Plant {
     let wide = width(tree);
     let at = space::ground(valley, tree.at) - Vec3::Y * 0.05;
     // Few grow quite upright.
@@ -309,7 +398,6 @@ pub(super) fn placed(valley: &kepler_sim::valley::Valley, tree: &Tree) -> Plant 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kepler_sim::valley::Valley;
 
     #[test]
     fn every_level_stands_wherever_it_can_be_seen() {

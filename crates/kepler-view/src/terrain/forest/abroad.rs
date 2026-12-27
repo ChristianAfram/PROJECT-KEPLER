@@ -7,8 +7,8 @@ use std::f32::consts::TAU;
 use bevy::prelude::*;
 
 use super::tree::{
-    BROADLEAF, Card, Crown, EVERGREEN, Rng, Skeleton, Species, Variant, bare, conifer, crowned,
-    curve, layer, shrub, spire, stump, tapered,
+    BROADLEAF, Card, Crown, EVERGREEN, Rng, Skeleton, Species, Variant, bare, beech, birch,
+    conifer, crowned, curve, layer, oak, shrub, spire, stump, tapered,
 };
 
 /// Slots of the desert's array.
@@ -22,26 +22,16 @@ mod desert {
     pub const DATES: u8 = 7;
 }
 
-/// Slots of the woods' array.
-mod woods {
-    pub const BIRCH: [u8; 2] = [0, 1];
-    pub const ASPEN: u8 = 2;
-    pub const BIRCH_BARK: u8 = 3;
-    pub const BILBERRY: u8 = 4;
-}
+/// A slot of the woods' array that the valley's has otherwise.
+const BILBERRY: u8 = 4;
 
 /// Slots of the snow land's array.
 mod snow {
     pub const DWARF_BIRCH: u8 = 0;
     pub const WILLOW: u8 = 1;
     pub const JUNIPER: u8 = 2;
-    pub const BIRCH_BARK: u8 = 3;
     pub const HEATH: u8 = 4;
-    pub const BIRCH: u8 = 6;
 }
-
-/// Cards of its own that a shrub keeps at the middle and the far level.
-const SHRUB_FAR: [(usize, f32); 2] = [(3, 1.5), (10, 2.5)];
 
 /// How a date palm is built.
 struct Palm {
@@ -99,7 +89,7 @@ fn palm(rng: &mut Rng, p: &Palm) -> Skeleton {
     let mut tree = bare(Species::Palm, EVERGREEN, desert::FRONDS, green, 0.0);
     tree.trunk_bark = desert::PALM_BARK;
     tree.far = Some([(1, 1.05), (2, 1.3)]);
-    tree.cover = 0.5;
+    tree.cover = 0.22;
     let head = trunk_of_a_palm(rng, p, &mut tree);
     for i in 0..p.fronds {
         let t = (i as f32 + rng.within(0.2, 0.8)) / p.fronds as f32;
@@ -110,7 +100,7 @@ fn palm(rng: &mut Rng, p: &Palm) -> Skeleton {
         let long = p.length * rng.within(0.8, 1.12);
         let along = (out * rise.cos() + Vec3::Y * rise.sin()) * long;
         let light = 1.0 - 0.3 * t + rng.within(-0.1, 0.05);
-        let mut leaf = blade(rng, head + out * 0.15, along, long * 0.22, light);
+        let mut leaf = blade(rng, head + out * 0.15, along, long * 0.2, light);
         leaf.droop = long * (0.12 + 0.34 * t);
         tree.cards.push(leaf);
     }
@@ -169,9 +159,7 @@ fn low(
 ) -> Skeleton {
     let tree = bare(species, kind, [leaves; 2], Vec3::splat(bark), 0.05);
     let mut tree = shrub(rng, height, spread, 0.0, cards, tree);
-    if kind == EVERGREEN {
-        tree.far = Some(SHRUB_FAR);
-    }
+    tree.own_cards = true;
     tree
 }
 
@@ -194,29 +182,21 @@ fn fallen(rng: &mut Rng) -> Skeleton {
     tree
 }
 
-fn birch(rng: &mut Rng, c: &Crown, leaves: u8, bark: u8) -> Skeleton {
-    let white = Vec3::splat(1.0);
-    let mut tree = bare(Species::Birch, BROADLEAF, [leaves; 2], white, 0.03);
-    tree.trunk_bark = bark;
-    tree.cover = 0.5;
-    crowned(rng, c, tree)
-}
-
 pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
     use Variant as V;
     #[rustfmt::skip]
-    let crown = |height, spread, base, trunk, lobes, cards, leaf, flat| Crown {
-        height, spread, base, trunk, lobes, cards, leaf, flat,
+    let crown = |height, spread, base, trunk, lead, lobes, cards, flat| Crown {
+        height, spread, base, trunk, lead, lobes, cards, flat,
     };
     #[rustfmt::skip]
     let palm_of = |height, lean, fronds, length, dead, dates| Palm {
         height, lean, fronds, length, dead, dates,
     };
     match variant {
-        V::PalmA => palm(rng, &palm_of(9.0, 1.1, 30, 4.2, 6, 5)),
-        V::PalmB => palm(rng, &palm_of(6.5, 1.8, 26, 3.8, 9, 3)),
-        V::PalmTall => palm(rng, &palm_of(13.0, 1.4, 24, 3.9, 10, 4)),
-        V::PalmYoung => palm(rng, &palm_of(0.9, 0.1, 18, 2.6, 2, 0)),
+        V::PalmA => palm(rng, &palm_of(10.5, 1.2, 44, 4.4, 9, 5)),
+        V::PalmB => palm(rng, &palm_of(7.5, 1.7, 38, 4.1, 12, 3)),
+        V::PalmTall => palm(rng, &palm_of(15.0, 1.5, 40, 4.1, 14, 4)),
+        V::PalmYoung => palm(rng, &palm_of(0.9, 0.1, 24, 2.9, 3, 0)),
         V::Tamarisk => {
             let feather = bare(
                 Species::Tamarisk,
@@ -225,12 +205,12 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
                 Vec3::new(0.9, 0.7, 0.6),
                 0.0,
             );
-            let mut tree = shrub(rng, 4.6, 2.3, 0.0, 300, feather);
-            tree.far = Some(SHRUB_FAR);
+            let mut tree = shrub(rng, 5.2, 2.6, 0.0, 800, feather);
+            tree.own_cards = true;
             tree
         }
         V::Acacia => {
-            let c = crown(6.5, 4.0, 0.56, 0.24, 8, 520, 1.15, 0.3);
+            let c = crown(7.5, 5.0, 0.6, 0.24, 0.6, 12, 1_900, 0.22);
             let flat = bare(
                 Species::Acacia,
                 EVERGREEN,
@@ -239,14 +219,13 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
                 0.0,
             );
             let mut tree = crowned(rng, &c, flat);
-            tree.far = Some([(3, 1.6), (12, 2.8)]);
-            tree.cover = 0.45;
+            tree.own_cards = true;
             tree
         }
         V::ThornBush => low(
             rng,
-            [1.7, 1.4],
-            90,
+            [1.9, 1.4],
+            220,
             Species::DryThorn,
             EVERGREEN,
             desert::THORN,
@@ -255,53 +234,43 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         V::DryBush => low(
             rng,
             [0.7, 0.8],
-            40,
+            110,
             Species::DryThorn,
             EVERGREEN,
             desert::THORN,
             1.2,
         ),
-        V::SpruceTall => dense_spruce(rng, 22.0, 3.6),
-        V::SpruceMid => dense_spruce(rng, 16.0, 3.0),
-        V::SpruceYoung => dense_spruce(rng, 5.0, 1.5),
-        V::PineTall => {
-            let c = crown(20.0, 3.8, 0.66, 0.34, 7, 620, 1.3, 0.55);
-            let red = Vec3::new(1.45, 0.9, 0.6);
-            let tree = bare(Species::Pine, EVERGREEN, [layer::PINE; 2], red, 0.0);
-            crowned(rng, &c, tree)
-        }
-        V::BirchA => {
-            let c = crown(16.0, 3.3, 0.38, 0.24, 9, 800, 1.0, 1.15);
-            birch(rng, &c, woods::BIRCH[0], woods::BIRCH_BARK)
-        }
-        V::BirchB => {
-            let c = crown(12.5, 2.8, 0.34, 0.18, 8, 620, 0.95, 1.1);
-            birch(rng, &c, woods::BIRCH[1], woods::BIRCH_BARK)
-        }
-        V::BirchYoung => {
-            let c = crown(5.5, 1.5, 0.3, 0.08, 5, 220, 0.75, 1.1);
-            birch(rng, &c, woods::BIRCH[0], woods::BIRCH_BARK)
-        }
-        V::Aspen => {
-            let c = crown(17.0, 2.9, 0.46, 0.27, 8, 700, 1.0, 1.0);
-            let pale = Vec3::new(1.4, 1.55, 1.3);
-            let tree = bare(Species::Aspen, BROADLEAF, [woods::ASPEN; 2], pale, 0.0);
-            crowned(rng, &c, tree)
-        }
+        V::SpruceTall => spire(rng, 29.0, 3.9, conifer(Species::Fir, layer::FIR, 0.95)),
+        V::SpruceMid => spire(rng, 21.0, 3.3, conifer(Species::Fir, layer::FIR, 0.95)),
+        V::SpruceYoung => spire(rng, 5.5, 1.6, conifer(Species::Fir, layer::FIR, 0.95)),
+        V::PineTall => super::tree::pine(rng, &crown(25.0, 5.0, 0.54, 0.33, 0.9, 12, 2_200, 0.42)),
+        V::BirchA => birch(rng, &crown(21.0, 3.8, 0.3, 0.2, 0.93, 13, 2_600, 1.05)),
+        V::BirchB => birch(rng, &crown(16.0, 3.2, 0.28, 0.15, 0.93, 11, 2_000, 1.05)),
+        V::BirchYoung => birch(rng, &crown(6.5, 1.6, 0.2, 0.06, 0.93, 7, 520, 1.1)),
+        V::WoodOak => crowned(
+            rng,
+            &crown(25.0, 6.6, 0.36, 0.44, 0.66, 11, 3_900, 0.85),
+            oak(0),
+        ),
+        V::WoodBeech => crowned(
+            rng,
+            &crown(27.0, 6.4, 0.3, 0.42, 0.75, 12, 4_000, 0.75),
+            beech(),
+        ),
         V::Bilberry => low(
             rng,
             [0.45, 0.65],
-            48,
+            170,
             Species::Bilberry,
             BROADLEAF,
-            woods::BILBERRY,
+            BILBERRY,
             0.8,
         ),
         V::Fallen => fallen(rng),
         V::DwarfBirch => low(
             rng,
-            [1.25, 1.5],
-            170,
+            [1.3, 1.5],
+            520,
             Species::DwarfBirch,
             BROADLEAF,
             snow::DWARF_BIRCH,
@@ -309,17 +278,17 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         ),
         V::Willow => low(
             rng,
-            [2.4, 1.6],
-            200,
-            Species::Willow,
+            [2.5, 1.7],
+            620,
+            Species::ScrubWillow,
             BROADLEAF,
             snow::WILLOW,
             1.0,
         ),
         V::Juniper => low(
             rng,
-            [1.2, 0.85],
-            200,
+            [1.5, 0.9],
+            420,
             Species::Juniper,
             EVERGREEN,
             snow::JUNIPER,
@@ -328,27 +297,22 @@ pub(super) fn grow(rng: &mut Rng, variant: Variant) -> Skeleton {
         V::Heath => low(
             rng,
             [0.35, 0.75],
-            40,
-            Species::Juniper,
+            150,
+            Species::Heath,
             EVERGREEN,
             snow::HEATH,
             0.8,
         ),
         V::BentBirch => {
-            let c = crown(4.8, 1.9, 0.34, 0.17, 7, 300, 0.75, 0.7);
-            let tree = birch(rng, &c, snow::BIRCH, snow::BIRCH_BARK);
-            bent(tree, 4.8, 1.7)
+            let tree = birch(rng, &crown(5.2, 2.0, 0.26, 0.13, 0.8, 9, 750, 0.75));
+            bent(tree, 5.2, 1.7)
+        }
+        // Low, ragged and thin on the side of the wind.
+        V::SpruceBent => {
+            let tree = spire(rng, 6.0, 1.5, conifer(Species::Fir, layer::FIR, 0.9));
+            bent(tree, 6.0, 0.7)
         }
         // Those of the valley are grown in `tree.rs`.
         _ => stump(rng, 0.3, 0.4, conifer(Species::Fir, layer::FIR, 0.8)),
     }
-}
-
-/// A spruce that keeps fewer boughs away from the eye: woods are full of them.
-fn dense_spruce(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
-    let tree = conifer(Species::Fir, layer::FIR, 0.75);
-    let mut tree = spire(rng, height, spread, tree);
-    // An odd step keeps both the flat cards and the hanging ones.
-    tree.far = Some([(3, 1.6), (9, 2.5)]);
-    tree
 }

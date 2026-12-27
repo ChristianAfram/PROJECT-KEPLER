@@ -9,7 +9,9 @@ community (static.makehumancommunity.org), licence CC0: the system assets, and f
 fabrics are Poly Haven scans, CC0. The clothes and motions are our own. Each homeland has its folder.
 
 `foliage/leaves*.ktx2` are composed by `scripts/foliage.py` from ambientCG (ambientcg.com) LeafSet001,
-012, 016, 019 and 024 and Poly Haven's bark_brown_02, all CC0. The desert's and the woods' also use palm_tree_bark.
+012, 016 and 024 and from Poly Haven: the shoots of fir_tree_01 and pine_tree_01, the leaves of
+jacaranda_tree (as acacia) and the barks bark_brown_02, jolcham_oak_bark_01 and pine_bark, all CC0. The
+twigs, the birch's and the palm's bark, tamarisk, juniper and heath are drawn by the script.
 
 `grass/tufts.ktx2` is photographed by `scripts/grass.py` from Poly Haven's plant models
 grass_medium_01, grass_medium_02, dandelion_01, nettle_plant, weed_plant_02, celandine_01,

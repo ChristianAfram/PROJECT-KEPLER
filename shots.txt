@@ -1,0 +1,8 @@
+tr2_oak5 --years 5 --month 6 --hour 15 --distance 9 --pitch -6 --at 159,-63 --quality high
+tr2_oak45 --years 5 --month 6 --hour 15 --distance 48 --pitch 6 --at 159,-63 --quality high
+tr2_oak150 --years 5 --month 6 --hour 15 --distance 150 --pitch 6 --at 159,-63 --quality high
+tr2_edge --years 5 --month 6 --hour 10 --distance 70 --pitch 6 --at -880,-520 --turn 90 --quality high
+tr2_birchoct --years 5 --month 10 --hour 15 --distance 32 --pitch 6 --at 1232,224 --quality high
+tr2_oakjan --years 4 --month 1 --day 12 --hour 12 --distance 48 --pitch 6 --at 159,-63 --quality high
+tr2_woods --years 3 --month 6 --hour 15 --land woods --distance 60 --pitch 5 --at -140,170 --quality high
+tr2_snow --years 3 --month 7 --hour 10 --land snow --distance 45 --pitch 7 --at 266,-1180 --quality high

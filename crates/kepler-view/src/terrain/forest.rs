@@ -40,7 +40,7 @@ const MOST_TREES: usize = 12_000;
 /// Shrubs and young growth that close the edge of the woods, taken from
 /// [`MOST_TREES`], and how far from their tree they stand, metres.
 const MOST_UNDERGROWTH: usize = 1_800;
-const UNDERGROWTH_M: f32 = 8.0;
+const UNDERGROWTH_M: f32 = 12.0;
 /// Loose trees, orchards and hedges, taken from [`MOST_TREES`].
 const MOST_LOOSE: usize = 1_600;
 /// Spacing of the densest forest, metres.
@@ -180,7 +180,7 @@ fn tree(at: [f32; 2], cell: (i32, i32), variant: Variant, size: f32) -> Tree {
     Tree {
         at,
         variant,
-        size: size * (0.75 + 0.5 * hash(cell.0, cell.1, 64)),
+        size: size * (0.8 + 0.35 * hash(cell.0, cell.1, 64)),
         turn: TAU * hash(cell.0, cell.1, 65),
     }
 }
@@ -253,11 +253,7 @@ fn in_the_woods(valley: &Valley, cell: (i32, i32), p: [f32; 2]) -> Tree {
     };
     let variant = pick(kinds, hash(cell.0, cell.1, 60));
     // Under a closed canopy crowns meet; at the edge they stand smaller.
-    let size = if variant == V::OldOak {
-        1.05
-    } else {
-        1.0 + 0.3 * smooth(0.7, 1.0, woodland(valley, p))
-    };
+    let size = 0.88 + 0.2 * smooth(0.7, 1.0, woodland(valley, p));
     tree(p, cell, variant, size)
 }
 
@@ -308,8 +304,8 @@ fn undergrowth(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes, woods: &[Tree
             let reach = UNDERGROWTH_M * (0.35 + 0.65 * hash(own.0, own.1, 141));
             let p = [t.at[0] + reach * angle.cos(), t.at[1] + reach * angle.sin()];
             let n = hash(own.0, own.1, 142);
-            let kind = pick(&[V::Scrub, V::Scrub, V::Hazel, V::Hawthorn], n);
-            let size = 0.45 + 0.6 * hash(own.0, own.1, 143);
+            let kind = pick(&[V::Scrub, V::Hazel, V::Hazel, V::Hawthorn], n);
+            let size = 0.6 + 0.65 * hash(own.0, own.1, 143);
             (open(valley, river, p) && lanes.clear(p, 3.0)).then(|| tree(p, own, kind, size))
         })
     })
@@ -828,7 +824,9 @@ pub(super) fn plugin(app: &mut App) {
         // After the camera has been placed.
         .add_systems(
             PostUpdate,
-            stand::stream.before(TransformSystems::Propagate),
+            (stand::stream, stand::litter)
+                .chain()
+                .before(TransformSystems::Propagate),
         );
 }
 
