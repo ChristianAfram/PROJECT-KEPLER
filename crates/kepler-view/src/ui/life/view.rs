@@ -24,9 +24,9 @@ const LAYER: i32 = 20;
 /// Names that fit on one line.
 const MOST_IN_A_LINE: usize = 10;
 /// Above the head of whom the name is for, metres at true size.
-const HEAD_M: f32 = 1.72;
+pub(super) const HEAD_M: f32 = 1.72;
 /// The same of somebody sitting on a stool.
-const SEATED_M: f32 = 1.3;
+pub(super) const SEATED_M: f32 = 1.3;
 
 /// Everything built here.
 #[derive(Component)]

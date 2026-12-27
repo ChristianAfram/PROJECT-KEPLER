@@ -27,6 +27,7 @@ use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig, View};
 use crate::companion::Companion;
 use crate::crowd::{Circle, Gathering, PersonMark};
+use crate::figures::Clip;
 use crate::keys::{Act, Acts};
 use crate::moving::{Moving, Travel};
 use crate::screen::{Screen, playing};
@@ -56,10 +57,10 @@ const VEIL_S: f32 = 0.9;
 const EYE_M: (f32, f32) = (5.0, 14.0);
 const EYE_PITCH: (f32, f32) = (0.04, 0.30);
 const EYE_STARTS: (f32, f32) = (9.0, 0.12);
-/// A click this near somebody's chest is on them, logical pixels.
-const CLICK_PX: f32 = 60.0;
+/// A click this near somebody, from their feet to their head, is on them, logical
+/// pixels.
+const CLICK_PX: f32 = 45.0;
 const DRAG_PX: f32 = 5.0;
-const CHEST_M: f32 = 1.1;
 
 /// Keys that do in a life what they do outside one. No other key of the world
 /// reaches anything.
@@ -611,7 +612,14 @@ fn key(
     enter.then(|| buttons.people.get(life.cursor).map(|p| Do::Person(*p)))
 }
 
-/// A click on somebody who stands there.
+/// How far a point of the screen is from somebody who is seen from `feet` to `head`.
+fn from_body(pointer: Vec2, feet: Vec2, head: Vec2) -> f32 {
+    let up = head - feet;
+    let along = ((pointer - feet).dot(up) / up.length_squared().max(1e-3)).clamp(0.0, 1.0);
+    pointer.distance(feet + up * along)
+}
+
+/// A click on somebody who stands or sits there.
 fn click(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -647,9 +655,12 @@ fn click(
         .iter()
         .filter(|(mark, _)| circle.stands.contains_key(&mark.0))
         .filter_map(|(mark, at)| {
-            let chest = at.translation + Vec3::Y * CHEST_M * at.scale.y;
-            let seen = camera.world_to_viewport(eye, chest).ok()?;
-            Some((seen.distance(pointer), mark.0))
+            let sits = circle.poses.get(&mark.0) == Some(&Clip::Sit);
+            let height = if sits { view::SEATED_M } else { view::HEAD_M };
+            let top = at.translation + Vec3::Y * height * at.scale.y;
+            let feet = camera.world_to_viewport(eye, at.translation).ok()?;
+            let head = camera.world_to_viewport(eye, top).ok()?;
+            Some((from_body(pointer, feet, head), mark.0))
         })
         .filter(|(away, _)| *away <= CLICK_PX)
         .min_by(|a, b| a.0.total_cmp(&b.0));

@@ -694,3 +694,14 @@ fn told_apart(line: &str) {
     let dated = when.starts_with("year ") || when == "long ago" || when.ends_with("time");
     assert!(dated, "{line}");
 }
+
+#[test]
+fn a_click_anywhere_on_somebody_is_on_them() {
+    let (feet, head) = (Vec2::new(600.0, 580.0), Vec2::new(604.0, 430.0));
+    for at in [feet, head, feet.lerp(head, 0.5), Vec2::new(625.0, 560.0)] {
+        assert!(from_body(at, feet, head) <= CLICK_PX, "{at}");
+    }
+    // Their neighbour, and the sky above them.
+    assert!(from_body(Vec2::new(700.0, 500.0), feet, head) > CLICK_PX);
+    assert!(from_body(Vec2::new(604.0, 360.0), feet, head) > CLICK_PX);
+}
