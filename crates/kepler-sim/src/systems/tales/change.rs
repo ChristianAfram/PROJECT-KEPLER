@@ -181,7 +181,7 @@ const HOLDS: usize = 33;
 /// What gods and luck count for in what is plainly the work of people, percent.
 const IN_OUR_WORK: usize = 33;
 /// What an open feud counts for: people sooner blame somebody than luck.
-const A_FEUD: usize = 55;
+const A_FEUD: usize = 60;
 /// What each work is worth to the name of who thought of it.
 const A_WORK: usize = 40;
 /// How sure those are of themselves who live by what the story teaches, and how much
@@ -388,8 +388,9 @@ pub(super) fn great_name(
 
 /// How many it befell, as those tell it who were not there. If the like of it has
 /// happened since, as many as then, for that is what they have seen. Else more if it was
-/// the doing of somebody great, but fewer if it has a name in it, for then it is the
-/// story of that one, and if nobody is to blame but they themselves.
+/// the doing of somebody great, and only a god reaches all. But fewer if it has a name
+/// in it, for then it is the story of that one, and if nobody is to blame but they
+/// themselves.
 fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(Crowd, EventId)> {
     let now = tales.get(held.tale)?.telling;
     let everybody_saw = matches!(
@@ -409,9 +410,9 @@ fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(
     if let Some((number, event)) = like {
         return (number != now.number).then_some((number, event));
     }
-    let great = matches!(now.doer, Some(Doer::God(_) | Doer::Somebody(_)));
-    let number = match now.hero {
-        None if great => now.number.more(),
+    let number = match (now.hero, now.doer) {
+        (None, Some(Doer::God(_))) => now.number.more(),
+        (None, Some(Doer::Somebody(_))) => now.number.more().filter(|n| *n != Crowd::All),
         _ => now.number.fewer(),
     };
     // A day that everybody saw was never that of one alone.
@@ -422,10 +423,10 @@ fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(
 /// The oldest of those who know the story and were not there, by what brought them
 /// into the world or into the village.
 fn teller(world: &World, tales: &Tales, held: &Held, tick: Tick) -> Option<EventId> {
+    let old_enough = world.tick - Tick::from(TELLER_AGE) * YEAR;
     let tellers = world.residents.iter().map(|p| world.person(*p));
-    let tellers = tellers.filter(|p| {
-        p.born > tick && p.age(world.tick) >= TELLER_AGE && tales.knows(p.id, held.seat)
-    });
+    let tellers =
+        tellers.filter(|p| p.born > tick && p.born <= old_enough && tales.knows(p.id, held.seat));
     let oldest = tellers.min_by_key(|p| (p.born, p.id))?;
     Some(oldest.origin)
 }
@@ -453,7 +454,8 @@ fn longer_ago(world: &World, now: When, tick: Tick) -> Option<(When, EventId)> {
 
 /// Where people here point to when they tell it. Of a work to its ruin, and else, the
 /// first there is: a ruin that such a trouble could have left, the shrine of the god who
-/// was behind it, the work that has to do with it, and where people come together.
+/// was behind it if it was good, for a trouble is told of where it was felt, the work
+/// that has to do with it, and where people come together.
 /// A story from elsewhere first moves to the like of its place in their own village.
 fn told_there(world: &World, about: About, tale: &Tale) -> Option<(Spot, Vec<EventId>)> {
     let place = tale.telling.place;
@@ -493,7 +495,8 @@ fn told_there(world: &World, about: About, tale: &Tale) -> Option<(Spot, Vec<Eve
     let ruin = left.iter().find_map(|kind| fallen(*kind));
     let ruin = ruin.map(|w| (Spot::Ruin(w.kind), w.event));
     let shrine = || {
-        let god = tale.telling.god()?;
+        let god = tale.telling.god();
+        let god = god.filter(|_| leaves(about) == Feeling::Trust)?;
         let shrine = shrines.find(|s| s.god == god)?;
         Some((Spot::Shrine, shrine.event))
     };

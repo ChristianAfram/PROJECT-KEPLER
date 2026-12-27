@@ -447,8 +447,13 @@ impl Known {
             .map(|(k, p)| (PersonId(p), *k))
     }
 
+    /// Counted in bytes, so many people at once. A byte holds 255.
     fn with(&self, seat: u8) -> usize {
-        self.row.iter().map(|k| usize::from(k >> seat & 1)).sum()
+        let some = |row: &[u8]| {
+            let count = row.iter().fold(0_u8, |n, k| n.wrapping_add(k >> seat & 1));
+            usize::from(count)
+        };
+        self.row.chunks(255).map(some).sum()
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::listeners;
-use crate::clock::Tick;
+use crate::clock::{Tick, YEAR};
 use crate::commands::Command;
 use crate::customs::{Form, Lesson};
 use crate::events::{DeathReason, Event, EventKind};
@@ -45,13 +45,13 @@ impl Happening {
         let homes: BTreeSet<_> = homes.collect();
         let day = self.people.is_empty() && self.share == A_DAY;
         let least = if day { SAW_AT } else { 0 };
-        listeners(world)
-            .filter(|p| {
-                let person = world.person(*p);
-                person.age(world.tick) >= least
-                    && (self.people.is_empty() || homes.contains(&person.household))
-            })
-            .collect()
+        let born_by = world.tick - Tick::from(least) * YEAR;
+        let mut witnesses = Vec::with_capacity(world.residents.len());
+        witnesses.extend(listeners(world).filter(|p| {
+            let person = world.person(*p);
+            person.born <= born_by && (self.people.is_empty() || homes.contains(&person.household))
+        }));
+        witnesses
     }
 }
 

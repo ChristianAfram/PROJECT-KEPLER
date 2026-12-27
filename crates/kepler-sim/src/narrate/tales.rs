@@ -33,8 +33,15 @@ pub fn telling(world: &World, about: About, told: &Telling) -> String {
     if let Some(hero) = told.hero {
         words += &format!("; {}", deed(about, &called(world, hero)));
     }
-    if let Some(doer) = told.doer {
-        words += &format!("; {}", behind(world, about, told.place.land, doer));
+    match (told.doer, told.hero) {
+        (None, _) => {}
+        (Some(Doer::Somebody(who)), Some(hero)) if who == hero => {
+            words += "; it was their doing";
+        }
+        (Some(doer), _) => {
+            let behind = behind(world, about, told.place.land, doer);
+            words += &format!("; {behind}");
+        }
     }
     match told.lesson {
         Moral::Nothing => {}
@@ -108,7 +115,10 @@ fn what(about: About, heads: Crowd) -> String {
         About::Hunger => format!("{who} went hungry"),
         About::Fever => format!("{who} lay ill with fever"),
         About::Fire => format!("{who} lost a home to fire"),
-        About::Gift => format!("{who} were given what no neighbour had"),
+        About::Gift => {
+            let were = if heads == Crowd::One { "was" } else { "were" };
+            format!("{who} {were} given what no neighbour had")
+        }
         About::Newcomers => {
             let who = match heads {
                 Crowd::One => "somebody",

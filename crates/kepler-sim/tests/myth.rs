@@ -23,7 +23,7 @@ use kepler_sim::tales::{
 };
 use kepler_sim::{
     Bonds, Command, Event, EventId, EventKind, Homeland, HouseholdId, PersonId, Realm, Roads, Sim,
-    Tradition, WithGods, WithMyths, World,
+    Tradition, WithGods, WithMyths, World, narrate,
 };
 use players::Player;
 
@@ -254,6 +254,10 @@ struct Counted {
     /// have in the slots of which most could end alike.
     old: usize,
     ends: BTreeMap<(Slot, String), usize>,
+    /// Some of them as people tell them, from the last year.
+    words: Vec<String>,
+    /// Sentences about stories in which something other than plain words is.
+    odd: Vec<String>,
     wrong: Vec<String>,
 }
 
@@ -274,6 +278,7 @@ impl Counted {
         self.misread += other.misread;
         self.old += other.old;
         self.wrong.extend(other.wrong);
+        self.odd.extend(other.odd);
         for (about, n) in other.about {
             *self.about.entry(about).or_default() += n;
         }
@@ -511,14 +516,50 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
     }
 }
 
+fn is_told(kind: &EventKind) -> bool {
+    use EventKind::*;
+    matches!(
+        kind,
+        TaleBorn { .. }
+            | TaleMadeUp { .. }
+            | TaleHeard { .. }
+            | TaleChanged { .. }
+            | TalesMerged { .. }
+            | TaleTaught { .. }
+            | TeachingRenewed { .. }
+            | TeachingSplit { .. }
+            | TaleForgotten { .. }
+            | DreamPassedOver { .. }
+            | RuinFound { .. }
+    )
+}
+
+/// Whether a sentence is one that a person could have said: no key or name of the code,
+/// no gap, and no name told twice.
+fn is_plain(words: &str) -> bool {
+    let of_words = |c: char| c.is_alphanumeric() || " ,;:.'\"()-".contains(c);
+    let letters: Vec<char> = words.chars().collect();
+    let mut twos = letters.windows(2);
+    let glued = twos.any(|two| two[0].is_lowercase() && two[1].is_uppercase());
+    let gap = ["  ", " ,", " ;", "one of us were"];
+    words.chars().all(of_words) && !glued && !gap.iter().any(|g| words.contains(g))
+}
+
 /// Everything about the stories of a year, right at its end.
 fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
     let (lands, now) = (realm.lands(), realm.tick());
     for (n, world) in lands.iter().enumerate() {
         for (held, id, tale, facts) in held(world) {
             counted.held += 1;
+            let words = narrate::told(world, &tale);
+            if !is_plain(&words) {
+                counted.odd.push(words.clone());
+            }
             if now - facts.tick > OLD {
                 counted.old += 1;
+                if now == YEARS * YEAR {
+                    counted.words.push(words);
+                }
                 let told = &tale.telling;
                 for (slot, end) in [
                     (
@@ -558,6 +599,12 @@ fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
         }
         let tales = world.tales.as_ref().expect("stories");
         for event in world.events.iter().skip(heard[n]) {
+            if is_told(&event.kind) {
+                let words = narrate::describe(world, event);
+                if !is_plain(&words) {
+                    counted.odd.push(words);
+                }
+            }
             let (tale, slot) = match &event.kind {
                 EventKind::TaleChanged { tale, slot } => (*tale, *slot),
                 other => {
@@ -694,7 +741,10 @@ fn show(name: &str, all: &Counted) {
     for ((slot, end), n) in &all.ends {
         println!("    {slot:?} {end}: {:.1} %", percent(*n, all.old));
     }
-    println!("  wrong: {}", all.wrong.len());
+    for words in &all.words {
+        println!("  \"{words}\"");
+    }
+    println!("  wrong: {}, odd: {}", all.wrong.len(), all.odd.len());
 }
 
 /// These worlds one after the other. The gate asks for all ten together; here each half
@@ -726,6 +776,19 @@ fn y1(all: &Counted) {
     for (about, n) in &all.about {
         assert!(percent(*n, all.held) <= 40.0, "too much about {about}");
     }
+    let odd = &all.odd[..all.odd.len().min(20)];
+    assert!(odd.is_empty(), "{odd:#?}");
+}
+
+/// Old stories do not all end alike.
+fn y3_ends(all: &Counted) {
+    for ((slot, end), n) in &all.ends {
+        let share = percent(*n, all.old);
+        assert!(
+            share <= 40.0,
+            "{slot:?} is {end} in {share:.1} % of old stories"
+        );
+    }
 }
 
 fn y2(all: &Counted) {
@@ -743,6 +806,7 @@ fn y1_and_y2(seeds: RangeInclusive<u64>) {
     let all = worlds(seeds);
     y1(&all);
     y2(&all);
+    y3_ends(&all);
 }
 
 #[test]

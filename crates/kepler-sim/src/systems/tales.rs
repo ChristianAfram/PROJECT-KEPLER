@@ -188,20 +188,16 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) -> usize {
     let mut listeners = Vec::with_capacity(world.residents.len());
     listeners.extend(self::listeners(world).map(|p| (p, world.person(p).household)));
     let mut homes = vec![0_u8; world.households.len()];
-    let mut heads = [0_u32; MOST_HELD];
     for (p, home) in &listeners {
-        let known = tales.known.of(*p);
-        homes[home.index()] |= known;
-        for (seat, heads) in heads.iter_mut().enumerate() {
-            *heads += u32::from(known >> seat & 1);
-        }
+        homes[home.index()] |= tales.known.of(*p);
     }
     // The chances for each seat: to forget, to learn at home and to learn elsewhere.
-    let mut chances = [[0_u32; 3]; MOST_HELD];
+    let mut chances = [[0_u8; MOST_HELD]; 3];
     for held in &tales.held {
         let seat = usize::from(held.seat);
         let holy = held.taught.is_some() || god_in(tales, held).is_some();
-        let forgets = match heads[seat] as usize {
+        let heads = tales.knowing(held.seat);
+        let forgets = match heads {
             0..=LAST_FEW => 0,
             _ if holy => HOLY_FORGOTTEN,
             _ => FORGOTTEN,
@@ -210,22 +206,17 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) -> usize {
             None if now - held.fresh >= FRESH => (OLD_AT_HOME, OLD_OUTSIDE),
             _ => (LEARNT_AT_HOME, LEARNT_OUTSIDE),
         };
-        let outside = outside * heads[seat] / (listeners.len() as u32).max(1);
-        chances[seat] = [forgets, inside + outside, outside];
+        let outside = outside * heads as u32 / (listeners.len() as u32).max(1);
+        for (chances, one) in chances.iter_mut().zip([forgets, inside + outside, outside]) {
+            chances[seat] = one as u8;
+        }
     }
+    let chances = chances.map(u64::from_le_bytes);
     let mut dice = world.dice("tales at home");
     for (p, home) in &listeners {
         let luck = dice.bytes();
         let (known, home) = (tales.known.of(*p), homes[home.index()]);
-        let mut turns = 0_u8;
-        for (seat, chances) in chances.iter().enumerate() {
-            let which = match (known >> seat & 1, home >> seat & 1) {
-                (1, _) => 0,
-                (_, 1) => 1,
-                _ => 2,
-            };
-            turns |= u8::from(u32::from(luck[seat]) < chances[which]) << seat;
-        }
+        let turns = turned(luck, known, home, chances);
         if turns != 0 {
             tales.known.set(*p, known ^ turns);
         }
@@ -242,6 +233,23 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) -> usize {
 
 fn god_in(tales: &Tales, held: &Held) -> Option<God> {
     tales.get(held.tale)?.telling.god()
+}
+
+/// The seats in which luck is below the chance: to forget what they know, to learn what
+/// is known at home, or what is not. All eight at once, a byte each, for everybody is
+/// asked every year. No chance is above 127.
+fn turned(luck: [u8; 8], known: u8, home: u8, [forget, inside, outside]: [u64; 3]) -> u8 {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // Each bit as a whole byte.
+    let spread = |bits: u8| {
+        let bits = (u64::from(bits) * 0x0101_0101_0101_0101) & 0x8040_2010_0804_0201;
+        (((bits + !HIGH) & HIGH) >> 7) * 0xff
+    };
+    let (known, home) = (spread(known), spread(home));
+    let chances = (forget & known) | (inside & home & !known) | (outside & !home & !known);
+    let luck = u64::from_le_bytes(luck);
+    let below = !((luck & !HIGH) + (HIGH - chances)) & !luck & HIGH;
+    ((below >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8
 }
 
 /// Nobody tells the story in this seat any more, because of what is named, and of
@@ -1061,6 +1069,31 @@ mod tests {
         let mut sim = sim.with_ties(Bonds::On).with_myths(WithMyths::On);
         sim.advance_years(years);
         sim.into_world()
+    }
+
+    #[test]
+    fn eight_seats_at_once_are_as_one_after_the_other() {
+        let chances = [
+            [12, 6, 0, 127, 1, 12, 70, 2],
+            [110; 8],
+            [3, 0, 40, 1, 2, 5, 9, 127],
+        ];
+        let packed = chances.map(u64::from_le_bytes);
+        let mut draw = crate::dice::Dice::new(1, "seats", 0);
+        for _ in 0..10_000 {
+            let (luck, bits) = (draw.bytes(), draw.bytes());
+            let (known, home) = (bits[0], bits[1]);
+            let one = |seat: usize| {
+                let which = match (known >> seat & 1, home >> seat & 1) {
+                    (1, _) => 0,
+                    (_, 1) => 1,
+                    _ => 2,
+                };
+                u8::from(luck[seat] < chances[which][seat]) << seat
+            };
+            let each = (0..8).fold(0, |turns, seat| turns | one(seat));
+            assert_eq!(turned(luck, known, home, packed), each);
+        }
     }
 
     /// Everybody knows a story of this kind, with this lesson.
