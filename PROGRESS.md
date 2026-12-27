@@ -208,3 +208,6 @@ it stopped and nothing was changed there. The agent of row 76 had already done t
 That version is used and nobody repeats the refused step. The saves of released versions (4 to 7) are untouched and still load.
 
 **When `m7/down` is merged:** keep its hooks in `globe/many/{living,runner,tests,mod,draw,panels}.rs` and `globe/hud.rs` (bba7609, a86e12d); nobody else sets `Visibility` on the roots of `OfGlobe` panels.
+
+**Save versions are given out here:** 8 gods, 9 ties between people (1.3), 10 tales and lives (`m9/one`), 11 bonds between settlements (`m8/bonds`). Event kinds are appended in the same order. Recorded saves in `tests/data` come from `m6/both` as they are.
+**Joining milestone 7:** `m7/all` = keep, found, pace, belief, 1.3 (the saving agent, from 27 December); then light, trees, people, the second half of the descent.
