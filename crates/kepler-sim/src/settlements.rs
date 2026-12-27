@@ -855,7 +855,17 @@ impl Settlements {
 
     /// The same, with or without gods who live on what people believe.
     pub fn found_among(seed: u64, sites: &[(SiteId, Homeland)], gods: WithGods) -> Self {
-        let first = |(n, (site, land)): (usize, &(SiteId, Homeland))| {
+        Self::found_by(seed, sites, gods, 1)
+    }
+
+    /// The same on so many threads.
+    pub fn found_by(
+        seed: u64,
+        sites: &[(SiteId, Homeland)],
+        gods: WithGods,
+        threads: usize,
+    ) -> Self {
+        let first = |(n, (site, land)): (usize, &(SiteId, Homeland)), _: &mut Hearths| {
             let alike = sites[..n].iter().filter(|(_, other)| other == land);
             let mut far = Unwatched::founded_among(*land, seed + alike.count() as u64, gods);
             if let Some(belief) = far.counts.belief_mut() {
@@ -865,7 +875,7 @@ impl Settlements {
         };
         Self {
             tick: 0,
-            all: sites.iter().enumerate().map(first).collect(),
+            all: work_through(&mut crew(threads), sites.iter().enumerate(), first),
             orders: Vec::new(),
             pot: (gods == WithGods::On).then_some([0; 2]),
             rules: Rules::default(),

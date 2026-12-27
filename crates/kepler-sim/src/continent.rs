@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use self::goods::Goods;
 use self::moves::Moves;
-use self::trade::Trade;
+use self::trade::{Reach, Trade};
 use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::found::{Why, Wish};
 use crate::coarse::goods::FAIR_DAYS;
@@ -71,6 +71,8 @@ pub struct Continent {
     trade: Trade,
     moves: Moves,
     goods: Goods,
+    /// Follows from the ways. Forgotten when they change.
+    reach: Reach,
 }
 
 impl Continent {
@@ -105,6 +107,7 @@ impl Continent {
             trade: Trade::default(),
             moves: Moves::default(),
             goods: Goods::default(),
+            reach: Reach::default(),
             planet,
         })
     }
