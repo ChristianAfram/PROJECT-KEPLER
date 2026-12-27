@@ -102,6 +102,9 @@ const CANOPY_FULL_M: f32 = 2400.0;
 const FLOOR_FROM_M: f32 = 180.0;
 const FLOOR_TO_M: f32 = 550.0;
 const CROWN_M: f32 = 13.0;
+// Scans are read a little finer than one texel a pixel; the frames before
+// average the shimmer away.
+const CRISP: f32 = 0.65;
 
 struct Sum { colour: vec3<f32>, slope: vec2<f32>, ao: f32, rough: f32 }
 
@@ -123,8 +126,8 @@ fn lay(sum: ptr<function, Sum>, kind: i32, px: Pixel, target_colour: vec3<f32>, 
     let layer = i32(scan_of.x);
     let s = 1.0 / scan_of.y;
     var uv = px.at * s;
-    var dx = px.dx * s;
-    var dy = px.dy * s;
+    var dx = px.dx * s * CRISP;
+    var dy = px.dy * s * CRISP;
     var side = vec3(0.0);
     // Stone faces are read from the side, or they would smear down the slope.
     let steep = kind == ROCK && px.up.y < 0.8;
@@ -132,8 +135,8 @@ fn lay(sum: ptr<function, Sum>, kind: i32, px: Pixel, target_colour: vec3<f32>, 
         let east = abs(px.up.x) > abs(px.up.z);
         let along = select(vec3(px.at.x, px.dx.x, px.dy.x), vec3(px.at.y, px.dx.y, px.dy.y), east);
         uv = vec2(along.x, -px.y) * s;
-        dx = vec2(along.y, -px.dydx) * s;
-        dy = vec2(along.z, -px.dydy) * s;
+        dx = vec2(along.y, -px.dydx) * s * CRISP;
+        dy = vec2(along.z, -px.dydy) * s * CRISP;
     }
     let k = noise(uv * 0.37) * 6.0;
     let i = floor(k);
@@ -258,8 +261,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Metres inside each, negative outside.
     let into = (raw + fray - 0.5) * 2.0 * REACH_M;
     // The rim of the paving is ragged: grass and earth have crept over it.
-    let cobbles = smoothstep(-0.25, 0.35, into.g
-        + 1.7 * (detail(at, 4.1, footprint) - 0.55) + 0.9 * (detail(at, 1.2, footprint) - 0.5));
+    let cobbles = smoothstep(-0.7, 0.8, into.g + 1.3 * (detail(at, 4.1, footprint) - 0.55)
+        + 1.1 * (detail(at, 1.2, footprint) - 0.5) + 0.9 * (detail(at, 0.35, footprint) - 0.5));
     // A margin of grass is left round every field.
     let soil = smoothstep(1.7, 2.4, into.b) * (1.0 - cobbles);
     let lane = smoothstep(-0.35, 0.45, into.r);
@@ -277,7 +280,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let paved = max(cobbles - dirt - wheeled, 0.0);
     let earth = path + cobbles - paved;
     // Flattened and muddied grass beside what is walked on.
-    let verge = max(smoothstep(-2.6, 0.2, into.r), smoothstep(-2.8, 0.0, into.a)) * wild;
+    let verge = max(smoothstep(-2.6, 0.2, max(into.r, into.g)), smoothstep(-2.8, 0.0, into.a)) * wild;
 
     let land = i32(home.land.x);
     let damp = made_of.b + 0.22 * (small - 0.5);
@@ -608,7 +611,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Image x runs east and image y south, so relief points up along north.
     let fade = 1.0 - 0.75 * smoothstep(0.15, 1.5, footprint) * (1.0 - far_woods);
-    let tilt = slope * fade + relief;
+    // Water lies level whatever is under it.
+    let tilt = slope * fade + relief * (1.0 - puddle);
     let n = normalize(vec3(tilt, 1.0));
     let up = px.up;
     let east = normalize(vec3(1.0, 0.0, 0.0) - up * up.x);

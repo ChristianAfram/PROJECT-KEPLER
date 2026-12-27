@@ -278,13 +278,16 @@ impl Yard {
 
     /// A row of panels, some of them `lost`.
     fn run(&mut self, prop: Prop, from: Vec2, to: Vec2, salt: i32, lost: f32) {
-        let n = (from.distance(to) / PANEL_M).round().max(1.0) as i32;
+        // Rather a hand too close than a gap at every post.
+        let n = (from.distance(to) / PANEL_M).ceil().max(1.0) as i32;
         let step = (to - from) / n as f32;
         let yaw = (-step.y).atan2(step.x);
         for k in 0..n {
             if self.roll(salt + k) >= lost {
                 let at = from + step * (k as f32 + 0.5);
-                self.put(prop, at.x, at.y, yaw);
+                // No two neighbours of a hedge alike.
+                let turned = prop == Prop::Hedge && self.roll(salt + 50 + k) < 0.5;
+                self.put(prop, at.x, at.y, yaw + if turned { PI } else { 0.0 });
             }
         }
     }
@@ -370,8 +373,8 @@ impl Yard {
         if keeper.years > 0 && self.roll(10) < 0.75 {
             self.put(
                 Prop::DungHeap,
-                away * (hw + 2.4),
-                -hd - 5.2,
+                away * (hw + 2.6),
+                -hd - 6.1,
                 self.roll(11) * TAU,
             );
         }
@@ -449,7 +452,7 @@ impl Yard {
         }
         if keeper.means > 1 {
             let x = -self.side * (hw + 2.6);
-            self.put(Prop::Cart, x, -self.half.y - 2.6, FRAC_PI_2 + turn);
+            self.put(Prop::Cart, x, -self.half.y - 1.4, FRAC_PI_2 + turn * 0.6);
         }
     }
 
@@ -601,16 +604,16 @@ pub fn trodden(lot: &Lot, things: &[(Item, [f32; 2])], p: Vec2) -> f32 {
         return inside(half + 0.3, Vec2::ZERO);
     };
     let years = f32::from(keeper.years);
-    let near = inside(half + 0.5 + 0.2 * years, Vec2::ZERO);
+    let near = inside(half + 0.8 + 0.35 * years, Vec2::ZERO);
     let front = inside(
-        Vec2::new(1.5 + 0.35 * years, 1.6),
-        Vec2::new(0.0, half.y + 1.4),
+        Vec2::new(2.2 + 0.6 * years, 2.0),
+        Vec2::new(0.0, half.y + 1.6),
     );
     // Round the corner of the house to the wood and the garden.
     let side = -lot.garden_side() * (half.x + 0.9);
     let turn = Vec2::new(side, half.y + 0.8);
     let back = Vec2::new(side, -half.y - 1.6);
-    let step = |a: Vec2, b: Vec2| 0.45 - plan::off_segment(p.into(), a.into(), b.into());
+    let step = |a: Vec2, b: Vec2| 0.6 - plan::off_segment(p.into(), a.into(), b.into());
     let path = step(turn, back).max(step(back, Vec2::new(-side * 0.5, -half.y - 1.9)));
     let spots = things
         .iter()
@@ -618,7 +621,7 @@ pub fn trodden(lot: &Lot, things: &[(Item, [f32; 2])], p: Vec2) -> f32 {
     let spots = spots.fold(f32::MIN, f32::max);
     // The rest of the yard is walked on, but not bare.
     let bounds = lot.bounds();
-    let lawn = inside(bounds.half_size(), bounds.center()).min(-2.05 + 0.22 * years);
+    let lawn = inside(bounds.half_size(), bounds.center()).min(-1.7 + 0.3 * years);
     near.max(front).max(path).max(spots).max(lawn)
 }
 

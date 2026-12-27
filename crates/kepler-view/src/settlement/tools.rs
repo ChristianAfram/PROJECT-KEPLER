@@ -15,13 +15,13 @@ use crate::scans::Scan;
 const POLE: Surf = Surf::new(Scan::Planks, 1.6, [1.7, 1.5, 1.2]);
 const GREY: Surf = Surf::new(Scan::Planks, 1.6, [1.75, 1.7, 1.6]);
 const IRON: Surf = Surf::new(Scan::Planks, 1.0, [0.3, 0.27, 0.26]);
-const SOIL: Surf = Surf::new(Scan::Chips, 1.2, [0.72, 0.74, 0.9]);
-const DUNG: Surf = Surf::new(Scan::Chips, 0.8, [0.42, 0.36, 0.34]);
+const SOIL: Surf = Surf::new(Scan::Chips, 1.2, [0.52, 0.64, 0.86]);
+const DUNG: Surf = Surf::new(Scan::Chips, 0.8, [0.40, 0.48, 0.60]);
 const STRAW: Surf = Surf::new(Scan::Thatch, 0.8, [2.4, 1.9, 1.0]);
 const DEAD: Surf = Surf::new(Scan::Thatch, 0.7, [1.6, 1.25, 0.7]);
-const GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [0.62, 1.35, 0.42]);
-const BLUE_GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [0.6, 1.2, 0.75]);
-const HEDGE: Surf = Surf::new(Scan::Thatch, 0.5, [0.34, 0.62, 0.2]);
+const GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [1.1, 1.5, 0.5]);
+const BLUE_GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [1.0, 1.4, 0.75]);
+const HEDGE: Surf = Surf::new(Scan::Thatch, 0.5, [0.95, 1.4, 0.42]);
 const LINEN: Surf = Surf::new(Scan::Clay, 1.3, [2.1, 2.55, 3.0]);
 const SKIN: Surf = Surf::new(Scan::Clay, 0.9, [1.25, 1.1, 0.95]);
 const CORD: Surf = Surf::new(Scan::Planks, 0.5, [0.8, 0.7, 0.5]);
@@ -122,7 +122,7 @@ fn plants(s: &mut Shell, stage: Garden, row: i32, z: f32) {
             (Garden::Growing, _) => grow(0.24, 0.05, 5, 0.03, GREEN),
             (Garden::Ripe, 0) => {
                 cabbage(s, at, 0.13 + 0.03 * a);
-                tuft(s, at, 0.2, 0.1, 4, 0.13, BLUE_GREEN, seed);
+                tuft(s, at, 0.2, 0.1, 3, 0.13, BLUE_GREEN, seed);
             }
             (Garden::Ripe, 1) => grow(0.5, 0.03, 3, 0.035, BLUE_GREEN),
             (Garden::Ripe, _) => grow(0.34, 0.07, 4, 0.05, GREEN.shade(0.9)),
@@ -152,11 +152,12 @@ fn plants(s: &mut Shell, stage: Garden, row: i32, z: f32) {
 fn cabbage(s: &mut Shell, at: Vec3, r: f32) {
     let round = [
         (0.0, 0.0),
-        (r, r * 0.6),
-        (r * 0.8, r * 1.4),
-        (0.0, r * 1.75),
+        (r * 0.9, r * 0.35),
+        (r, r * 0.9),
+        (r * 0.6, r * 1.45),
+        (0.0, r * 1.6),
     ];
-    s.lathe(at, &round, 7, BLUE_GREEN.shade(1.25));
+    s.lathe(at, &round, 6, BLUE_GREEN.shade(1.15));
 }
 
 /// A hurdle that hangs at the origin and reaches along +x.
@@ -194,56 +195,65 @@ pub fn gate(s: &mut Shell) {
     );
 }
 
-/// A cut hedge, a panel long, grown into its neighbours.
+/// A hedge, a panel long: cut now and then, and never to a line.
 pub fn hedge(s: &mut Shell) {
-    let half = PANEL_M * 0.5 + 0.12;
+    const ALONG: usize = 9;
+    let half = PANEL_M * 0.5 + 0.2;
     let across = [
-        (-0.36, -0.1),
-        (-0.42, 0.55),
-        (-0.3, 1.15),
-        (0.0, 1.32),
-        (0.3, 1.15),
-        (0.42, 0.55),
-        (0.36, -0.1),
+        (-0.3, -0.1),
+        (-0.46, 0.45),
+        (-0.4, 0.95),
+        (-0.12, 1.22),
+        (0.16, 1.2),
+        (0.42, 0.9),
+        (0.44, 0.4),
+        (0.3, -0.1),
     ];
+    // Bushes side by side, some higher than others.
+    let bush = |x: f32| 0.5 + 0.32 * (x * 5.2 + 0.8).sin() + 0.18 * (x * 11.3).sin();
     s.sheet(
-        (6, across.len() - 1),
+        (ALONG, across.len() - 1),
         HEDGE,
         |i, j| {
-            let x = half - 2.0 * half * i as f32 / 6.0;
+            let x = half - 2.0 * half * i as f32 / ALONG as f32;
             let (z, y) = across[j];
-            let n = noise(x * 2.3 + 5.0, y * 2.0 + z * 3.0);
-            let grow = 1.0 + 0.16 * n;
-            let shade = 0.5 + 0.5 * (y / 1.3).max(0.0) + 0.25 * n;
+            let n = noise(x * 3.7 + 5.0, y * 3.1 + z * 4.0);
+            let round = 0.66 + 0.5 * bush(x) + 0.3 * n;
+            let shade = 0.4 + 0.45 * (y / 1.2).max(0.0) + 0.3 * n;
             (
-                Vec3::new(x, y * (1.0 + 0.07 * n), z * grow),
-                Vec3::splat(shade),
+                Vec3::new(
+                    x + 0.06 * n,
+                    y * (0.68 + 0.5 * bush(x) + 0.2 * n),
+                    z * round,
+                ),
+                Vec3::splat(shade.max(0.15)),
             )
         },
         |_, _| false,
     );
-    // Leaves stand out all over it, or it is a green wall.
-    for k in 0..20 {
+    // Shoots all over it, longest on top.
+    for k in 0..30 {
         let r = |n: i32| hash(k, n + 300);
-        let a = PI * (0.06 + 0.88 * r(1));
+        let a = PI * (0.08 + 0.84 * r(1));
+        let x = (r(2) - 0.5) * 2.0 * half;
         let at = Vec3::new(
-            (r(2) - 0.5) * 2.0 * half,
-            0.12 + 1.12 * a.sin() * (0.5 + 0.5 * r(3)),
-            0.34 * a.cos(),
+            x,
+            0.2 + 0.95 * a.sin() * (0.68 + 0.5 * bush(x)),
+            0.36 * a.cos(),
         );
-        let surf = HEDGE.shade(1.0 + 0.9 * r(4));
-        tuft(s, at, 0.2, 0.06, 3, 0.07, surf, k + 90);
+        let surf = HEDGE.shade(0.9 + 0.8 * r(4));
+        tuft(s, at, 0.24 + 0.24 * r(5), 0.16, 3, 0.055, surf, k + 90);
     }
 }
 
 pub fn dung_heap(s: &mut Shell) {
     const SIDES: usize = 14;
     let rings = [
-        (1.35, -0.1),
-        (1.15, 0.22),
-        (0.8, 0.5),
-        (0.4, 0.66),
-        (0.02, 0.7),
+        (1.4, -0.1),
+        (1.2, 0.13),
+        (0.85, 0.34),
+        (0.42, 0.46),
+        (0.02, 0.5),
     ];
     s.sheet(
         (SIDES, rings.len() - 1),
@@ -252,21 +262,21 @@ pub fn dung_heap(s: &mut Shell) {
             let a = (i % SIDES) as f32 / SIDES as f32 * TAU;
             let (r, y) = rings[j];
             let n = noise(a.cos() * 2.4 + 3.0, a.sin() * 2.4 + y * 2.0);
-            let r = r * (1.0 + 0.24 * n);
+            let r = r * (1.0 + 0.3 * n);
             (
-                Vec3::new(a.cos() * r * 1.15, y * (1.0 + 0.2 * n), -a.sin() * r),
-                Vec3::splat(0.8 + 0.5 * n.abs()),
+                Vec3::new(a.cos() * r * 1.15, y * (1.0 + 0.45 * n), -a.sin() * r),
+                Vec3::splat(0.85 + 0.45 * n),
             )
         },
         |_, _| false,
     );
     // Straw in it, and a fork left standing.
-    for k in 0..16 {
+    for k in 0..30 {
         let r = |n: i32| hash(k, n + 500);
         let (a, out) = (r(1) * TAU, 0.2 + 0.9 * r(2));
-        let y = 0.62 * (1.0 - out / 1.25).max(0.0).sqrt();
+        let y = 0.42 * (1.0 - out / 1.25).max(0.0).sqrt();
         let at = Vec3::new(a.cos() * out, y, a.sin() * out);
-        tuft(s, at, 0.12, 0.1, 3, 0.018, STRAW, k + 40);
+        tuft(s, at, 0.1, 0.14, 2, 0.016, STRAW, k + 40);
     }
     log(
         s,
@@ -544,7 +554,7 @@ fn sawdust(s: &mut Shell, wide: f32) {
     let rings = [(1.0f32, -0.02f32), (0.62, 0.035), (0.0, 0.05)];
     s.sheet(
         (SIDES, 2),
-        Surf::new(Scan::Chips, 0.5, [2.3, 2.1, 1.7]),
+        Surf::new(Scan::Chips, 0.5, [1.5, 1.45, 1.3]),
         |i, j| {
             let a = (i % SIDES) as f32 / SIDES as f32 * TAU;
             let (r, y) = rings[j];

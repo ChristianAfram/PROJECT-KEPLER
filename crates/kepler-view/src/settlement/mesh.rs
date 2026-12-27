@@ -108,6 +108,15 @@ impl Shell {
         self.poly(corners.map(|c| (c, surf)));
     }
 
+    /// Turns the normals of all vertices from `first` on towards the sky: a thin
+    /// leaf lets the light through and is never black on one side.
+    pub fn lift_since(&mut self, first: usize) {
+        for normal in self.normal.iter_mut().skip(first) {
+            let up = Vec3::from(*normal) * 0.45 + Vec3::Y * 0.8;
+            *normal = up.normalize_or(Vec3::Y).to_array();
+        }
+    }
+
     /// Both sides of a thin face.
     pub fn leaf<const N: usize>(&mut self, mut corners: [Vec3; N], surf: Surf) {
         self.face(corners, surf);

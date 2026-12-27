@@ -382,6 +382,7 @@ pub(super) fn tuft(
     surf: Surf,
     seed: i32,
 ) {
+    let first = s.vertices();
     for k in 0..blades {
         let r = |n| hash(seed * 61 + k, n);
         let a = r(1) * TAU;
@@ -397,6 +398,7 @@ pub(super) fn tuft(
         );
         s.leaf([mid - side * 0.7, mid + side * 0.7, tip], shade.shade(1.15));
     }
+    s.lift_since(first);
 }
 
 fn weeds(s: &mut Shell) {
