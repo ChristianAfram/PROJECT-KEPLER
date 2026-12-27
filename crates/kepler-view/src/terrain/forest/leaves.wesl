@@ -43,7 +43,14 @@ struct Foliage { tint: vec4<f32>, autumn: f32, bare: f32, blossom: f32, snow: f3
 const TWIGS: f32 = 8.0;
 const BROWN: f32 = 9.0;
 const BLOSSOM: f32 = 10.0;
-const BARK: f32 = 13.0;
+const BIRCH_CARD: f32 = 14.0;
+const WILLOW_CARD: f32 = 15.0;
+const BARK_OAK: f32 = 17.0;
+const BARK_BIRCH: f32 = 18.0;
+const SCATTER: f32 = 20.0;
+const HANGING_TWIGS: f32 = 22.0;
+// Texels along a side of a layer.
+const SIDE: f32 = 512.0;
 
 // More than either array has layers, to pack the layer and the kind in one number.
 const LAYERS: f32 = 64.0;
@@ -55,19 +62,20 @@ const PICTURE: f32 = 3.0;
 const PICTURE_EVERGREEN: f32 = 4.0;
 const FRUIT: f32 = 5.0;
 const LITTER: f32 = 6.0;
-const CLUMP: f32 = 11.0;
 
 const LUMA: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 // Summer leaves, linear, in the order of `Species` in tree.rs: oak, beech, ash,
 // thorn, fir, pine, birch, aspen, willow, dwarf birch, bilberry, juniper, date
-// palm, its dead leaves, tamarisk, acacia, desert thorn and dates.
-const SUMMER = array<vec3<f32>, 18>(
+// palm, its dead leaves, tamarisk, acacia, desert thorn, dates, hazel, heath and
+// scrub willow.
+const SUMMER = array<vec3<f32>, 21>(
     vec3(0.080, 0.112, 0.026), vec3(0.092, 0.142, 0.024), vec3(0.118, 0.160, 0.040),
     vec3(0.062, 0.096, 0.024), vec3(0.040, 0.070, 0.034), vec3(0.050, 0.078, 0.042),
     vec3(0.105, 0.150, 0.030), vec3(0.100, 0.140, 0.055), vec3(0.125, 0.165, 0.075),
     vec3(0.085, 0.110, 0.024), vec3(0.050, 0.095, 0.022), vec3(0.050, 0.072, 0.030),
     vec3(0.085, 0.125, 0.042), vec3(0.250, 0.165, 0.065), vec3(0.115, 0.150, 0.095),
-    vec3(0.095, 0.120, 0.038), vec3(0.135, 0.130, 0.065), vec3(0.250, 0.085, 0.012));
+    vec3(0.095, 0.120, 0.038), vec3(0.135, 0.130, 0.065), vec3(0.250, 0.085, 0.012),
+    vec3(0.075, 0.115, 0.028), vec3(0.090, 0.088, 0.040), vec3(0.105, 0.130, 0.068));
 const BIRCH: u32 = 6u;
 const DWARF_BIRCH: u32 = 9u;
 const BILBERRY: u32 = 10u;
@@ -81,6 +89,8 @@ const YELLOW: vec3<f32> = vec3(0.33, 0.27, 0.028);
 const BROWNED: vec3<f32> = vec3(0.13, 0.066, 0.020);
 const TWIG_COLOUR: vec3<f32> = vec3(0.085, 0.066, 0.052);
 const DEAD_LEAF: vec3<f32> = vec3(0.21, 0.10, 0.030);
+// The mean lightness of the scanned dead leaves on the ground.
+const SCATTER_LUMA: f32 = 0.17;
 const BARK_FAR: vec3<f32> = vec3(0.070, 0.055, 0.042);
 
 // The wind, metres of sway at the top of a tall tree and of a leaf.
@@ -139,12 +149,12 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     if kind == LITTER {
         // Leaves on the ground, from autumn to spring; folded away otherwise.
         let fallen = smoothstep(0.35, 0.9, season.autumn);
-        let lies = random < fallen * (0.55 + 0.45 * h.x);
+        let lies = random < fallen * (0.55 + 0.45 * colour.r);
         out.world = select(origin, (model * vec4(local, 1.0)).xyz, lies);
-        out.data = vec2(CLUMP + LAYERS * kind, 0.8);
-        let shade = mix(YELLOW, BROWNED, clamp(random * 1.4 - 0.2 + season.bare * 0.5, 0.0, 1.0));
-        // The scan is multiplied by this over the lightness of a summer leaf.
-        out.colour = vec4(shade * (0.8 + 0.5 * h.y) / dot(SUMMER[0], LUMA), 1.0);
+        out.data = vec2(SCATTER + LAYERS * kind, 0.85);
+        let own = fract(random * 23.7);
+        let shade = mix(YELLOW, BROWNED * 1.35, clamp(own * 1.2 + (colour.r - 0.5) * 0.7 + season.bare * 0.6, 0.0, 1.0));
+        out.colour = vec4(shade * (0.75 + 0.5 * fract(random * 57.1)) / SCATTER_LUMA, 0.75);
         return out;
     }
 
@@ -218,10 +228,11 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     target_colour *= 0.76 + 0.48 * branch(local);
     var recolour = vec4(target_colour / dot(base, LUMA), strength);
     if shed {
-        layer = select(TWIGS, BROWN, brown);
+        let hangs = layer == BIRCH_CARD || layer == WILLOW_CARD;
+        layer = select(select(TWIGS, HANGING_TWIGS, hangs), BROWN, brown);
         recolour.a = 0.0;
         // Every other bare spray is folded away: a winter crown is open.
-        if !brown && fract(random * 7.7) < 0.5 {
+        if !brown && fract(random * 7.7) < 0.4 {
             out.world = origin;
         }
     } else if kind == FRUIT && fract(random * 17.3) < season.blossom {
@@ -303,6 +314,13 @@ fn texel(uv: vec2<f32>, packed: f32) -> Texel {
         cut = 0.4;
     } else {
         out.colour = textureSampleGrad(leaves, repeat, uv, layer, dx, dy);
+        // Twigs thinner than a pixel: as many pixels show as the wood covers,
+        // which reads as a haze of twigs and neither clots nor vanishes.
+        if out.layer == TWIGS || out.layer == HANGING_TWIGS {
+            let level = max(log2(SIDE * max(length(dx), length(dy))), 0.0);
+            let grain = hash(floor(uv * SIDE / exp2(floor(level))), 5.0);
+            cut = mix(0.42, clamp(grain, 0.04, 0.96), smoothstep(0.0, 1.0, level));
+        }
     }
     if kind != WOOD && out.colour.a < cut {
         discard;
@@ -341,6 +359,23 @@ fn fragment(in: VertexOutput) {
     let found = texel(in.uv, in.uv_b.x);
 }
 
+// The normal of bark, turned by the slope of its height, which is in the scan's
+// alpha, over the pixels beside this one; `deep` is metres from ridge to furrow.
+@if(!PREPASS_PIPELINE)
+fn furrowed(N: vec3<f32>, world: vec3<f32>, uv: vec2<f32>, layer: f32, high: f32, deep: f32) -> vec3<f32> {
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    let right = textureSampleGrad(leaves, repeat, uv + dx, i32(layer), dx, dy).a - high;
+    let down = textureSampleGrad(leaves, repeat, uv + dy, i32(layer), dx, dy).a - high;
+    let across = dpdx(world);
+    let along = dpdy(world);
+    let a = cross(along, N);
+    let b = cross(N, across);
+    let area = dot(across, a);
+    let slope = sign(area) * deep * (right * a + down * b);
+    return normalize(abs(area) * N - clamp(slope, vec3(-1.5 * abs(area)), vec3(1.5 * abs(area))));
+}
+
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -371,8 +406,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour = mix(select(BARK_FAR, PALE_BARK, in.color.a > 0.5),
                      mix(own, warm, season.autumn), leafy);
     } else if in.color.a < 0.0 {
-        colour = found.colour.rgb * in.color.rgb;
+        let high = found.colour.a;
+        colour = found.colour.rgb * in.color.rgb * mix(0.62, 1.12, smoothstep(0.15, 0.7, high));
         leafy = 0.0;
+        var deep = 0.022;
+        if found.layer == BARK_OAK { deep = 0.045; }
+        if found.layer == BARK_BIRCH { deep = 0.008; }
+        N = furrowed(N, in.world_position.xyz, in.uv, found.layer, high, deep);
     } else {
         colour = mix(found.colour.rgb, in.color.rgb * dot(found.colour.rgb, LUMA), in.color.a);
     }
@@ -380,7 +420,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Snow lies on what looks up, thickest on boughs and bare wood.
     let holds = select(0.55, 1.0, wood || found.kind == EVERGREEN || found.kind == PICTURE_EVERGREEN
-        || found.layer == TWIGS);
+        || found.layer == TWIGS || found.layer == HANGING_TWIGS);
     // In clumps, so that what is underneath shows between.
     let ragged = hash(floor(in.world_position.xz * 2.5 + in.world_position.y * 1.7), 9.0) - 0.5;
     let white = smoothstep(0.62, 1.0, N.y + 0.55 * ragged) * smoothstep(0.0, 0.7, season.snow) * holds;

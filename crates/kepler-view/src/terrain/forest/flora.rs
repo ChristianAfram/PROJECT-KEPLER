@@ -69,7 +69,8 @@ static WOODS: Flora = Flora {
         V::BirchA,
         V::BirchB,
         V::BirchYoung,
-        V::Aspen,
+        V::WoodOak,
+        V::WoodBeech,
         V::Hazel,
         V::Bilberry,
         V::Dead,
@@ -90,6 +91,7 @@ static SNOW: Flora = Flora {
         V::Willow,
         V::Juniper,
         V::BentBirch,
+        V::SpruceBent,
         V::Heath,
         V::Dead,
     ],
@@ -327,7 +329,12 @@ fn timber(cell: (i32, i32), p: [f32; 2]) -> Tree {
     let (n, m) = (hash(cell.0, cell.1, 140), hash(cell.0, cell.1, 141));
     let conifers = noise(p, 230.0, 142) + 0.9 * (n - 0.5) > -0.22;
     let kinds: &[Variant] = if !conifers {
-        &[V::BirchA, V::BirchA, V::BirchB, V::Aspen]
+        // Birch first on open ground, oak and beech where they closed over it.
+        if noise(p, 150.0, 155) > 0.05 {
+            &[V::WoodOak, V::WoodBeech, V::WoodBeech, V::BirchA]
+        } else {
+            &[V::BirchA, V::BirchA, V::BirchB, V::WoodOak]
+        }
     } else if noise(p, 170.0, 143) > 0.22 {
         &[V::Pine, V::PineTall, V::PineTall]
     } else {
@@ -486,7 +493,10 @@ fn scrub_of(site: &Site, cell: (i32, i32), p: [f32; 2]) -> Tree {
     } else {
         &[V::DwarfBirch, V::DwarfBirch, V::DwarfBirch, V::Juniper]
     };
-    if n > 0.93 {
+    // Trees only where the sim has wood, and stunted.
+    if woodland(site.valley, p) > 0.5 && n > 0.62 {
+        tree(p, cell, V::SpruceBent, 0.9)
+    } else if n > 0.93 {
         tree(p, cell, V::BentBirch, 0.9)
     } else {
         tree(p, cell, pick(kinds, hash(cell.0, cell.1, 161)), 1.15)
