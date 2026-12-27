@@ -113,8 +113,8 @@ fn lay(layer: i32, at: vec2<f32>, metres: f32, colour: vec3<f32>, bump: f32) -> 
     return Sum(colour * mix(vec3(1.0), scan / max(mean, vec3(0.01)), seen), n.xy * bump, 0.9);
 }
 
-@if(!PREPASS_PIPELINE)
 // Beds in rows a pace apart: dug earth, and on it single plants, some missing.
+@if(!PREPASS_PIPELINE)
 fn bed(uv: vec2<f32>, at: vec2<f32>, f: f32, dice: f32) -> vec3<f32> {
     let earth = vec3(0.105, 0.080, 0.056) * (0.75 + 0.5 * detail(at, 0.35, f));
     let q = vec2(uv.x / 0.9, uv.y / 0.45);
@@ -126,6 +126,7 @@ fn bed(uv: vec2<f32>, at: vec2<f32>, f: f32, dice: f32) -> vec3<f32> {
     return mix(mix(earth, green, grown * 0.85), vec3(0.092, 0.084, 0.048), smoothstep(0.12, 0.4, f));
 }
 
+@if(!PREPASS_PIPELINE)
 fn grass_of(at: vec2<f32>, f: f32) -> vec3<f32> {
     let broad = breadth(at);
     let aerial = mix(textureSample(colours, repeat, at / NEAR_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN,

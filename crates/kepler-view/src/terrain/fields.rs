@@ -600,13 +600,14 @@ pub(super) fn follow(
     let count = plots.iter().count();
     // A few per frame, as with the ground; the first time all at once.
     let mut left = PER_FRAME;
-    let is_new = town.as_ref().is_some_and(|town| town.is_changed());
+    if town.as_ref().is_some_and(|town| town.is_changed()) {
+        // Houses may stand on any of them by now.
+        for (mut plot, _) in &mut plots {
+            plot.shown = plot.shown.map(|(season, _)| (season, 0));
+        }
+    }
     let town = town.as_deref();
     for (mut plot, handle) in &mut plots {
-        if is_new && plot.shown.is_some() {
-            // Houses may stand on it by now.
-            plot.shown = Some((season, 0));
-        }
         if plot.shown == Some((season, count)) {
             continue;
         }
