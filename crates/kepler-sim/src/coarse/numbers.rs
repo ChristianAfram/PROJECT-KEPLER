@@ -147,6 +147,7 @@ pub(super) mod demography {
 }
 
 pub(super) mod migration {
+    use crate::clock::{Tick, YEAR};
     pub(crate) const ADULT_AGE: i32 = 18;
     pub(crate) const CHILD_UNDER_AGE: i32 = 14;
     pub(crate) const LONE_LEAVER_MAX_AGE: i32 = 30;
@@ -166,6 +167,9 @@ pub(super) mod migration {
     pub(crate) const ARRIVE_FOR_WORK: f64 = 0.4;
     pub(crate) const PROVISIONS_SPARE_DAYS: i64 = 30;
     pub(crate) const RETURN_SHARE: f64 = 0.6;
+    pub(crate) const DREADS: i32 = 500;
+    pub(crate) const DREADS_FOR: Tick = YEAR;
+    pub(crate) const FLEES: f64 = 3.0;
     pub(crate) const COUPLE_SHARE: f64 = 0.75;
 }
 
@@ -247,16 +251,17 @@ pub(super) mod customs {
             },
             CustomKind::Rest => Rule::Choice {
                 forms: &[
-                    // Who dreads a god keeps its day, and who has much to thank for feasts.
+                    // Who dreads a god keeps its day, and who has much to thank for feasts,
+                    // but one god's gifts do not outweigh what the land asks every year.
                     (
                         Form::WeeklyDay,
-                        &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
+                        &[(L::HungerKilled, 2), (L::StoreEmpty, 2), (L::Dreaded, 2)],
                     ),
-                    (Form::MiddayRest, &[(L::Heat, 1)]),
-                    (Form::Fireside, &[(L::Frost, 1)]),
-                    (Form::Feast, &[(L::Refilled, 1), (L::Blessed, 2)]),
+                    (Form::MiddayRest, &[(L::Heat, 2)]),
+                    (Form::Fireside, &[(L::Frost, 2)]),
+                    (Form::Feast, &[(L::Refilled, 2), (L::Blessed, 1)]),
                 ],
-                needs: 4,
+                needs: 8,
             },
             CustomKind::Sparing => Rule::Graded {
                 forms: &[Form::TakesFreely, Form::SparesSome, Form::SparesMuch],
@@ -276,7 +281,8 @@ pub(super) mod faith {
     pub(crate) const AFRAID: i32 = 420;
     pub(crate) const FORSAKEN: i32 = 350;
     pub(crate) const CALMED: i32 = 200;
-    pub(crate) const WON_OVER: i32 = 60;
+    pub(crate) const WON_OVER: i32 = 120;
+    pub(crate) const UNGUARDED: i32 = 100;
     pub(crate) const CLEAR: usize = 67;
     pub(crate) const HOLD_OUT: usize = 20;
     pub(crate) const USED_TO: i32 = 4;
@@ -289,6 +295,7 @@ pub(super) mod faith {
     pub(crate) const KNOWN_BY: usize = 4;
     pub(crate) const DREADED: i32 = 250;
     pub(crate) const UNKNOWN: i32 = 60;
+    pub(crate) const FEW: usize = 10;
 }
 
 pub(super) mod worship {
@@ -340,10 +347,14 @@ pub(super) mod shrines {
 }
 
 pub(super) mod rival {
+    pub(crate) const REPEATS: usize = 6;
+    pub(crate) const DREAD: i32 = 550;
+    pub(crate) const SELDOM: u64 = 4;
+    pub(crate) const OPPOSED: usize = 10;
     pub(crate) const URGENT: u32 = 700;
     pub(crate) const ANSWERING: f64 = 0.08;
     pub(crate) const FOR_A_PRAYER: i64 = 100;
-    pub(crate) const RICH: i64 = 400;
+    pub(crate) const RICH: i64 = 250;
     pub(crate) const PLENTY: i64 = 2;
     pub(crate) const SMALL: usize = 250;
     pub(crate) const FRIGHTENED: usize = 60;
@@ -352,9 +363,9 @@ pub(super) mod rival {
     pub(crate) const POUNDS_PER_FAVOUR: i64 = 5;
     pub(crate) const RELIEF_DAYS: i64 = 30;
     pub(crate) const LEAST_GIFT: i64 = 48;
-    pub(crate) const MOST_GRAIN: i64 = 12;
+    pub(crate) const MOST_GRAIN: i64 = 8;
     pub(crate) const MOST_SILVER: i64 = 500;
-    pub(crate) const PRESENT_DAYS: i64 = 16;
+    pub(crate) const PRESENT_DAYS: i64 = 10;
     pub(crate) const SILVER_EACH: i64 = 1;
 }
 

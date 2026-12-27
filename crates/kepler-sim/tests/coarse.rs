@@ -13,6 +13,7 @@ use kepler_sim::ledger::{Food, Money};
 use kepler_sim::narrate::describe;
 use kepler_sim::people::{Person, Status};
 use kepler_sim::settlements::{Cited, Life, Order, Settlement, Settlements, SiteId};
+use kepler_sim::ties::{Bonds, Feud, TieKind};
 use kepler_sim::works::WorkKind;
 use kepler_sim::world::MonthRow;
 use kepler_sim::{Command, EventKind, Homeland, Sim, World, clock};
@@ -783,4 +784,109 @@ fn a_god_is_forgotten_everywhere_at_once() {
     });
     assert_eq!(told.count(), 4);
     assert_eq!(all.audit(), Vec::<String>::new());
+}
+
+/// Ties rest while nobody looks. Afterwards they have faded as they would have,
+/// feuds are still carried with the reason they had, and whoever worked side by side
+/// in the meantime knows each other for something both lived through.
+#[test]
+fn e3_ties_and_feuds_outlast_the_time_in_which_nobody_looks() {
+    let (mut carried, mut ended, mut new_friends) = (0, 0, 0);
+    let (mut loves, mut grudges) = (0, 0);
+    for land in Homeland::ALL {
+        let mut sim = Sim::found(land, 5).with_ties(Bonds::On);
+        sim.advance_years(15);
+        for years in [2, 25, 90] {
+            let before = sim.world().clone();
+            let mut far = Unwatched::leave(sim);
+            far.counts.step_years(years);
+            sim = far.look();
+            let world = sim.world();
+            let at = format!("{land}, {years} years");
+            let old = before.ties.as_ref().expect("bound");
+            let ties = world.ties.as_ref().expect("still bound");
+            let tick = |e: EventId| world.events.get(e).expect("a reason resolves").tick;
+            for person in before.people.iter().map(|p| p.id) {
+                assert_eq!(old.nature(person), ties.nature(person), "{at}");
+            }
+
+            // No feud is lost, and none came of nothing.
+            assert!(old.feuds.len() <= ties.feuds.len(), "{at}");
+            for new in &ties.feuds[old.feuds.len()..] {
+                let began = world.events.get(new.began).expect("told");
+                let grudge = began.causes.iter().filter_map(|c| world.events.get(*c));
+                let mut grudge = grudge.filter(|e| e.kind == EventKind::FellOut);
+                assert!(began.approximate && grudge.next().is_some(), "{at}");
+            }
+            for (then, now) in old.feuds.iter().zip(&ties.feuds) {
+                let what = |f: &Feud| (f.first, f.since, f.began);
+                assert_eq!(what(then), what(now), "{at}");
+                let began = world.events.get(now.began).expect("told");
+                assert!(matches!(began.kind, EventKind::FeudBegan { .. }), "{at}");
+                if now.is_open() {
+                    assert!(now.heads.iter().all(|h| world.person(*h).is_resident()));
+                    let [one, other] = now.heads.map(|h| world.person(h).household);
+                    assert_ne!(one, other, "{at}");
+                    assert!(world.events.get(now.latest).is_some());
+                    carried += 1;
+                } else if then.is_open() {
+                    let end = now.ended.and_then(|e| world.events.get(e));
+                    let end = end.expect("told");
+                    assert!(end.approximate && end.causes.contains(&now.latest), "{at}");
+                    ended += 1;
+                }
+            }
+
+            assert!(!ties.all().is_empty(), "{at}");
+            for tie in ties.all() {
+                let people = [tie.from, tie.to].map(|p| world.person(p));
+                assert!(people.iter().all(|p| !p.is_dead()), "{at}: {tie:?}");
+                assert!(tick(tie.why).max(tick(tie.met)) <= world.tick);
+                // They did not meet before both were here.
+                let known = old.get(tie.from, tie.to).is_some();
+                let here = people.iter().map(|p| tick(p.origin)).max();
+                assert!(known || Some(tick(tie.met)) >= here, "{at}: {tie:?}");
+                if tie.kind == TieKind::Friend && !known {
+                    let why = world.events.get(tie.why).expect("told");
+                    assert!(why.approximate && why.kind == EventKind::Befriended);
+                    assert!(!describe(world, why).is_empty());
+                    new_friends += 1;
+                }
+                let told = world.events.get(tie.why).expect("told");
+                match (tie.kind, &told.kind) {
+                    (TieKind::Love, EventKind::FellInLove { .. }) if told.approximate => {
+                        loves += 1;
+                    }
+                    (TieKind::Grudge, EventKind::FellOut) if told.approximate => {
+                        // Over something that both were here for.
+                        let over = tick(told.causes[0]);
+                        assert!(known || here.is_some_and(|h| h <= over), "{at}: {tie:?}");
+                        assert!(!describe(world, told).is_empty());
+                        grudges += 1;
+                    }
+                    _ => {}
+                }
+            }
+            sim.advance(clock::YEAR);
+            assert_eq!(sim.world().audit(), Vec::<String>::new());
+        }
+    }
+    println!("feuds carried on {carried}, ended unseen {ended}; {new_friends} new friendships");
+    println!("{loves} loves and {grudges} grudges from the time between");
+    assert!(carried > 0 && ended > 0 && new_friends > 20);
+    assert!(loves > 20 && grudges > 5);
+
+    // Also where nobody ever looked, and only where people have ties at all.
+    let founded = || Unwatched::founded(Homeland::Woods, 5);
+    let mut far = founded().with_ties(Bonds::On);
+    assert_ne!(far.hash(), founded().hash());
+    far.counts.step_years(30);
+    assert!(
+        far.look()
+            .world()
+            .ties
+            .as_ref()
+            .is_some_and(|t| t.all().len() > 100)
+    );
+    assert!(founded().look().world().ties.is_none());
 }

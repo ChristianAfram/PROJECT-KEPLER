@@ -58,7 +58,11 @@ pub fn raised(words: &str) -> String {
 pub fn who(world: &World, event: &Event) -> String {
     let first = event.people.first();
     let Some(first) = first.and_then(|p| world.people.get(p.index())) else {
-        return "the village".into();
+        return if divided(world, event) {
+            "most of the village".into()
+        } else {
+            "the village".into()
+        };
     };
     let first = format!("{}, {},", first.name(), first.age(event.tick));
     match event.people.len() {
@@ -66,6 +70,17 @@ pub fn who(world: &World, event: &Event) -> String {
         2 => format!("{first} and 1 other"),
         n => format!("{first} and {} others", n - 1),
     }
+}
+
+/// Whether others say otherwise of the same thing: they are told the same day,
+/// by name. The chronicle words it the same way.
+fn divided(world: &World, event: &Event) -> bool {
+    let EventKind::Credited { what, .. } = event.kind else {
+        return false;
+    };
+    let later = world.events.iter().skip(event.id.index() + 1);
+    let mut today = later.take_while(|e| e.tick == event.tick);
+    today.any(|e| matches!(e.kind, EventKind::Credited { what: other, .. } if other == what))
 }
 
 fn shrine(article: &str, god: God, built_of: Feeling) -> String {
@@ -240,6 +255,10 @@ pub fn cost_line(world: &World, command: &Command) -> Option<(String, bool)> {
 
 /// Why a power was refused, for who has never been refused.
 pub fn refusal(world: &World, price: i64, held: i64) -> String {
+    // Refused although it could be paid for: nobody is left to pay.
+    if held >= price {
+        return "You were forgotten, and nothing came of it. Nothing was spent.".into();
+    }
     format!(
         "It takes {price} favour and you had {held} in {}. Nothing happened and nothing was \
          spent. Favour comes from people who believe in you: their prayers, their thanks and \
@@ -289,6 +308,8 @@ enum Figure {
 /// The number or the words under it for one figure of the strip.
 fn figure(gods: &Gods, which: Figure) -> String {
     match which {
+        // What a forgotten god still holds buys nothing.
+        Figure::Favour(god) if gods.of(god).lost.is_some() => "no".into(),
         Figure::Favour(god) => gods.of(god).held().to_string(),
         Figure::Favoured(_) => "favour".into(),
         Figure::Believers(god) if gods.of(god).lost.is_some() => "none".into(),
@@ -838,7 +859,7 @@ impl Plugin for FaithPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::ecs::system::RunSystemOnce;
@@ -927,10 +948,33 @@ mod tests {
         let words = told(world, world.events.get(id).expect("logged"));
         assert!(words.contains("you had only 300 of the 750"), "{words}");
         assert!(refusal(world, 750, 300).contains("Nothing happened"));
+        let late = refusal(world, 480, 500);
+        assert!(
+            late.contains("forgotten") && !late.contains("500"),
+            "{late}"
+        );
     }
 
     /// The bar as the program lays it out, in a window of so many logical pixels.
     fn laid_out(wide: u32, high: u32) -> App {
+        let moment = crate::bridge::Moment {
+            years: 0,
+            date: [5, 1],
+            hour: 7,
+            rain: false,
+        };
+        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        laid_out_of(wide, high, realm, |_| {})
+    }
+
+    /// The interface of a window of this size over `realm`, with what `more`
+    /// adds to it.
+    pub(in crate::ui) fn laid_out_of(
+        wide: u32,
+        high: u32,
+        realm: kepler_sim::Realm,
+        more: impl FnOnce(&mut App),
+    ) -> App {
         use bevy::input::InputPlugin;
         use bevy::picking::{backend::PointerHits, events::PointerState, hover::HoverMap};
         use bevy::window::{PrimaryWindow, WindowPlugin};
@@ -964,13 +1008,7 @@ mod tests {
             PreStartup,
             (super::super::spawn_slots, super::super::look::load_type),
         );
-        let moment = crate::bridge::Moment {
-            years: 0,
-            date: [5, 1],
-            hour: 7,
-            rain: false,
-        };
-        let realm = crate::bridge::realm_among(Homeland::Valley, 7, moment, WithGods::On);
+        more(&mut app);
         crate::bridge::install_realm(&mut app, realm, Homeland::Valley, 0);
         let window = Window {
             resolution: (wide, high).into(),
@@ -993,7 +1031,7 @@ mod tests {
     }
 
     /// Left, top, right and bottom.
-    fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
+    pub(in crate::ui) fn rect(node: &ComputedNode, at: &UiGlobalTransform) -> Rect {
         let scale = node.inverse_scale_factor;
         Rect::from_center_size(at.translation * scale, node.size * scale)
     }
@@ -1185,5 +1223,40 @@ mod tests {
             .world_mut()
             .run_system_once(|q: Query<&Screenful>| q.iter().count());
         assert_eq!(shown.expect("runs"), 0);
+    }
+
+    #[test]
+    fn a_forgotten_god_is_shown_with_nothing_to_spend() {
+        let world = forgotten();
+        let gods = world.gods.as_ref().expect("gods");
+        assert_eq!(figure(gods, Figure::Favour(God::You)), "no");
+        assert_eq!(figure(gods, Figure::Believers(God::You)), "none");
+        assert_ne!(figure(gods, Figure::Favour(God::Rival)), "no");
+    }
+
+    #[test]
+    fn a_divided_village_is_not_spoken_of_as_one() {
+        let mut sim = sim(WithGods::On);
+        let (mut whole, mut split) = (false, false);
+        for _ in 0..30 {
+            sim.advance(YEAR);
+            let world = sim.world();
+            for event in world.events.iter() {
+                let credit = matches!(event.kind, EventKind::Credited { .. });
+                if !credit || !event.people.is_empty() {
+                    continue;
+                }
+                // The chronicle and the pages must agree on it.
+                let said = describe(world, event).to_lowercase();
+                let most = said.contains("most of the village");
+                assert_eq!(who(world, event) == "most of the village", most);
+                whole |= !most;
+                split |= most;
+            }
+            if whole && split {
+                break;
+            }
+        }
+        assert!(whole && split, "{whole} {split}");
     }
 }

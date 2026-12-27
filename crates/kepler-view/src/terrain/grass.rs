@@ -24,7 +24,7 @@ use bevy::shader::ShaderRef;
 use crate::bridge::{Phase, Timeline};
 use crate::camera::{MainCamera, Rig};
 use crate::city::view::Cleared;
-use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival, stands};
 use crate::quality::{Quality, Setting};
 use crate::scans::biome::Biome;
 use crate::scans::{Land, Scans, Season};
@@ -87,6 +87,9 @@ struct GrassScans {
     #[texture(103)]
     #[sampler(104)]
     atlas: Handle<Image>,
+    /// What stands on the ground: plants are shaded at the foot of walls.
+    #[texture(105)]
+    contact: Handle<Image>,
 }
 
 impl MaterialExtension for GrassScans {
@@ -243,6 +246,7 @@ fn setup(
             look: Look::default(),
             ground,
             atlas,
+            contact: Handle::default(),
         },
     });
     commands.insert_resource(Meadow(material));
@@ -253,6 +257,7 @@ fn blow(
     scans: Res<Scans>,
     lands: Res<Assets<Land>>,
     meadow: Res<Meadow>,
+    worn: Res<Worn>,
     mut materials: ResMut<Assets<Grass>>,
 ) {
     let Some(land) = lands.get(&scans.land) else {
@@ -267,10 +272,11 @@ fn blow(
     // Every touch of the material makes the renderer look at all patches again.
     if materials
         .get(&meadow.0)
-        .is_some_and(|m| m.extension.look != now)
+        .is_some_and(|m| m.extension.look != now || m.extension.contact != worn.contact)
         && let Some(mut material) = materials.get_mut(&meadow.0)
     {
         material.extension.look = now;
+        material.extension.contact = worn.contact.clone();
     }
 }
 
@@ -443,7 +449,10 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Leave, forget::<Patches>)
         .add_systems(Update, (blow, reeds).in_set(Phase::Show))
         // After the houses have been built and the camera placed.
-        .add_systems(PostUpdate, stream.before(TransformSystems::Propagate));
+        .add_systems(
+            PostUpdate,
+            stream.run_if(stands).before(TransformSystems::Propagate),
+        );
 }
 
 #[cfg(test)]

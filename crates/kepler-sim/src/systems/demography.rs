@@ -30,7 +30,7 @@
 //!   likely when the store is short or either is hungry. `marry` puts them in a new home; no free
 //!   plot, no wedding. By custom they join his or her family's home instead,
 //!   while it has room; where ways are living, that is also what they do when no
-//!   plot is free. Causes: both `origin`s.
+//!   plot is free. Causes: both `origin`s, and the tie that decided who (`ties`).
 //! - What only lowers the odds of a birth or a wedding (hunger, weakness, a
 //!   thin store) is not a cause of the ones that happen all the same.
 //! - Households left with nobody over 13, and lone elders over 70, are `take_in`-ed
@@ -49,6 +49,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
 use crate::people::{MAX, Occupation, Person, Sex, Status};
 use crate::systems::{System, livings};
+use crate::ties;
 use crate::world::{FieldStage, StoreBand, World};
 
 /// Yearly risk of death below `INFANT_UNTIL` years.
@@ -382,7 +383,7 @@ fn births(world: &mut World, dice: &mut Dice) {
 
 // ---- marriage ----------------------------------------------------------------
 
-fn may_marry(world: &World, p: &Person) -> bool {
+pub(super) fn may_marry(world: &World, p: &Person) -> bool {
     let age = p.age(world.tick);
     let well = world.powers.illness(p.id).is_none();
     p.is_resident()
@@ -392,11 +393,11 @@ fn may_marry(world: &World, p: &Person) -> bool {
         && age <= MARRYING_AGES.1
 }
 
-fn is_parent(a: &Person, b: &Person) -> bool {
+pub(super) fn is_parent(a: &Person, b: &Person) -> bool {
     b.mother == Some(a.id) || b.father == Some(a.id)
 }
 
-fn are_siblings(a: &Person, b: &Person) -> bool {
+pub(super) fn are_siblings(a: &Person, b: &Person) -> bool {
     a.id != b.id
         && (a.mother.is_some() && a.mother == b.mother
             || a.father.is_some() && a.father == b.father)
@@ -411,7 +412,35 @@ fn matches(world: &World, a: &Person, b: &Person) -> bool {
         && !is_parent(b, a)
 }
 
+/// The same where people have ties: there close kin neither love nor marry.
+pub(super) fn may_love(world: &World, a: &Person, b: &Person) -> bool {
+    matches(world, a, b) && !share_forebears(world, a, b)
+}
+
+/// Whether two people are close kin: one is a parent or grandparent of the other, or
+/// they have one of these in common, as uncles, aunts and first cousins do.
+fn share_forebears(world: &World, a: &Person, b: &Person) -> bool {
+    let (a, b) = (forebears(world, a), forebears(world, b));
+    a.iter().flatten().any(|p| b.contains(&Some(*p)))
+}
+
+/// Somebody, their parents and their grandparents, as far as they are known here.
+fn forebears(world: &World, p: &Person) -> [Option<PersonId>; 7] {
+    let parents = |p: Option<PersonId>| {
+        let p = p.map(|p| world.person(p));
+        [p.and_then(|p| p.mother), p.and_then(|p| p.father)]
+    };
+    let [a, b] = parents(p.mother);
+    let [c, d] = parents(p.father);
+    [Some(p.id), p.mother, p.father, a, b, c, d]
+}
+
 fn marriages(world: &mut World, dice: &mut Dice) {
+    let suits = if world.ties.is_some() {
+        may_love
+    } else {
+        matches
+    };
     for id in world.residents.clone() {
         let roof = roof(world);
         if roof == 0 && world.free_plot().is_none() {
@@ -425,15 +454,20 @@ fn marriages(world: &mut World, dice: &mut Dice) {
             .residents
             .iter()
             .map(|m| world.person(*m))
-            .filter(|m| may_marry(world, m) && matches(world, bride, m))
+            .filter(|m| may_marry(world, m) && suits(world, bride, m))
             .map(|m| m.id)
             .collect();
         if suitors.is_empty() {
             continue;
         }
-        let groom = world.person(*dice.pick(&suitors));
+        let drawn = *dice.pick(&suitors);
+        let Some((groom, tie)) = ties::suitor(world, id, &suitors, drawn) else {
+            continue;
+        };
+        let groom = world.person(groom);
         let mut chance = WEDDING_CHANCE;
-        let causes = [bride.origin, groom.origin];
+        let mut causes = vec![bride.origin, groom.origin];
+        causes.extend(tie);
         if world.economy.store_band != StoreBand::Ample {
             chance *= SHORT_STORE_FACTOR;
         }

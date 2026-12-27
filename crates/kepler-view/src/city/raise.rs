@@ -29,7 +29,7 @@ use crate::bridge::Timeline;
 use crate::camera::MainCamera;
 use crate::capture::Capture;
 use crate::moving::OfLand;
-use crate::worn::{SPAN_M, Worn};
+use crate::worn::{self, SPAN_M, Worn};
 
 /// Most rows in one buffer: as many as are handed over in one frame.
 const CHUNK: usize = 200_000;
@@ -69,7 +69,7 @@ pub(super) struct Work {
     smoke: Vec<Vec3>,
     rebuilt: Vec<usize>,
     cleared: Option<Cleared>,
-    worn: Option<(Worn, Image)>,
+    worn: Option<worn::Drawn>,
     machines: bool,
     /// Batches, sheets and bytes, to be told of.
     size: (usize, usize, usize),

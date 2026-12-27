@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::coarse::belief::Creed;
@@ -151,8 +151,11 @@ pub struct Faith {
     pub fear: i32,
     pub trust_why: Far,
     pub fear_why: Far,
-    /// By `Feeling as usize`: what last lowered it since, if anything did.
+    /// By `Feeling as usize`: what last lowered it since, as long as such losses
+    /// outweigh what merely faded.
     lost: [Option<Far>; 2],
+    /// By how much such losses still outweigh it.
+    outweighs: [i32; 2],
     /// What they no longer believe out of it for, if they once did and something
     /// took it from them. What only fades leaves nothing here.
     ended: [Option<Far>; 2],
@@ -167,6 +170,7 @@ impl Faith {
             trust_why: why,
             fear_why: why,
             lost: [None; 2],
+            outweighs: [0; 2],
             ended: [None; 2],
         }
     }
@@ -187,6 +191,8 @@ impl Faith {
         for (n, feeling) in Feeling::ALL.into_iter().enumerate() {
             if raised[n].is_some() || lowered[n].is_some() {
                 now.lost[n] = lowered[n];
+                let less = before.of(feeling) - held[n];
+                now.outweighs[n] = lowered[n].map_or(0, |_| less.clamp(1, MAX));
             }
             if held[n] >= BELIEVES {
                 now.ended[n] = None;
@@ -212,7 +218,7 @@ impl Faith {
     }
 
     /// The event that last lowered it since it last rose. `None` if it rose since, or
-    /// has only faded.
+    /// if more of it has faded than was taken: then a small old loss is not why.
     pub fn lost(&self, feeling: Feeling) -> Option<Far> {
         self.lost[feeling as usize]
     }
@@ -235,18 +241,26 @@ impl Faith {
         };
         let was = *held;
         *held = was.saturating_add(by).clamp(0, MAX);
-        let (lost, ended) = (
+        let (lost, outweighs, ended) = (
             &mut self.lost[feeling as usize],
+            &mut self.outweighs[feeling as usize],
             &mut self.ended[feeling as usize],
         );
         if *held > was {
             *cited = why.unwrap_or(*cited);
-            *lost = None;
+            (*lost, *outweighs) = (None, 0);
             if *held >= BELIEVES {
                 *ended = None;
             }
         } else if *held < was {
-            *lost = why.or(*lost);
+            let less = was - *held;
+            if why.is_some() {
+                (*lost, *outweighs) = (why, *outweighs + less);
+            } else if *outweighs > less {
+                *outweighs -= less;
+            } else {
+                (*lost, *outweighs) = (None, 0);
+            }
             if was >= BELIEVES && *held < BELIEVES {
                 *ended = *lost;
             }
@@ -280,6 +294,68 @@ pub(crate) struct Change {
 
 /// What one person holds of both gods, in the order of `God::ALL`.
 pub type Beliefs = [Faith; 2];
+
+/// What versions of saves before 9 held of a [`Faith`]: not by how much a loss outweighs
+/// what faded since.
+#[derive(Deserialize)]
+struct OldFaith {
+    trust: i32,
+    fear: i32,
+    trust_why: Far,
+    fear_why: Far,
+    lost: [Option<Far>; 2],
+    ended: [Option<Far>; 2],
+}
+
+impl From<OldFaith> for Faith {
+    fn from(old: OldFaith) -> Self {
+        Self {
+            trust: old.trust,
+            fear: old.fear,
+            trust_why: old.trust_why,
+            fear_why: old.fear_why,
+            lost: old.lost,
+            // Nobody wrote down how much it was: it stays why until the year fades.
+            outweighs: old.lost.map(|lost| i32::from(lost.is_some())),
+            ended: old.ended,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OldGods {
+    standing: [Standing; 2],
+    faith: BTreeMap<PersonId, [OldFaith; 2]>,
+    shrines: Vec<Shrine>,
+    judged: u32,
+}
+
+/// Read the gods of a land as version 8 of saves wrote them.
+pub(crate) fn read_old<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Gods>, D::Error> {
+    let old = Option::<OldGods>::deserialize(from)?;
+    Ok(old.map(|old| Gods {
+        standing: old.standing,
+        faith: brought_up(old.faith),
+        shrines: old.shrines,
+        judged: old.judged,
+        one_of_many: false,
+    }))
+}
+
+/// The same for what travellers hold.
+pub(crate) fn read_old_beliefs<'de, K, D>(from: D) -> Result<BTreeMap<K, Beliefs>, D::Error>
+where
+    K: Ord + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    BTreeMap::deserialize(from).map(brought_up)
+}
+
+fn brought_up<K: Ord>(old: BTreeMap<K, [OldFaith; 2]>) -> BTreeMap<K, Beliefs> {
+    let held = old.into_iter();
+    held.map(|(who, held)| (who, held.map(Faith::from)))
+        .collect()
+}
 
 /// How one god stands in one land.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -421,7 +497,12 @@ impl Gods {
         self.faith.keys().eq(&world.residents)
             && self.faith.values().flatten().all(|f| {
                 let here = |why: Far| why.land != world.homeland || event(why.event);
-                felt(f.trust) && felt(f.fear) && f.reasons().all(here)
+                let weighed =
+                    |(lost, by): (&Option<Far>, i32)| felt(by) && lost.is_some() == (by > 0);
+                felt(f.trust)
+                    && felt(f.fear)
+                    && f.reasons().all(here)
+                    && f.lost.iter().zip(f.outweighs).all(weighed)
             })
             && self.standing.iter().all(|s| {
                 s.favour.is_possible()
@@ -827,7 +908,18 @@ impl World {
             };
             let faith = &mut held[change.god as usize];
             let was = *faith;
-            faith.change(change.feeling, change.by, why);
+            // What fades on the day of a loss does not outweigh that loss yet.
+            let today = |loss: &Far| {
+                let event = self.events.get(loss.event);
+                loss.land == homeland && event.is_some_and(|e| e.tick == self.tick)
+            };
+            let fresh = was.lost(change.feeling).filter(today);
+            if why.is_none() && change.by < 0 && fresh.is_some() {
+                faith.change(change.feeling, change.by, fresh);
+                faith.outweighs = was.outweighs;
+            } else {
+                faith.change(change.feeling, change.by, why);
+            }
             if *faith == was {
                 continue;
             }
@@ -1167,7 +1259,7 @@ mod tests {
         };
         let person = w.residents[0];
         for forge in [
-            |f: &mut Faith, why| f.lost[0] = why,
+            |f: &mut Faith, why| (f.lost[0], f.outweighs[0]) = (why, 1),
             |f: &mut Faith, why| f.ended[1] = why,
         ] {
             let held = &mut w.gods.as_mut().expect("gods").faith;
@@ -1178,5 +1270,31 @@ mod tests {
             let held = &mut w.gods.as_mut().expect("gods").faith;
             held.get_mut(&person).expect("a resident")[0] = before;
         }
+        // Nor can a loss outweigh anything that nothing took.
+        let held = &mut w.gods.as_mut().expect("gods").faith;
+        held.get_mut(&person).expect("a resident")[0].outweighs[0] = 1;
+        assert!(!gods(&w).is_possible(&w));
+    }
+
+    #[test]
+    fn a_small_old_loss_is_not_blamed_for_years_of_fading() {
+        let at = |n: u32| Far {
+            land: Homeland::Valley,
+            event: EventId(n),
+        };
+        let trust = Feeling::Trust;
+        let mut faith = Faith::new(800, 0, at(0));
+        faith.change(trust, -30, Some(at(1)));
+        faith.change(trust, -20, None);
+        assert_eq!(faith.lost(trust), Some(at(1)));
+        faith.change(trust, -20, None);
+        assert_eq!(faith.lost(trust), None);
+        // What fades below belief leaves no reason, what is taken does.
+        faith.change(trust, -500, None);
+        assert_eq!((faith.believes(), faith.ended(trust)), (false, None));
+        let mut faith = Faith::new(800, 0, at(0));
+        faith.change(trust, -450, Some(at(2)));
+        faith.change(trust, -60, None);
+        assert_eq!((faith.believes(), faith.ended(trust)), (false, Some(at(2))));
     }
 }

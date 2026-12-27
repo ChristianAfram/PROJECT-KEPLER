@@ -11,6 +11,7 @@
 //! sim.world().tick = 5; // cannot assign through a shared reference
 //! ```
 
+pub mod annals;
 pub mod chronicle;
 pub mod clock;
 pub mod coarse;
@@ -27,14 +28,18 @@ pub mod ledger;
 pub mod locale;
 pub mod names;
 pub mod narrate;
+mod parts;
 pub mod people;
 pub mod planet;
 pub mod realm;
 pub mod road;
+pub mod rules;
 pub mod save;
 pub mod settlements;
 pub mod sim;
+pub mod stories;
 pub mod systems;
+pub mod ties;
 pub mod valley;
 pub mod works;
 pub mod world;
@@ -48,5 +53,6 @@ pub use ids::{EventId, HouseholdId, PersonId};
 pub use realm::Realm;
 pub use road::Roads;
 pub use sim::Sim;
+pub use ties::Bonds;
 pub use works::WorkKind;
 pub use world::{StateHash, World};

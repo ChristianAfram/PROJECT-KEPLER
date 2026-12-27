@@ -28,7 +28,7 @@ pub use life::Plants;
 pub use local::{Deviation, LocalClimate};
 pub use sites::{Reason, Reasons, Site, SiteId};
 pub use sphere::{CellId, Dir, RADIUS_KM, Sphere};
-pub use surface::{Spot, Wet};
+pub use surface::{Sampler, Spot, Wet};
 pub use travel::{Boats, Journey};
 pub use water::{Flow, Lake};
 pub use ways::Ways;

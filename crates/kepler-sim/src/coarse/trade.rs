@@ -5,6 +5,8 @@
 //!
 //! `approximate`: the drivers are paid, but do their work at home as well.
 
+use serde::{Deserialize, Serialize};
+
 use super::Counts;
 use super::log::Told;
 use crate::commands::Recent;
@@ -18,7 +20,7 @@ use crate::systems::economy;
 use crate::world::{StoreBand, World};
 
 /// Loads to and from other villages since the counting began.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loads {
     /// Grams and pence.
     pub out_g: i64,
@@ -95,7 +97,7 @@ impl Counts {
     /// elsewhere.
     pub(crate) fn pay_bridge(&mut self, pence: i64) -> EventId {
         self.market.treasury -= pence;
-        self.money.spent += pence;
+        self.pay_out(pence);
         let last = self.latest(|t| matches!(t, Told::LoadsSent { .. } | Told::LoadsCame { .. }));
         let told = Told::Bridge {
             pence: pence as u32,

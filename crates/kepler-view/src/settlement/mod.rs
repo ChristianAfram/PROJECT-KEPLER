@@ -19,6 +19,7 @@
 //! What the village builds is in [`projects`]; a burnt house stands black until
 //! it is rebuilt and smoulders for some days, see [`fire`].
 
+pub mod contact;
 mod cottage;
 mod desert;
 mod fire;
@@ -333,6 +334,11 @@ fn occupants(world: &World) -> Vec<Option<HouseholdId>> {
     let built = plots.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
     plots.truncate(built);
     plots
+}
+
+/// Plots that were ever built on, as far as the valley has them.
+pub fn built(world: &World, valley: &Valley) -> usize {
+    occupants(world).len().min(valley.homes.len())
 }
 
 fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>) -> Dwelling {

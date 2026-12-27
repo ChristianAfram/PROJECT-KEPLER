@@ -15,7 +15,7 @@ use crate::camera::{Rig, View};
 use crate::keys::{Act, Keys, key_name};
 use crate::screen::playing;
 use crate::settings::Settings;
-use crate::ui::{Selection, Slot, label, theme};
+use crate::ui::{Selection, Slot, counsel, label, theme};
 
 const NOTE: &str = "hints";
 const WIDTH: f32 = 540.0;
@@ -29,9 +29,10 @@ enum Hint {
     Change,
     Visit,
     Point,
+    Answer,
 }
 
-const ALL: [Hint; 7] = [
+const ALL: [Hint; 8] = [
     Hint::Look,
     Hint::Person,
     Hint::Faster,
@@ -40,6 +41,7 @@ const ALL: [Hint; 7] = [
     Hint::Visit,
     // Last, so that the notes of worlds kept earlier still fit.
     Hint::Point,
+    Hint::Answer,
 ];
 
 impl Hint {
@@ -66,6 +68,11 @@ impl Hint {
             Self::Visit => format!("Visit another land: press {}.", key(Act::Land2)),
             Self::Point => {
                 "A person's or a house's page has buttons to heal, whisper or strike. Try one."
+                    .into()
+            }
+            Self::Answer => {
+                "When they pray to you, answer what they ask within days to win their thanks. \
+                 Years without a sign can end the game."
                     .into()
             }
         }
@@ -135,7 +142,7 @@ fn watch(
         }),
     };
     // Only what was logged since the last look.
-    let (mut changed, mut pointed) = (false, false);
+    let (mut changed, mut pointed, mut answered) = (false, false, false);
     for (land, read) in Homeland::ALL.into_iter().zip(&mut start.events) {
         let Some(world) = timeline.world_of(land) else {
             continue;
@@ -152,6 +159,7 @@ fn watch(
             }
         }
         *read = world.events.len();
+        answered |= counsel::open_prayer(world).is_some_and(|(.., acted)| acted);
     }
     let mut done = before;
     for (at, hint) in ALL.into_iter().enumerate() {
@@ -167,15 +175,23 @@ fn watch(
             // A land by itself has no other to visit.
             Hint::Visit => timeline.shown() != start.land || timeline.lands().count() < 2,
             Hint::Point => pointed,
+            Hint::Answer => answered,
         };
     }
     if done != before {
         here.notes.insert(NOTE.into(), notes_of(done));
         // Seen through once: later worlds do without.
-        if done.iter().all(|d| *d) {
+        let godless = timeline.world().gods.is_none();
+        let seen = ALL.into_iter().zip(done);
+        if seen.into_iter().all(|(h, d)| d || unasked(h, godless)) {
             settings.hints = false;
         }
     }
+}
+
+/// Without gods there is nobody to answer, so it is not asked.
+fn unasked(hint: Hint, godless: bool) -> bool {
+    godless && hint == Hint::Answer
 }
 
 fn spawn(mut commands: Commands, slots: Query<(Entity, &Slot)>) {
@@ -238,6 +254,7 @@ fn show(
     here: Res<Here>,
     settings: Res<Settings>,
     keys: Res<Keys>,
+    timeline: Option<Res<Timeline>>,
     mut panels: Query<&mut Node, With<HintPanel>>,
     mut texts: Query<&mut Text, With<HintText>>,
 ) {
@@ -248,7 +265,10 @@ fn show(
     let next = ALL
         .into_iter()
         .zip(done)
-        .find(|(_, done)| !done)
+        .find(|&(hint, done)| {
+            let godless = timeline.as_ref().is_some_and(|t| t.world().gods.is_none());
+            !done && !unasked(hint, godless)
+        })
         .filter(|_| settings.hints && here.is_kept());
     for mut node in &mut panels {
         let display = if next.is_some() {
@@ -288,8 +308,9 @@ impl Plugin for HintsPlugin {
 mod tests {
     use std::fs;
 
+    use kepler_sim::clock::DAY;
     use kepler_sim::save::{Archives, Saved};
-    use kepler_sim::{EventId, Realm, Roads, Tradition};
+    use kepler_sim::{EventId, Realm, Roads, Sim, Tradition, WithGods};
 
     use super::*;
     use crate::bridge::worlds::install_file;
@@ -348,7 +369,7 @@ mod tests {
             .command(Command::GiftGrain { tons: 5 });
         app.update();
         assert_eq!(read(&app), logged(&app));
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "0000100");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "00001000");
         // Another world is read from where it stands.
         app.world_mut().resource_mut::<Here>().name = "another".into();
         app.world_mut().resource_mut::<Here>().notes.clear();
@@ -385,7 +406,7 @@ mod tests {
             .resource_mut::<Timeline>()
             .command(Command::GiftGrain { tons: 5 });
         starts(&mut app, "Visit another land: press F2");
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111100");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "11111000");
         app.world_mut()
             .resource_mut::<Timeline>()
             .show(Homeland::Desert);
@@ -396,7 +417,7 @@ mod tests {
             .command(Command::Heal { person });
         app.update();
         assert_eq!(line(&mut app), None);
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111111");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "11111110");
         assert!(!app.world().resource::<Settings>().hints, "not again");
     }
 
@@ -422,7 +443,7 @@ mod tests {
 
     #[test]
     fn a_land_by_itself_asks_for_no_visit() {
-        let sim = kepler_sim::Sim::new(7);
+        let sim = Sim::new(7);
         let mut app = app_of("alone", Saved::Land(Archives::new(sim)));
         app.world_mut()
             .resource_mut::<Here>()
@@ -433,6 +454,34 @@ mod tests {
             .resource_mut::<Timeline>()
             .command(Command::GiftGrain { tons: 5 });
         starts(&mut app, "A person's or a house's page");
-        assert_eq!(app.world().resource::<Here>().notes[NOTE], "1111110");
+        assert_eq!(app.world().resource::<Here>().notes[NOTE], "11111100");
+    }
+
+    #[test]
+    fn with_gods_the_hint_to_answer_stays_until_a_prayer_is_answered() {
+        let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
+        let mut app = app_of("answer", Saved::Land(Archives::new(sim)));
+        app.world_mut()
+            .resource_mut::<Here>()
+            .notes
+            .insert(NOTE.into(), "1111111".into());
+        starts(&mut app, "When they pray to you");
+        for _ in 0..360 {
+            let mut timeline = app.world_mut().resource_mut::<Timeline>();
+            if counsel::open_prayer(timeline.world()).is_some() {
+                break;
+            }
+            timeline.skip(DAY);
+        }
+        // A blow is no answer.
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::Fever { severity: 1 });
+        starts(&mut app, "When they pray to you");
+        app.world_mut()
+            .resource_mut::<Timeline>()
+            .command(Command::GiftGrain { tons: 5 });
+        app.update();
+        assert_eq!(line(&mut app), None);
     }
 }

@@ -322,6 +322,7 @@ pub(super) fn walk(
             },
             dress: &passer.dress,
             size: passer.size,
+            posture: Default::default(),
             seen: true,
         };
         scene.place(&pose, shape);
