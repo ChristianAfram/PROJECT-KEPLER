@@ -29,3 +29,9 @@ ones, 19 numbers moved by 30 % change nothing. Only dues to a seat made one (a f
 power, not trade alone, and the bonds of milestone 8 come first. A second small model with them, judged once on 20 unseen planets on
 27 December: ten times on 18, the whole gate on 15 (16 needed). It is being built into the simulation, which decides. The gate stays as written and is judged again with them.
 Needed from the human: nothing.
+
+**B7, open since 27 December 2026: gate S2 of milestone 9 is not met** (a choice in one life still shows after 500 years): 1 of 10
+seeds, 8 needed, looked at for customs only. Three ways of keeping a founder's tale alive were tried; hunger ends the custom while
+the tale is young, and a famine shall be stronger than a story. In one valley nobody can found a place, which is the lasting thing
+the gate names first. Judged again with all four kinds when a life can be lived on the planet. The gate stays as written.
+Needed from the human: nothing.
