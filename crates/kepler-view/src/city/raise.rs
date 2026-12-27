@@ -23,7 +23,9 @@ use super::geo::P;
 use super::lights;
 use super::picture::{Batch, Settlement, tile};
 use super::pieces::{Piece, ROW};
-use super::view::{Cleared, Houses, Part, SMOKING, Shown, Stock, Streets, Works, plots_shown};
+use super::view::{
+    Cleared, Houses, Part, Roads, SMOKING, Shown, Stock, Streets, Works, plots_shown,
+};
 use super::woods;
 use crate::bridge::Timeline;
 use crate::camera::MainCamera;
@@ -168,7 +170,9 @@ fn work(
     let haze = site
         .as_ref()
         .and_then(|site| lights::haze(&picture.parts, site));
-    let farmed = woods::farmed(growth);
+    // Round a village its own woods stand, as the land and its books have them.
+    let farmed = (!settlement.is_village()).then(|| woods::farmed(growth));
+    let roads = Roads::of(&picture.parts);
     let written = |rows: Vec<u32>| ShaderBuffer::new(rows, RenderAssetUsages::RENDER_WORLD);
     Work {
         visit,
@@ -180,7 +184,8 @@ fn work(
         cottages,
         smoke,
         rebuilt,
-        cleared: site.map(|site| Cleared::new([cells, closed, tilled], site, farmed, square)),
+        cleared: site
+            .map(|site| Cleared::new([cells, closed, tilled], roads, site, farmed, square)),
         worn: worn.finish(valley, plots, (lines, feet)),
         machines: growth.quarters.iter().any(|q| q.era >= Era::Wires),
         settlement,

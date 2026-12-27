@@ -69,11 +69,17 @@ pub struct Settlement {
     arms: Vec<(u32, u16, u16)>,
     quarters: Vec<(Known, Arc<Drawn>)>,
     between: Option<Arc<Drawn>>,
+    is_village: bool,
 }
 
 impl Settlement {
     pub fn site(&self) -> Option<&Arc<Site>> {
         self.city.as_ref().map(|city| &city.site)
+    }
+
+    /// Nothing is drawn but the ways out of a village that somebody else draws.
+    pub fn is_village(&self) -> bool {
+        self.is_village
     }
 
     /// Brings all in line with the counts. `shown` houses of the founders' village
@@ -95,6 +101,12 @@ impl Settlement {
             }
             None => self.city.insert(City::new(&Site::of(valley), growth)),
         };
+        self.is_village = draw::is_village(growth, shown);
+        if self.is_village {
+            self.quarters.clear();
+            self.between = Some(Arc::new(draw::ways_out(city, growth)));
+            return 0;
+        }
         let mut anew = 0;
         self.quarters.truncate(growth.quarters.len());
         for (q, grown) in growth.quarters.iter().enumerate() {

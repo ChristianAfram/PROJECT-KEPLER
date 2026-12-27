@@ -11,6 +11,7 @@ use kepler_sim::growth::Growth;
 use kepler_sim::planet::Planet;
 use kepler_sim::settlements::{Order, Settlement as Settled};
 use kepler_sim::valley::Valley;
+use kepler_view::city::draw::{Cells, Road};
 use kepler_view::city::picture::Settlement;
 use kepler_view::city::pieces::{Piece, Use, burning};
 use kepler_view::city::spread::spread;
@@ -202,12 +203,29 @@ fn city_c8_of_a_real_village_only_its_ways_are_added() {
     let mut settlement = Settlement::default();
     settlement.follow(&valley, &growth, shown);
     let picture = settlement.picture();
-    for part in &picture.parts {
-        assert!(part.near.is_empty() && part.far.is_empty() && part.wide.is_empty());
-        assert!(part.rebuilt.is_empty());
-        assert!(part.streets.iter().all(|street| street.busy == 0.0));
+    assert!(settlement.is_village());
+    let [ways] = &picture.parts[..] else {
+        panic!("more than its ways");
+    };
+    // No house, no field that nobody counted, no wood cleared that nobody felled.
+    assert!(ways.near.is_empty() && ways.far.is_empty() && ways.wide.is_empty());
+    assert!(ways.rebuilt.is_empty() && ways.yards.is_empty() && ways.trees.is_empty());
+    let no_ground = [&ways.cells, &ways.closed, &ways.tilled];
+    assert!(no_ground.iter().all(|cells| **cells == Cells::default()));
+    assert!(ways.streets.iter().all(|street| street.busy == 0.0));
+    // Each begins in the village and goes the way it says.
+    let ends = |road: &Road| road.line.last().map(|at| at.len());
+    let farthest = ways.streets.iter().filter_map(ends).fold(0.0, f64::max);
+    assert!(farthest > 1_500.0, "only {farthest} m");
+    for road in &ways.streets {
+        let start = road.line[0];
+        let is_joined = start.len() < 100.0
+            || ways
+                .streets
+                .iter()
+                .any(|other| !std::ptr::eq(road, other) && other.is_near(start, 35.0));
+        assert!(is_joined, "a way begins at {start:?}, by itself");
     }
-    assert!(picture.parts.iter().any(|part| !part.streets.is_empty()));
 
     // A way that nobody remembers is gone from the books, and from the ground.
     let mut fewer = growth.clone();

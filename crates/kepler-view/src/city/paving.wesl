@@ -349,6 +349,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lies = smoothstep(0.0, 0.8, season.snow * 2.2 - 0.9 * drifts - 0.75 * trodden);
     let snow = lies * smoothstep(0.0, 0.1, season.snow);
     s.colour = mix(s.colour * (1.0 - 0.35 * smoothstep(0.0, 0.4, season.wet)), vec3(0.80, 0.81, 0.83), snow);
+    // As the land shows its lanes: snow that feet and wheels have turned to dirt.
+    s.colour = mix(s.colour, vec3(0.20, 0.17, 0.14), snow * trodden * 0.55);
     s.rough = mix(s.rough, 0.38, smoothstep(0.0, 0.4, season.wet) * (1.0 - snow));
 
     // Puddles, in ruts, gutters and where stones have sunk.

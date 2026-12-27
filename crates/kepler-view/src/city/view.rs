@@ -21,7 +21,7 @@ use kepler_sim::growth::Growth;
 use kepler_sim::people::Activity;
 
 use super::draw::{Cells, Drawn};
-use super::geo::{P, number, p};
+use super::geo::{P, number, off, p};
 use super::picture::{Settlement, tile};
 use super::pieces::{Cover, Detail, NOTHING, Piece, Shape, Use};
 use super::plan::Site;
@@ -210,22 +210,65 @@ pub struct Cleared {
     cells: Cells,
     closed: Cells,
     tilled: Cells,
+    roads: Roads,
     pub(super) site: Arc<Site>,
-    farmed: f64,
+    /// How far the land is farmed, metres, if the settlement has any but its village's.
+    farmed: Option<f64>,
     square: [f32; 2],
+}
+
+/// Pieces of ways by the squares of [`ROADS_M`] metres that they touch.
+#[derive(Default)]
+pub(super) struct Roads(BTreeMap<(i32, i32), Vec<(P, P, f64)>>);
+
+/// Side of those squares, and how far beside a way no tree stands, metres.
+const ROADS_M: f64 = 64.0;
+const VERGE_M: f64 = 1.5;
+
+impl Roads {
+    fn key(at: P) -> (i32, i32) {
+        (
+            (at.x / ROADS_M).floor() as i32,
+            (at.y / ROADS_M).floor() as i32,
+        )
+    }
+
+    pub(super) fn of(parts: &[Arc<Drawn>]) -> Self {
+        let mut out = Self::default();
+        for road in parts.iter().flat_map(|part| &part.streets) {
+            let far = road.half + VERGE_M;
+            for s in road.line.windows(2) {
+                let low = Self::key(p(s[0].x.min(s[1].x) - far, s[0].y.min(s[1].y) - far));
+                let high = Self::key(p(s[0].x.max(s[1].x) + far, s[0].y.max(s[1].y) + far));
+                for x in low.0..=high.0 {
+                    for y in low.1..=high.1 {
+                        out.0.entry((x, y)).or_default().push((s[0], s[1], far));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn holds(&self, at: P) -> bool {
+        let near = self.0.get(&Self::key(at));
+        near.is_some_and(|n| n.iter().any(|(a, b, far)| off(at, *a, *b) < *far))
+    }
 }
 
 impl Cleared {
     pub(super) fn new(
         [cells, closed, tilled]: [Cells; 3],
+        roads: Roads,
         site: Arc<Site>,
-        farmed: f64,
+        farmed: Option<f64>,
         square: [f32; 2],
     ) -> Self {
         Self {
             cells,
             closed,
             tilled,
+            roads,
             site,
             farmed,
             square,
@@ -258,7 +301,8 @@ impl Cleared {
     /// No tree of the land stands here any more.
     pub fn is_open(&self, at: [f32; 2]) -> bool {
         let here = self.off_square(at);
-        self.cells.holds(here) || !self.site.is_wood(here, self.farmed)
+        let is_farmed = |farmed| !self.site.is_wood(here, farmed);
+        self.cells.holds(here) || self.roads.holds(here) || self.farmed.is_some_and(is_farmed)
     }
 }
 

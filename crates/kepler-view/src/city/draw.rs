@@ -15,7 +15,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use bevy::prelude::*;
 use kepler_sim::Homeland;
-use kepler_sim::growth::{By, Era, Grown, Growth, MarkKind, NEVER};
+use kepler_sim::growth::{By, Era, Grown, Growth, MarkKind, NEVER, radians};
 
 use super::faces::{BORDER, Face, Kind, Owner, Way};
 use super::geo::{Line, Luck, P, Slab, number, p, turn};
@@ -1321,6 +1321,101 @@ enum Bed {
     Trodden,
     Street,
     Country,
+}
+
+/// Whether a settlement is still no more than the village of its founders, which is
+/// drawn by somebody else with its own woods and the fields that are counted. The city
+/// then adds the ways that are gone and makes up no land of its own round them.
+pub fn is_village(growth: &Growth, shown: usize) -> bool {
+    let [quarter] = &growth.quarters[..] else {
+        return false;
+    };
+    let is_old = quarter.era == Era::Wood && quarter.halls == 0;
+    is_old && usize::from(quarter.houses) <= shown && growth.marks.is_empty()
+}
+
+/// The ways out of a village, from where the ground no longer shows by itself where
+/// people go.
+pub fn ways_out(city: &City, growth: &Growth) -> Drawn {
+    let mut out = Drawn::default();
+    let (site, land) = (&*city.site, city.site.land);
+    let country = Lay {
+        lamps: 0.0,
+        ..looks::street(land, Era::Wood)
+    };
+    let trail = Lay {
+        share: 0.85,
+        ..country
+    };
+    // Half its width and whether it is gone today, for each way or part of one.
+    let mut ways: BTreeMap<u32, (bool, f64, Vec<P>)> = BTreeMap::new();
+    let mut add = |way: u32, (is_used, half): (bool, f64), line: &[P]| {
+        let known = ways.entry(way).or_default();
+        *known = (known.0 || is_used, known.1.max(half), known.2.clone());
+        if line.len() > known.2.len() {
+            known.2 = line.to_vec();
+        }
+    };
+    for (arm, way) in growth.arms.iter().zip(&city.arms) {
+        if *way == BORDER {
+            continue;
+        }
+        let is_used = arm.left == NEVER;
+        let busy = (f64::from(arm.loads) / MANY_LOADS).min(1.0);
+        let half = if is_used { 1.1 + 1.6 * busy } else { 1.0 };
+        let bearing = f64::from(radians(arm.bearing));
+        let of = |way: u32| &city.ground.ways[way as usize];
+        let line = outward(&of(*way).line, |end| -turn(end.angle(), bearing).abs());
+        add(*way, (is_used, half), &line);
+        // It may leave an old lane somewhere outside: that is gone as far as there.
+        let mut leaves = line.first().copied().unwrap_or_default();
+        let mut from = of(*way).ends[0];
+        while from != BORDER && leaves.len() > TRODDEN_M {
+            let stem = &of(from).line;
+            let line = outward(stem, |end| -turn(end.angle(), leaves.angle()).abs());
+            let far = |i: &usize| line[*i].to(leaves);
+            let last = (0..line.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+            add(from, (is_used, half), &line[..=last.unwrap_or(0)]);
+            leaves = line.first().copied().unwrap_or_default();
+            from = of(from).ends[0];
+        }
+    }
+    for (is_used, half, line) in ways.into_values() {
+        // Among the houses the worn ground of the terrain draws them.
+        let is_near = |s: &[P]| s[0].mix(s[1], 0.5).len() < TRODDEN_M;
+        let near = line.windows(2).take_while(|s| is_near(s)).count();
+        if near > 0 {
+            out.streets.push(Road {
+                line: line[..=near].to_vec(),
+                half,
+                lamps: 0.0,
+                busy: 0.0,
+                carts: 0.0,
+                up: 0.0,
+            });
+        }
+        if near + 1 < line.len() {
+            let lay = if is_used { &country } else { &trail };
+            out.way(site, &line[near..], half, 3, lay);
+        }
+    }
+    out
+}
+
+/// The part of a line that leads out from where it is nearest to the square. A lane
+/// that goes through the village has two such parts: the better one.
+fn outward(line: &[P], worth: impl Fn(P) -> f64) -> Vec<P> {
+    let near = (0..line.len()).min_by(|a, b| line[*a].len().total_cmp(&line[*b].len()));
+    let near = near.unwrap_or(0);
+    let mut back = line[..=near.min(line.len().saturating_sub(1))].to_vec();
+    back.reverse();
+    let on = &line[near..];
+    let end = |part: &[P]| part.last().copied().unwrap_or_default();
+    if back.len() < 2 || on.len() > 1 && worth(end(on)) >= worth(end(&back)) {
+        on.to_vec()
+    } else {
+        back
+    }
 }
 
 /// Everything that belongs to no quarter: ways out, fields, rail, walls, bridges
