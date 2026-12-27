@@ -1,0 +1,14 @@
+yf_valley --years 5 --month 7 --hour 11 --at -62,76 --turn 70 --distance 16 --pitch 7 --quality high
+yf_valleyback --years 5 --month 9 --hour 15 --at -67,84 --turn 250 --distance 20 --pitch 16 --quality high
+yf_desert --land desert --years 5 --month 6 --hour 10 --at -28,65 --turn 55 --distance 16 --pitch 7 --quality high
+yf_woods --land woods --years 5 --month 6 --hour 11 --at 34,61 --turn 0 --distance 16 --pitch 7 --quality high
+yf_snow --land snow --years 5 --month 7 --hour 11 --at 0,71 --turn 32 --distance 16 --pitch 7 --quality high
+yf_sq2 --years 1 --month 6 --hour 12 --distance 60 --quality high
+yf_oct60 --years 5 --month 10 --hour 12 --distance 60 --quality high
+yf_valley_eve --years 5 --month 7 --hour 19 --at -62,76 --turn 70 --distance 16 --pitch 7 --quality high
+yf_desert_eve --land desert --years 5 --month 6 --hour 19 --at -28,65 --turn 55 --distance 16 --pitch 7 --quality high
+yf_woods_eve --land woods --years 5 --month 6 --hour 19 --at 34,61 --turn 0 --distance 16 --pitch 7 --quality high
+yf_snow_eve --land snow --years 5 --month 7 --hour 19 --at 0,71 --turn 32 --distance 16 --pitch 7 --quality high
+yf_sq20 --years 19 --month 6 --hour 12 --distance 60 --gods off --quality high
+yf_sq60 --years 59 --month 6 --hour 12 --distance 60 --gods off --quality high
+yf_empty --land woods --years 39 --month 6 --hour 11 --at 34,61 --turn 357 --distance 18 --pitch 7 --gods off --quality high
