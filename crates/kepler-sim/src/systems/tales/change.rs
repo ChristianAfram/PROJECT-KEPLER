@@ -7,15 +7,14 @@ use super::{before_all, leaves};
 use crate::clock::{Date, Tick, YEAR};
 use crate::customs::{CustomKind, Form, Lesson};
 use crate::events::EventKind;
-use crate::gods::{BELIEVES, Feeling, God};
-use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::gods::{BELIEVES, Faith, Feeling, God};
+use crate::ids::{EventId, PersonId};
 use crate::people::{HouseholdStatus, Status};
 use crate::systems::customs::{leaning, speaks_for};
 use crate::tales::{
     About, Crowd, Doer, Facts, Held, Hero, Moral, Named, Scene, Slot, Spot, Tale, Tales, Telling,
     When,
 };
-use crate::ties::TieKind;
 use crate::works::{Stage, Work, WorkKind};
 use crate::world::World;
 
@@ -179,10 +178,15 @@ fn was_born_later(world: &World, who: PersonId, when: When) -> bool {
 
 /// Share of the village, percent, from which on it holds something of its own.
 const HOLDS: usize = 33;
-/// What a grudge counts for, against one who believes: people speak of it more.
-const GRUDGES: usize = 3;
+/// Share that has to hold to no god before it is said to have been luck. It weighs half,
+/// for nobody has much to tell of luck.
+const SOME: usize = 10;
+/// What gods and luck count for in what is plainly the work of people, percent.
+const IN_OUR_WORK: usize = 33;
+/// What an open feud counts for: people sooner blame somebody than luck.
+const A_FEUD: usize = 55;
 /// What each work is worth to the name of who thought of it.
-const A_WORK: usize = 20;
+const A_WORK: usize = 40;
 /// How sure those are of themselves who live by what the story teaches, and how much
 /// of a bad conscience the others have.
 const EARNED: usize = 45;
@@ -202,14 +206,25 @@ pub fn power_here(world: &World) -> Option<(God, EventId)> {
 }
 
 /// Who or what people here would say was behind it, and what makes them say so: of a
-/// good thing whom they trust, of a bad one whom they fear or bear a grudge, and
+/// good thing whom they trust, of a bad one whom they fear or are at feud with, and
 /// besides somebody great who is dead, luck or themselves. What weighs most, in
-/// percent of the village; the first of equals.
+/// percent of the village; the first of equals. A people that never knew a god does not
+/// ask.
 pub fn behind_it(world: &World, about: About, told: &Telling) -> Option<(Doer, EventId)> {
+    world.gods.as_ref()?;
     let feeling = leaves(about);
-    let all = gods_behind(world, feeling)
+    let gods = gods_behind(world, feeling).map(|(share, doer, why)| match about {
+        About::Founding
+        | About::Newcomers
+        | About::Leaving
+        | About::Raised(_)
+        | About::Lost(_)
+        | About::Way(_) => (share * IN_OUR_WORK / 100, doer, why),
+        _ => (share, doer, why),
+    });
+    let all = gods
         .into_iter()
-        .chain(grudge(world, feeling))
+        .chain(at_feud(world, feeling))
         .chain(great_dead(world, feeling, told))
         .chain(themselves(world, feeling, told.lesson));
     let most = all.reduce(|a, b| if b.0 > a.0 { b } else { a })?;
@@ -218,51 +233,45 @@ pub fn behind_it(world: &World, about: About, told: &Telling) -> Option<(Doer, E
 
 type Weighed = (usize, Doer, EventId);
 
-/// The god whom most here trust or fear, or luck if most hold to none.
+/// The god whom most here trust or fear, or luck, by those who hold to no god.
 fn gods_behind(world: &World, feeling: Feeling) -> Option<Weighed> {
     let gods = world.gods.as_ref()?;
-    let heads = world.residents.len().max(1);
-    let share = |god: God| {
-        let faith = world.residents.iter().filter_map(|p| gods.faith(*p, god));
-        faith.filter(|f| f.of(feeling) >= BELIEVES).count() * 100 / heads
-    };
+    let (mut heads, mut godless) = ([0; 2], 0);
+    // One pass, for a village is large.
+    for faith in gods.faith.values() {
+        for (heads, faith) in heads.iter_mut().zip(faith) {
+            *heads += usize::from(faith.of(feeling) >= BELIEVES);
+        }
+        godless += usize::from(!faith.iter().any(Faith::believes));
+    }
+    let share = |heads: usize| heads * 100 / world.residents.len().max(1);
     let known = God::ALL.into_iter().filter(|g| gods.of(*g).lost.is_none());
-    let shares = known.map(|g| (share(g), g));
+    let shares = known.map(|g| (share(heads[g as usize]), g));
     let most = shares.reduce(|a, b| if b.0 > a.0 { b } else { a });
     if let Some((share, god)) = most.filter(|m| m.0 >= HOLDS) {
         return Some((share, Doer::God(god), gods.of(god).told.2));
     }
     // What last moved the village in its faith.
     let last = God::ALL.map(|g| gods.of(g).told.2).into_iter().max()?;
-    let doubt = 100 - most.map_or(0, |m| m.0);
-    Some((doubt / 2, Doer::Luck, last))
+    (share(godless) >= SOME).then_some((share(godless) / 2, Doer::Luck, last))
 }
 
-/// The house in the village that most bear a grudge, with the worst of them.
-fn grudge(world: &World, feeling: Feeling) -> Option<Weighed> {
-    if feeling == Feeling::Trust {
-        return None;
-    }
-    let ties = world.ties.as_ref()?;
-    let here = |p: PersonId| world.person(p).is_resident();
-    let mut against: BTreeMap<HouseholdId, (usize, i32, EventId)> = BTreeMap::new();
-    let grudges = ties.all().iter().filter(|t| t.kind == TieKind::Grudge);
-    for tie in grudges.filter(|t| here(t.from) && here(t.to)) {
-        let home = world.person(tie.to).household;
-        let all = against.entry(home).or_insert((0, tie.warmth, tie.why));
-        all.0 += 1;
-        if tie.warmth < all.1 {
-            (all.1, all.2) = (tie.warmth, tie.why);
-        }
-    }
-    let all = against.into_iter();
-    let (home, (grudges, _, why)) = all.reduce(|a, b| if b.1.0 > a.1.0 { b } else { a })?;
+/// Of the two houses at feud since last, the one with fewer people behind it.
+fn at_feud(world: &World, feeling: Feeling) -> Option<Weighed> {
+    let ties = world.ties.as_ref().filter(|_| feeling == Feeling::Fear)?;
+    let here = |p: &PersonId| world.person(*p).is_resident();
+    let mut open = ties.feuds.iter().rev();
+    let feud = open.find(|f| f.is_open() && f.heads.iter().all(here))?;
+    let behind = |p: PersonId| -> i32 {
+        let theirs = ties.all().iter().filter(|t| t.to == p);
+        theirs.map(|t| t.warmth).sum()
+    };
+    let alone = feud.heads.into_iter().min_by_key(|p| (behind(*p), *p))?;
     let who = Doer::Somebody(Hero {
         land: world.homeland,
-        who: Named::House(home),
+        who: Named::House(world.person(alone).household),
     });
-    let share = grudges * GRUDGES * 100 / world.residents.len().max(1);
-    Some((share, who, why))
+    Some((A_FEUD, who, feud.latest))
 }
 
 /// Somebody dead who thought of most of what stands here, or of most of what fell, if
@@ -510,7 +519,12 @@ fn told_there(world: &World, about: About, tale: &Tale) -> Option<(Spot, Vec<Eve
         };
         (spot, rest.event)
     };
-    let (spot, why) = ruin.or_else(shrine).or_else(work).unwrap_or_else(meeting);
+    // What was given was given at the store, whoever gave it.
+    let found = match about {
+        About::Gift => ruin.or_else(work).or_else(shrine),
+        _ => ruin.or_else(shrine).or_else(work),
+    };
+    let (spot, why) = found.unwrap_or_else(meeting);
     (spot != place.spot).then(|| (spot, vec![why]))
 }
 

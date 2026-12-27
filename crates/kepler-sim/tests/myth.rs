@@ -21,7 +21,6 @@ use kepler_sim::systems::tales::{BETWEEN_CHANGES, behind_it, leaves, lesson_here
 use kepler_sim::tales::{
     About, Doer, Facts, Held, Moral, Named, Root, Slot, Spot, Tale, TaleId, When, descent,
 };
-use kepler_sim::ties::TieKind;
 use kepler_sim::{
     Bonds, Command, Event, EventId, EventKind, Homeland, HouseholdId, PersonId, Realm, Roads, Sim,
     Tradition, WithGods, WithMyths, World,
@@ -453,16 +452,17 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
         Slot::Doer => {
             let gods = world.gods.as_ref().expect("gods");
             let good = leaves(facts.about) == Feeling::Trust;
-            let bears_a_grudge = |home: HouseholdId| {
-                let mut ties = world.ties.iter().flat_map(|t| t.all());
-                ties.any(|t| t.kind == TieKind::Grudge && world.person(t.to).household == home)
+            let at_feud = |home: HouseholdId| {
+                let mut feuds = world.ties.iter().flat_map(|t| &t.feuds);
+                let of = |p: &PersonId| world.person(*p).household == home;
+                feuds.any(|f| f.is_open() && f.heads.iter().any(of))
             };
             told.doer.is_some_and(|doer| match doer {
                 Doer::God(god) => gods.believers(god) > 0,
                 Doer::Somebody(who) if who.land != world.homeland => false,
                 Doer::Somebody(who) => match who.who {
                     Named::Person(p) => world.person(p).is_dead(),
-                    Named::House(home) => !good && bears_a_grudge(home),
+                    Named::House(home) => !good && at_feud(home),
                 },
                 Doer::Luck => God::ALL.iter().all(|g| {
                     gods.of(*g).lost.is_some() || gods.believers(*g) < world.residents.len()

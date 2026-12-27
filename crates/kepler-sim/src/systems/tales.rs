@@ -8,7 +8,7 @@
 //!   the like of it has happened since. Which of the stories somebody knows is a bit
 //!   each. A story that the last who knew it took with them is gone.
 //! - Changing, in `change`. What the village is today says what a story can become:
-//!   whom it fears, thanks and bears a grudge says who was behind it, where it meets
+//!   whom it fears, thanks and is at feud with says who was behind it, where it meets
 //!   and what lies in ruins says where it was, and the last time the like of it
 //!   happened how many it befell. Of several the one that weighs most;
 //!   dice say only whether it does, one slot at a time and at most once in 10 years.
@@ -1051,7 +1051,7 @@ mod tests {
     use crate::life::Choice;
     use crate::sim::Sim;
     use crate::tales::{Named, WithMyths};
-    use crate::ties::{Bonds, TieKind};
+    use crate::ties::{Bonds, Feud};
     use crate::works::{Idea, WHOLE, Work};
 
     fn world(years: i64) -> World {
@@ -1368,10 +1368,17 @@ mod tests {
         let hated = everybody[0];
         let home = angry.person(hated).household;
         let ties = angry.ties.as_mut().unwrap();
-        for p in &everybody[everybody.len() / 2..] {
+        for p in &everybody[1..] {
             ties.add(*p, hated, -1000, EventId(0), 0);
-            ties.name(*p, hated, TieKind::Grudge, EventId(0), 0);
         }
+        ties.feuds.push(Feud {
+            heads: [everybody[1], hated],
+            first: [everybody[1], hated],
+            since: 0,
+            began: EventId(0),
+            latest: EventId(0),
+            ended: None,
+        });
         let who = Hero {
             land: Homeland::Valley,
             who: Named::House(home),
@@ -1389,6 +1396,8 @@ mod tests {
         world.tales.as_mut().unwrap().heard = since;
         let least = (0..200).map(|_| {
             let mut world = world.clone();
+            // A fresh copy has no room in its log, and the first event would move it all.
+            world.emit(EventKind::HungerEnded, &[EventId(0)]);
             let started = Instant::now();
             TalesSystem::run(&mut world);
             started.elapsed()

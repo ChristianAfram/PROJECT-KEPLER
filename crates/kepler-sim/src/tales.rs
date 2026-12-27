@@ -141,7 +141,7 @@ pub enum Named {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Doer {
     God(God),
-    /// A house whom people bear a grudge, or somebody great who is dead.
+    /// A house at feud with another, or somebody great who is dead.
     Somebody(Hero),
     Luck,
     /// Those it happened to, by what they did or left undone.
