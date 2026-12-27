@@ -95,6 +95,14 @@ fn low(shown: View, home: View, height_km: f64) -> View {
     }
 }
 
+/// The most this program has held at once, where the system tells. Where the processor
+/// draws, what a graphics card would hold is part of it.
+fn most_memory() -> Option<String> {
+    let told = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = told.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    Some(line.trim().to_string())
+}
+
 pub(super) fn go(
     trip: Res<Trip>,
     world: Option<Res<Atlas>>,
@@ -131,6 +139,9 @@ pub(super) fn go(
         timeline.set_speed(0);
     }
     let Some(&height) = trip.heights.get(leg.at) else {
+        if let Some(most) = most_memory() {
+            info!("the most memory held was {most}");
+        }
         exit.write(AppExit::Success);
         return;
     };

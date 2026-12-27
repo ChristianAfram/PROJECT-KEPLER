@@ -65,6 +65,8 @@ const LAYER: usize = 7;
 const CLOUD_HEIGHT_KM: f64 = 14.0;
 /// Squares kept once made, shown or not.
 const KEPT: usize = 420;
+/// How quickly the land takes on another season, a second.
+const SEASON_EASE: f32 = 3.0;
 /// Squares handed to the graphics card in one frame at most.
 const UPLOADS: usize = 6;
 
@@ -196,6 +198,8 @@ struct Scene {
     squares: BTreeMap<Key, Square>,
     shown: Vec<Key>,
     season: Vec4,
+    /// Of the planet's own date, eased.
+    year: Option<Vec4>,
     likeness: (Handle<Image>, material::Likeness),
     frame: u64,
 }
@@ -219,6 +223,15 @@ fn up(screen: Option<Res<Screen>>) -> bool {
 
 fn minutes(hour: &Hour, timeline: Option<&Timeline>) -> f64 {
     hour.0.unwrap_or_else(|| timeline.map_or(0.0, |t| t.now()))
+}
+
+/// Shares of the seasons in a world of many: by its date while it stands or goes by year
+/// by year, and all four at once when years fly past.
+fn seasons_of(many: &many::Snapshot) -> [f32; 4] {
+    match many.pace {
+        many::Pace::Paused | many::Pace::Year => sun::seasons(many.tick as f64),
+        many::Pace::Decade | many::Pace::Century | many::Pace::Until => [0.25; 4],
+    }
 }
 
 /// Nothing is left of the planet that was shown.
@@ -428,6 +441,7 @@ fn prepare(
         squares: BTreeMap::new(),
         shown: Vec::new(),
         season: Vec4::from_array(shares),
+        year: None,
         likeness: default(),
         frame: 0,
     });
@@ -509,7 +523,12 @@ fn stream(
     scene: Option<ResMut<Scene>>,
     orbit: Option<Res<Orbit>>,
     timeline: Option<Res<Timeline>>,
-    (hour, many, near): (Res<Hour>, Option<Res<many::Many>>, Res<down::Near>),
+    (hour, many, near, time): (
+        Res<Hour>,
+        Option<Res<many::Many>>,
+        Res<down::Near>,
+        Option<Res<Time<Real>>>,
+    ),
     window: Query<&Window>,
     mut settled: ResMut<Settled>,
     mut visible: Query<&mut Visibility>,
@@ -535,7 +554,16 @@ fn stream(
 
     // The season turns slowly: told to every square when it can be seen. So does the
     // land of a village that somebody comes to.
-    let season = near.season(sun::seasons(minutes(&hour, timeline.as_deref())));
+    let wanted = Vec4::from_array(match &many {
+        Some(many) => seasons_of(&many.snapshot),
+        None => sun::seasons(minutes(&hour, timeline.as_deref())),
+    });
+    let ease = 1.0 - (-SEASON_EASE * time.map_or(1.0, |t| t.delta_secs())).exp();
+    scene.year = scene
+        .year
+        .map_or(wanted, |year| year.lerp(wanted, ease))
+        .into();
+    let season = near.season(scene.year.unwrap_or(wanted).to_array());
     let mut likeness = match &near.likeness {
         Some((picture, at)) => (picture.clone(), *at),
         None => (scene.blank.clone(), default()),

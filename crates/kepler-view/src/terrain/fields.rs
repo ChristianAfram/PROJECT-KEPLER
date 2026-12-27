@@ -125,6 +125,9 @@ fn strips(field: &Field) -> (usize, f32, f32) {
     )
 }
 
+/// Between its blades a crop has shade.
+const STANDS: Vec3 = Vec3::new(0.92, 0.80, 0.78);
+
 /// The mean colours, linear, of the strips of every field as `fields.wesl` has them
 /// from far off; `dry` is how parched the soil is.
 pub(super) fn colours<'a>(
@@ -146,7 +149,7 @@ pub(super) fn colours<'a>(
             let green = Vec3::new(0.150, 0.215, 0.040);
             let leaf = green.lerp(Vec3::new(0.075, 0.130, 0.036), smooth(0.25, 0.75, grown));
             let leaf = leaf.lerp(Vec3::new(0.340, 0.250, 0.095), dry * 0.65);
-            (soil * 0.85).lerp(leaf, smooth(0.02, 0.45, grown))
+            (soil * 0.85).lerp(leaf * STANDS, smooth(0.02, 0.45, grown))
         }
         Strip::Ripe(_) => Vec3::new(0.405, 0.255, 0.060).lerp(Vec3::new(0.480, 0.350, 0.130), dry),
         Strip::Stubble => soil.lerp(Vec3::new(0.390, 0.285, 0.115), 0.55),

@@ -376,7 +376,9 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
         // Each its own green, lighter at the top, dark where it meets the next.
         let own = mix(vec3<f32>(0.80, 0.86, 0.85), mix(vec3<f32>(1.45, 1.28, 1.05), vec3<f32>(1.15), year.leaves), tree.tint * tree.tint);
         let inner = mix(0.55, 1.20, smoothstep(-0.1, 0.9, tree.faces.z)) * mix(0.45, 1.0, tree.cover) * (1.0 + 0.45 * leaf.w);
-        trees = mix(trees, trees * mix(1.5, 1.15, held) * own * inner, stands);
+        // The village's camera sees them through more air, and flatter.
+        let lump = mix(1.5 * own * inner, 1.1 * mix(vec3<f32>(1.0), own * inner, 0.6), held);
+        trees = mix(trees, trees * lump, stands);
     }
     base = mix(base, trees, cover);
     var sunned = sunlit * (1.0 - under * (1.0 - cover));
@@ -536,7 +538,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         // The same ground as the village's camera sees it.
         var lit = base * (there.sun.rgb * towards * look.sunned + there.sky.rgb * look.airy);
         // Water has the sky in it.
-        lit = mix(lit, there.haze.rgb * vec3<f32>(0.17, 0.27, 0.32) + 0.35 * lit, 0.75 * open);
+        lit = mix(lit, there.haze.rgb * vec3<f32>(0.18, 0.26, 0.29) + 0.35 * lit, 0.75 * open);
         let eye_m = (length(view.world_position) - GROUND) * 1000.0 - there.grade.z;
         let at_m = (length(in.world) - GROUND) * 1000.0 - there.grade.z;
         lit = mix(lit, there.haze.rgb, hazed(eye_m, at_m, off * 1000.0, there.grade.y, there.haze.a));

@@ -21,7 +21,8 @@ pub mod trip;
 use std::sync::Arc;
 use std::time::Instant;
 
-use bevy::camera::{RenderTarget, visibility::RenderLayers};
+use bevy::camera::RenderTarget;
+use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::light::AtmosphereEnvironmentMapLight;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
@@ -865,7 +866,12 @@ impl Plugin for DownPlugin {
             .add_systems(Last, trip::end)
             .add_systems(
                 PostUpdate,
-                trip::after("update").before(TransformSystems::Propagate),
+                (
+                    trip::after("update").before(TransformSystems::Propagate),
+                    trip::after("poses").after(TransformSystems::Propagate),
+                    trip::after("bounds").after(VisibilitySystems::CalculateBounds),
+                    trip::after("seen").after(VisibilitySystems::CheckVisibility),
+                ),
             )
             .add_systems(
                 Update,
