@@ -862,15 +862,23 @@ impl Plugin for DownPlugin {
             .init_resource::<Near>()
             .init_resource::<trip::Trip>()
             .init_resource::<trip::Work>()
-            .add_systems(First, trip::begin)
-            .add_systems(Last, trip::end)
+            .add_systems(First, trip::begin.run_if(trip::flies))
+            .add_systems(Last, trip::end.run_if(trip::flies))
             .add_systems(
                 PostUpdate,
                 (
-                    trip::after("update").before(TransformSystems::Propagate),
-                    trip::after("poses").after(TransformSystems::Propagate),
-                    trip::after("bounds").after(VisibilitySystems::CalculateBounds),
-                    trip::after("seen").after(VisibilitySystems::CheckVisibility),
+                    trip::after("update")
+                        .run_if(trip::flies)
+                        .before(TransformSystems::Propagate),
+                    trip::after("poses")
+                        .run_if(trip::flies)
+                        .after(TransformSystems::Propagate),
+                    trip::after("bounds")
+                        .run_if(trip::flies)
+                        .after(VisibilitySystems::CalculateBounds),
+                    trip::after("seen")
+                        .run_if(trip::flies)
+                        .after(VisibilitySystems::CheckVisibility),
                 ),
             )
             .add_systems(
@@ -881,13 +889,23 @@ impl Plugin for DownPlugin {
                         .after(Phase::Input)
                         .before(Phase::Time),
                     trip::go
-                        .run_if(|trip: Res<trip::Trip>| !trip.heights.is_empty())
+                        .run_if(trip::flies)
                         .after(Phase::Input)
                         .before(approach),
-                    trip::after("before").before(Phase::Input),
-                    trip::after("time").after(Phase::Time).before(Phase::Show),
-                    trip::after("show").after(Phase::Show).before(lead),
-                    trip::after("planet").after(Globe::Picture),
+                    trip::after("before")
+                        .run_if(trip::flies)
+                        .before(Phase::Input),
+                    trip::after("time")
+                        .run_if(trip::flies)
+                        .after(Phase::Time)
+                        .before(Phase::Show),
+                    trip::after("show")
+                        .run_if(trip::flies)
+                        .after(Phase::Show)
+                        .before(lead),
+                    trip::after("planet")
+                        .run_if(trip::flies)
+                        .after(Globe::Picture),
                     repaint.after(Phase::Show),
                     lead.after(Phase::Show).before(Globe::Picture),
                     (follow, layers, interfaces).chain().after(Globe::Picture),
