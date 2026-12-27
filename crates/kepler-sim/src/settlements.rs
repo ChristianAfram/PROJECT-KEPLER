@@ -791,6 +791,9 @@ impl Settlement {
     }
 }
 
+/// Pairs for which somebody more is called.
+const PAIRS_EACH: usize = 6;
+
 /// Those who do the work, each with room of their own.
 pub(crate) type Crew = Vec<Hearths>;
 
@@ -803,7 +806,7 @@ pub(crate) fn crew(threads: usize) -> Crew {
 /// Each of the crew takes the next that nobody has taken yet until all are done. What
 /// came of them is in their order, whoever did it.
 pub(crate) fn work_through<T: Send, R: Send>(
-    crew: &mut Crew,
+    crew: &mut [Hearths],
     all: impl Iterator<Item = T> + Send,
     does: impl Fn(T, &mut Hearths) -> R + Sync,
 ) -> Vec<R> {
@@ -1245,6 +1248,48 @@ impl Settlements {
         work_through(crew, all, |(s, with), _| does(s, with));
     }
 
+    /// Something between two at a time, in the order in which the pairs are given as far
+    /// as anybody can tell: whoever is in several pairs takes part in one after the
+    /// other, and pairs that have nobody in common do not know of each other. Returns
+    /// what came of each; of one village with itself nothing does.
+    pub(crate) fn pairwise<R: Send>(
+        &mut self,
+        crew: &mut Crew,
+        pairs: Vec<(SettlementId, SettlementId)>,
+        does: impl Fn(usize, &mut Settlement, &mut Settlement) -> R + Sync,
+    ) -> Vec<Option<R>> {
+        // By village the first round in which it is free.
+        let mut free = vec![0; self.all.len()];
+        let mut rounds: Vec<Vec<usize>> = Vec::new();
+        for (n, (a, b)) in pairs.iter().enumerate() {
+            let round = free[a.index()].max(free[b.index()]);
+            (free[a.index()], free[b.index()]) = (round + 1, round + 1);
+            if round == rounds.len() {
+                rounds.push(Vec::new());
+            }
+            rounds[round].push(n);
+        }
+        let mut done: Vec<Option<R>> = Vec::new();
+        done.resize_with(pairs.len(), || None);
+        for round in rounds {
+            let mut all: Vec<_> = self.all.iter_mut().map(Some).collect();
+            let tasks = round.iter().filter_map(|n| {
+                let (a, b) = pairs[*n];
+                Some((*n, all[a.index()].take()?, all[b.index()].take()?))
+            });
+            let tasks: Vec<_> = tasks.collect();
+            // For a few it is not worth calling the others.
+            let hands = (tasks.len() / PAIRS_EACH).clamp(1, crew.len());
+            let came = work_through(&mut crew[..hands], tasks.into_iter(), |(n, a, b), _| {
+                (n, does(n, a, b))
+            });
+            for (n, came) in came {
+                done[n] = Some(came);
+            }
+        }
+        done
+    }
+
     /// Look at each, by number.
     pub(crate) fn see<R: Send>(
         &self,
@@ -1286,5 +1331,33 @@ impl Settlements {
             all.update(&settlement.hash().0);
         }
         StateHash(*all.finalize().as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_is_in_several_pairs_takes_part_in_one_after_the_other() {
+        let sites = [0, 1, 2, 3, 4, 5].map(|n| (SiteId(n), Homeland::Valley));
+        let pairs: Vec<_> = (0..90u32)
+            .map(|n| (n * n % 6, (n * n + 1 + n % 5) % 6))
+            .map(|(a, b)| (SettlementId(a), SettlementId(b)))
+            .collect();
+        for threads in [1, 4] {
+            let mut world = Settlements::found_by(1, &sites, WithGods::Off, threads);
+            let met = Mutex::new(vec![Vec::new(); sites.len()]);
+            let came = world.pairwise(&mut crew(threads), pairs.clone(), |n, a, b| {
+                assert_eq!((a.id, b.id), pairs[n]);
+                let mut met = met.lock().unwrap_or_else(PoisonError::into_inner);
+                met[a.id.index()].push(n);
+                met[b.id.index()].push(n);
+                n
+            });
+            assert!(came.into_iter().eq((0..pairs.len()).map(Some)));
+            let met = met.into_inner().unwrap_or_else(PoisonError::into_inner);
+            assert!(met.iter().all(|in_turn| in_turn.is_sorted()));
+        }
     }
 }

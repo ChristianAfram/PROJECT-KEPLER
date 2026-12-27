@@ -13,6 +13,7 @@
 //! strip along the river through dunes and rock.
 
 use std::f64::consts::TAU;
+use std::sync::{Mutex, PoisonError};
 
 use noise::permutationtable::{NoiseHasher, PermutationTable};
 
@@ -99,6 +100,10 @@ const FLANK_M: f64 = 15_000.0;
 
 /// Gradient above which nothing but rock holds.
 const ROCK_SLOPE: f32 = 0.55;
+/// Metres by which the edges of woods and rock are ragged, for a grain of one.
+const RAGGED_M: f64 = 90.0;
+/// And more than that ever comes to: noise lies within one and [`fbm`] within 1.6.
+const RAGGED_MOST_M: f32 = 150.0;
 
 const HOMES: usize = 120;
 /// Closest two houses or workshops may stand, metres.
@@ -134,11 +139,22 @@ impl Valley {
     }
 
     pub fn generate_in(homeland: Homeland, seed: u64) -> Self {
-        Self::generate_on(homeland, seed, 1)
+        let mut valley = Self::laid_out(homeland, seed, 1);
+        // Last, with dice of their own: nothing above depends on them (gate L4).
+        valley.clearings = place_clearings(seed, &valley);
+        valley.sites = place_sites(seed, &valley);
+        valley.shrines = place_shrines(seed, &valley);
+        valley
     }
 
-    /// The same, surveyed on so many threads.
-    pub fn generate_on(homeland: Homeland, seed: u64, threads: usize) -> Self {
+    /// The land of such a valley, for those who need to know no more of it. How many
+    /// threads survey it never matters.
+    pub(crate) fn land_in(homeland: Homeland, seed: u64, threads: usize) -> crate::world::Land {
+        Self::laid_out(homeland, seed, threads).land()
+    }
+
+    /// All but the places where something may be built or cleared one day.
+    fn laid_out(homeland: Homeland, seed: u64, threads: usize) -> Self {
         let ground = &homeland.profile().terrain;
         let course = Course::new(seed);
         let (heights, cover, river_dist) = terrain(seed, &course, ground, threads);
@@ -164,10 +180,6 @@ impl Valley {
         valley.fields = place_fields(seed, &valley, course.angle);
         valley.clear_around_village(&river_dist);
         valley.forest_sites = plant_forest_sites(seed, &mut valley, &river_dist);
-        // Last, with dice of their own: nothing above depends on them (gate L4).
-        valley.clearings = place_clearings(seed, &valley);
-        valley.sites = place_sites(seed, &valley);
-        valley.shrines = place_shrines(seed, &valley);
         valley
     }
 
@@ -464,22 +476,28 @@ fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Something for every sample, which looks at no other, on so many threads.
+/// Something for every sample, which looks at no other, on so many threads. Each takes
+/// the next rows that nobody has taken: hills take longer than plains.
 fn survey<T: Copy + Send>(blank: T, threads: usize, of: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    const SHARE: usize = 8 * GRID;
     let mut all = vec![blank; GRID * GRID];
-    let share = all.len().div_ceil(threads.max(1));
-    let fill = |(part, all): (usize, &mut [T])| {
-        for (n, one) in all.iter_mut().enumerate() {
-            *one = of(part * share + n);
+    let waiting = Mutex::new(all.chunks_mut(SHARE).enumerate());
+    let next = || {
+        let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.next()
+    };
+    let work = || {
+        while let Some((part, rows)) = next() {
+            for (n, one) in rows.iter_mut().enumerate() {
+                *one = of(part * SHARE + n);
+            }
         }
     };
     std::thread::scope(|scope| {
-        let mut parts = all.chunks_mut(share).enumerate();
-        let mine = parts.next();
-        for part in parts {
-            scope.spawn(|| fill(part));
+        for _ in 1..threads {
+            scope.spawn(work);
         }
-        mine.into_iter().for_each(fill);
+        work();
     });
     all
 }
@@ -579,14 +597,15 @@ fn terrain(
         let at = sample_pos(x, y);
         let (px, py) = (f64::from(at[0]), f64::from(at[1]));
         let rise = heights[i] - samples[i].bed as f32;
-        let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
-        let ragged = (90.0 * grain) as f32;
         if f64::from(river_dist[i]) < ground.water_half {
-            Cover::Water
-        } else if rise + ragged > ground.rock_rise
-            || slope(&heights, x, y) > ROCK_SLOPE
-            || !ground.is_green(river_dist[i] + ragged)
-        {
+            return Cover::Water;
+        }
+        if rise - RAGGED_MOST_M > ground.rock_rise || slope(&heights, x, y) > ROCK_SLOPE {
+            return Cover::Rock;
+        }
+        let grain = fbm(&woods, px / 2_200.0, py / 2_200.0, 4);
+        let ragged = (RAGGED_M * grain) as f32;
+        if rise + ragged > ground.rock_rise || !ground.is_green(river_dist[i] + ragged) {
             Cover::Rock
         } else {
             // Thick on the lower slopes, scattered on the floor and up high.
@@ -1120,10 +1139,11 @@ mod tests {
     #[test]
     fn however_many_survey_a_valley_it_is_the_same() {
         for land in Homeland::ALL {
-            let alone = Valley::generate_in(land, 5);
+            let alone = Valley::laid_out(land, 5, 1);
             for threads in [2, 3, 7] {
-                assert!(Valley::generate_on(land, 5, threads) == alone, "{land}");
+                assert!(Valley::laid_out(land, 5, threads) == alone, "{land}");
             }
+            assert_eq!(Valley::generate_in(land, 5).land(), alone.land());
         }
     }
 

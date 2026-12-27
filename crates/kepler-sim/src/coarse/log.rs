@@ -768,8 +768,10 @@ fn were(n: u16, one: &str, many: &str) -> String {
 
 pub(super) const MAX_CAUSES: usize = 3;
 const NONE: EventId = EventId(u32::MAX);
-/// Room is made for so many entries at a time, so that a thousand long histories
-/// do not hold twice what they need.
+/// Room is made for at least so many entries at a time, and for an eighth of a long
+/// history, so that a thousand of them do not hold twice what they need. All grow by
+/// the same steps: what one leaves behind when it moves is just what a younger one
+/// needs next.
 const ROOM: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -824,7 +826,8 @@ impl Log {
             "{told:?} has no cause"
         );
         if self.0.len() == self.0.capacity() {
-            self.0.reserve_exact(ROOM);
+            let eighth = self.0.len().next_power_of_two() / 8;
+            self.0.reserve_exact(eighth.max(ROOM));
         }
         self.0.push(Entry {
             day: (now / DAY) as i32,
