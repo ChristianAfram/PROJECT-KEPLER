@@ -29,17 +29,17 @@ use self::goods::Goods;
 use self::moves::Moves;
 use self::trade::Trade;
 use crate::clock::{DAY, Tick, YEAR};
-use crate::coarse::Counts;
 use crate::coarse::found::{Why, Wish};
 use crate::coarse::goods::FAIR_DAYS;
 use crate::gods::WithGods;
-use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
 use crate::rules::Rules;
-use crate::settlements::{Cited, Order, Place, Settlement, Settlements, Settling};
+use crate::settlements::{
+    Cited, Crew, Order, Place, Settlement, Settlements, Settling, Turn, crew,
+};
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -155,11 +155,15 @@ impl Continent {
     /// Let so many months pass, on so many threads. How a span is cut up and how many
     /// threads there are never matters.
     pub fn advance_months(&mut self, months: u32, threads: usize) {
-        let mut left = months;
-        while left > 0 {
-            self.villages.advance_months(1, threads);
-            left -= 1;
-            self.send_loads();
+        let mut crew = crew(threads);
+        // Who goes at the turn of a year settles down while the others live on.
+        let mut new = Vec::new();
+        for _ in 0..months {
+            let coming = std::mem::take(&mut new);
+            let seen = self
+                .villages
+                .advance_and_see(&mut crew, coming, Settlement::outlook);
+            self.send_loads(seen);
             if self.villages.rules.moves {
                 self.find_places();
             }
@@ -171,44 +175,44 @@ impl Continent {
             }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
-                self.turn_of_the_year(threads);
+                new = self.turn_of_the_year(&mut crew);
             }
         }
+        self.villages.settle(new, &mut crew);
     }
 
     pub fn advance_years(&mut self, years: u32, threads: usize) {
         self.advance_months(12 * years, threads);
     }
 
-    fn turn_of_the_year(&mut self, threads: usize) {
+    /// Returns those who go to found a village.
+    fn turn_of_the_year(&mut self, crew: &mut Crew) -> Vec<Settling> {
         let now = self.tick();
-        self.marry_between();
-        let known = self.villages.all().len();
+        self.marry_between(crew);
+        // Whatever one village does here leaves the others as they are, but for the
+        // place that is taken or free again.
+        let turns = self.villages.see(crew, Settlement::turn);
+        let known = turns.len();
         let mut new = Vec::new();
-        for n in 0..known {
+        for (n, turn) in turns.into_iter().enumerate() {
             let village = &self.villages.all()[n];
-            if village.over.is_some() {
-                continue;
-            }
             let (id, site) = (village.id, village.site);
-            let counts = village.counts();
-            if counts.is_failing() {
-                drop(counts);
-                self.villages.end(id);
-                if self.villages.all()[n].over.is_some() {
-                    self.ways.abandon(site);
-                    self.at.remove(&site);
+            let (wish, provided) = match turn {
+                None => continue,
+                Some(Turn::Fails) => {
+                    self.villages.end(id);
+                    if self.villages.all()[n].over.is_some() {
+                        self.ways.abandon(site);
+                        self.at.remove(&site);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let Some(wish) = counts.who_would_go() else {
-                continue;
+                Some(Turn::Wishes(wish, provided)) => (wish, provided),
             };
-            let place = place_for(&mut self.ways, &self.planet, site, &counts, &wish);
+            let place = place_for(&mut self.ways, &self.planet, site, &wish, provided);
             let Some(place) = place.copied() else {
                 continue;
             };
-            drop(counts);
             let next = SettlementId((known + new.len()) as u32);
             let founding = self.villages.send(id, wish, next, place.homeland);
             if let Some((founding, sent_by)) = founding
@@ -225,14 +229,14 @@ impl Continent {
                 });
             }
         }
-        self.villages.settle(new, threads);
+        new
     }
 
     /// Whoever finds nobody to marry at home finds somebody in a village near by, the
     /// eldest first and the nearest village first. She goes to him if there is room for
     /// two, else he to her.
-    fn marry_between(&mut self) {
-        let mut seekers: Vec<_> = self.villages().iter().map(Settlement::seekers).collect();
+    fn marry_between(&mut self, crew: &mut Crew) {
+        let mut seekers = self.villages.see(crew, Settlement::seekers);
         let mut moved = vec![(0u16, 0u16); seekers.len()];
         for hers in 0..seekers.len() {
             let site = self.villages()[hers].site;
@@ -268,11 +272,9 @@ impl Continent {
                 }
             }
         }
-        for (n, (went, came)) in moved.into_iter().enumerate() {
-            if let Some(village) = self.villages.get_mut(SettlementId(n as u32)) {
-                village.tell_weddings(went, came);
-            }
-        }
+        self.villages.each(crew, moved, |village, (went, came)| {
+            village.tell_weddings(went, came);
+        });
     }
 
     /// A place keeps its hills and its river, whoever settles there and when.
@@ -384,13 +386,14 @@ impl Continent {
 }
 
 /// The best place that those at `home` know of and can live to see the first harvest
-/// in. Poor ones only when no good one is free, and only for those who must go.
+/// in, by the kinds of land for which they have food. Poor ones only when no good one
+/// is free, and only for those who must go.
 fn place_for<'p>(
     ways: &mut Ways,
     planet: &'p Planet,
     home: SiteId,
-    counts: &Counts,
     wish: &Wish,
+    provided: [bool; 4],
 ) -> Option<&'p Site> {
     let own = planet.site(home)?;
     let worth = |site: &Site, days: f64| {
@@ -402,7 +405,6 @@ fn place_for<'p>(
     } else {
         f64::NEG_INFINITY
     };
-    let provided = Homeland::ALL.map(|land| counts.can_provide(wish, land));
     let free = ways.free_sites(planet, home, KNOWN_DAYS);
     let fit = free
         .iter()

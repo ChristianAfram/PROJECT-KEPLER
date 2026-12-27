@@ -226,6 +226,15 @@ pub struct Sent {
     pub money: i64,
 }
 
+/// What a year makes of a settlement.
+pub(crate) enum Turn {
+    /// Too few are left.
+    Fails,
+    /// These would go, and could take food enough for lands of these kinds, in the
+    /// order of [`Homeland::ALL`].
+    Wishes(Wish, [bool; 4]),
+}
+
 /// Of all but those who came while it was counted.
 fn named(
     home: SettlementId,
@@ -244,16 +253,11 @@ fn named(
 /// As [`Settlement::who`], for while its life is changed.
 fn names<'a>(
     home: SettlementId,
-    life: &Life,
     came: &'a BTreeMap<u32, Who>,
     founded: Option<&'a Founding>,
-) -> impl Fn(u32) -> Who + use<'a> {
-    let incomers: BTreeMap<u32, Who> = match life {
-        Life::Coarse(far) => far.counts.incomers().collect(),
-        Life::Full(_) => BTreeMap::new(),
-    };
-    move |number| {
-        let incomer = incomers.get(&number).copied();
+) -> impl Fn(&Counts, u32) -> Who + use<'a> {
+    move |counts, number| {
+        let incomer = counts.incomer(number);
         incomer.unwrap_or_else(|| named(home, came, founded, number))
     }
 }
@@ -336,7 +340,7 @@ impl Settlement {
         }
         let watched = self.look_away();
         let me = self.id;
-        let who = names(me, &self.life, &self.came, self.founded.as_deref());
+        let who = names(me, &self.came, self.founded.as_deref());
         let Life::Coarse(far) = &mut self.life else {
             return None;
         };
@@ -368,6 +372,20 @@ impl Settlement {
         }
     }
 
+    /// What it comes to at the turn of a year: `None` if it is over.
+    pub(crate) fn turn(&self) -> Option<Turn> {
+        if self.over.is_some() {
+            return None;
+        }
+        let counts = self.counts();
+        if counts.is_failing() {
+            return Some(Turn::Fails);
+        }
+        let wish = counts.who_would_go()?;
+        let provided = Homeland::ALL.map(|land| counts.can_provide(&wish, land));
+        Some(Turn::Wishes(wish, provided))
+    }
+
     /// Whoever found nobody to marry at home. Nobody comes or goes while somebody looks.
     pub(crate) fn seekers(&self) -> [Vec<Seeker>; 2] {
         match &self.life {
@@ -381,7 +399,7 @@ impl Settlement {
         number: u32,
         land: Homeland,
     ) -> Option<(Party, Option<Creed>)> {
-        let who = names(self.id, &self.life, &self.came, self.founded.as_deref());
+        let who = names(self.id, &self.came, self.founded.as_deref());
         match &mut self.life {
             Life::Coarse(far) => far.wed_away(number, land, &who),
             Life::Full(_) => None,
@@ -438,7 +456,7 @@ impl Settlement {
         to: (SettlementId, Homeland),
         why: &Reason,
     ) -> Option<(Party, Option<Creed>, Cited)> {
-        let who = names(self.id, &self.life, &self.came, self.founded.as_deref());
+        let who = names(self.id, &self.came, self.founded.as_deref());
         let Life::Coarse(far) = &mut self.life else {
             return None;
         };
@@ -746,9 +764,51 @@ impl Settlement {
     }
 }
 
-fn next_of<I: Iterator>(waiting: &Mutex<I>) -> Option<I::Item> {
-    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
-    waiting.next()
+/// Those who do the work, each with room of their own.
+pub(crate) type Crew = Vec<Hearths>;
+
+pub(crate) fn crew(threads: usize) -> Crew {
+    let mut crew = Vec::new();
+    crew.resize_with(threads.max(1), Hearths::default);
+    crew
+}
+
+/// Each of the crew takes the next that nobody has taken yet until all are done. What
+/// came of them is in their order, whoever did it.
+pub(crate) fn work_through<T: Send, R: Send>(
+    crew: &mut Crew,
+    all: impl Iterator<Item = T> + Send,
+    does: impl Fn(T, &mut Hearths) -> R + Sync,
+) -> Vec<R> {
+    let waiting = Mutex::new(all.enumerate());
+    let next = || {
+        let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.next()
+    };
+    let work = |room: &mut Hearths| {
+        let mut done = Vec::new();
+        while let Some((n, one)) = next() {
+            done.push((n, does(one, room)));
+        }
+        done
+    };
+    let Some((me, others)) = crew.split_first_mut() else {
+        return Vec::new();
+    };
+    let mut done = std::thread::scope(|scope| {
+        let work = &work;
+        let others: Vec<_> = others.iter_mut().map(|r| scope.spawn(|| work(r))).collect();
+        let mut done = work(me);
+        for other in others {
+            match other.join() {
+                Ok(theirs) => done.extend(theirs),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(n, _)| *n);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 /// People on the way to a place where nobody lives.
@@ -759,6 +819,19 @@ pub(crate) struct Settling {
     pub locale: Locale,
     pub founding: Arc<Founding>,
     pub sent_by: Cited,
+}
+
+impl Settling {
+    fn settle(self, id: SettlementId) -> Settlement {
+        let by = Arc::clone(&self.founding);
+        let far = Unwatched::founded_by(self.land, self.seed, self.locale, by);
+        Settlement {
+            mother: Some(self.founding.mother),
+            founded: Some(self.founding),
+            sent_by: Some(self.sent_by),
+            ..Settlement::new(id, self.site, far)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -826,32 +899,18 @@ impl Settlements {
     }
 
     /// Those who were sent settle down, in the order in which they are given.
-    pub(crate) fn settle(&mut self, new: Vec<Settling>, threads: usize) {
-        let mut done: Vec<(usize, Unwatched, Settling)> = Vec::new();
-        let waiting = Mutex::new(new.into_iter().enumerate());
-        let ready = Mutex::new(&mut done);
-        std::thread::scope(|scope| {
-            for _ in 0..threads.max(1) {
-                scope.spawn(|| {
-                    while let Some((n, new)) = next_of(&waiting) {
-                        let by = Arc::clone(&new.founding);
-                        let far = Unwatched::founded_by(new.land, new.seed, new.locale, by);
-                        let mut ready = ready.lock().unwrap_or_else(PoisonError::into_inner);
-                        ready.push((n, far, new));
-                    }
-                });
-            }
-        });
-        done.sort_by_key(|(n, ..)| *n);
-        for (_, far, new) in done {
-            let id = SettlementId(self.all.len() as u32);
-            self.all.push(Settlement {
-                mother: Some(new.founding.mother),
-                founded: Some(new.founding),
-                sent_by: Some(new.sent_by),
-                ..Settlement::new(id, new.site, far)
-            });
-        }
+    pub(crate) fn settle(&mut self, new: Vec<Settling>, crew: &mut Crew) {
+        let new = self.numbered(new);
+        let done = work_through(crew, new, |(id, new), _| new.settle(id));
+        self.all.extend(done);
+    }
+
+    fn numbered(
+        &self,
+        new: Vec<Settling>,
+    ) -> impl Iterator<Item = (SettlementId, Settling)> + use<> {
+        let first = self.all.len() as u32;
+        (first..).map(SettlementId).zip(new)
     }
 
     pub(crate) fn get_mut(&mut self, id: SettlementId) -> Option<&mut Settlement> {
@@ -1033,34 +1092,99 @@ impl Settlements {
     /// Let so many months pass, on so many threads. Each takes the next settlement
     /// that nobody has lived yet, and has its own room to work in.
     pub fn advance_months(&mut self, months: u32, threads: usize) {
-        let mut rooms = Vec::new();
-        rooms.resize_with(threads.max(1), Hearths::default);
+        let mut crew = crew(threads);
         if self.pot.is_none() {
-            self.pass(months, &mut rooms);
+            self.pass(months, &mut crew, Vec::new(), |_| ());
         } else {
             for _ in 0..months {
-                self.pass(1, &mut rooms);
+                self.pass(1, &mut crew, Vec::new(), |_| ());
                 self.gods_look_round();
             }
         }
         self.tick += Tick::from(months) * MONTH;
     }
 
-    fn pass(&mut self, months: u32, rooms: &mut [Hearths]) {
+    /// The same for a month, in which those who were sent settle down first. Returns
+    /// what is to be `seen` at its end of each where anybody lives, by number.
+    pub(crate) fn advance_and_see<R: Send>(
+        &mut self,
+        crew: &mut Crew,
+        new: Vec<Settling>,
+        seen: impl Fn(&Settlement) -> R + Sync,
+    ) -> Vec<Option<R>> {
+        self.tick += MONTH;
+        let seen = |s: &Settlement| s.over.is_none().then(|| seen(s));
+        if self.pot.is_none() {
+            return self.pass(1, crew, new, seen);
+        }
+        self.pass(1, crew, new, |_| ());
+        self.gods_look_round();
+        self.see(crew, seen)
+    }
+
+    fn pass<R: Send>(
+        &mut self,
+        months: u32,
+        crew: &mut Crew,
+        new: Vec<Settling>,
+        seen: impl Fn(&Settlement) -> R + Sync,
+    ) -> Vec<R> {
+        enum Task<'a> {
+            Settle(SettlementId, Settling),
+            Live(&'a mut Settlement),
+        }
         let rules = self.rules;
-        let waiting = Mutex::new(self.all.iter_mut().filter(|s| s.over.is_none()));
-        std::thread::scope(|scope| {
-            for room in rooms {
-                scope.spawn(|| {
-                    while let Some(settlement) = next_of(&waiting) {
-                        if let Life::Coarse(far) = &mut settlement.life {
-                            far.counts.rules = rules;
-                        }
-                        settlement.life.pass(months, room);
-                    }
-                });
+        let live = |s: &mut Settlement, room: &mut Hearths| {
+            if s.over.is_none() {
+                if let Life::Coarse(far) = &mut s.life {
+                    far.counts.rules = rules;
+                }
+                s.life.pass(months, room);
             }
+            seen(s)
+        };
+        // A new land takes longer than the month of any, so they come first.
+        let new = self.numbered(new).map(|(id, new)| Task::Settle(id, new));
+        let tasks = new.chain(self.all.iter_mut().map(Task::Live));
+        let done = work_through(crew, tasks, |task, room| match task {
+            Task::Settle(id, new) => {
+                let mut settlement = new.settle(id);
+                let seen = live(&mut settlement, room);
+                (Some(settlement), seen)
+            }
+            Task::Live(settlement) => (None, live(settlement, room)),
         });
+        let (mut all, mut last) = (Vec::with_capacity(done.len()), Vec::new());
+        for (settled, seen) in done {
+            if let Some(settlement) = settled {
+                self.all.push(settlement);
+                last.push(seen);
+            } else {
+                all.push(seen);
+            }
+        }
+        all.append(&mut last);
+        all
+    }
+
+    /// Something that each does by itself, with what is there for it, by number.
+    pub(crate) fn each<T: Send>(
+        &mut self,
+        crew: &mut Crew,
+        with: Vec<T>,
+        does: impl Fn(&mut Settlement, T) + Sync,
+    ) {
+        let all = self.all.iter_mut().zip(with);
+        work_through(crew, all, |(s, with), _| does(s, with));
+    }
+
+    /// Look at each, by number.
+    pub(crate) fn see<R: Send>(
+        &self,
+        crew: &mut Crew,
+        seen: impl Fn(&Settlement) -> R + Sync,
+    ) -> Vec<R> {
+        work_through(crew, self.all.iter(), |s, _| seen(s))
     }
 
     /// What these orders made of settlements just founded, at the end of the month of

@@ -250,7 +250,7 @@ impl Unwatched {
         band: usize,
         (village, land): (SettlementId, Homeland),
         why: &Reason,
-        who: &dyn Fn(u32) -> Who,
+        who: &dyn Fn(&Counts, u32) -> Who,
     ) -> (Party, Option<Creed>, EventId) {
         let souls: Vec<&Soul> = self.counts.away[band].souls.iter().collect();
         let names = self.names_of(&souls);
@@ -263,7 +263,10 @@ impl Unwatched {
                 counts.fates.moved.push((soul.id, counts.tick, land));
             }
         }
-        let people = gone.souls.iter().map(|s| Founder::of(s, &names, who));
+        let people = gone
+            .souls
+            .iter()
+            .map(|s| Founder::of(s, &names, &|n| who(counts, n)));
         let party = Party {
             people: people.collect(),
             food: 0,

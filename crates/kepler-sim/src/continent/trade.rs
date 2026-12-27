@@ -22,7 +22,7 @@ use super::Continent;
 use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::planet::ways::{Grade, Link, Pair, REACH_DAYS};
-use crate::settlements::{Cited, Settlement};
+use crate::settlements::Cited;
 use crate::systems::economy::{Outlook, PRICE_MIN};
 use crate::world::BASE_PRICE;
 
@@ -155,10 +155,8 @@ impl Continent {
     }
 
     /// Loads of a month. Whoever sees the stores knows what food will come to cost
-    /// before it does.
-    pub(super) fn send_loads(&mut self) {
-        let living = |v: &Settlement| v.over.is_none().then(|| v.outlook());
-        let mut outlooks: Vec<_> = self.villages().iter().map(living).collect();
+    /// before it does. `outlooks` are those at the end of the month, by village.
+    pub(super) fn send_loads(&mut self, mut outlooks: Vec<Option<Outlook>>) {
         let of = |o: &Option<Outlook>| o.as_ref().map_or(BASE_PRICE, |o| o.worth(0));
         let worth: Vec<i64> = outlooks.iter().map(of).collect();
         let dear = worth.iter().zip(0..).filter(|(w, _)| **w > BASE_PRICE);

@@ -577,7 +577,7 @@ impl Unwatched {
         me: SettlementId,
         village: SettlementId,
         land: Homeland,
-        who: &dyn Fn(u32) -> Who,
+        who: &dyn Fn(&Counts, u32) -> Who,
     ) -> Founding {
         let names = self.names_of(&wish.souls(&self.counts));
         let goodbye = wish.goodbye(village);
@@ -635,7 +635,7 @@ impl Unwatched {
                 if soul.id < UNSEEN {
                     counts.fates.moved.push((soul.id, counts.tick, land));
                 }
-                let mut founder = Founder::of(soul, &names, who);
+                let mut founder = Founder::of(soul, &names, &|n| who(counts, n));
                 if founder.trade.works() {
                     founder.trade = trade_in(land, founder.trade, hands);
                     hands += 1;
@@ -705,10 +705,12 @@ impl Unwatched {
     /// Given name and surname of these, by number.
     pub(super) fn names_of(&self, souls: &[&Soul]) -> BTreeMap<u32, (String, String)> {
         let counts = &self.counts;
-        let gone = counts.away.iter().chain(&counts.fates.lost);
-        let away = gone.flat_map(|g| &g.souls);
-        let here = counts.homes.iter().flat_map(|h| &h.souls);
-        let known: BTreeMap<u32, &Soul> = here.chain(away).map(|s| (s.id, s)).collect();
+        let known = |number: u32| {
+            let gone = counts.away.iter().chain(&counts.fates.lost);
+            let away = gone.flat_map(|g| &g.souls);
+            let here = counts.homes.iter().flat_map(|h| &h.souls);
+            here.chain(away).find(|s| s.id == number)
+        };
         // Making the first day again takes a while, so only if nothing else tells.
         let mut before = None;
         let mut on_record = |id: u32| {
@@ -738,7 +740,7 @@ impl Unwatched {
                 if let Some((_, surname)) = on_record(from) {
                     break surname;
                 }
-                match known.get(&from) {
+                match known(from) {
                     Some(parent) if parent.id != elder.id => elder = parent,
                     _ => break surname_drawn(counts, from),
                 }
