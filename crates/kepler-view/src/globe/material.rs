@@ -70,8 +70,10 @@ pub struct Likeness {
     pub sun: Vec4,
     pub sky: Vec4,
     pub haze: Vec4,
-    /// Contrast, metres over which the haze thins, metres of the square above the sea.
+    /// Metres over which the haze thins, metres of the square above the sea.
     pub grade: Vec4,
+    /// Power, gain and lift of its grade.
+    pub curve: Vec4,
 }
 
 impl Likeness {
@@ -79,7 +81,8 @@ impl Likeness {
         self.sun = seen.sun.extend(share);
         self.sky = seen.sky.extend(seen.saturation);
         self.haze = seen.haze;
-        self.grade = Vec4::new(seen.contrast, seen.haze_height, square_m, 0.0);
+        self.grade = Vec4::new(seen.haze_height, square_m, 0.0, 0.0);
+        self.curve = seen.curve.extend(0.0);
     }
 
     /// Whether somebody could see that one was drawn for the other.

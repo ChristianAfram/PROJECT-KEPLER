@@ -33,9 +33,9 @@ fn hazed(eye: f32, at: f32, away: f32, height: f32, thick: f32) -> f32 {
     return 1.0 - exp(-thick * away * mean);
 }
 
-fn shown(light: vec3<f32>, saturation: f32, contrast: f32) -> vec3<f32> {
-    // Bevy's grade turns the middle tones about this grey.
-    let turned = 0.18 * pow(max(light, vec3<f32>(0.0)) / 0.18, vec3<f32>(contrast));
+// `curve` is the power, gain and lift of Bevy's grade.
+fn shown(light: vec3<f32>, saturation: f32, curve: vec3<f32>) -> vec3<f32> {
+    let turned = pow(max(light * curve.y + curve.z, vec3<f32>(0.0)), vec3<f32>(curve.x));
     let colour = agx(turned);
     let grey = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
     return clamp(mix(vec3<f32>(grey), colour, saturation), vec3<f32>(0.0), vec3<f32>(1.0));

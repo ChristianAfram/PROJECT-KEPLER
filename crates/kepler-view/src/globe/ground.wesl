@@ -42,6 +42,7 @@ struct Likeness {
     sky: vec4<f32>,
     haze: vec4<f32>,
     grade: vec4<f32>,
+    curve: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> ground: Ground;
@@ -539,14 +540,14 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         var lit = base * (there.sun.rgb * towards * look.sunned + there.sky.rgb * look.airy);
         // Water has the sky in it.
         lit = mix(lit, there.haze.rgb * vec3<f32>(0.18, 0.26, 0.29) + 0.35 * lit, 0.75 * open);
-        let eye_m = (length(view.world_position) - GROUND) * 1000.0 - there.grade.z;
-        let at_m = (length(in.world) - GROUND) * 1000.0 - there.grade.z;
-        lit = mix(lit, there.haze.rgb, hazed(eye_m, at_m, off * 1000.0, there.grade.y, there.haze.a));
+        let eye_m = (length(view.world_position) - GROUND) * 1000.0 - there.grade.y;
+        let at_m = (length(in.world) - GROUND) * 1000.0 - there.grade.y;
+        lit = mix(lit, there.haze.rgb, hazed(eye_m, at_m, off * 1000.0, there.grade.x, there.haze.a));
         // Its lens is darker at the corners, as in sky/air.wesl.
         let corner = (in.position.xy - view.viewport.xy) / view.viewport.zw * 2.0 - 1.0;
         let off_axis = 0.5 * dot(corner, corner);
         lit *= 1.0 - VIGNETTE * off_axis * off_axis;
-        picture = mix(picture, shown(lit, there.sky.a, there.grade.x), there.sun.a);
+        picture = mix(picture, shown(lit, there.sky.a, there.curve.xyz), there.sun.a);
     }
     return vec4<f32>(picture, 1.0);
 }
