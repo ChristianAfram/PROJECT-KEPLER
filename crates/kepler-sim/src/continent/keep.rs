@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::Continent;
+use super::trade::Reach;
 use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::parts::{Parts, add_row, fill, on_threads, put, row};
@@ -30,7 +31,8 @@ use crate::settlements::{Settlement, Settlements};
 /// file has as well.
 ///
 /// 1: before villages had names and annals. They get them when it is read.
-pub const VERSION: u32 = 2;
+/// 2: before there were rules on trial and ties. Nobody lives by them or has any.
+pub const VERSION: u32 = 3;
 pub const MAGIC: [u8; 8] = *b"KEPLERPL";
 
 const CHECKSUM_AT: usize = MAGIC.len() + 4;
@@ -44,6 +46,8 @@ const FRAME: u8 = 2;
 const VILLAGES: u8 = 3;
 const WAYS: u8 = 4;
 const TRADE: u8 = 5;
+/// Since version 3.
+const TRIED: u8 = 6;
 
 /// What can be said of a world without reading all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +131,9 @@ impl Continent {
             villages,
             at: _,
             trade,
+            moves,
+            goods,
+            reach: _,
         } = self;
         let written = on_threads(villages.all(), threads, |_, village| {
             let bytes = village.write();
@@ -144,6 +151,7 @@ impl Continent {
         put(&mut out, FRAME, &villages.frame());
         put(&mut out, WAYS, ways.history());
         put(&mut out, TRADE, trade);
+        put(&mut out, TRIED, &(villages.rules, moves, goods));
         fill(&mut out, VILLAGES, |out| add_row(out, &written));
         let checksum = blake3::hash(&out[PAYLOAD_AT..]);
         out[CHECKSUM_AT..PAYLOAD_AT].copy_from_slice(checksum.as_bytes());
@@ -177,7 +185,11 @@ impl Continent {
         });
         let villages = villages.into_iter().collect::<Result<Vec<_>, _>>()?;
         let frame = parts.bytes(FRAME).ok_or(SaveError::Corrupt)?;
-        let villages = Settlements::from_frame(villages, frame)?;
+        let (rules, moves, goods) = match version {
+            ..3 => <_>::default(),
+            _ => parts.take(TRIED)?,
+        };
+        let villages = Settlements::from_frame(villages, frame, rules)?;
         let ways = parts.take(WAYS)?;
         let trade = parts.take(TRADE)?;
         parts.end()?;
@@ -196,8 +208,15 @@ impl Continent {
             villages,
             at,
             trade,
+            moves,
+            goods,
+            reach: Reach::default(),
         };
-        let sound = continent.card() == card && continent.is_possible();
+        let now = Card {
+            worlds: card.worlds,
+            ..continent.card()
+        };
+        let sound = now == card && continent.is_possible();
         if !sound {
             return Err(SaveError::Corrupt);
         }
@@ -224,6 +243,9 @@ impl Continent {
                 .flat_map(|t| &t.by)
                 .all(|c| told(*c))
             && self.trade.bridges.iter().flat_map(|b| b.by).all(told)
+            && self.moves.villages().all(there)
+            && self.goods.villages().all(there)
+            && self.moves.cited().chain(self.goods.cited()).all(told)
     }
 
     /// Write atomically: a crash leaves the old file or the new one. How many bytes

@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
-use kepler_sim::{Homeland, WithGods};
+use kepler_sim::{Bonds, Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Here, PASTS};
 use crate::ui::{date_text, theme};
@@ -98,6 +98,21 @@ pub(super) fn new_world(world: &mut World) {
              nobody believes in is lost."
         }
         WithGods::Off => "Nobody believes anything, and your powers are free.",
+    };
+    text(world, body, about, theme::SMALL, theme::QUIET);
+
+    let heading = "Friendships and feuds";
+    text(world, body, heading, theme::SMALL, theme::QUIET);
+    let line = add(world, body, row(8.0));
+    for (words, ties) in [("Yes", Bonds::On), ("No", Bonds::Off)] {
+        choice(world, line, Do::Ties(ties), words, draft.ties == ties);
+    }
+    let about = match draft.ties {
+        Bonds::On => {
+            "People make friends, fall in love and fall out, families feud, and there \
+             are stories to read."
+        }
+        Bonds::Off => "People are kin and neighbours, and nothing more to each other.",
     };
     text(world, body, about, theme::SMALL, theme::QUIET);
 }

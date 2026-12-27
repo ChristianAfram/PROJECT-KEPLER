@@ -26,6 +26,7 @@ pub mod migration;
 pub mod people;
 pub mod rival;
 pub mod shrines;
+pub mod ties;
 pub mod weather;
 pub mod works;
 
@@ -54,7 +55,7 @@ const fn schedule<S: System>() -> Scheduled {
 }
 
 /// Fixed for good: causes run before effects within one tick.
-pub const ORDER: [Scheduled; 15] = [
+pub const ORDER: [Scheduled; 16] = [
     schedule::<weather::Weather>(),
     schedule::<hydrology::Hydrology>(),
     schedule::<agriculture::Agriculture>(),
@@ -70,4 +71,5 @@ pub const ORDER: [Scheduled; 15] = [
     schedule::<faith::Faith>(),
     schedule::<shrines::Shrines>(),
     schedule::<rival::Rival>(),
+    schedule::<ties::TiesSystem>(),
 ];

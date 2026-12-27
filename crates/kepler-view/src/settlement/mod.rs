@@ -19,6 +19,7 @@
 //! What the village builds is in [`projects`]; a burnt house stands black until
 //! it is rebuilt and smoulders for some days, see [`fire`].
 
+pub mod contact;
 mod cottage;
 mod desert;
 mod fire;

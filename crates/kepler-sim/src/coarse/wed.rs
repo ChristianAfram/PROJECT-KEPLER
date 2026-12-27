@@ -99,6 +99,8 @@ impl Counts {
         if came > 0 {
             let first = self.numbered - u32::from(came);
             self.tell(Told::WedHere { heads: came, first }, &life);
+        }
+        if came > 0 || self.rules.moves && !self.incomers.is_empty() {
             let here: std::collections::BTreeSet<u32> = self.numbers().collect();
             let away = self.away.iter().flat_map(|g| &g.souls);
             let away: std::collections::BTreeSet<u32> = away.map(|s| s.id).collect();
@@ -161,7 +163,7 @@ impl Unwatched {
         &mut self,
         number: u32,
         land: Homeland,
-        who: &dyn Fn(u32) -> Who,
+        who: &dyn Fn(&Counts, u32) -> Who,
     ) -> Option<(Party, Option<Creed>)> {
         let (h, n) = self.counts.find(number)?;
         let names = self.names_of(&[&self.counts.homes[h].souls[n]]);
@@ -173,7 +175,7 @@ impl Unwatched {
         let people: Vec<Founder> = gone
             .souls
             .iter()
-            .map(|soul: &Soul| Founder::of(soul, &names, who))
+            .map(|soul: &Soul| Founder::of(soul, &names, &|n| who(counts, n)))
             .collect();
         counts.census.sent += people.len() as i64;
         counts.moves.gone(people.len() as i64);

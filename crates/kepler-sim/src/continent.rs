@@ -18,24 +18,32 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod goods;
 pub mod keep;
+pub mod moves;
 pub mod names;
 pub mod trade;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use self::trade::Trade;
-use crate::clock::{Tick, YEAR};
-use crate::coarse::Counts;
+use self::goods::Goods;
+use self::moves::Moves;
+use self::trade::{Reach, Store, Trade};
+use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::found::{Why, Wish};
+use crate::coarse::goods::FAIR_DAYS;
 use crate::gods::WithGods;
 use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::locale::Locale;
 use crate::planet::ways::Ways;
 use crate::planet::{Planet, Site, SiteId};
-use crate::settlements::{Cited, LoggedOrder, Order, Place, Settlement, Settlements, Settling};
+use crate::rules::Rules;
+use crate::settlements::{
+    Cited, Crew, LoggedOrder, Order, Place, Settlement, Settlements, Settling, Turn, crew,
+};
+use crate::ties::Bonds;
 use crate::world::StateHash;
 
 /// How far people know the land around their village, days on foot.
@@ -77,6 +85,20 @@ pub struct Continent {
     /// Who lives on which site.
     at: BTreeMap<SiteId, SettlementId>,
     trade: Trade,
+    moves: Moves,
+    goods: Goods,
+    /// Follows from the ways. Forgotten when they change.
+    reach: Reach,
+}
+
+/// Two who marry: one goes to live where the other stays.
+struct Match {
+    from: SettlementId,
+    to: SettlementId,
+    goes: u32,
+    stays: u32,
+    /// In which it lies where they will live.
+    land: Homeland,
 }
 
 impl Continent {
@@ -87,14 +109,21 @@ impl Continent {
 
     /// The same, with or without gods who live on what people believe.
     pub fn among(planet: Planet, gods: WithGods) -> Option<Self> {
+        Self::by(planet, gods, Rules::default())
+    }
+
+    /// The same, where people live by some of the rules on trial.
+    pub fn by(planet: Planet, gods: WithGods, rules: Rules) -> Option<Self> {
         let first = planet.first_sites()?;
         let mut ways = Ways::new(&planet);
         for site in &first {
             ways.settle(&planet, site.id, 0);
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
+        let mut villages = Settlements::first(planet.seed, &sites, gods);
+        villages.rules = rules;
         let mut continent = Self {
-            villages: Settlements::first(planet.seed, &sites, gods),
+            villages,
             at: first
                 .iter()
                 .map(|s| s.id)
@@ -102,10 +131,26 @@ impl Continent {
                 .collect(),
             ways,
             trade: Trade::default(),
+            moves: Moves::default(),
+            goods: Goods::default(),
+            reach: Reach::default(),
             planet,
         };
         continent.name_villages();
         Some(continent)
+    }
+
+    /// The same founding, with or without ties between people.
+    ///
+    /// `approximate`: whoever goes to another village, to found it, to marry or to live
+    /// there, brings none but those to the people of the same house.
+    pub fn with_ties(mut self, bonds: Bonds) -> Self {
+        self.villages = self.villages.with_ties(bonds);
+        self
+    }
+
+    pub fn bonds(&self) -> Bonds {
+        self.villages.bonds()
     }
 
     pub fn planet(&self) -> &Planet {
@@ -163,6 +208,11 @@ impl Continent {
         for village in self.villages() {
             all.update(&postcard::to_stdvec(village.annals()).expect("annals serialise"));
         }
+        let rules = self.villages.rules;
+        if rules != Rules::default() {
+            let more = postcard::to_stdvec(&(rules, &self.moves, &self.goods));
+            all.update(&more.expect("moves serialise"));
+        }
         StateHash(*all.finalize().as_bytes())
     }
 
@@ -171,52 +221,64 @@ impl Continent {
     /// Let so many months pass, on so many threads. How a span is cut up and how many
     /// threads there are never matters.
     pub fn advance_months(&mut self, months: u32, threads: usize) {
-        let mut left = months;
-        while left > 0 {
-            self.villages.advance_months(1, threads);
-            left -= 1;
-            self.send_loads();
+        let mut crew = crew(threads);
+        // Who goes at the turn of a year settles down while the others live on.
+        let mut new = Vec::new();
+        for _ in 0..months {
+            let coming = std::mem::take(&mut new);
+            let seen = self.villages.advance_and_see(&mut crew, coming, Store::of);
+            self.send_loads(&mut crew, seen);
+            if self.villages.rules.moves {
+                self.find_places();
+            }
+            if self.villages.rules.goods && self.tick() % (FAIR_DAYS * DAY) == 0 {
+                self.hold_fair();
+                if self.tick() % YEAR == 0 {
+                    self.turn_shops();
+                }
+            }
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
-                self.turn_of_the_year(threads);
-                self.turn_annals();
-                self.name_villages();
+                new = self.turn_of_the_year(&mut crew);
+                self.turn_annals(&mut crew);
+                self.name_those_who_go(&mut new);
             }
         }
+        self.villages.settle(new, &mut crew);
     }
 
     pub fn advance_years(&mut self, years: u32, threads: usize) {
         self.advance_months(12 * years, threads);
     }
 
-    fn turn_of_the_year(&mut self, threads: usize) {
+    /// Returns those who go to found a village.
+    fn turn_of_the_year(&mut self, crew: &mut Crew) -> Vec<Settling> {
         let now = self.tick();
-        self.marry_between();
-        let known = self.villages.all().len();
+        self.marry_between(crew);
+        // Whatever one village does here leaves the others as they are, but for the
+        // place that is taken or free again.
+        let turns = self.villages.see(crew, Settlement::turn);
+        let known = turns.len();
         let mut new = Vec::new();
-        for n in 0..known {
+        for (n, turn) in turns.into_iter().enumerate() {
             let village = &self.villages.all()[n];
-            if village.over.is_some() {
-                continue;
-            }
             let (id, site) = (village.id, village.site);
-            let counts = village.counts();
-            if counts.is_failing() {
-                drop(counts);
-                self.villages.end(id);
-                if self.villages.all()[n].over.is_some() {
-                    self.ways.abandon(site);
-                    self.at.remove(&site);
+            let (wish, provided) = match turn {
+                None => continue,
+                Some(Turn::Fails) => {
+                    self.villages.end(id);
+                    if self.villages.all()[n].over.is_some() {
+                        self.ways.abandon(site);
+                        self.at.remove(&site);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let Some(wish) = counts.who_would_go() else {
+                Some(Turn::Wishes(wish, provided)) => (wish, provided),
+            };
+            let place = place_for(&mut self.ways, &self.planet, site, &wish, provided);
+            let Some(place) = place.copied() else {
                 continue;
             };
-            let Some(place) = self.place_for(site, &counts, &wish).copied() else {
-                continue;
-            };
-            drop(counts);
             let next = SettlementId((known + new.len()) as u32);
             let founding = self.villages.send(id, wish, next, place.homeland);
             if let Some((founding, sent_by)) = founding
@@ -230,18 +292,49 @@ impl Continent {
                     locale: Locale::of(&place, self.planet.seed),
                     founding: Arc::new(founding),
                     sent_by,
+                    bonds: self.villages.bonds(),
+                    name: String::new(),
                 });
             }
         }
-        self.villages.settle(new, threads);
+        new
     }
 
     /// Whoever finds nobody to marry at home finds somebody in a village near by, the
     /// eldest first and the nearest village first. She goes to him if there is room for
     /// two, else he to her.
-    fn marry_between(&mut self) {
-        let mut seekers: Vec<_> = self.villages().iter().map(Settlement::seekers).collect();
-        let mut moved = vec![(0u16, 0u16); seekers.len()];
+    fn marry_between(&mut self, crew: &mut Crew) {
+        let matches = self.find_matches(crew);
+        let wed = self.villages.pairwise(
+            crew,
+            matches.iter().map(|m| (m.from, m.to)).collect(),
+            |n, from, to| {
+                let m = &matches[n];
+                let party = from.wed_away(m.goes, m.land);
+                if let Some((party, creed)) = party {
+                    to.wed_here(party, creed.as_ref(), m.stays);
+                    return true;
+                }
+                false
+            },
+        );
+        let mut moved = vec![(0u16, 0u16); self.villages().len()];
+        for (m, _) in matches
+            .iter()
+            .zip(wed)
+            .filter(|(_, wed)| *wed == Some(true))
+        {
+            moved[m.from.index()].0 += 1;
+            moved[m.to.index()].1 += 1;
+        }
+        self.villages.each(crew, moved, |village, (went, came)| {
+            village.tell_weddings(went, came);
+        });
+    }
+
+    fn find_matches(&self, crew: &mut Crew) -> Vec<Match> {
+        let mut seekers = self.villages.see(crew, Settlement::seekers);
+        let mut matches = Vec::new();
         for hers in 0..seekers.len() {
             let site = self.villages()[hers].site;
             for woman in std::mem::take(&mut seekers[hers][0]) {
@@ -260,52 +353,19 @@ impl Continent {
                     (his, hers, man.number, woman.number)
                 };
                 let id = |n: usize| SettlementId(n as u32);
-                let land = self
-                    .planet
-                    .site(self.villages()[to].site)
-                    .map(|s| s.homeland);
-                let Some(land) = land else { continue };
-                let party = self
-                    .villages
-                    .get_mut(id(from))
-                    .and_then(|v| v.wed_away(goes, land));
-                if let (Some((party, creed)), Some(to)) = (party, self.villages.get_mut(id(to))) {
-                    to.wed_here(party, creed.as_ref(), stays);
-                    moved[from].0 += 1;
-                    moved[to.id.index()].1 += 1;
-                }
+                let Some(site) = self.planet.site(self.villages()[to].site) else {
+                    continue;
+                };
+                matches.push(Match {
+                    from: id(from),
+                    to: id(to),
+                    goes,
+                    stays,
+                    land: site.homeland,
+                });
             }
         }
-        for (n, (went, came)) in moved.into_iter().enumerate() {
-            if let Some(village) = self.villages.get_mut(SettlementId(n as u32)) {
-                village.tell_weddings(went, came);
-            }
-        }
-    }
-
-    /// The best place they know of and can live to see the first harvest in. Poor
-    /// ones only when no good one is free, and only for those who must go.
-    fn place_for(&self, home: SiteId, counts: &Counts, wish: &Wish) -> Option<&Site> {
-        let own = self.planet.site(home)?;
-        let worth = |site: &Site, days: f64| {
-            let kind = f64::from(u8::from(site.homeland == own.homeland));
-            f64::from(site.score()) + kind * OWN_KIND - days * DAY_COSTS
-        };
-        let least = if wish.why == Why::BetterPlace {
-            f64::from(own.score()) + OWN_KIND + BETTER_BY
-        } else {
-            f64::NEG_INFINITY
-        };
-        let free = self.ways.free_sites(&self.planet, home, KNOWN_DAYS);
-        let fit = free.iter().filter(|f| {
-            worth(f.site, f.days) >= least && counts.can_provide(wish, f.site.homeland)
-        });
-        fit.max_by(|a, b| {
-            let good = b.site.is_poor().cmp(&a.site.is_poor());
-            let (x, y) = (worth(a.site, a.days), worth(b.site, b.days));
-            good.then(x.total_cmp(&y)).then(b.site.id.cmp(&a.site.id))
-        })
-        .map(|f| f.site)
+        matches
     }
 
     /// A place keeps its hills and its river, whoever settles there and when.
@@ -408,4 +468,36 @@ impl Continent {
         }
         wrong
     }
+}
+
+/// The best place that those at `home` know of and can live to see the first harvest
+/// in, by the kinds of land for which they have food. Poor ones only when no good one
+/// is free, and only for those who must go.
+fn place_for<'p>(
+    ways: &mut Ways,
+    planet: &'p Planet,
+    home: SiteId,
+    wish: &Wish,
+    provided: [bool; 4],
+) -> Option<&'p Site> {
+    let own = planet.site(home)?;
+    let worth = |site: &Site, days: f64| {
+        let kind = f64::from(u8::from(site.homeland == own.homeland));
+        f64::from(site.score()) + kind * OWN_KIND - days * DAY_COSTS
+    };
+    let least = if wish.why == Why::BetterPlace {
+        f64::from(own.score()) + OWN_KIND + BETTER_BY
+    } else {
+        f64::NEG_INFINITY
+    };
+    let free = ways.free_sites(planet, home, KNOWN_DAYS);
+    let fit = free
+        .iter()
+        .filter(|f| worth(f.site, f.days) >= least && provided[f.site.homeland as usize]);
+    fit.max_by(|a, b| {
+        let good = b.site.is_poor().cmp(&a.site.is_poor());
+        let (x, y) = (worth(a.site, a.days), worth(b.site, b.days));
+        good.then(x.total_cmp(&y)).then(b.site.id.cmp(&a.site.id))
+    })
+    .map(|f| f.site)
 }

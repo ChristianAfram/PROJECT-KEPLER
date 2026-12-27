@@ -547,6 +547,36 @@ fn f2_pointed_powers_and_works_from_the_command_line() {
 }
 
 #[test]
+fn t4_stories_are_told_from_the_command_line() {
+    let dir = Dir::new("stories");
+    ok(&dir, "new --seed 1 --ties on");
+    ok(&dir, "run --years 30");
+    let told = ok(&dir, "stories --first 3");
+    let count = told
+        .lines()
+        .last()
+        .and_then(|l| l.strip_prefix("stories: "));
+    let count: usize = count.expect("a count").parse().expect("a number");
+    assert!(count > 0, "{told}");
+    // The first event named is in the log.
+    let events = told.lines().next().and_then(|l| l.split_once('('));
+    let first = events.expect("events").1.split([' ', ')']).next();
+    ok(&dir, &format!("why {}", first.expect("an event")));
+    let life = ok(&dir, "stories --person p1");
+    assert!(life.contains("(p1)"), "{life}");
+    refused(&dir, "stories --person p999999");
+
+    ok(&dir, "new --seed 1 --land all --ties on --force");
+    ok(&dir, "run --years 2");
+    assert!(ok(&dir, "stories").contains("homeland: woods"));
+    refused(&dir, "stories --person p1");
+    // Without ties nobody means anything to anybody.
+    ok(&dir, "new --seed 1 --force");
+    ok(&dir, "run --years 2");
+    assert_eq!(ok(&dir, "events --kind befriended"), "");
+}
+
+#[test]
 fn b1_favour_is_shown_and_spent_from_the_command_line() {
     let dir = Dir::new("b1");
     ok(&dir, "new --seed 7 --gods on");
@@ -634,6 +664,28 @@ fn w3_the_villages_of_a_planet_are_timed_and_their_books_agree() {
     );
     assert_eq!(one, told(2));
     assert!(!cli(&dir, "bench --world --land snow").status.success());
+}
+
+#[test]
+fn the_growth_of_the_villages_is_told_with_its_reasons() {
+    let dir = Dir::new("cities");
+    let told = |threads: u32, rules: &str| {
+        let line = format!("cities --seed 2 --years 60 --every 30 --threads {threads}{rules}");
+        ok(&dir, &line)
+    };
+    let one = told(1, " --moves --goods");
+    for what in [
+        "seed 2 year 30:",
+        "seed 2 year 60:",
+        "the largest, v",
+        "Everyday goods:",
+        "audit: clean",
+    ] {
+        assert!(one.contains(what), "{one}");
+    }
+    assert_eq!(one, told(2, " --moves --goods"));
+    let hash = |text: &str| text.lines().last().map(String::from);
+    assert_ne!(hash(&one), hash(&told(2, "")));
 }
 
 /// Whoever runs a gate by this command must see a miss in the exit code too.

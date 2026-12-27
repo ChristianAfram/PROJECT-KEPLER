@@ -244,6 +244,8 @@ pub enum Whither {
     Founded(SettlementId),
     /// To found others.
     Others,
+    /// Of those who went beyond, whoever then found a place in another village.
+    Moved,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -501,6 +503,12 @@ impl Noted {
                     left: Some((Whither::Married, heads.into())),
                 };
             }
+            Told::WentTo { heads, .. } => {
+                return Self {
+                    what: None,
+                    left: Some((Whither::Moved, heads)),
+                };
+            }
             Told::Finished { work, nth } => What::Finished {
                 work,
                 nth: nth.into(),
@@ -541,6 +549,12 @@ impl Noted {
             | Told::Mended { .. }
             | Told::NoPlotLeft { .. }
             | Told::WedHere { .. }
+            | Told::CameFrom { .. }
+            | Told::CameBack { .. }
+            | Told::ShopOpened { .. }
+            | Told::ShopClosed { .. }
+            | Told::GoodsSold { .. }
+            | Told::GoodsBought { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }

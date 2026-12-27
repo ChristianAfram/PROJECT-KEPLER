@@ -22,7 +22,7 @@ use kepler_sim::planet::sphere::CellId;
 use kepler_sim::planet::ways::Grade;
 use kepler_sim::planet::{Planet, RADIUS_KM, SiteId};
 use kepler_sim::settlements::{Life, Order, Settlement};
-use kepler_sim::{Command, Sim};
+use kepler_sim::{Bonds, Command, Sim};
 
 use super::kept::{Keeper, Keeping};
 use super::news;
@@ -151,11 +151,13 @@ pub struct Guest {
     pub until: Tick,
 }
 
-/// The seed from the one asked for on whose planet four villages find room.
+/// The seed from the one asked for on whose planet four villages find room. People have
+/// ties there, as in every new world.
 pub fn roomy(seed: u64) -> (u64, Continent) {
-    (seed..)
+    let (seed, begun) = (seed..)
         .find_map(|s| Continent::new(Planet::new(s)).map(|c| (s, c)))
-        .expect("some planet has room")
+        .expect("some planet has room");
+    (seed, begun.with_ties(Bonds::On))
 }
 
 pub struct Living {

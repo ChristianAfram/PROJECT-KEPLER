@@ -22,6 +22,7 @@ use crate::people::{
 use crate::systems;
 use crate::systems::hydrology::soil_band;
 use crate::systems::livings::full_stock;
+use crate::ties::Ties;
 use crate::valley::Valley;
 use crate::works::Works;
 
@@ -340,6 +341,8 @@ pub struct World {
     /// `None` where the profile of the homeland says all. Not saved: the planet knows.
     #[serde(skip)]
     pub locale: Option<Locale>,
+    /// `None` in a world whose people mean nothing to each other.
+    pub ties: Option<Ties>,
     /// Whether roads lead to other lands. Then what leavers carry stays with them
     /// until [`crate::realm`] has seen them off in the same tick. Not saved: the
     /// realm knows.
@@ -521,6 +524,10 @@ impl World {
         }
         if let Some(locale) = &self.locale {
             bytes = postcard::to_extend(locale, bytes).expect("a locale serialises");
+        }
+        // A world without them has the hash it had before there were any.
+        if let Some(ties) = &self.ties {
+            bytes.extend(postcard::to_stdvec(ties).expect("ties serialise"));
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -1179,12 +1186,12 @@ impl World {
     /// them is entered.
     pub(crate) fn untouched(
         seed: u64,
-        valley: &Valley,
+        (homeland, land): (Homeland, Land),
         locale: Option<Locale>,
         tradition: Tradition,
         now: Tick,
     ) -> Self {
-        let profile = valley.homeland.profile();
+        let profile = homeland.profile();
         let waters = &profile.waters;
         let founding = EventId(0);
         let mut events = EventLog::default();
@@ -1210,11 +1217,11 @@ impl World {
             from: start,
             furthest: start,
         };
-        let land = locale.map_or_else(|| valley.land(), |l| l.land(valley.land()));
+        let land = locale.map_or(land, |l| l.land(land));
         let climate = locale.map_or(profile.climate, |l| l.climate(&profile.climate));
         let mut world = Self {
             seed,
-            homeland: valley.homeland,
+            homeland,
             tick: now,
             land,
             weather: WeatherState {
@@ -1292,6 +1299,7 @@ impl World {
             powers: Powers::default(),
             works: Works::default(),
             gods: None,
+            ties: None,
             on_a_road: false,
             locale,
         };
@@ -1319,7 +1327,8 @@ impl World {
     ) -> Self {
         let profile = valley.homeland.profile();
         let founding = EventId(0);
-        let mut world = Self::untouched(seed, valley, locale, tradition, 0);
+        let mut world =
+            Self::untouched(seed, (valley.homeland, valley.land()), locale, tradition, 0);
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
             let surnames = world.names().surnames;

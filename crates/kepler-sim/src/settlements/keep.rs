@@ -8,6 +8,7 @@ use crate::clock::{MONTH, Tick};
 use crate::coarse::look::Unwatched;
 use crate::ids::{EventId, SettlementId};
 use crate::parts::{Parts, put};
+use crate::rules::Rules;
 use crate::save::{self, SaveError};
 use crate::sim::Sim;
 use crate::world::World;
@@ -145,24 +146,30 @@ impl Settlement {
 }
 
 impl Settlements {
-    /// All but the settlements themselves.
+    /// All but the settlements themselves and the rules.
     pub(crate) fn frame(&self) -> impl serde::Serialize {
         let Self {
             tick,
             all: _,
             orders,
             pot,
+            rules: _,
         } = self;
         (tick, orders, pot)
     }
 
-    pub(crate) fn from_frame(all: Vec<Settlement>, frame: &[u8]) -> Result<Self, SaveError> {
+    pub(crate) fn from_frame(
+        all: Vec<Settlement>,
+        frame: &[u8],
+        rules: Rules,
+    ) -> Result<Self, SaveError> {
         let (tick, orders, pot) = crate::parts::read(frame)?;
         let whole = Self {
             tick,
             all,
             orders,
             pot,
+            rules,
         };
         let sound = whole.tick >= 0
             && whole.tick % MONTH == 0
@@ -172,6 +179,7 @@ impl Settlements {
                     Life::Coarse(far) => far.counts.belief().is_some(),
                 };
                 s.is_at(whole.tick)
+                    && s.bonds() == whole.bonds()
                     && gods == whole.pot.is_some()
                     && s.sent_by.is_none_or(|c| whole.told(c).is_some())
             });

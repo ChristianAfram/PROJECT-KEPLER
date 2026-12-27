@@ -22,6 +22,7 @@ use crate::bridge::{BridgePlugin, install};
 use crate::keys::key_name;
 use crate::moving::{Moving, MovingPlugin};
 use crate::screen::ScreenPlugin;
+use kepler_sim::Bonds;
 
 struct Game {
     app: App,
@@ -803,6 +804,12 @@ fn unlike(game: &mut Game, what: Do) {
                 WithGods::Off => WithGods::On,
             };
         }
+        Do::Ties(ties) => {
+            world.resource_mut::<Menu>().draft.ties = match ties {
+                Bonds::On => Bonds::Off,
+                Bonds::Off => Bonds::On,
+            };
+        }
         Do::Picture(quality) => {
             let other = [None, Some(Quality::Low)];
             let other = other.into_iter().find(|q| *q != quality).unwrap();
@@ -1017,4 +1024,21 @@ fn the_title_begins_a_world_of_many_apart_from_the_valley() {
     assert_eq!(game.screen(), Screen::Planet);
     let many = game.app.world().resource::<crate::globe::many::Many>();
     assert!(many.planet.is_some(), "that of the file");
+}
+
+#[test]
+fn a_new_world_has_friendships_and_feuds_unless_the_player_says_no() {
+    for (wish, ties) in [(None, true), (Some(Bonds::Off), false)] {
+        let mut game = Game::on(Screen::Title);
+        game.press(Do::NewWorld);
+        assert!(game.texts().contains("families feud"), "yes at first");
+        if let Some(wish) = wish {
+            game.press(Do::Ties(wish));
+            assert!(game.texts().contains("nothing more to each other"));
+        }
+        game.press(Do::Found);
+        game.settle();
+        let timeline = game.app.world().resource::<Timeline>();
+        assert_eq!(timeline.world().ties.is_some(), ties);
+    }
 }
