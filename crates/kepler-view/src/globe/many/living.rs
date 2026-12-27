@@ -16,6 +16,7 @@ use bevy::math::DVec3;
 use kepler_sim::clock::{HOUR, MONTH, Tick, YEAR};
 use kepler_sim::coarse::found::Why;
 use kepler_sim::continent::{Continent, Far};
+use kepler_sim::growth::Growth;
 use kepler_sim::homeland::Homeland;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::sphere::CellId;
@@ -149,6 +150,8 @@ pub struct Guest {
     pub sim: Sim,
     /// The last minute it may be lived to alone.
     pub until: Tick,
+    /// How it has grown, for whoever draws its houses and ways.
+    pub growth: Arc<Growth>,
 }
 
 /// The seed from the one asked for on whose planet four villages find room. People have
@@ -311,6 +314,7 @@ impl Living {
             site: settlement.site,
             sim: sim.as_ref().clone(),
             until: sim.world().tick - settlement.ahead() + MONTH - 1,
+            growth: Arc::new(Growth::of(&self.continent, settlement.id)?),
         })
     }
 

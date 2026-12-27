@@ -6,7 +6,10 @@ mod made_up;
 use std::sync::Arc;
 
 use bevy::math::Vec3;
+use kepler_sim::continent::Continent;
 use kepler_sim::growth::Growth;
+use kepler_sim::planet::Planet;
+use kepler_sim::settlements::{Order, Settlement as Settled};
 use kepler_sim::valley::Valley;
 use kepler_view::city::picture::Settlement;
 use kepler_view::city::pieces::{Piece, Use, burning};
@@ -179,4 +182,43 @@ fn city_c8_from_orbit_nobody_is_lost() {
         assert!(cells.values().all(|c| is_share(c.grey)), "{}", past.name);
         assert!(heads == 0 || cells.values().any(|c| c.grey > 0.0));
     }
+}
+
+/// A settlement of the planet whose houses the village scene draws one by one, with
+/// everybody in them: the city adds the ways that are gone, and nobody.
+#[test]
+fn city_c8_of_a_real_village_only_its_ways_are_added() {
+    let mut land = Continent::new(Planet::new(1)).expect("room for four villages");
+    land.advance_years(200, 2);
+    let ways = |v: &&Settled| Growth::of(&land, v.id).map_or(0, |growth| growth.arms.len());
+    let most = land.living().max_by_key(ways).expect("somebody lives").id;
+    assert!(land.apply(Order::Look(most)));
+    let growth = Growth::of(&land, most).expect("it is there");
+    let (homeland, seed) = land.ground_of(most).expect("it has ground");
+    let valley = Valley::generate_in(homeland, seed);
+    let shown = usize::from(growth.quarters[0].houses);
+    assert!(!growth.arms.is_empty() && shown > 0);
+
+    let mut settlement = Settlement::default();
+    settlement.follow(&valley, &growth, shown);
+    let picture = settlement.picture();
+    for part in &picture.parts {
+        assert!(part.near.is_empty() && part.far.is_empty() && part.wide.is_empty());
+        assert!(part.rebuilt.is_empty());
+        assert!(part.streets.iter().all(|street| street.busy == 0.0));
+    }
+    assert!(picture.parts.iter().any(|part| !part.streets.is_empty()));
+
+    // A way that nobody remembers is gone from the books, and from the ground.
+    let mut fewer = growth.clone();
+    fewer.arms.remove(0);
+    settlement.follow(&valley, &fewer, shown);
+    let mut anew = Settlement::default();
+    anew.follow(&valley, &fewer, shown);
+    let lines = |of: &Settlement| {
+        let parts = of.picture().parts;
+        let roads = parts.iter().flat_map(|part| &part.streets);
+        roads.map(|road| road.line.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&settlement), lines(&anew));
 }

@@ -6,8 +6,11 @@
 //! Such a copy is not a world of its own: it is saved with the world it belongs to, by
 //! that thread, and there is no going back in it.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use kepler_sim::clock::Tick;
+use kepler_sim::growth::Growth;
 use kepler_sim::valley::Valley;
 use kepler_sim::{Command, EventId};
 
@@ -25,6 +28,7 @@ pub(super) struct Walk {
     /// Whether somebody is down there. Else no time passes in it.
     here: bool,
     told: Vec<(Tick, Command)>,
+    growth: Arc<Growth>,
 }
 
 impl Walk {
@@ -50,6 +54,11 @@ impl Timeline {
     /// The number of the village that is walked in.
     pub fn village(&self) -> Option<u32> {
         self.walk.as_ref().map(|w| w.village)
+    }
+
+    /// How the village that is walked in has grown, as of the first of its month.
+    pub fn growth(&self) -> Option<&Arc<Growth>> {
+        self.walk.as_ref().map(|w| &w.growth)
     }
 
     /// Time passes in it only while somebody is there.
@@ -83,6 +92,7 @@ impl Timeline {
             guest.sim.apply(*command);
         }
         walk.until = guest.until;
+        walk.growth = guest.growth;
         let more = walk.wanted - guest.sim.world().tick;
         self.held = Held::Land(Box::new(guest.sim));
         if more > 0 {
@@ -117,6 +127,7 @@ pub(crate) fn walk_in(world: &mut World, guest: Guest, valley: Valley) {
         wanted: 0,
         here: false,
         told: Vec::new(),
+        growth: guest.growth,
     };
     let timeline = Timeline {
         held: Held::Land(Box::new(guest.sim)),

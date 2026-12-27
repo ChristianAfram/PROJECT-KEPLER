@@ -65,6 +65,8 @@ type Known = (Grown, u16, usize);
 #[derive(Default)]
 pub struct Settlement {
     city: Option<City>,
+    /// The ways out that are laid: where to, since when, and in which direction.
+    arms: Vec<(u32, u16, u16)>,
     quarters: Vec<(Known, Arc<Drawn>)>,
     between: Option<Arc<Drawn>>,
 }
@@ -77,6 +79,13 @@ impl Settlement {
     /// Brings all in line with the counts. `shown` houses of the founders' village
     /// are drawn by somebody else. Returns how many quarters were drawn anew.
     pub fn follow(&mut self, valley: &Valley, growth: &Growth, shown: usize) -> usize {
+        let arms = growth.arms.iter().map(|a| (a.to, a.since, a.bearing));
+        let arms: Vec<_> = arms.collect();
+        if !arms.starts_with(&self.arms) {
+            // Of a real settlement a way that nobody remembers is in no book.
+            (self.city, self.quarters) = (None, Vec::new());
+        }
+        self.arms = arms;
         let city = match &mut self.city {
             Some(city) => {
                 if city.grow(growth) == growth.quarters.len() {

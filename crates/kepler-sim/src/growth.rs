@@ -11,7 +11,10 @@
 //! once, when it begins, and never again: the houses that stand follow from it, and
 //! nobody's house moves because a neighbour builds. The rest are counts of the day.
 //!
-//! `approximate`: a quarter is counted, its houses are drawn from the counts.
+//! [`Growth::of`] makes it. `approximate`: a quarter is counted, its houses are drawn
+//! from the counts.
+
+mod books;
 
 use serde::{Deserialize, Serialize};
 

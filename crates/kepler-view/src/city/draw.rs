@@ -506,7 +506,9 @@ pub fn quarter(city: &City, growth: &Growth, q: usize, shown: usize) -> Drawn {
         let room = f64::from(house.size[0] * house.size[1]) * f64::from(house.floors);
         lived.push(if *state == State::LivedIn { room } else { 0.0 });
         if *state == State::Gone {
-            if site.land != Homeland::Desert && name.is_multiple_of(2) {
+            // Which of its own houses fell in, the village knows and shows.
+            let is_ours = n >= shown;
+            if is_ours && site.land != Homeland::Desert && name.is_multiple_of(2) {
                 out.trees.push(tree(site, lot.slab.at, 2.8, name));
             }
             continue;

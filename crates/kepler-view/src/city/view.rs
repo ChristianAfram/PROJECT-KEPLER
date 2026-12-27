@@ -38,8 +38,8 @@ use crate::settlement::plan::{self as village, Shape as Cottage};
 use crate::settlement::{Home, ways};
 use crate::sky::sun;
 
-/// The growth to show, or none: then the village is all there is. The simulation
-/// does not fill it yet.
+/// The growth to show, or none: then the village is all there is. Comes from the
+/// books of the settlement that is walked in, see [`follow_books`].
 #[derive(Resource, Clone, Default)]
 pub struct Shown(pub Option<Arc<Growth>>);
 
@@ -384,6 +384,19 @@ pub(super) fn plots_shown(timeline: &Timeline) -> usize {
         .map_or(0, |last| last as usize + 1)
 }
 
+/// Shows how the settlement has grown that somebody walks in. What a run without a
+/// planet was given to show is left alone.
+fn follow_books(timeline: Res<Timeline>, mut shown: ResMut<Shown>, mut is_real: Local<bool>) {
+    let growth = timeline.growth();
+    if growth.is_none() && !*is_real {
+        return;
+    }
+    *is_real = growth.is_some();
+    if shown.0.as_ref() != growth {
+        shown.0 = growth.cloned();
+    }
+}
+
 /// The hour and the season, for whatever looks different by them.
 fn follow_time(
     timeline: Res<Timeline>,
@@ -636,6 +649,7 @@ impl Plugin for CityPlugin {
         app.add_systems(
             Update,
             (
+                follow_books,
                 raise::plan,
                 raise::raise,
                 follow_time,
