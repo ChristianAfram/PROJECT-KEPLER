@@ -105,6 +105,19 @@ fn busiest(world: &World, me: PersonId, group: Option<Group>) -> Option<PersonId
     others.rev().max_by_key(count)
 }
 
+/// The first of those beside of whose house something is known, and with whom there
+/// is something to decide.
+fn placed(world: &World, group: Option<Group>) -> Option<PersonId> {
+    let evening = life::evening(world)?;
+    let known = super::words::those_shown(&evening);
+    let asked = |p: PersonId| {
+        let of_it = |o: &Open| group.is_none() || Group::of(o.choice) == group;
+        evening.open.iter().any(|o| o.to == Some(p) && of_it(o))
+    };
+    let mut placed = known.iter().filter(|m| m.lately.is_some());
+    placed.find(|m| asked(m.id)).map(|m| m.id)
+}
+
 /// Press what a player would, one thing a frame.
 fn hand(
     mut posing: ResMut<Posing>,
@@ -121,6 +134,7 @@ fn hand(
         let person = match open.as_str() {
             "self" => Some(me),
             "auto" => busiest(timeline.world(), me, posing.group),
+            "known" => placed(timeline.world(), posing.group),
             number => number.parse().ok().map(PersonId),
         };
         life.wanted.extend(person.map(Do::Person));

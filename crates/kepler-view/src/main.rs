@@ -54,7 +54,7 @@ struct Args {
     /// auto, and go on to their next evening.
     #[arg(long, conflicts_with_all = ["world", "title"], requires = "frames")]
     live: Option<String>,
-    /// In that life, open what is open with whom: auto, self or a number.
+    /// In that life, open what is open with whom: auto, known, self or a number.
     #[arg(long, requires = "live")]
     open: Option<String>,
     /// And choose the first of those sentences.
