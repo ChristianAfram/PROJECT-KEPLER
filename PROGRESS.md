@@ -195,6 +195,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 120 | 1.3: what goes back is told in the entry where it began (`m6/both` 0135687) | opus | high | **green in all five jobs**, ties and gods on and off; changed core tests read by the orchestrator: with gods every gift is checked against the log, without them the old fixed sums hold. Two limits of the brief (no gates) missed, by the agent's numbers: log +63.5 % (25), CPU 1.36 to 1.68 against worlds without gods and ties (1.25) |
 | 121 | Independent review of 1.3 before the merge | opus | medium | running since 08:30 UTC, 27 December; beside it T5's time (1.3 times 1.2) is measured by the orchestrator |
 | 122 | Join of milestone 7 (`m7/all`): found and pace in, belief in the tree, then 1.3 | opus | high | running, not pushed yet |
+| 123 | Light, air, reflections (`m7/light` cd5ce1e) | opus | high | **accepted from pictures**; probes, exposure, mirrors, mist; faces in shade still too dark (baked shade counted twice in `figures.wesl`, passed to the people agent); 60 fps and memory `needs-human` |
+| 124 | The ground of a lived-in village: square, yards, wear (`m7/yards`) | opus | high | running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
