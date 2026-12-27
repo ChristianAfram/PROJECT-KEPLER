@@ -157,7 +157,7 @@ fn weight(kind: &EventKind) -> u32 {
         EventKind::Married => 50,
         EventKind::TradeTaken { .. } => 45,
         EventKind::Born => 40,
-        EventKind::LifeHandedOn | EventKind::LineEnded => 35,
+        EventKind::LifeHandedOn { .. } | EventKind::LineEnded => 35,
         EventKind::FellInLove { .. } | EventKind::Befriended | EventKind::FellOut => 30,
         EventKind::FoodShared { .. } | EventKind::FoodRefused => 25,
         EventKind::Died { .. } => 20,

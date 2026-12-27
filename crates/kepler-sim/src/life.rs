@@ -300,6 +300,34 @@ pub(crate) struct Heir {
     pub person: PersonId,
     /// What made the two what they were to each other, if that chose the heir.
     pub tie: Option<EventId>,
+    pub by: HeirBy,
+}
+
+/// Why it is this one among those who stood as near to the dead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeirBy {
+    /// Nobody else stood as near.
+    Only,
+    /// The dead were closer to this one than to any other of them.
+    Closest,
+    /// None was closer than this one, who is the eldest of the closest.
+    Eldest,
+    /// No kin: this one heard most of their stories.
+    Told,
+}
+
+/// Why this one is, or was, the heir of whoever was lived in. `None` for who never was.
+pub fn why_heir(world: &World, heir: PersonId) -> Option<HeirBy> {
+    let waiting = world.lives.as_ref()?.course.passing.and_then(|p| p.heir);
+    if let Some(waiting) = waiting.filter(|h| h.person == heir) {
+        return Some(waiting.by);
+    }
+    let history = world.events.history(heir).iter().rev();
+    let mut events = history.filter_map(|e| world.events.get(*e));
+    events.find_map(|e| match e.kind {
+        EventKind::LifeHandedOn { by } if e.people.first() == Some(&heir) => Some(by),
+        _ => None,
+    })
 }
 
 impl Lives {
@@ -556,9 +584,16 @@ pub(crate) fn heir(world: &World, ties: Option<&Ties>, dead: PersonId) -> Option
     let closest = |of: Vec<PersonId>| {
         // Of equals the eldest.
         let first = |p: &PersonId| (close(*p), std::cmp::Reverse((world.person(*p).born, *p)));
+        let best = of.iter().map(|p| close(*p)).max()?;
+        let as_close = of.iter().filter(|p| close(**p) == best).count();
+        let by = match (of.len(), as_close) {
+            (1, _) => HeirBy::Only,
+            (_, 1) => HeirBy::Closest,
+            _ => HeirBy::Eldest,
+        };
         let person = of.into_iter().max_by_key(first)?;
         let tie = ties.and_then(|t| t.get(person, dead)).map(|t| t.why);
-        Some(Heir { person, tie })
+        Some(Heir { person, tie, by })
     };
     let others = || world.residents.iter().copied().filter(|p| *p != dead);
     let children = || others().filter(|p| demography::is_parent(gone, world.person(*p)));
@@ -601,6 +636,7 @@ fn told_most(world: &World, dead: PersonId) -> Option<Heir> {
     Some(Heir {
         person,
         tie: Some(last),
+        by: HeirBy::Told,
     })
 }
 
@@ -728,8 +764,20 @@ mod tests {
                 let close = |p: PersonId| ties.warmth(p, dead) + ties.warmth(dead, p);
                 if is == Some(Whom::GrownChild) {
                     let others = world.residents.iter().copied();
-                    let mut others = others.filter(|p| whom(&world, dead, *p) == is);
-                    assert!(others.all(|p| close(p) <= close(heir.person)));
+                    let others = others.filter(|p| whom(&world, dead, *p) == is);
+                    let others: Vec<PersonId> = others.collect();
+                    assert!(others.iter().all(|p| close(*p) <= close(heir.person)));
+                    let as_close = others.iter().filter(|p| close(**p) == close(heir.person));
+                    let born = |p: PersonId| (world.person(p).born, p);
+                    match (heir.by, as_close.clone().count()) {
+                        (HeirBy::Only, n) => assert_eq!((others.len(), n), (1, 1)),
+                        (HeirBy::Closest, n) => assert_eq!(n, 1),
+                        (HeirBy::Eldest, n) => {
+                            assert!(n > 1);
+                            assert!(as_close.clone().all(|p| born(heir.person) <= born(*p)));
+                        }
+                        (HeirBy::Told, _) => panic!("a child is kin"),
+                    }
                 }
                 *seen.entry(is).or_insert(0) += 1;
                 world.residents.retain(|p| *p != heir.person);

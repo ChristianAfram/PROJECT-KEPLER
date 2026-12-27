@@ -5,7 +5,7 @@
 
 use kepler_sim::clock::{Date, HOUR, Season, Tick};
 use kepler_sim::events::{DeathReason, EventKind, Reason};
-use kepler_sim::life::{self, Choice, Evening, LIVED_FROM, Larder, Met, Open, Relation};
+use kepler_sim::life::{self, Choice, Evening, HeirBy, LIVED_FROM, Larder, Met, Open, Relation};
 use kepler_sim::narrate;
 use kepler_sim::people::{Occupation, Sex, Status};
 use kepler_sim::tales::{Slot, TaleId};
@@ -499,6 +499,62 @@ pub fn heir_is(world: &World, dead: PersonId, heir: PersonId) -> &'static str {
     } else {
         "of your kin"
     }
+}
+
+/// Why the heir is this one of those who stood as near, where there was a choice.
+pub fn why_heir(world: &World, dead: PersonId, heir: PersonId, by: HeirBy) -> Option<String> {
+    let name = &world.person(heir).given;
+    let her = match world.person(dead).sex {
+        Sex::Female => "her",
+        Sex::Male => "him",
+    };
+    let whose = match world.person(dead).sex {
+        Sex::Female => "her",
+        Sex::Male => "his",
+    };
+    let others = if child_of(world, heir, dead) {
+        "children"
+    } else {
+        "kin"
+    };
+    match by {
+        HeirBy::Only => None,
+        HeirBy::Closest => Some(format!("Of {whose} {others}, {name} was closest to {her}.")),
+        HeirBy::Eldest => Some(format!(
+            "Of {whose} {others}, none was closer to {her} than {name}, the eldest of those closest."
+        )),
+        HeirBy::Told => Some(format!(
+            "{name} heard more of {whose} stories than anybody else."
+        )),
+    }
+}
+
+/// About as many letters as a line of the quiet page holds.
+const LINE: usize = 64;
+
+/// A long sentence broken into lines of about one length, so that no word or two
+/// are left alone on the last.
+pub fn balanced(text: &str) -> String {
+    let length = text.chars().count();
+    let lines = length.div_ceil(LINE).max(1);
+    let mut out = String::new();
+    let (mut at, mut breaks) = (0, 1);
+    for word in text.split(' ') {
+        let letters = word.chars().count();
+        if !out.is_empty() {
+            // Break before the word whose middle is past this line's share.
+            if breaks < lines && (at + 1 + letters / 2) * lines > length * breaks {
+                out.push('\n');
+                breaks += 1;
+            } else {
+                out.push(' ');
+            }
+            at += 1;
+        }
+        out.push_str(word);
+        at += letters;
+    }
+    out
 }
 
 pub fn go_on_as(world: &World, dead: PersonId, heir: PersonId) -> String {

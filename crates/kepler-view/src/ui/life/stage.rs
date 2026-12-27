@@ -23,8 +23,10 @@ const RING_M: f32 = 3.0;
 const MINE_BACK_M: f32 = 2.2;
 const MINE_SIDE_M: f32 = 2.6;
 /// The others stand in a loose half circle about the middle, turned to whoever is
-/// lived in: its radius, how much farther the next one is, and the most on one.
-const RADIUS_M: f32 = 2.6;
+/// lived in: how far out it reaches ahead and to the sides, how much farther the next
+/// one is, and the most on one. Deeper than wide, or from a low eye it reads as a row.
+const DEEP_M: f32 = 4.4;
+const WIDE_M: f32 = 3.0;
 const NEXT_M: f32 = 1.4;
 const ON_ONE: usize = 6;
 /// Where the half circle begins and ends, radians from straight ahead, the eye's
@@ -107,8 +109,10 @@ pub(crate) fn arrange(
             let angle = FROM + (n as f32 + 0.5 + shift * 0.6) * step;
             // The same person always a little off in the same way.
             let loose = ((who.0 * 37) % 11) as f32 / 10.0 - 0.5;
-            let out = RADIUS_M + ring as f32 * NEXT_M + 2.0 * LOOSE_M * loose;
-            let at = middle + (ahead * angle.cos() + right * angle.sin()) * out;
+            let out = ring as f32 * NEXT_M + 2.0 * LOOSE_M * loose;
+            let at = middle
+                + ahead * angle.cos() * (DEEP_M + out)
+                + right * angle.sin() * (WIDE_M + out);
             let facing = (mine - at).normalize_or(-ahead);
             all.insert(*who, (at.to_array(), facing.to_array()));
         }

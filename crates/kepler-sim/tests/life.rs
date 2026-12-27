@@ -169,7 +169,7 @@ fn s1_a_life_without_choices_leaves_the_village_as_it_is() {
         let command = matches!(e.kind, EventKind::Command(_));
         let life = matches!(
             e.kind,
-            EventKind::LifeTaken | EventKind::LifeHandedOn | EventKind::LineEnded
+            EventKind::LifeTaken | EventKind::LifeHandedOn { .. } | EventKind::LineEnded
         );
         !command && !life
     };
@@ -211,7 +211,9 @@ fn s1_a_life_without_choices_leaves_the_village_as_it_is() {
         assert_eq!(told(a), told(b), "seed {seed}");
         assert_eq!(b.audit(), Vec::<String>::new());
         let count = |kind: EventKind| b.events.iter().filter(|e| e.kind == kind).count();
-        (count(EventKind::LifeHandedOn), count(EventKind::LineEnded))
+        let handed = b.events.iter();
+        let handed = handed.filter(|e| matches!(e.kind, EventKind::LifeHandedOn { .. }));
+        (handed.count(), count(EventKind::LineEnded))
     });
     println!("S1 idle lives were handed on, and ended: {runs:?}");
     // Or else nothing would show that heirs change nothing either.
@@ -742,7 +744,8 @@ fn line(mut sim: Sim, first: PersonId, way: Way) -> Line {
     let from = sim.world().events.len();
     let mut evenings = 0;
     while sim.world().tick < end && goes_on(sim.world()) {
-        let handed = after(sim.world(), from).filter(|e| e.kind == EventKind::LifeHandedOn);
+        let handed =
+            after(sim.world(), from).filter(|e| matches!(e.kind, EventKind::LifeHandedOn { .. }));
         told.lives = 1 + handed.count();
         if told.lives >= 3 {
             break;
@@ -802,7 +805,7 @@ fn wrong_heirs(world: &World, from: usize) -> Vec<String> {
         match &e.kind {
             EventKind::LifeTaken => lived = e.people.first().copied(),
             EventKind::Died { .. } if e.people.first() == lived.as_ref() => died = Some(e),
-            EventKind::LifeHandedOn | EventKind::LineEnded => {
+            EventKind::LifeHandedOn { .. } | EventKind::LineEnded => {
                 let Some(died) = died.take() else {
                     wrong.push(format!("{} without a death", e.id));
                     continue;
@@ -810,7 +813,7 @@ fn wrong_heirs(world: &World, from: usize) -> Vec<String> {
                 if e.causes.first() != Some(&died.id) {
                     wrong.push(format!("{} does not cite {}", e.id, died.id));
                 }
-                if e.kind == EventKind::LifeHandedOn {
+                if matches!(e.kind, EventKind::LifeHandedOn { .. }) {
                     let heir = world.person(e.people[0]);
                     let died = matches!(heir.status, kepler_sim::people::Status::Dead { at }
                         if at < e.tick);

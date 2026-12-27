@@ -526,7 +526,7 @@ fn sentence(world: &World, event: &Event) -> String {
 
         EventKind::LifeTaken => format!("you began to live the life of {}", whose(world, event)),
         EventKind::LifeLeft => format!("you left the life of {}", whose(world, event)),
-        EventKind::LifeHandedOn => match event.people.get(1) {
+        EventKind::LifeHandedOn { .. } => match event.people.get(1) {
             Some(dead) => format!(
                 "{} was dead, and you lived on as {}",
                 named(world, *dead),
@@ -1383,7 +1383,9 @@ pub(crate) mod tests {
             },
             EventKind::LifeTaken,
             EventKind::LifeLeft,
-            EventKind::LifeHandedOn,
+            EventKind::LifeHandedOn {
+                by: crate::life::HeirBy::Only,
+            },
             EventKind::LineEnded,
             EventKind::Chosen { choice },
             EventKind::KeptCompany,

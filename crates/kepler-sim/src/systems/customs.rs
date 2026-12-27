@@ -891,7 +891,11 @@ mod tests {
         for n in (0..words).rev() {
             let tick = now - n * YEAR;
             let choice = Choice::SpeakForCustom(form);
-            let kind = EventKind::Answered { choice, yes: true };
+            let kind = EventKind::Answered {
+                choice,
+                yes: true,
+                reason: crate::events::Reason::Unmoved,
+            };
             let asked = world.events.push(tick, kind, &[FOUNDING], &[], None, false);
             lived(Lesson::Urged, tick, asked);
         }

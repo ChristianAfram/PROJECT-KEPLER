@@ -55,7 +55,7 @@ const VEIL_S: f32 = 0.9;
 /// The eye in a life: how far from whom it looks at, and how high it looks down.
 const EYE_M: (f32, f32) = (5.0, 14.0);
 const EYE_PITCH: (f32, f32) = (0.04, 0.30);
-const EYE_STARTS: (f32, f32) = (9.0, 0.085);
+const EYE_STARTS: (f32, f32) = (9.0, 0.12);
 /// A click this near somebody's chest is on them, logical pixels.
 const CLICK_PX: f32 = 60.0;
 const DRAG_PX: f32 = 5.0;

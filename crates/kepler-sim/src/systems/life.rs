@@ -148,7 +148,7 @@ fn hand_on(world: &mut World) {
         let causes: Vec<EventId> = [died].into_iter().chain(heir.tie).collect();
         log(
             world,
-            EventKind::LifeHandedOn,
+            EventKind::LifeHandedOn { by: heir.by },
             &causes,
             &[heir.person, dead],
         );
@@ -787,7 +787,11 @@ mod tests {
         let passing = |person| Passing {
             dead,
             died,
-            heir: Some(Heir { person, tie: None }),
+            heir: Some(Heir {
+                person,
+                tie: None,
+                by: crate::life::HeirBy::Only,
+            }),
         };
         world.lives.as_mut().expect("lives").course.passing = Some(passing(person));
         let mut sim = Sim::from_world(world);
@@ -801,7 +805,7 @@ mod tests {
         assert_eq!(world.person(person).age(world.tick), LIVED_FROM);
         let handed = world.events.history(person).iter().rev();
         let mut handed = handed.filter_map(|e| world.events.get(*e));
-        let handed = handed.find(|e| e.kind == EventKind::LifeHandedOn);
+        let handed = handed.find(|e| matches!(e.kind, EventKind::LifeHandedOn { .. }));
         let handed = handed.expect("handed on");
         assert_eq!((&handed.causes[..], handed.people[1]), (&[died][..], dead));
     }

@@ -219,7 +219,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         | K::CommandRefused { .. }
         | K::LifeTaken
         | K::LifeLeft
-        | K::LifeHandedOn
+        | K::LifeHandedOn { .. }
         | K::LineEnded => class(Tone::Player, Filter::Player, None),
         K::Credited { god, verdict, .. } => class(
             Tone::Faith,

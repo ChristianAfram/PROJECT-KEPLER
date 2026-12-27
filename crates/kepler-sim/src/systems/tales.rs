@@ -1132,7 +1132,11 @@ mod tests {
     fn how_a_custom_came_about_is_told_if_it_was_somebodys_doing() {
         let form = Form::PoorHelped;
         let choice = Choice::SpeakForCustom(form);
-        let answered = EventKind::Answered { choice, yes: true };
+        let answered = EventKind::Answered {
+            choice,
+            yes: true,
+            reason: crate::events::Reason::Unmoved,
+        };
         let shown = EventKind::WayShown {
             from: Homeland::Snow,
             form,

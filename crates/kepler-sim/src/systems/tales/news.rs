@@ -113,7 +113,9 @@ fn brought_by(
     deeds.into_iter().find_map(|deed| {
         let deed = world.events.get(deed)?;
         match deed.kind {
-            EventKind::Answered { choice, yes: true } if choice == Choice::SpeakForCustom(to) => {
+            EventKind::Answered {
+                choice, yes: true, ..
+            } if choice == Choice::SpeakForCustom(to) => {
                 Some((Named::Person(*deed.people.get(1)?), deed.id))
             }
             EventKind::WayShown { form, .. } if form == to => {

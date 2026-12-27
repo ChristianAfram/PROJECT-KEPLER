@@ -109,9 +109,11 @@ fn death(world: &World, dead: PersonId, waiting: bool) -> Sheet {
     let mut buttons = Vec::new();
     match life::standing(world) {
         Standing::Lives(heir) => {
+            lines.extend(why(world, dead, heir));
             buttons.push((words::go_on_as(world, dead, heir), Do::GoOn));
         }
         Standing::Waits { heir, .. } => {
+            lines.extend(why(world, dead, heir));
             lines.push(words::not_yet_grown(world, dead, heir));
             if !waiting {
                 buttons.push(("Let the years pass".into(), Do::WaitYears));
@@ -124,9 +126,13 @@ fn death(world: &World, dead: PersonId, waiting: bool) -> Sheet {
     buttons.push(("Be a god again".into(), Do::Leave));
     Sheet {
         title: world.person(dead).name(),
-        lines,
+        lines: lines.iter().map(|line| words::balanced(line)).collect(),
         buttons,
     }
+}
+
+fn why(world: &World, dead: PersonId, heir: PersonId) -> Option<String> {
+    words::why_heir(world, dead, heir, life::why_heir(world, heir)?)
 }
 
 fn strip(world: &World, who: PersonId, may_pass: bool) -> Strip {

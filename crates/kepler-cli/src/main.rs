@@ -1584,7 +1584,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::RuinFound { .. } => 93,
         EventKind::LifeTaken => 94,
         EventKind::LifeLeft => 95,
-        EventKind::LifeHandedOn => 96,
+        EventKind::LifeHandedOn { .. } => 96,
         EventKind::LineEnded => 97,
         EventKind::Chosen { .. } => 98,
         EventKind::KeptCompany => 99,

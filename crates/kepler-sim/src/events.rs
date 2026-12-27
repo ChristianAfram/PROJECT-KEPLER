@@ -558,7 +558,9 @@ pub enum EventKind {
     LifeTaken,
     LifeLeft,
     /// The second in `people` has died, and the first is lived on in.
-    LifeHandedOn,
+    LifeHandedOn {
+        by: crate::life::HeirBy,
+    },
     /// Nobody was left for the player to live on in.
     LineEnded,
     Chosen {

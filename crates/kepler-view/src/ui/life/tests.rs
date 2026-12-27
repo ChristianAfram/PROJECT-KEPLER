@@ -481,3 +481,17 @@ fn courting_is_never_offered_to_or_by_anybody_under_18() {
         .find(|p| age(p) >= 18 && **p != grown);
     assert_eq!(offered(grown, *other.expect("another")), 2);
 }
+
+#[test]
+fn a_long_sentence_breaks_in_even_lines() {
+    let long = "He leaves his wife Beatrix and four children, Alvin\u{a0}(41), \
+                Inga\u{a0}(32), Oda\u{a0}(23) and Helga\u{a0}(19).";
+    let lines: Vec<usize> = words::balanced(long)
+        .lines()
+        .map(|l| l.chars().count())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| *l > 30 && *l <= 64), "{lines:?}");
+    assert_eq!(words::balanced(long).replace('\n', " "), long);
+    assert_eq!(words::balanced("She died."), "She died.");
+}
