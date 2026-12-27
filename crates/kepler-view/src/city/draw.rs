@@ -163,6 +163,9 @@ const MANY_LOADS: f64 = 1_500.0;
 const ACROSS_M: [f64; 4] = [8.0, 12.0, 16.0, 20.0];
 const SQUARE_M: f64 = 25.0;
 const SQUARE_UP_M: f32 = 0.2;
+/// How far from the square ways are only trodden while all houses are of wood; the
+/// worn ground of the terrain draws them.
+const TRODDEN_M: f64 = 270.0;
 
 fn busy(people: f64, metres: f64) -> f32 {
     (OUT * people / metres.max(50.0)).min(THRONG) as f32
@@ -929,6 +932,14 @@ fn latest(growth: &Growth) -> Era {
     eras.max().unwrap_or_default()
 }
 
+/// What a piece of a way is made of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bed {
+    Trodden,
+    Street,
+    Country,
+}
+
 /// Everything that belongs to no quarter: ways out, fields, rail, walls, bridges
 /// and what stands apart. `quarters` say which ways are gone and where is town.
 pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
@@ -978,9 +989,9 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
             Some(arm) => {
                 let busy = (f64::from(arm.loads) / MANY_LOADS).min(1.0);
                 let paved = if now >= Era::Rail { 1.6 } else { 0.0 };
-                (1.7 + 1.7 * busy + paved, Some(&country))
+                (1.1 + 1.6 * busy + paved, Some(&country))
             }
-            None if used => (if now >= Era::Rail { 3.6 } else { 2.2 }, Some(&country)),
+            None if used => (if now >= Era::Rail { 3.6 } else { 1.3 }, Some(&country)),
             None => (if way.half > 5.0 { 1.2 } else { 0.9 }, None),
         };
         let trail = Lay {
@@ -989,19 +1000,42 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
         };
         let outside = outside.unwrap_or(&trail);
         // Paved where houses stand at it, and a road beyond.
-        let is_street =
-            |s: &[P]| now > Era::Wood && (used || main) && in_town(s[0].mix(s[1], 0.5), &town);
+        // Among the founders' houses the ground itself shows where people go.
+        let bed = |s: &[P]| {
+            let middle = s[0].mix(s[1], 0.5);
+            if now == Era::Wood {
+                return if middle.len() < TRODDEN_M {
+                    Bed::Trodden
+                } else {
+                    Bed::Country
+                };
+            }
+            if (used || main) && in_town(middle, &town) {
+                Bed::Street
+            } else {
+                Bed::Country
+            }
+        };
         let mut from = 0;
         let line = &way.line;
         while from + 1 < line.len() {
-            let kind = is_street(&line[from..from + 2]);
+            let kind = bed(&line[from..from + 2]);
             let mut to = from + 1;
-            while to + 1 < line.len() && is_street(&line[to..to + 2]) == kind {
+            while to + 1 < line.len() && bed(&line[to..to + 2]) == kind {
                 to += 1;
             }
             let part = &line[from..=to];
             let rank = if main { 3 } else { 2 };
-            if kind {
+            if kind == Bed::Trodden {
+                out.streets.push(Road {
+                    line: part.to_vec(),
+                    half,
+                    lamps: 0.0,
+                    busy: 0.0,
+                    carts: 0.0,
+                    up: 0.0,
+                });
+            } else if kind == Bed::Street {
                 let wide = if main { 5.2 } else { 3.6 };
                 out.way(site, part, wide, rank, &street);
                 if let Some(road) = out.streets.last_mut() {
@@ -1010,7 +1044,7 @@ pub fn between(city: &City, growth: &Growth, quarters: &[&Drawn]) -> Drawn {
                     let brought = (loads / MANY_LOADS).min(1.0);
                     road.carts = (CARTS + (MOST_CARTS - CARTS) * brought) as f32;
                 }
-            } else if half > 1.5 {
+            } else if half > 1.25 || arm.is_some_and(|arm| arm.left == NEVER) {
                 out.way(site, part, half, rank, outside);
             } else {
                 out.path(site, part, half, rank, outside);

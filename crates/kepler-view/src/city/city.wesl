@@ -96,10 +96,6 @@ const PULL: f32 = 0.0012;
 // Lamplight behind a window, as in settlement/mod.rs.
 const WINDOW: vec3<f32> = vec3(3.2, 1.45, 0.34);
 
-// A camera that takes in a whole city by night stays open for longer: how many
-// times as bright its lights are then.
-const AFAR: f32 = 12.0;
-
 struct Piece {
     at: vec3<f32>,
     facing: f32,
@@ -448,6 +444,29 @@ fn lines(at: f32, every: f32, width: f32, px: f32) -> f32 {
     return mix(sharp, width / every, smoothstep(0.35, 0.9, px / every));
 }
 
+// Windows too small to be seen one by one, when this share of them is lit: points of
+// light a pixel wide, each for as many windows as lie round it. Coarser ones take
+// over from finer ones as they go away.
+@if(!PREPASS_PIPELINE)
+fn sparks(uv: vec2<f32>, px: vec2<f32>, one: vec2<f32>, wall: f32, share: f32, seed: f32) -> vec3<f32> {
+    const APART: f32 = 6.0;
+    let coarse = log2(max(APART * max(px.x / one.x, px.y / one.y), 1.0));
+    var sum = vec3(0.0);
+    for (var i = 0; i < 2; i++) {
+        let size = min(one * exp2(floor(coarse) + f32(i)), vec2(1.0e6, max(wall, one.y)));
+        let cell = floor(uv / size);
+        let luck = hash(cell + vec2(seed, 7.0 * f32(i)));
+        let windows = size.x * size.y / (one.x * one.y);
+        let is_lit = step(luck, 1.0 - exp(-share * windows));
+        let to = (fract(uv / size) - 0.5) * size / (0.8 * px);
+        let own = fract(luck * 61.0);
+        let hue = mix(vec3(1.0, 0.82, 0.55), vec3(1.0, 1.05, 1.6), step(0.86, own));
+        let weight = select(1.0 - fract(coarse), fract(coarse), i == 1);
+        sum += hue * is_lit * exp(-dot(to, to)) * (1.6 + 9.0 * own * own) * weight;
+    }
+    return sum;
+}
+
 // The openings of a wall: doors and windows by floors and bays.
 @if(!PREPASS_PIPELINE)
 // `past` is how far the sight line has moved along the wall once it is a metre deep.
@@ -483,7 +502,7 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     if is_mud { there = step(luck, select(0.35, 0.6, is_street)); }
 
     let door_bay = floor(fract(p.seed * 0.618) * bays);
-    let is_door = is_street && cell.y == 0.0 && cell.x == door_bay && p.houses < 1.5;
+    let is_door = !is_side && cell.y == 0.0 && cell.x == door_bay && p.houses < 1.5;
     let is_shop = is_street && cell.y == 0.0 && !is_door && p.era >= 2u && floors >= 3.0
         && fract(p.seed * 0.29) < 0.6;
     var middle = 0.5 * high + 0.18;
@@ -495,7 +514,8 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
 
     // Too fine to see one by one: leave their mean.
     let blur = smoothstep(0.35, 1.0, max(px.x / w, px.y / high));
-    let mean = 4.0 * half.x * half.y / (w * high) * select(1.0, 0.5, is_side && p.era != 4u) * select(1.0, 0.4, is_mud);
+    let there_mean = select(1.0, 0.5, is_side && p.era != 4u);
+    let mean = 4.0 * half.x * half.y / (w * high) * there_mean * select(1.0, 0.4, is_mud);
     var pane = mix(within(to, half, px) * there, mean, blur);
     let frame = max(within(to, half + 0.1, px) * there - pane, 0.0) * (1.0 - blur);
     let sill = within(to + vec2(0.0, half.y + 0.12), vec2(half.x + 0.16, 0.07), px) * there * (1.0 - blur);
@@ -503,8 +523,19 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     var glass = vec3(0.028, 0.034, 0.040);
     // The reveal throws its shade on the top of the pane.
     glass *= 1.0 - 0.6 * smoothstep(half.y - 0.25, half.y, inside.y);
-    let curtain = step(0.62, fract(luck * 7.3)) * step(0.35 * half.x, abs(inside.x));
-    if p.used == HOME { glass = mix(glass, vec3(0.30, 0.28, 0.24), curtain * 0.5 * (1.0 - blur)); }
+    // Curtains drawn, or at both sides, or a blind let down; or nothing.
+    let hung = fract(luck * 19.7);
+    let blind = mix(0.9, -0.3, fract(luck * 29.0)) * half.y;
+    var cloth = 0.0;
+    if hung < 0.22 { cloth = step(0.03, abs(inside.x)); }
+    else if hung < 0.60 { cloth = step((0.45 + 0.3 * fract(luck * 53.0)) * half.x, abs(inside.x)); }
+    else if hung < 0.80 { cloth = step(blind, inside.y); }
+    if is_shop { cloth = 0.0; }
+    let dyed = fract(luck * 41.0);
+    var dye = mix(vec3(0.62, 0.55, 0.45), vec3(0.60, 0.20, 0.12), step(0.62, dyed));
+    dye = mix(dye, vec3(0.26, 0.38, 0.24), step(0.84, dyed));
+    dye *= 0.82 + 0.18 * sin(inside.x * 37.0 + 2.0 * sin(inside.y * 1.7));
+    if p.used == HOME { glass = mix(glass, dye * 0.45, cloth * 0.55 * (1.0 - blur)); }
     if p.used == EMPTY {
         // Boarded up, or a black hole.
         glass = mix(vec3(0.010), vec3(0.10, 0.075, 0.05) * (0.7 + 0.3 * sin(to.y * 20.0)), step(luck, 0.4));
@@ -515,8 +546,9 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     if p.era == 4u { bright = vec3(0.24, 0.25, 0.26); }
     (*s).colour = mix((*s).colour, bright, clamp(frame + 0.8 * sill, 0.0, 1.0) * 0.9);
     // Bars of the window.
-    let bars = max(within(vec2(inside.x, 0.0), vec2(0.025, 1.0), px),
-                   within(vec2(0.0, inside.y - 0.25 * half.y), vec2(1.0, 0.022), px)) * f32(p.era < 4u);
+    let is_new = p.era == 4u;
+    let bars = max(within(vec2(inside.x - select(0.0, 0.34 * half.x, is_new), 0.0), vec2(select(0.025, 0.035, is_new), 1.0), px),
+                   within(vec2(0.0, inside.y - 0.25 * half.y), vec2(1.0, 0.022), px) * f32(!is_new));
     glass = mix(glass, bright, bars * 0.85 * (1.0 - blur) * f32(p.used == HOME));
     // What is seen of the wall's own thickness, darkest under the lintel.
     let reveal = (1.0 - within(inside, half, px)) * (1.0 - blur);
@@ -566,11 +598,20 @@ fn openings(s: ptr<function, Surface>, p: Piece, uv: vec2<f32>, px: vec2<f32>, w
     let share = 0.5 * p.people * hour.awake / windows;
     let lit = min(share, 1.0) * hour.dark;
     if lit > 0.0 && p.used == HOME {
-        let burns = mix(step(fract(luck * 5.7 + p.seed * 0.13), lit), share * hour.dark, blur)
-            * mix(1.0, AFAR, smoothstep(0.8, 8.0, px.y));
+        let burns = step(fract(luck * 5.7 + p.seed * 0.13), lit);
         let hue = mix(vec3(1.0), vec3(0.85, 1.05, 1.9), f32(p.era == 4u) * 0.7 * fract(luck * 3.1));
-        let low = mix(1.0, 0.65 + 0.5 * smoothstep(half.y, -half.y, to.y), 1.0 - blur);
-        (*s).glow += WINDOW * hue * burns * pane * (0.35 + 0.5 * fract(luck * 11.0)) * low * (1.0 - 0.5 * bars);
+        // A room behind it with a lamp somewhere, darker away from it and dark where
+        // things stand along its far wall; or the light through a cloth.
+        let deep = to + past * 1.4;
+        let lamp = deep - vec2((fract(luck * 3.7) - 0.5) * 1.6, 0.35);
+        let things = step(deep.y, -0.25 - 0.35 * hash(vec2(floor(deep.x * 1.7), luck * 90.0)));
+        let room = (0.10 + 0.95 / (1.0 + 2.6 * dot(lamp, lamp))) * (1.0 - 0.7 * things);
+        let seen = mix(vec3(room), dye * 0.75 * (0.5 + 0.5 / (1.0 + dot(lamp, lamp))), cloth);
+        // From across the street a room is one light.
+        let whole = smoothstep(0.03, 0.15, max(px.x, px.y));
+        let one = hue * burns * pane * (0.45 + 0.5 * fract(luck * 11.0)) * mix(seen, mix(vec3(0.95), dye * 1.3, cloth * 0.6), whole) * (1.0 - 0.9 * bars) * (1.0 - reveal);
+        let many = sparks(uv, px, vec2(w, high), p.wall, share * there_mean, p.seed + 31.0 * front);
+        (*s).glow += WINDOW * mix(one, many, blur) * mix(1.0, hour.dark, blur);
     }
 }
 
@@ -676,6 +717,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let green = mix(vec3(0.085, 0.095, 0.035), vec3(0.10, 0.10, 0.085), step(3.0, f32(p.cover)));
             s.colour = mix(s.colour, green * (0.6 + 0.8 * grain.g), moss * select(0.45, 0.8, p.used != HOME));
             s.colour *= 1.0 - 0.25 * p.age * stain;
+            // Seen from afar without their shaded sides, joints and soot, roofs would be
+            // all sky.
+            s.colour *= mix(vec3(1.0), vec3(0.92, 0.76, 0.64), smoothstep(1.5, 5.0, max(px.x, px.y)));
             if p.cover == TAR {
                 s.colour *= 0.86 + 0.28 * noise(world.xz * 0.21);
                 s.rough = 0.95;

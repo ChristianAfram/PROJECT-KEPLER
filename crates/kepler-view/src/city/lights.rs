@@ -66,8 +66,11 @@ const GATHER_M: f64 = 350.0;
 const HAZE_M: f32 = 70.0;
 /// People to a square kilometre whose light fills two thirds of what a haze can
 /// send up, and that most.
-const DENSE: f32 = 9_000.0;
-const HAZE: Vec3 = Vec3::new(0.150, 0.082, 0.034);
+const DENSE: f32 = 80_000.0;
+const HAZE: Vec3 = Vec3::new(0.130, 0.061, 0.019);
+/// How much more the streets give off where all of them meet, and how far round.
+const HEART: f32 = 1.1;
+const HEART_M: f32 = 1_700.0;
 /// What candles behind windows give of it where no street lamp burns.
 const CANDLES: f32 = 0.2;
 /// Heights over the ground at which the haze begins to show, and shows whole.
@@ -104,6 +107,8 @@ pub fn haze(parts: &[Arc<Drawn>], site: &Site) -> Option<Mesh> {
     if cells.is_empty() {
         return None;
     }
+    let lamps = parts.iter().flat_map(|part| &part.streets);
+    let lit = lamps.map(|road| road.lamps).fold(0.0, f32::max);
     // Twice, so that its edge is nowhere to be seen; a third ring is dark.
     let cells = blurred(&blurred(&cells));
     let mut corners: BTreeMap<(i32, i32), u32> = BTreeMap::new();
@@ -114,7 +119,9 @@ pub fn haze(parts: &[Arc<Drawn>], site: &Site) -> Option<Mesh> {
             let dense = cells.get(&key).copied().unwrap_or(0.0) / km2 / DENSE;
             let here = p(f64::from(key.0) * GATHER_M, f64::from(key.1) * GATHER_M);
             at.push(over(site, here, HAZE_M).to_array());
-            let light = HAZE * (1.0 - (-dense).exp());
+            let heart = lit * HEART * (-(here.len() as f32 / HEART_M).powi(2)).exp();
+            let dense = dense + heart;
+            let light = HAZE * (1.0 - (-dense * dense.sqrt()).exp());
             colours.push(light.extend(1.0).to_array());
             at.len() as u32 - 1
         })

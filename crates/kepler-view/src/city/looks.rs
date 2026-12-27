@@ -195,7 +195,7 @@ pub fn street(land: Homeland, era: Era) -> Lay {
     let earth = if land == Homeland::Desert {
         [0.67, 0.59, 0.46]
     } else {
-        [0.53, 0.47, 0.37]
+        [0.41, 0.34, 0.255]
     };
     let (floor, tint) = match era {
         Era::Wood => (Floor::Earth, earth),

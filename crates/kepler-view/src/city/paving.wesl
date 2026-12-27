@@ -147,6 +147,20 @@ fn band(at: f32, half: f32, px: f32) -> f32 {
     return clamp((half - abs(at)) / max(px, 0.005) + 0.5, 0.0, 1.0);
 }
 
+// The lamps of a street from far off, each a point of light. Where they would run
+// together only every second is left, then every fourth: `apart` pixels from one to
+// the next, so that a street stays a string of lights at any distance.
+@if(!PREPASS_PIPELINE)
+fn pearls(along: f32, px: f32, apart: f32) -> f32 {
+    let thinned = log2(max(apart * px / LAMPS_M, 1.0));
+    let every = LAMPS_M * exp2(floor(thinned));
+    let nth = round((along - 0.5 * LAMPS_M) / every);
+    let to = (along - 0.5 * LAMPS_M - nth * every) / (0.8 * max(px, 0.5));
+    // Those that go next are fading already.
+    let stays = select(1.0, 1.0 - fract(thinned), fract(0.5 * nth) > 0.25);
+    return exp(-to * to) * stays;
+}
+
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -179,8 +193,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let rut = smoothstep(0.35, 0.15, abs(across - 0.8)) * step(1.1, half);
             s.colour *= 1.0 - 0.2 * rut;
             low = 0.22 * rut;
-            let middle = smoothstep(0.55, 0.3, across + rag * 0.5) * step(0.9, half) * share;
-            let edge = smoothstep(0.55, 0.05, into + rag);
+            let middle = smoothstep(0.55, 0.3, across + rag * 0.5) * step(1.6, half) * share;
+            // The narrower, the less of it keeps to a line.
+            let edge = smoothstep(0.85, 0.20, into + mix(2.6, 1.0, smoothstep(1.2, 2.6, half)) * rag);
             s.colour = mix(s.colour, grass_of(at, f), clamp(max(edge, middle * 0.8), 0.0, 1.0));
         }
         case COBBLES, TAR: {
@@ -280,6 +295,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if far > 0.0 { s.colour = mix(s.colour, crowns(s.colour, at, f, worn), far); }
     }
 
+    // Farther off than any shadow is drawn, the ground lies in the mean shade of the
+    // houses round it: deep in courts and lanes, hardly any on the main streets.
+    let afar = smoothstep(1.5, 5.0, f);
+    if kind == YARD { s.colour *= mix(1.0, mix(0.35, 0.95, smoothstep(0.1, 0.8, share)), afar); }
+    if is_way && (kind == COBBLES || kind == TAR) {
+        s.colour *= mix(vec3(1.0), select(vec3(0.42, 0.39, 0.34), vec3(1.5, 1.42, 1.25), half > 4.5), afar);
+    }
+
     // Trodden where people go, and thin over whatever sticks out of it.
     let trodden = f32(is_way) * smoothstep(0.0, 1.0, into);
     let drifts = 0.5 * detail(at, 7.0, f) + 0.3 * detail(at, 0.9, f) + 0.2 * detail(at, 0.25, f);
@@ -304,19 +327,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.metallic = 0.0;
     pbr.material.reflectance = vec3(0.3);
 
-    // Lamps on both sides by turns; from far off the whole street glows.
+    // Lamps on both sides by turns, and each with its pool of light.
     if lamps > 0.0 && hour.dark > 0.0 {
         let nth = floor(in.uv.x / LAMPS_M);
         let side = select(-1.0, 1.0, fract(nth * 0.5) > 0.25);
         let to = vec2((fract(in.uv.x / LAMPS_M) - 0.5) * LAMPS_M, in.uv.y - side * max(half - 1.0, 0.0));
-        let lit = 9.0 / (9.0 + dot(to, to));
-        let glow = mix(lit, 0.33, smoothstep(3.0, 14.0, f));
-        // Seen from afar the lamps themselves count for more than what they light.
-        let afar = smoothstep(0.6, 8.0, f);
-        // Strings of lights, brightest on the main streets.
-        let beads = mix(0.45, 1.6, hash(vec2(floor(in.uv.x / 78.0), floor(half * 9.0))));
-        let bright = mix(0.55, 7.0 * beads * select(1.0, 2.0, half > 4.5), afar);
-        pbr.material.emissive = vec4(LAMPLIGHT * (s.colour + 0.06 * afar) * glow * bright * lamps * hour.dark, 0.0);
+        let pools = s.colour * mix(0.45, 1.5, smoothstep(0.05, 0.3, f)) * mix(9.0 / (9.0 + dot(to, to)), 0.33, smoothstep(3.0, 14.0, f));
+        let far = smoothstep(0.9, 3.0, px.x);
+        let is_main = half > 4.5;
+        let string = pearls(in.uv.x, px.x, select(11.0, 6.0, is_main)) * select(9.0, 20.0, is_main)
+            * exp(-pow(in.uv.y / max(0.9 * px.y, 1.0), 2.0));
+        // Most of them where all ways meet, at the old square.
+        let middle = 0.7 + 3.0 * exp(-length(at) / 1500.0);
+        pbr.material.emissive = vec4(LAMPLIGHT * (pools + string * middle * far) * lamps * hour.dark, 0.0);
     }
 
     var out: FragmentOutput;
