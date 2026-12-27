@@ -18,6 +18,7 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod bonds;
 pub mod goods;
 pub mod moves;
 pub mod trade;
@@ -144,8 +145,11 @@ impl Continent {
         all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
         let rules = self.villages.rules;
         if rules != Rules::default() {
-            let more = postcard::to_stdvec(&(rules, &self.moves, &self.goods));
-            all.update(&more.expect("moves serialise"));
+            let more = (rules.moves, rules.goods, &self.moves, &self.goods);
+            all.update(&postcard::to_stdvec(&more).expect("moves serialise"));
+        }
+        if rules.bonds {
+            all.update(b"bonds");
         }
         StateHash(*all.finalize().as_bytes())
     }

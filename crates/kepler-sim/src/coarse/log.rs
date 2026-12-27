@@ -12,6 +12,7 @@ use super::found::Why;
 use super::moves::Draw;
 use crate::clock::{DAY, Tick};
 use crate::commands::Command;
+use crate::continent::bonds::What;
 use crate::continent::goods::Good;
 use crate::customs::{Form, Lesson};
 use crate::events::{ArriveReason, FoodSource, LeaveReason};
@@ -291,6 +292,67 @@ pub enum Told {
         /// The opening of the workshop that sold most.
         made_by: Cited,
     },
+    /// It put itself under another, `deed.home`, for what that did most of all.
+    Knelt {
+        what: What,
+        deed: Cited,
+    },
+    /// It is bound to `deed.home` no more. `what` speaks most against that, or it is
+    /// what bound them and has faded.
+    BrokeAway {
+        what: What,
+        deed: Cited,
+    },
+    /// Of so many settlements under this one only those are `left`.
+    StateFell {
+        had: u32,
+        left: u32,
+        /// How the one with most people went.
+        first: Cited,
+    },
+    /// In a year, by the settlement itself and from what it got as dues.
+    DuesPaid {
+        to: SettlementId,
+        due: Due,
+        kg: u32,
+        pence: u32,
+    },
+    /// What was owed and could not be given.
+    DuesMissed {
+        to: SettlementId,
+        due: Due,
+        kg: u32,
+        pence: u32,
+    },
+    /// What arrived in a year, from so many.
+    DuesCame {
+        payers: u32,
+        kg: u32,
+        pence: u32,
+        /// How the one that gave most paid it.
+        most: Cited,
+    },
+}
+
+/// Why dues are paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Due {
+    /// To the one it knelt to.
+    Head,
+    /// To the great shrine of its god.
+    Tithe,
+    /// To the settlement from which its founders came.
+    Rent,
+}
+
+impl Due {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Head => "as its dues",
+            Self::Tithe => "for the shrine there",
+            Self::Rent => "as rent to its mother village",
+        }
+    }
 }
 
 impl Told {
@@ -302,6 +364,9 @@ impl Told {
             Self::GoodsBought { made_by, .. } => Some(made_by),
             Self::ShopClosed { lost, .. } => lost,
             Self::ShopOpened { called_by, .. } => called_by,
+            Self::Knelt { deed, .. } | Self::BrokeAway { deed, .. } => Some(deed),
+            Self::StateFell { first, .. } => Some(first),
+            Self::DuesCame { most, .. } => Some(most),
             Self::WentTo { called_by, .. } => called_by,
             Self::LoadsCame { sent, .. } | Self::CameFrom { sent, .. } => Some(sent),
             _ => None,
@@ -483,6 +548,43 @@ impl Told {
                 "goods for {} were bought from other villages within a year, most from {}",
                 pounds(pence),
                 made_by.home
+            ),
+            Self::Knelt { what, deed } => {
+                format!("the village knelt to {}, which {}", deed.home, what.told())
+            }
+            Self::BrokeAway { what, deed } if what.speaks_for() => format!(
+                "the village broke away from {}; that it {} was forgotten",
+                deed.home,
+                what.told()
+            ),
+            Self::BrokeAway { what, deed } => format!(
+                "the village broke away from {}, which {}",
+                deed.home,
+                what.told()
+            ),
+            Self::StateFell { had, left, .. } => format!(
+                "its rule fell apart: of {} that were bound to it {left} were left",
+                of(had, "settlement", "settlements")
+            ),
+            Self::DuesPaid { to, due, kg, pence } => format!(
+                "{} of food and {} were given to {to} within a year, {}",
+                tonnes(kg),
+                pounds(pence),
+                due.title()
+            ),
+            Self::DuesMissed { to, due, kg, pence } => format!(
+                "{} of food and {} were owed to {to} {}, and could not be given",
+                tonnes(kg),
+                pounds(pence),
+                due.title()
+            ),
+            Self::DuesCame {
+                payers, kg, pence, ..
+            } => format!(
+                "{} of food and {} came as dues within a year, from {}",
+                tonnes(kg),
+                pounds(pence),
+                of(payers, "settlement", "settlements")
             ),
             Self::LoadsSent { called_by, kg, ask } => format!(
                 "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
@@ -699,7 +801,27 @@ impl Told {
             Self::Over { heads: 0 },
             Self::Over { heads },
             Self::Fever { ill: 9, died: 1 },
+            Self::StateFell {
+                had: 9,
+                left: 3,
+                first: far,
+            },
+            Self::DuesCame {
+                payers: 9,
+                kg,
+                pence: 250,
+                most: far,
+            },
         ];
+        for what in What::ALL {
+            all.push(Self::Knelt { what, deed: far });
+            all.push(Self::BrokeAway { what, deed: far });
+        }
+        for due in [Due::Head, Due::Tithe, Due::Rent] {
+            let (to, pence) = (far.home, 250);
+            all.push(Self::DuesPaid { to, due, kg, pence });
+            all.push(Self::DuesMissed { to, due, kg, pence });
+        }
         let person = crate::ids::PersonId(1);
         let powers = [
             Command::Heal { person },
@@ -844,5 +966,14 @@ mod tests {
         let last = Told::Forgotten { god: God::You };
         let bytes = postcard::to_stdvec(&last).expect("an entry serialises");
         assert_eq!(bytes[0], 48);
+        let last = Told::GoodsBought {
+            pence: 0,
+            made_by: Cited {
+                home: SettlementId(0),
+                nth: 0,
+            },
+        };
+        let bytes = postcard::to_stdvec(&last).expect("an entry serialises");
+        assert_eq!(bytes[0], 55);
     }
 }

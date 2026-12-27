@@ -327,6 +327,9 @@ enum Action {
         /// By the rule of goods, which is on trial.
         #[arg(long)]
         goods: bool,
+        /// By the rule of bonds, which is on trial.
+        #[arg(long)]
+        bonds: bool,
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
     },
@@ -642,11 +645,13 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             every,
             moves,
             goods,
+            bonds,
             threads,
         } => {
             let rules = Rules {
                 moves: *moves,
                 goods: *goods,
+                bonds: *bonds,
             };
             cities::show(*seed, *years, *every, rules, *threads as usize)?
         }

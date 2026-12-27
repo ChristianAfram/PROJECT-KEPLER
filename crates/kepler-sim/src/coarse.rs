@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use self::goods::Wares;
-use self::trade::Loads;
+use self::trade::{Dues, Loads};
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::Customs;
@@ -366,6 +366,8 @@ pub struct Counts {
     pub(crate) loads: Loads,
     #[serde(skip)]
     pub(crate) wares: Wares,
+    #[serde(skip)]
+    pub(crate) dues: Dues,
     /// Those of the whole planet, which hashes them.
     #[serde(skip)]
     pub(crate) rules: Rules,
@@ -524,6 +526,7 @@ impl Counts {
             of_trade: [0; 6],
             loads: Loads::default(),
             wares: Wares::default(),
+            dues: Dues::default(),
             rules: Rules::default(),
             locale: world.locale,
             belief: None,
@@ -676,6 +679,9 @@ impl Counts {
         }
         if self.wares != Wares::default() {
             bytes = postcard::to_extend(&self.wares, bytes).expect("state serialises");
+        }
+        if self.dues != Dues::default() {
+            bytes = postcard::to_extend(&self.dues, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }

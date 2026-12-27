@@ -30,6 +30,7 @@ use crate::coarse::moves::{Draw, Prospect, Reason};
 use crate::coarse::wed::Seeker;
 use crate::coarse::{Counts, Hearths};
 use crate::commands::Command;
+use crate::continent::bonds::Ties;
 use crate::continent::trade::Deal;
 use crate::events::{Event, EventKind};
 use crate::gods::{God, WithGods, price};
@@ -216,6 +217,8 @@ pub struct Settlement {
     cited: Vec<Place>,
     /// The numbers, by where it is told.
     numbers: BTreeMap<Place, u32>,
+    /// What is between it and the others, by the rule of bonds.
+    pub ties: Ties,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -273,6 +276,7 @@ impl Settlement {
             came: BTreeMap::new(),
             cited: Vec::new(),
             numbers: BTreeMap::new(),
+            ties: Ties::default(),
         }
     }
 
@@ -614,8 +618,8 @@ impl Settlement {
         let mut sent = Sent::default();
         if let Some(world) = self.seen() {
             sent.heads -= world.crossed();
-            sent.food += world.food.balance(Food::Road);
-            sent.money += world.money.balance(Money::Road);
+            sent.food += world.food.balance(Food::Road) + world.food.balance(Food::Dues);
+            sent.money += world.money.balance(Money::Road) + world.money.balance(Money::Dues);
         }
         if let Some(counts) = self.counted() {
             let (c, f, m) = (&counts.census, &counts.food, &counts.money);
@@ -740,6 +744,9 @@ impl Settlement {
         all.update(&postcard::to_stdvec(&(who, since)).expect("state serialises"));
         if !self.cited.is_empty() {
             all.update(&postcard::to_stdvec(&self.cited).expect("state serialises"));
+        }
+        if self.ties != Ties::default() {
+            all.update(&postcard::to_stdvec(&self.ties).expect("state serialises"));
         }
         all.update(&self.life.hash().0);
         StateHash(*all.finalize().as_bytes())

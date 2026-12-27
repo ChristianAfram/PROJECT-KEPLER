@@ -109,7 +109,10 @@ accounts! {
         Burnt: Sink,
         /// Given to a god: burned, poured out or left at a shrine.
         Offered: Sink,
-    } per_household Pantry later 1
+        /// What goes to those who rule, less what came from those who are ruled. The
+        /// other side is in the book of the other settlement.
+        Dues: External,
+    } per_household Pantry later 2
 }
 
 accounts! {
@@ -148,7 +151,9 @@ accounts! {
         Road: External,
         /// Player command `gift-money`.
         Gift: Source,
-    } per_household Purse
+        /// As [`Food::Dues`].
+        Dues: External,
+    } per_household Purse later 1
 }
 
 accounts! {

@@ -19,6 +19,7 @@ fn begin() -> Continent {
     let rules = Rules {
         moves: true,
         goods: true,
+        bonds: false,
     };
     Continent::by(Planet::new(2), WithGods::Off, rules).expect("room for four villages")
 }

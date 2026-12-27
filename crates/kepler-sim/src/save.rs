@@ -51,7 +51,10 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-pub const VERSION: u32 = 8;
+/// Version 9 brought what other settlements do to one: new kinds of events, after all
+/// older ones, and accounts for dues that a book gets when it first uses them. What
+/// version 8 wrote is a file of version 9 as it stands.
+pub const VERSION: u32 = 9;
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
@@ -956,8 +959,10 @@ mod tests {
 
     use super::*;
     use crate::clock::{DAY, HOUR, MONTH, YEAR};
+    use crate::coarse::log::{Due, Told};
     use crate::commands::{Command, Fever, OpenStores};
     use crate::events::EventKind;
+    use crate::ids::SettlementId;
     use crate::works::Burnt;
 
     const GIFT: Command = Command::GiftGrain { tons: 5 };
@@ -1141,6 +1146,42 @@ mod tests {
         let bytes = archive.to_bytes();
         assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
         assert_eq!(Archive::from_bytes(&bytes).unwrap(), archive);
+    }
+
+    /// `new --seed 3 --land woods --gods on`, `run --days 40`, `do gift-grain 5`,
+    /// `run --days 25` by the last program that wrote version 8.
+    #[test]
+    fn a_land_of_save_version_8_still_loads() {
+        let old = include_bytes!("../tests/data/woods.v8");
+        assert_eq!(old[MAGIC_LEN..CHECKSUM_AT], 8u32.to_le_bytes());
+        let archive = Archive::from_bytes(old).unwrap();
+        let loaded = archive.sim(TRUNK).unwrap();
+        assert_eq!(loaded.hash().to_string(), "e4abb1dee86b2e9b");
+        let bytes = archive.to_bytes();
+        assert_eq!(bytes[MAGIC_LEN..CHECKSUM_AT], VERSION.to_le_bytes());
+        // Nothing but the version differs.
+        assert_eq!(bytes[CHECKSUM_AT..], old[CHECKSUM_AT..]);
+    }
+
+    #[test]
+    fn dues_and_what_is_told_of_them_are_saved() {
+        let mut world = run(5, &[], 10 * DAY).world().clone();
+        let before = world.hash();
+        let grams = world.food.transfer(Food::Granary, Food::Dues, 7000);
+        let pence = world.money.transfer(Money::Treasury, Money::Dues, 9);
+        let to = SettlementId(4);
+        let paid = Told::DuesPaid {
+            to,
+            due: Due::Head,
+            kg: 7,
+            pence: 9,
+        };
+        world.emit(EventKind::Counted(paid), &[EventId(0)]);
+        assert_eq!((grams, pence, world.audit()), (7000, 9, Vec::new()));
+        assert_ne!(world.hash(), before);
+        let archive = Archive::new(Sim::from_world(world.clone()));
+        let loaded = Archive::from_bytes(&archive.to_bytes()).unwrap();
+        assert_eq!(*loaded.sim(TRUNK).unwrap().world(), world);
     }
 
     /// `new --seed 4 --land all`, `do drought 1 --land desert`,

@@ -29,6 +29,16 @@ pub struct Loads {
     pub(super) came: Option<EventId>,
 }
 
+/// Dues to and from other villages since the counting began, grams and pence. They are
+/// part of what [`super::FoodBook`] and [`super::MoneyBook`] count as sent and received.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Dues {
+    pub out_g: i64,
+    pub out_pence: i64,
+    pub in_g: i64,
+    pub in_pence: i64,
+}
+
 impl Counts {
     pub(crate) fn treasury(&self) -> i64 {
         self.market.treasury

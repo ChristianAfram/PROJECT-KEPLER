@@ -737,6 +737,12 @@ impl<'a> Look<'a> {
             | Told::ShopClosed { .. }
             | Told::GoodsSold { .. }
             | Told::GoodsBought { .. }
+            | Told::Knelt { .. }
+            | Told::BrokeAway { .. }
+            | Told::StateFell { .. }
+            | Told::DuesPaid { .. }
+            | Told::DuesMissed { .. }
+            | Told::DuesCame { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }
@@ -766,7 +772,7 @@ impl<'a> Look<'a> {
         }
 
         let given = Given::by(counts);
-        let food = &counts.food;
+        let (food, dues) = (&counts.food, &counts.dues);
         let livings = counts.homeland.profile().livings.iter();
         let won = livings.zip(&counts.stocks);
         let won = won.map(|(living, stock)| (living.source.account(), stock.won));
@@ -774,7 +780,8 @@ impl<'a> Look<'a> {
             (Food::Harvest, food.harvested),
             (Food::Bought, food.bought),
             (Food::CarriedIn, food.carried_in - given.grams),
-            (Food::Road, food.received),
+            (Food::Road, food.received - dues.in_g),
+            (Food::Dues, dues.in_g),
             (Food::Gift, given.grams),
         ];
         for (source, grams) in came.into_iter().chain(won) {
@@ -788,7 +795,8 @@ impl<'a> Look<'a> {
             (Food::CarriedOut, food.carried_out - given.offered),
             (Food::Offered, given.offered),
             (Food::Burnt, food.burnt),
-            (Food::Road, food.founders + food.sent),
+            (Food::Road, food.founders + food.sent - dues.out_g),
+            (Food::Dues, dues.out_g),
         ];
         for (sink, grams) in went {
             world.food.transfer(Food::Granary, sink, grams);
@@ -803,9 +811,17 @@ impl<'a> Look<'a> {
             .money
             .transfer(Money::Gift, Money::Treasury, given.pence);
         world.money.transfer(Money::Treasury, beyond, money.spent);
-        let (road, went) = (Money::Road, money.founders + money.sent);
-        world.money.transfer(road, Money::Treasury, money.received);
-        world.money.transfer(Money::Treasury, road, went);
+        for (account, came, went) in [
+            (
+                Money::Road,
+                money.received - dues.in_pence,
+                money.founders + money.sent - dues.out_pence,
+            ),
+            (Money::Dues, dues.in_pence, dues.out_pence),
+        ] {
+            world.money.transfer(account, Money::Treasury, came);
+            world.money.transfer(Money::Treasury, account, went);
+        }
 
         let waters = &counts.waters;
         let all = Water::Soil;
@@ -1580,5 +1596,32 @@ impl<'a> Look<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dues_keep_their_own_account_when_somebody_looks() {
+        let mut far = Unwatched::founded_among(Homeland::Valley, 3, WithGods::Off);
+        let counts = &mut far.counts;
+        counts.step_years(2);
+        let [grams, pence] = [5000, 40];
+        counts.market.store_g -= grams;
+        counts.food.sent += grams;
+        counts.dues.out_g += grams;
+        counts.market.treasury += pence;
+        counts.money.received += pence;
+        counts.dues.in_pence += pence;
+        assert_eq!(counts.audit(), Vec::<String>::new());
+        let sim = far.look();
+        let (food, money) = (&sim.world().food, &sim.world().money);
+        assert_eq!(food.balance(Food::Dues), grams);
+        assert_eq!(money.balance(Money::Dues), -pence);
+        assert_eq!(food.balance(Food::Road), 0);
+        assert_eq!(money.balance(Money::Road), 0);
+        assert_eq!(sim.world().audit(), Vec::<String>::new());
     }
 }

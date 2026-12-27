@@ -11,4 +11,7 @@ pub struct Rules {
     /// Goods are paid by those who buy them, in all villages, and no longer beyond the
     /// map.
     pub goods: bool,
+    /// The villages of a planet live off each other alone: nothing is bought or sold
+    /// beyond it, those who are good to others are knelt to, and dues go up to them.
+    pub bonds: bool,
 }
