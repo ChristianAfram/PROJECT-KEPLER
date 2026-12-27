@@ -1,5 +1,5 @@
-//! Gates W1, a land that makes sense, W2, villages found villages, and W6, roads help
-//! in years of hunger. The limits are those of `docs/GATES.md`; where it gives no
+//! Gates W1, a land that makes sense, W2, villages found villages, W4, any village can
+//! be entered, and W6, roads help in years of hunger. The limits are those of `docs/GATES.md`; where it gives no
 //! number, the one used is a constant here.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,13 +12,14 @@ use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::continent::Continent;
 use kepler_sim::events::LeaveReason;
+use kepler_sim::gods::WithGods;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
 use kepler_sim::planet::ways::Grade;
 use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
-use kepler_sim::settlements::{Life, Settlement};
+use kepler_sim::settlements::{Life, Order, Settlement};
 use kepler_sim::world::StoreBand;
 
 const SEEDS: u64 = 20;
@@ -806,4 +807,108 @@ fn w6_a_road_to_a_full_neighbour_helps_in_years_of_hunger() {
     );
     assert!(with.years > 1000 && without.years > 1000);
     assert!(with.share() < without.share());
+}
+
+/// Gate W4.
+const W4_SECONDS: f64 = 2.0;
+
+/// People, food and money of a village, however it is lived.
+fn sums(village: &Settlement) -> [i64; 3] {
+    match &village.life {
+        Life::Coarse(far) => {
+            let counts = &far.counts;
+            let homes = || counts.homes.iter();
+            let abroad: i64 = counts.away.iter().map(|g| g.purse).sum();
+            [
+                counts.heads(),
+                counts.market.store_g + homes().map(|h| h.pantry).sum::<i64>(),
+                counts.market.treasury + homes().map(|h| h.purse).sum::<i64>() + abroad,
+            ]
+        }
+        Life::Full(sim) => {
+            let world = sim.world();
+            let heads = world.residents.len() as i64;
+            [heads, world.food.in_stock(), world.money.in_stock()]
+        }
+    }
+}
+
+/// Who everybody is that has been here, by who they are.
+fn known(village: &Settlement) -> BTreeMap<(SettlementId, u32), String> {
+    let Life::Full(sim) = &village.life else {
+        panic!("somebody looks at {}", village.id);
+    };
+    let who = |n: u32| {
+        let who = village.who(n);
+        (who.village, who.number)
+    };
+    let people = sim.world().people.iter();
+    let each = people.map(|p| {
+        let parents = [p.mother, p.father].map(|q| q.map(|q| who(q.0)));
+        let is = (&p.given, &p.surname, p.sex, p.born, parents);
+        (who(p.id.0), format!("{is:?}"))
+    });
+    each.collect()
+}
+
+/// Every village that lives is opened and closed, and a year later once more. How long
+/// the slowest took, and the hash of the world after it.
+fn open_all(mut land: Continent, threads: usize) -> (f64, usize, String) {
+    let mut slowest: f64 = 0.0;
+    let mut seen = BTreeMap::new();
+    let mut opened = 0;
+    for time in 0..2 {
+        let all: Vec<SettlementId> = land.living().map(|v| v.id).collect();
+        // Some stay open for a month, so that people live on while somebody looks.
+        for some in all.chunks(40) {
+            for id in some {
+                let before = sums(&land.villages()[id.index()]);
+                let started = Instant::now();
+                assert!(land.apply(Order::Look(*id)), "{id}");
+                slowest = slowest.max(started.elapsed().as_secs_f64());
+                opened += 1;
+                let village = &land.villages()[id.index()];
+                assert_eq!(sums(village), before, "{id} opens");
+                assert_eq!(village.life.audit(), Vec::<String>::new(), "{id}");
+                let now = known(village);
+                if let Some(then) = seen.get(id) {
+                    let then: &BTreeMap<_, String> = then;
+                    for (who, was) in then {
+                        assert_eq!(now.get(who), Some(was), "{who:?} in {id}");
+                    }
+                }
+            }
+            if some.first() == all.first() {
+                land.advance_months(1, threads);
+            }
+            for id in some {
+                let village = &land.villages()[id.index()];
+                let before = sums(village);
+                if time == 0 {
+                    seen.insert(*id, known(village));
+                }
+                assert!(land.apply(Order::LookAway(*id)), "{id}");
+                assert_eq!(sums(&land.villages()[id.index()]), before, "{id} closes");
+            }
+        }
+        assert_eq!(land.audit(), Vec::<String>::new());
+        land.advance_months(12, threads);
+    }
+    (slowest, opened, land.hash().to_string())
+}
+
+#[test]
+fn w4_any_village_can_be_entered() {
+    let seed = first_seed();
+    let land = Continent::among(Planet::new(seed), WithGods::On);
+    let mut land = land.expect("room for four villages");
+    land.advance_years(W2_YEARS, 4);
+    let (slowest, opened, hash) = open_all(land.clone(), 4);
+    println!("seed {seed}: {opened} times a village was opened, at most {slowest:.2} s");
+    assert!(opened >= 2 * W2_SETTLEMENTS);
+    assert!(slowest <= W4_SECONDS, "{slowest} s");
+    // Gate E4: twice, and on any number of threads.
+    let (_, _, again) = open_all(land.clone(), 4);
+    let (_, _, alone) = open_all(land, 1);
+    assert_eq!((&hash, &hash), (&again, &alone));
 }

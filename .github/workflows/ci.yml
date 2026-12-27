@@ -65,8 +65,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: All but gates W2 and W6, which have the job `world`
-        run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli -- --skip w2_ --skip w6_
+      - name: All but gates W2, W4 and W6, which have the job `world`
+        run: cargo test --no-fail-fast -p kepler-sim -p kepler-cli -- --skip w2_ --skip w4_ --skip w6_
 
   # A thousand years of ten continents, and of ten that no rule was tuned with.
   world:
@@ -84,7 +84,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test -p kepler-sim --test planet -- --nocapture w2_ w6_
+      - run: cargo test -p kepler-sim --test planet -- --nocapture w2_ w4_ w6_
 
   windows:
     runs-on: windows-latest
