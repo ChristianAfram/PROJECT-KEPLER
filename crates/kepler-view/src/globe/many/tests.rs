@@ -594,6 +594,7 @@ fn a_page_tells_of_the_years_that_cost_the_most() {
         };
         told += 1;
         let number = |w: &str| w.trim_matches(',').parse::<u32>().ok();
+        let (words, _) = words.split_once(';').unwrap_or((words, ""));
         let numbers: Vec<u32> = words.split(' ').filter_map(number).collect();
         let (lost, before) = (numbers[numbers.len() - 2], numbers[numbers.len() - 1]);
         let counts: Vec<(i64, u32)> = village.annals().people().collect();

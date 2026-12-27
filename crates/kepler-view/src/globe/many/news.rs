@@ -163,22 +163,23 @@ pub fn most(annals: &Annals) -> Option<(Tick, u32)> {
     Some((end_of(most.0), most.1))
 }
 
-/// Between which two counts it lost the most people, whoever left to found a village
-/// left aside, if that was a tenth of them.
+/// Between which two counts it lost the most people, if that was a tenth of them. Who
+/// left to found a village counts if it was out of hunger or after a quarrel.
 fn worst(continent: &Continent, id: SettlementId) -> Option<(Tick, String)> {
     let villages = continent.villages();
     let counts: Vec<(i64, u32)> = villages.get(id.index())?.annals().people().collect();
-    let daughters: Vec<(Tick, i64)> = villages
+    let daughters: Vec<(Tick, bool, i64)> = villages
         .iter()
         .filter(|v| v.mother == Some(id))
         .filter_map(|v| v.founded.as_deref())
-        .map(|f| (f.tick, f.people().count() as i64))
+        .map(|f| (f.tick, is_bad(f.why), f.people().count() as i64))
         .collect();
-    let loss = |w: &[(i64, u32)]| {
+    let founders = |w: &[(i64, u32)], bad: bool| -> i64 {
         let (from, to) = (w[0].0 * YEAR, w[1].0 * YEAR);
-        let left = daughters.iter().filter(|(at, _)| from < *at && *at <= to);
-        i64::from(w[0].1) - i64::from(w[1].1) - left.map(|(_, n)| n).sum::<i64>()
+        let left = daughters.iter().filter(|d| from < d.0 && d.0 <= to);
+        left.filter(|d| d.1 == bad).map(|d| d.2).sum()
     };
+    let loss = |w: &[(i64, u32)]| i64::from(w[0].1) - i64::from(w[1].1) - founders(w, false);
     let (lost, w) = counts
         .windows(2)
         .map(|w| (loss(w), w))
@@ -191,8 +192,16 @@ fn worst(continent: &Continent, id: SettlementId) -> Option<(Tick, String)> {
         1 => "The worst year".into(),
         n => format!("The worst {n} years"),
     };
-    let words = format!("{which}: {lost} people fewer, of {before}");
+    let mut words = format!("{which}: {lost} people fewer, of {before}");
+    let founders = founders(w, true);
+    if founders > 0 {
+        words += &format!("; {founders} left to found villages");
+    }
     Some((end_of(w[1].0), words))
+}
+
+fn is_bad(why: Why) -> bool {
+    matches!(why, Why::Hunger | Why::Quarrel)
 }
 
 /// Who left for where, in one sentence. `None` if nobody ever did.
