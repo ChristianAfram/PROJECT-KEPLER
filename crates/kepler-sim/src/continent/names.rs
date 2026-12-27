@@ -11,11 +11,12 @@ use std::collections::BTreeSet;
 use super::Continent;
 use crate::annals::Great;
 use crate::clock::Tick;
+use crate::coarse::found::Founding;
 use crate::homeland::Homeland;
 use crate::ids::SettlementId;
 use crate::names::places::Naming;
 use crate::planet::sphere::distance_km;
-use crate::settlements::{Place, Settlement};
+use crate::settlements::{Crew, Place, Settlement, Settling, SiteId};
 
 /// Nobody hears of two villages of one name.
 pub const REACH_KM: f64 = 600.0;
@@ -30,44 +31,87 @@ pub struct News {
     pub great: Great,
 }
 
+/// Every name there ever was, and those of today with their places.
+struct Given {
+    ever: BTreeSet<String>,
+    now: Vec<(SiteId, String)>,
+}
+
 impl Continent {
     /// What a village is called.
     pub fn name(&self, id: SettlementId) -> &str {
         self.villages.get(id).map_or("", |v| v.annals().name())
     }
 
-    /// Those that are not named yet, in the order of their numbers.
+    /// Those that are there and not named yet, in the order of their numbers.
     pub(super) fn name_villages(&mut self) {
-        let named = self
-            .villages()
-            .partition_point(|v| !v.annals().name().is_empty());
-        if named == self.villages().len() {
-            return;
-        }
-        let all = self.villages().iter().flat_map(|v| v.annals().names());
-        let mut given: BTreeSet<String> = all.map(|n| n.name.clone()).collect();
-        for n in named..self.villages().len() {
+        let mut given = self.given();
+        for n in 0..self.villages().len() {
             let village = &self.villages()[n];
-            let naming = self.naming(village);
-            let free = |name: &String| self.is_free(name, village);
-            let new = naming.suggested().take(TRIED).find(|n| !given.contains(n));
-            let name = new.or_else(|| naming.suggested().find(free));
-            let name = name.unwrap_or_default();
-            given.insert(name.clone());
-            let id = village.id;
-            let now = self.tick();
+            if !village.annals().name().is_empty() {
+                continue;
+            }
+            let (id, now) = (village.id, self.tick());
+            let name = self.name_for(id, village.site, village.founded.as_deref(), &mut given);
             if let Some(village) = self.villages.get_mut(id) {
                 village.begin_annals(name, now);
             }
         }
     }
 
-    fn naming<'a>(&'a self, village: &'a Settlement) -> Naming<'a> {
-        let founding = village.founded.as_deref();
-        let site = self.planet.site(village.site);
-        let from = match village.mother {
+    /// Those who are on the way to found a village know already what to call it.
+    pub(super) fn name_those_who_go(&self, new: &mut [Settling]) {
+        if new.is_empty() {
+            return;
+        }
+        let mut given = self.given();
+        for (id, new) in (self.villages().len() as u32..).map(SettlementId).zip(new) {
+            new.name = self.name_for(id, new.site, Some(&new.founding), &mut given);
+        }
+    }
+
+    fn given(&self) -> Given {
+        let all = self.villages().iter().flat_map(|v| v.annals().names());
+        let now = self
+            .living()
+            .map(|v| (v.site, v.annals().name().to_string()));
+        Given {
+            ever: all.map(|n| n.name.clone()).collect(),
+            now: now.collect(),
+        }
+    }
+
+    fn name_for(
+        &self,
+        id: SettlementId,
+        site: SiteId,
+        founding: Option<&Founding>,
+        given: &mut Given,
+    ) -> String {
+        let naming = self.naming(id, site, founding);
+        let is_new = |n: &String| !given.ever.contains(n);
+        let is_free = |name: &String| {
+            let mut same = given.now.iter().filter(|(_, n)| n == name);
+            same.all(|(there, _)| self.is_far(*there, site))
+        };
+        let new = naming.suggested().take(TRIED).find(is_new);
+        let name = new.or_else(|| naming.suggested().find(is_free));
+        let name = name.unwrap_or_default();
+        given.ever.insert(name.clone());
+        given.now.push((site, name.clone()));
+        name
+    }
+
+    fn naming<'a>(
+        &self,
+        id: SettlementId,
+        site: SiteId,
+        founding: Option<&'a Founding>,
+    ) -> Naming<'a> {
+        let site = self.planet.site(site);
+        let from = match founding.and_then(|f| self.villages.get(f.mother)) {
             // Of the land where the first of its mothers settled.
-            Some(_) => self.first_mother(village).life.homeland(),
+            Some(mother) => self.first_mother(mother).life.homeland(),
             None => site.map_or(Homeland::Valley, |s| s.homeland),
         };
         let people = founding.into_iter().flat_map(|f| f.people());
@@ -75,7 +119,7 @@ impl Continent {
         let mut dice = blake3::Hasher::new();
         dice.update(b"name");
         dice.update(&self.planet.seed.to_le_bytes());
-        dice.update(&village.id.0.to_le_bytes());
+        dice.update(&id.0.to_le_bytes());
         let mut drawn = [0; 8];
         dice.finalize_xof().fill(&mut drawn);
         Naming {
@@ -99,15 +143,18 @@ impl Continent {
         at
     }
 
+    /// Whether nobody at one of these places hears of the other.
+    fn is_far(&self, a: SiteId, b: SiteId) -> bool {
+        let place = |s| self.planet.site(s).map(|s| s.place);
+        let ends = place(a).zip(place(b));
+        ends.is_none_or(|(a, b)| distance_km(a, b) > REACH_KM)
+    }
+
     /// Whether no other village where anybody lives has this name within reach.
     fn is_free(&self, name: &str, of: &Settlement) -> bool {
-        let place = |v: &Settlement| self.planet.site(v.site).map(|s| s.place);
-        let Some(here) = place(of) else { return true };
-        let same = self
-            .living()
-            .filter(|v| v.id != of.id && v.annals().name() == name);
-        same.filter_map(place)
-            .all(|there| distance_km(here, there) > REACH_KM)
+        let others = self.living().filter(|v| v.id != of.id);
+        let mut same = others.filter(|v| v.annals().name() == name);
+        same.all(|v| self.is_far(v.site, of.site))
     }
 
     /// A village is called anew for something in its history. `false`, and nothing
@@ -137,11 +184,11 @@ impl Continent {
     }
 
     /// At the turn of a year, when all has been told.
-    pub(super) fn turn_annals(&mut self) {
+    pub(super) fn turn_annals(&mut self, crew: &mut Crew) {
         let now = self.tick();
-        for village in self.villages.all_mut() {
-            village.turn_annals(now);
-        }
+        let all = vec![(); self.villages().len()];
+        self.villages
+            .each(crew, all, |village, ()| village.turn_annals(now));
     }
 
     /// The great events after this moment, the oldest first.

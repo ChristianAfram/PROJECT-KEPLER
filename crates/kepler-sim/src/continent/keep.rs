@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::Continent;
+use super::trade::Reach;
 use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::parts::{Parts, add_row, fill, on_threads, put, row};
@@ -132,6 +133,7 @@ impl Continent {
             trade,
             moves,
             goods,
+            reach: _,
         } = self;
         let written = on_threads(villages.all(), threads, |_, village| {
             let bytes = village.write();
@@ -208,6 +210,7 @@ impl Continent {
             trade,
             moves,
             goods,
+            reach: Reach::default(),
         };
         let sound = continent.card() == card && continent.is_possible();
         if !sound {

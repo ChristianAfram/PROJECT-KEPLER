@@ -22,7 +22,7 @@ use super::Continent;
 use crate::clock::Tick;
 use crate::ids::SettlementId;
 use crate::planet::ways::{Grade, Link, Pair, REACH_DAYS};
-use crate::settlements::{Cited, Settlement};
+use crate::settlements::Cited;
 use crate::systems::economy::{Outlook, PRICE_MIN};
 use crate::world::BASE_PRICE;
 
@@ -128,9 +128,13 @@ fn way_costs(way: Way) -> f64 {
     way.days * load_day(way.by_cart) / (LOAD_G / 1000) as f64
 }
 
+/// By village: who is near, and the way from there. `None` if that has to be looked up
+/// again.
+pub(super) type Reach = Vec<Option<Vec<(SettlementId, Way)>>>;
+
 /// The way from one village to another as it is now.
-#[derive(Clone, Copy)]
-struct Way {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Way {
     days: f64,
     by_cart: bool,
 }
@@ -155,10 +159,8 @@ impl Continent {
     }
 
     /// Loads of a month. Whoever sees the stores knows what food will come to cost
-    /// before it does.
-    pub(super) fn send_loads(&mut self) {
-        let living = |v: &Settlement| v.over.is_none().then(|| v.outlook());
-        let mut outlooks: Vec<_> = self.villages().iter().map(living).collect();
+    /// before it does. `outlooks` are those at the end of the month, by village.
+    pub(super) fn send_loads(&mut self, mut outlooks: Vec<Option<Outlook>>) {
         let of = |o: &Option<Outlook>| o.as_ref().map_or(BASE_PRICE, |o| o.worth(0));
         let worth: Vec<i64> = outlooks.iter().map(of).collect();
         let dear = worth.iter().zip(0..).filter(|(w, _)| **w > BASE_PRICE);
@@ -170,29 +172,37 @@ impl Continent {
         }
     }
 
-    /// Who could sell to this village, by what a kilogram costs once it is there: who,
-    /// which way, and what it costs from the next of them.
-    fn sellers(&self, buyer: SettlementId, worth: &[i64]) -> Vec<(SettlementId, Way, f64)> {
+    /// Everybody in reach of this village, and the way from there.
+    fn ways_to(&self, buyer: SettlementId) -> Vec<(SettlementId, Way)> {
         let here = self.villages()[buyer.index()].site;
         let near = self.ways.neighbours(here, REACH_DAYS).iter();
+        let near = near.filter_map(|n| {
+            let route = self.ways.route(n.site, here);
+            let way = Way {
+                days: route.map_or(n.back, |r| r.0),
+                by_cart: route.is_some_and(|r| r.1 == Grade::Road),
+            };
+            Some((*self.at.get(&n.site)?, way))
+        });
+        near.collect()
+    }
+
+    /// Who could sell to this village, by what a kilogram costs once it is there: who,
+    /// which way, and what it costs from the next of them.
+    fn sellers(&mut self, buyer: SettlementId, worth: &[i64]) -> Vec<(SettlementId, Way, f64)> {
+        self.reach.resize(self.villages().len(), None);
+        let ways = match self.reach[buyer.index()].take() {
+            Some(ways) => ways,
+            None => self.ways_to(buyer),
+        };
         let price = worth[buyer.index()] as f64;
-        let mut sellers: Vec<_> = near
-            .filter_map(|n| {
-                let seller = *self.at.get(&n.site)?;
-                let asks = worth[seller.index()] as f64;
-                if asks >= price {
-                    return None;
-                }
-                let route = self.ways.route(n.site, here);
-                let way = Way {
-                    days: route.map_or(n.back, |r| r.0),
-                    by_cart: route.is_some_and(|r| r.1 == Grade::Road),
-                };
-                let there = asks + way_costs(way);
-                (there < price).then_some((there, seller, way))
-            })
-            .collect();
-        sellers.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let offers = ways.iter().filter_map(|(seller, way)| {
+            let there = worth[seller.index()] as f64 + way_costs(*way);
+            (there < price).then_some((there, *seller, *way))
+        });
+        let mut sellers: Vec<_> = offers.collect();
+        self.reach[buyer.index()] = Some(ways);
+        sellers.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let others = sellers.iter().skip(1).map(|s| s.0);
         let next: Vec<f64> = others.chain([f64::INFINITY]).collect();
         let sellers = sellers.into_iter().zip(next);
@@ -227,10 +237,11 @@ impl Continent {
             // As many as still pay when they are gone there and have come here.
             let most = trips.min(sellers.held / LOAD_G);
             let pays = |loads: &i64| there(*loads) <= here(*loads);
-            let mut loads = last_that(most, pays);
-            if loads == 0 {
+            // Mostly not even one does.
+            if most < 1 || !pays(&1) {
                 continue;
             }
+            let mut loads = last_that(most, pays);
             // They halve the gain, unless another would sell for less.
             let least = there(loads);
             let ask = f64::midpoint(least, here(loads)).min(next.max(least));
@@ -257,13 +268,30 @@ impl Continent {
         }
     }
 
-    /// On both books, with the way they walk.
-    fn deal(&mut self, seller: SettlementId, buyer: SettlementId, deal: &Deal) -> Option<()> {
+    /// Loads go from one village to another. `None` if no way leads there.
+    pub(super) fn carry(
+        &mut self,
+        from: SettlementId,
+        to: SettlementId,
+        loads: f64,
+    ) -> Option<f64> {
         let now = self.tick();
         let site = |id: SettlementId| self.villages.all()[id.index()].site;
-        let (from, to) = (site(seller), site(buyer));
-        self.ways
-            .carry(&self.planet, from, to, deal.loads() as f64, now)?;
+        let sites = (site(from), site(to));
+        if self.ways.route(sites.0, sites.1).is_none() {
+            // From now on they go one way.
+            for who in [from, to] {
+                if let Some(reach) = self.reach.get_mut(who.index()) {
+                    *reach = None;
+                }
+            }
+        }
+        self.ways.carry(&self.planet, sites.0, sites.1, loads, now)
+    }
+
+    /// On both books, with the way they walk.
+    fn deal(&mut self, seller: SettlementId, buyer: SettlementId, deal: &Deal) -> Option<()> {
+        self.carry(seller, buyer, deal.loads() as f64)?;
         let called_by = self.villages.get_mut(buyer)?.why_buy();
         let sent = self.villages.get_mut(seller)?.sell(deal, called_by)?;
         self.villages.get_mut(buyer)?.buy(deal, sent);
@@ -282,6 +310,7 @@ impl Continent {
 
     /// What the loads of the year made of the ways.
     pub(super) fn turn_ways(&mut self) {
+        self.reach.clear();
         self.build_bridges();
         let now = self.tick();
         for change in self.ways.reckon(&self.planet, now) {

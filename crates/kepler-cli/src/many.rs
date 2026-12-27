@@ -21,7 +21,7 @@ pub fn bench(settlements: u32, years: i64, seed: u64, threads: u32, gods: WithGo
     let started = Instant::now();
     let lands = Homeland::ALL.iter().cycle();
     let sites = (0..settlements).map(SiteId).zip(lands.copied());
-    let mut world = Settlements::found_among(seed, &sites.collect::<Vec<_>>(), gods);
+    let mut world = Settlements::found_by(seed, &sites.collect::<Vec<_>>(), gods, threads as usize);
     // All of them stay within a year of each other.
     for _ in 0..years {
         world.advance_months(12, threads as usize);

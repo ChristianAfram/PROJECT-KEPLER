@@ -203,10 +203,19 @@ pub struct Change {
     pub by: Vec<(Pair, f64)>,
 }
 
+/// Places within so many days of a village, with the days there.
+#[derive(Clone, Debug)]
+struct Known {
+    within: f64,
+    places: Vec<(SiteId, f64)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Ways {
     history: History,
     near: BTreeMap<SiteId, Vec<Near>>,
+    /// Places around the villages that have asked for a free one.
+    known: BTreeMap<SiteId, Known>,
     /// Days between two neighbouring cells, the mean of up and down, over open
     /// land and with the ways of today. Six places for every cell.
     open: Vec<f64>,
@@ -303,6 +312,7 @@ impl Ways {
                 reckoned: 0,
             },
             near: BTreeMap::new(),
+            known: BTreeMap::new(),
             today: open.clone(),
             open,
             search: Search::new(planet.sphere.len()),
@@ -376,6 +386,7 @@ impl Ways {
         if self.history.settled.remove(&site).is_none() {
             return false;
         }
+        self.known.remove(&site);
         for other in self.near.remove(&site).unwrap_or_default() {
             if let Some(theirs) = self.near.get_mut(&other.site) {
                 theirs.retain(|n| n.site != site);
@@ -424,37 +435,48 @@ impl Ways {
     }
 
     /// Places nobody has taken within so many days on foot, the best first. Poorer
-    /// ones come after all good ones.
-    pub fn free_sites<'p>(&self, planet: &'p Planet, from: SiteId, days: f64) -> Vec<Free<'p>> {
+    /// ones come after all good ones. What lies around a village never changes, so it
+    /// is looked for once.
+    pub fn free_sites<'p>(&mut self, planet: &'p Planet, from: SiteId, days: f64) -> Vec<Free<'p>> {
+        let known = self.known.get(&from).filter(|k| k.within == days);
+        if known.is_none() {
+            let places = self.places_around(planet, from, days);
+            let within = days;
+            self.known.insert(from, Known { within, places });
+        }
+        let places = self.known.get(&from).map_or(&[][..], |k| &k.places);
+        let free = places.iter().filter(|p| !self.is_settled(p.0));
+        let there = free.filter_map(|(id, days)| {
+            Some(Free {
+                site: planet.site(*id)?,
+                days: *days,
+            })
+        });
+        there.collect()
+    }
+
+    /// All within so many days, taken or not, in the order of [`Ways::free_sites`].
+    fn places_around(&mut self, planet: &Planet, from: SiteId, days: f64) -> Vec<(SiteId, f64)> {
         let Some(site) = planet.site(from) else {
             return Vec::new();
         };
-        let mut search = Search::new(planet.sphere.len());
         let most = days + DOORS_DAYS;
-        search.run(&planet.sphere, &self.open, site.cell, None, most);
-        let mut free = Vec::new();
-        for c in &search.touched {
-            for there in planet.sites_in(*c) {
-                if there.id == from || self.is_settled(there.id) {
-                    continue;
-                }
-                let Some(cells) = search.way_to(site.cell, *c) else {
+        self.search
+            .run(&planet.sphere, &self.open, site.cell, None, most);
+        let mut places = Vec::new();
+        for c in &self.search.touched {
+            for there in planet.sites_in(*c).filter(|s| s.id != from) {
+                let Some(cells) = self.search.way_to(site.cell, *c) else {
                     continue;
                 };
                 let (days_there, _) = both_ways(planet, site, there, cells, |_| None);
                 if days_there <= days {
-                    free.push(Free {
-                        site: there,
-                        days: days_there,
-                    });
+                    places.push((there.score(), there.id, days_there));
                 }
             }
         }
-        free.sort_by(|a, b| {
-            let better = b.site.score().cmp(&a.site.score());
-            better.then(a.site.id.cmp(&b.site.id))
-        });
-        free
+        places.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        places.into_iter().map(|(_, id, days)| (id, days)).collect()
     }
 
     // ---- going there -------------------------------------------------------

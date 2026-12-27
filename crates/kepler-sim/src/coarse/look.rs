@@ -88,12 +88,14 @@ impl Unwatched {
         seed: u64,
         locale: Locale,
         founding: Arc<Founding>,
+        threads: usize,
     ) -> Self {
-        let gods = match founding.creed {
-            Some(_) => WithGods::On,
-            None => WithGods::Off,
-        };
-        Self::begun(land, seed, Some(locale), Began::Founded(founding), gods)
+        let valley = Valley::generate_on(land, seed, threads);
+        Self {
+            counts: Counts::of(&founding.world(&valley, Some(locale))),
+            left: None,
+            began: Began::Founded(founding),
+        }
     }
 
     fn begun(
@@ -240,7 +242,7 @@ impl Began {
                 }
                 world
             }
-            Self::Founded(founding) => founding.world(land, seed, locale),
+            Self::Founded(founding) => founding.world(&Valley::generate_in(land, seed), locale),
         }
     }
 }
@@ -303,26 +305,28 @@ pub(super) fn given_name(counts: &Counts, soul: &Soul) -> String {
     (*dice.pick(given)).to_string()
 }
 
-/// The entry about those they came with, by the first number of them.
+/// The entry about those they came with, by the first number of them. Whoever came
+/// later has a higher number, so the search goes back only until the first who are
+/// older here.
 fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
-    let mut entries = counts.log.entries().iter().zip(0..);
-    entries.find_map(|(entry, n)| match entry.told {
-        Told::WedHere { heads, first }
-        | Told::Came {
-            heads,
-            back: 0,
-            first,
-            ..
-        } if (first..first + u32::from(heads)).contains(&(number - UNSEEN)) => {
-            Some((first, EventId(n)))
-        }
-        Told::CameFrom { heads, first, .. }
-            if (first..first + heads).contains(&(number - UNSEEN)) =>
-        {
-            Some((first, EventId(n)))
-        }
-        _ => None,
-    })
+    let nth = number.checked_sub(UNSEEN)?;
+    let entries = counts.log.entries();
+    let came = entries.iter().enumerate().rev().find_map(|(n, entry)| {
+        let (first, heads) = match entry.told {
+            Told::WedHere { heads, first }
+            | Told::Came {
+                heads,
+                back: 0,
+                first,
+                ..
+            } => (first, u32::from(heads)),
+            Told::CameFrom { heads, first, .. } => (first, heads),
+            _ => return None,
+        };
+        (first <= nth).then_some((first, heads, EventId(n as u32)))
+    });
+    let (first, heads, event) = came?;
+    (nth < first + heads).then_some((first, event))
 }
 
 /// Of all who are called after the one with this number. Strangers who came together
