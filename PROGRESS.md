@@ -189,7 +189,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 114 | W3 of milestone 7 on an idle machine, `m7/found` d3b9068, seed 1 | orchestrator | | **fails by 15 %**: 129.7 s, limit 113.2 s; 1.88 ms a settlement and year, 45 s of it founding and weddings; 466 MB, audit clean |
 | 115 | W3 speed: founding and weddings, E1 on an idle machine (`m7/pace`) | opus | high | **W3 met, measured by the orchestrator on an idle machine, seed 1: 106.3 s** (limit 113.2; before 127.7), same hash, 551 MB; still to be committed; goes on to 90 s and to E1 |
 | 116 | `m7/keep` 2229787: worlds of many kept, names, annals, with the descent merged in | | | all jobs green, page looked at: accepted; two tests to be confirmed, then hand-back |
-| 117 | Usage limit from 23:18 on 26 December, machine restarted, nothing lost; all twelve agents resumed at 06:05 on 27 December with notes on their pictures | orchestrator | | a check-in is set for 11:05 UTC |
+| 117 | Usage limit from 23:18 on 26 December, machine restarted, nothing lost; all twelve agents resumed at 06:00 on 27 December with notes on their pictures | orchestrator | | a check-in is set for 11:05 UTC |
+| 118 | M8 bonds, dues, loads both ways in the simulation (`m8/bonds`, from `m7/pace`) | opus | high | running. Second toy judged once on seeds 21 to 40: largest 10 times the middle on 18 of 20, W5 whole 15 of 20 and C5 14 of 20 (16 needed), 4 to 5 towns a planet; without bonds 0 of 6. The toy flatters: not proven until the sim is measured on 1 to 10 and once on 41 to 60 |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.

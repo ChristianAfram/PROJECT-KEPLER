@@ -26,5 +26,6 @@ Needed from the human: nothing.
 year 600 with work, known places and goods of three ranks. Then a small model on the real planets with five rules of a closed
 economy (no outside buyer, loads that pay, free prices, division of labour, the whole basket): 0 of 8 planets, 0 of 10 unseen
 ones, 19 numbers moved by 30 % change nothing. Only dues to a seat made one (a fifth a year: 7 of 10 unseen). So a seat needs
-power, not trade alone, and the bonds of milestone 8 come first. The gate stays as written and is judged again with them.
+power, not trade alone, and the bonds of milestone 8 come first. A second small model with them, judged once on 20 unseen planets on
+27 December: ten times on 18, the whole gate on 15 (16 needed). It is being built into the simulation, which decides. The gate stays as written and is judged again with them.
 Needed from the human: nothing.
