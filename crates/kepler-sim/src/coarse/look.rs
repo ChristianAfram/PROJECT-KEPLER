@@ -834,7 +834,8 @@ impl<'a> Look<'a> {
             (Food::Road, food.founders + food.sent),
         ];
         for (sink, grams) in went {
-            world.food.transfer(Food::Granary, sink, grams);
+            let gave = world.food.transfer(Food::Granary, sink, grams);
+            debug_assert_eq!(gave, grams, "the counts agree with themselves");
         }
 
         let money = &counts.money;
@@ -845,10 +846,13 @@ impl<'a> Look<'a> {
         world
             .money
             .transfer(Money::Gift, Money::Treasury, given.pence);
-        world.money.transfer(Money::Treasury, beyond, money.spent);
         let (road, went) = (Money::Road, money.founders + money.sent);
         world.money.transfer(road, Money::Treasury, money.received);
-        world.money.transfer(Money::Treasury, road, went);
+        // Nobody can give what has not come yet: all that came is there by now.
+        for (to, pence) in [(beyond, money.spent), (road, went)] {
+            let gave = world.money.transfer(Money::Treasury, to, pence);
+            debug_assert_eq!(gave, pence, "the counts agree with themselves");
+        }
 
         let waters = &counts.waters;
         let all = Water::Soil;
