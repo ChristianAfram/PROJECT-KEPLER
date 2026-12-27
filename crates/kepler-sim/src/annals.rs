@@ -467,13 +467,13 @@ impl Noted {
     fn of_told(told: &Told) -> Self {
         let what = match *told {
             Told::Starved { heads } => What::Hunger {
-                dead: heads.into(),
+                dead: heads,
                 fled: 0,
             },
             Told::Left { heads, reason } => {
-                return Self::leaving(reason, heads.into());
+                return Self::leaving(reason, heads);
             }
-            Told::Fever { died, .. } if died > 0 => What::Fever { dead: died.into() },
+            Told::Fever { died, .. } if died > 0 => What::Fever { dead: died },
             Told::HouseBurned => What::Fire {
                 houses: 1,
                 store_kg: 0,
@@ -487,7 +487,6 @@ impl Noted {
                 heads,
                 why,
             } => {
-                let heads = heads.into();
                 return Self {
                     what: Some(What::Daughter {
                         village,
@@ -500,7 +499,7 @@ impl Noted {
             Told::WedAway { heads } => {
                 return Self {
                     what: None,
-                    left: Some((Whither::Married, heads.into())),
+                    left: Some((Whither::Married, heads)),
                 };
             }
             Told::WentTo { heads, .. } => {
@@ -520,9 +519,7 @@ impl Noted {
             Told::ShrineFinished { god, .. } => What::ShrineFinished { god },
             Told::ShrineRuined { god, .. } => What::ShrineLost { god },
             Told::Forgotten { god } => What::GodForgotten { god },
-            Told::Over { heads } => What::Over {
-                heads: heads.into(),
-            },
+            Told::Over { heads } => What::Over { heads },
             Told::Land
             | Told::TakenOver { .. }
             | Told::Weather { .. }

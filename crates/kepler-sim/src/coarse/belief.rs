@@ -454,7 +454,7 @@ pub struct Belief {
     pub(crate) one_of_many: bool,
     /// House misfortunes of this month that somebody asks about: heads, times how hard
     /// it hit.
-    mourned: u16,
+    mourned: u32,
     /// As in the full world. Their events are those of the counts.
     shrines: Vec<Shrine>,
 }
@@ -1021,15 +1021,15 @@ impl Counts {
     }
 
     /// Somebody died before their time, of whom only their house asks why.
-    pub(super) fn mourn(&mut self, heads: u16, hard: i32, odd: i32) {
+    pub(super) fn mourn(&mut self, heads: u32, hard: i32, odd: i32) {
         if let Some(belief) = &mut self.belief {
             let asks = belief.wonders(false, odd) * f64::from(hard) * f64::from(heads);
-            belief.mourned = belief.mourned.saturating_add(asks.round() as u16);
+            belief.mourned = belief.mourned.saturating_add(asks.round() as u32);
         }
     }
 
     /// Children begin with some of what their parents hold.
-    pub(super) fn bring_up(&mut self, born: u16) {
+    pub(super) fn bring_up(&mut self, born: u32) {
         if born == 0 {
             return;
         }

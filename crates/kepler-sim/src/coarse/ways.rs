@@ -470,7 +470,7 @@ impl Counts {
         let told = Told::Begun {
             work: idea.kind,
             nth: nth as u8,
-            pence: pence as u32,
+            pence: super::told(pence),
         };
         let event = self.tell(told, &[idea.event]);
         let work = Work {
@@ -528,7 +528,7 @@ impl Counts {
         let grams = self.market.store_g * percent / 100;
         self.market.store_g -= grams;
         self.food.burnt += grams;
-        let kg = (grams / 1000) as u32;
+        let kg = super::told(grams / 1000);
         self.tell(Told::StoreBurned { kg }, &[cause])
     }
 

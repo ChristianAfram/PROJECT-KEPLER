@@ -152,7 +152,7 @@ fn great_events_and_sums_are_those_of_the_logs() {
         let mut told = 0;
         for entry in far.counts.log.entries() {
             if let kepler_sim::coarse::log::Told::Left { heads, .. } = entry.told {
-                told += u32::from(heads);
+                told += heads;
             }
         }
         assert_eq!(gone, told);

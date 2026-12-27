@@ -1018,7 +1018,7 @@ impl Counts {
             self.greet(heads);
             self.census.came += heads as i64;
             let told = Told::Came {
-                heads: heads as u16,
+                heads: told(heads),
                 back: 0,
                 reason: ArriveReason::Sent,
                 first,
@@ -1032,7 +1032,7 @@ impl Counts {
 
     /// A fever goes through the village. `approximate`: all of it at once. Returns how
     /// many fell ill.
-    pub(super) fn fever(&mut self, severity: u32, deed: EventId, dice: &mut Dice) -> u16 {
+    pub(super) fn fever(&mut self, severity: u32, deed: EventId, dice: &mut Dice) -> u32 {
         let now = self.months();
         let of = severity.clamp(1, 3) as usize - 1;
         let nursed = self.works.gains().risk as f64 / 1000.0;
@@ -1077,7 +1077,7 @@ impl Counts {
         if ill == 0 {
             return 0;
         }
-        let died = lost.len() as u16;
+        let died = lost.len() as u32;
         let event = self.tell(Told::Fever { ill, died }, &[deed]);
         let before = self.fates.deaths.len();
         for soul in &lost {

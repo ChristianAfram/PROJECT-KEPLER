@@ -318,7 +318,7 @@ impl Continent {
                 false
             },
         );
-        let mut moved = vec![(0u16, 0u16); self.villages().len()];
+        let mut moved = vec![(0u32, 0u32); self.villages().len()];
         for (m, _) in matches
             .iter()
             .zip(wed)

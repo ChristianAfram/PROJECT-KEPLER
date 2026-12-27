@@ -83,34 +83,34 @@ pub enum Told {
         sold: u32,
     },
     Born {
-        heads: u16,
+        heads: u32,
     },
     Wed {
-        couples: u16,
+        couples: u32,
     },
     /// Of age, a mishap or an illness, in a year.
     Died {
-        heads: u16,
+        heads: u32,
     },
     /// Of hunger or the weakness it left, in a month.
     Starved {
-        heads: u16,
+        heads: u32,
     },
     Left {
-        heads: u16,
+        heads: u32,
         reason: LeaveReason,
     },
     /// `back`: how many of them had lived here before. The others are numbered from
     /// `first` on.
     Came {
-        heads: u16,
-        back: u16,
+        heads: u32,
+        back: u32,
         reason: ArriveReason,
         first: u32,
     },
     /// Orphans and lone old people found another home.
     TakenIn {
-        heads: u16,
+        heads: u32,
     },
     Custom {
         from: Form,
@@ -153,16 +153,16 @@ pub enum Told {
     /// These went away to found another village.
     Founders {
         village: SettlementId,
-        heads: u16,
+        heads: u32,
         why: Why,
     },
     /// Married into another settlement, in a year.
     WedAway {
-        heads: u16,
+        heads: u32,
     },
     /// Came to marry here, in a year, numbered from `first` on.
     WedHere {
-        heads: u16,
+        heads: u32,
         first: u32,
     },
     /// Sold to another village at so many pence a kilogram, the way included.
@@ -182,7 +182,7 @@ pub enum Told {
     },
     /// The village came to an end, and the last `heads` people left it.
     Over {
-        heads: u16,
+        heads: u32,
     },
     // Only told to a full world, by `look`:
     /// What speaks for a work, once a year each.
@@ -218,8 +218,8 @@ pub enum Told {
     },
     /// Of a fever that a god sent.
     Fever {
-        ill: u16,
-        died: u16,
+        ill: u32,
+        died: u32,
     },
     /// `nth` is the index in the list of shrines.
     ShrineBegun {
@@ -397,20 +397,20 @@ impl Told {
             ),
             Self::Died { heads } => format!(
                 "since the last count {} died of age or mishap",
-                people(heads.into())
+                people(heads)
             ),
             Self::Starved { heads } => {
-                format!("{} died of hunger within a month", people(heads.into()))
+                format!("{} died of hunger within a month", people(heads))
             }
             Self::Left { heads, reason } => {
                 let why = match reason {
                     LeaveReason::Hunger => "out of hunger",
                     LeaveReason::NoWork => "for want of work",
                 };
-                format!("{} left {why}", people(heads.into()))
+                format!("{} left {why}", people(heads))
             }
-            Self::Came { heads, back: 0, .. } => format!("{} came to settle", people(heads.into())),
-            Self::Came { heads, .. } => format!("{} came home", people(heads.into())),
+            Self::Came { heads, back: 0, .. } => format!("{} came to settle", people(heads)),
+            Self::Came { heads, .. } => format!("{} came home", people(heads)),
             Self::TakenIn { heads } => format!(
                 "since the last count {} taken in by other households",
                 were(heads, "person was", "people were")
@@ -430,16 +430,16 @@ impl Told {
             ),
             Self::Founders { heads, why, .. } => format!(
                 "{} set out to found a village of their own, {}",
-                people(heads.into()),
+                people(heads),
                 why.because()
             ),
             Self::WedAway { heads } => format!(
                 "since the last count {} left to marry in another village",
-                people(heads.into())
+                people(heads)
             ),
             Self::WedHere { heads, .. } => format!(
                 "since the last count {} came from other villages to marry",
-                people(heads.into())
+                people(heads)
             ),
             Self::WentTo {
                 village,
@@ -503,7 +503,7 @@ impl Told {
             Self::Over { heads: 0 } => "nobody was left, and the village fell empty".into(),
             Self::Over { heads } => format!(
                 "the last {} gave up and left the village empty",
-                people(heads.into())
+                people(heads)
             ),
             Self::Lived { what } => match what {
                 Lived::Learnt(lesson) => format!("a year passed {}", lesson.lived()),
@@ -553,8 +553,8 @@ impl Told {
             }
             Self::Fever { ill, died } => format!(
                 "a fever went round; {} fell ill and {} died",
-                people(ill.into()),
-                people(died.into())
+                people(ill),
+                people(died)
             ),
             Self::ShrineBegun { god, .. } => {
                 format!("the village began a shrine to {}", god.title())
@@ -762,7 +762,7 @@ fn of_power(command: Command) -> String {
     }
 }
 
-fn were(n: u16, one: &str, many: &str) -> String {
+fn were(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -849,5 +849,19 @@ mod tests {
         let last = Told::Forgotten { god: God::You };
         let bytes = postcard::to_stdvec(&last).expect("an entry serialises");
         assert_eq!(bytes[0], 48);
+    }
+
+    /// Heads were `u16` once. If they were written in another way than then, no older file
+    /// could be read and every hash would be another.
+    #[test]
+    fn many_heads_are_written_as_few_were() {
+        let born = |heads| postcard::to_stdvec(&Told::Born { heads }).expect("it serialises");
+        let few = born(300);
+        assert_eq!(
+            few[1..],
+            postcard::to_stdvec(&300u16).expect("it serialises")
+        );
+        let many = Told::Born { heads: 1_000_000 };
+        assert_eq!(postcard::from_bytes::<Told>(&born(1_000_000)), Ok(many));
     }
 }

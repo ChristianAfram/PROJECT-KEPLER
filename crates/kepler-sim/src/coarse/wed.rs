@@ -91,13 +91,13 @@ impl Counts {
     }
 
     /// Told once for all who went and came in this year.
-    pub(crate) fn tell_weddings(&mut self, went: u16, came: u16) {
+    pub(crate) fn tell_weddings(&mut self, went: u32, came: u32) {
         let life = [self.origin];
         if went > 0 {
             self.tell(Told::WedAway { heads: went }, &life);
         }
         if came > 0 {
-            let first = self.numbered - u32::from(came);
+            let first = self.numbered - came;
             self.tell(Told::WedHere { heads: came, first }, &life);
         }
         if came > 0 || self.rules.moves && !self.incomers.is_empty() {

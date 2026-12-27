@@ -411,9 +411,9 @@ pub struct Counts {
     owed: weigh::Owed,
 }
 
-/// Heads as they are told.
-fn told(heads: impl TryInto<u16>) -> u16 {
-    heads.try_into().unwrap_or(u16::MAX)
+/// Heads, kilograms or pence as they are told.
+fn told(heads: impl TryInto<u32>) -> u32 {
+    heads.try_into().unwrap_or(u32::MAX)
 }
 
 impl Counts {
@@ -869,7 +869,7 @@ impl Counts {
 
     fn close_year(&mut self) {
         let year = std::mem::take(&mut self.year);
-        let kg = |grams: i64| (grams / 1000) as u32;
+        let kg = |grams: i64| told(grams / 1000);
         let life = [self.origin];
         let food = [self.market.haul, self.market.band_event];
         if year.born > 0 {
@@ -903,7 +903,7 @@ impl Counts {
         if year.bought_g > 0 {
             let told = Told::Traders {
                 kg: kg(year.bought_g),
-                pence: year.bought_pence as u32,
+                pence: told(year.bought_pence),
             };
             self.tell(told, &food);
         }

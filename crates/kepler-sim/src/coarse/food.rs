@@ -446,8 +446,8 @@ impl Counts {
         let perfect = self.perfect_yield(gains);
         let share = grams as f64 / (self.sown_ha() * perfect).max(1.0);
         let told = Told::Harvest {
-            kg: (grams / 1000) as u32,
-            lost_kg: (self.fields.standing_g / 1000) as u32,
+            kg: super::told(grams / 1000),
+            lost_kg: super::told(self.fields.standing_g / 1000),
             permille: (share * 1000.0).round() as u16,
         };
         // The weather that did it: whatever hindered it, else what held last.
@@ -714,7 +714,7 @@ impl Counts {
         let source = self.homeland.profile().livings[n].source;
         let mut because = vec![self.sky.regime_event];
         because.extend(self.stocks[n].scarce);
-        let kg = (grams / 1000) as u32;
+        let kg = super::told(grams / 1000);
         let permille = self.stocks[n].full_permille as u16;
         let told = Told::Won {
             source,

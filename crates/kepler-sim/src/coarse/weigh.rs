@@ -526,6 +526,7 @@ impl Kind {
 
 #[cfg(test)]
 mod tests {
+    use super::super::log::Told;
     use super::*;
     use crate::{Homeland, Sim};
 
@@ -698,6 +699,19 @@ mod tests {
         assert!(town.homes.iter().any(|h| h.weight > 1));
         assert_eq!(before, (town.heads(), town.houses(), sexes(&town)));
         assert_eq!(town.audit(), Vec::<String>::new());
+    }
+
+    /// More are born in a year than could be told once.
+    #[test]
+    fn the_heads_of_a_great_city_are_told() {
+        let mut city = town(Homeland::Valley, 1, 60_000).keeping(400);
+        city.step_years(1);
+        let told = city.log.entries().iter().find_map(|e| match e.told {
+            Told::Born { heads } => Some(i64::from(heads)),
+            _ => None,
+        });
+        assert!(city.census.born > i64::from(u16::MAX));
+        assert_eq!(told, Some(city.census.born));
     }
 
     /// A village in which every home stands for itself is the village of today.

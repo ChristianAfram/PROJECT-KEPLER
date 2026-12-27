@@ -269,7 +269,7 @@ fn who_moved(text: &mut String, land: &Continent) {
             }
             match entry.told {
                 Told::Left { heads, reason } => {
-                    left[usize::from(reason == LeaveReason::NoWork)] += u32::from(heads);
+                    left[usize::from(reason == LeaveReason::NoWork)] += heads;
                 }
                 Told::WentTo { heads, draw, .. } => {
                     *found.entry(format!("{draw:?}")).or_insert(0) += heads;

@@ -346,7 +346,7 @@ fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
             back: 0,
             first,
             ..
-        } => Some((first, u32::from(heads))),
+        } => Some((first, heads)),
         Told::CameFrom { heads, first, .. } => Some((first, heads)),
         _ => None,
     };

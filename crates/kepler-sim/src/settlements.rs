@@ -505,7 +505,7 @@ impl Settlement {
         }
     }
 
-    pub(crate) fn tell_weddings(&mut self, went: u16, came: u16) {
+    pub(crate) fn tell_weddings(&mut self, went: u32, came: u32) {
         if let Life::Coarse(far) = &mut self.life {
             far.counts.tell_weddings(went, came);
         }

@@ -20,7 +20,7 @@ use super::belief::Creed;
 use super::log::{MAX_CAUSES, Told};
 use super::look::{Unwatched, given_name, surname_drawn};
 use super::numbers::{demography as d, migration as m};
-use super::{Counts, Gone, Home, NOBODY, Soul, UNSEEN};
+use super::{Counts, Gone, Home, NOBODY, Soul, UNSEEN, told};
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::{Custom, Customs, Form, Lesson, Memory, Tradition};
 use crate::events::{EventKind, FoodSource};
@@ -527,7 +527,7 @@ impl Wish {
     fn goodbye(&self, village: SettlementId) -> Told {
         Told::Founders {
             village,
-            heads: self.heads as u16,
+            heads: self.heads as u32,
             why: self.why,
         }
     }
@@ -860,7 +860,7 @@ impl Counts {
             )
         }));
         because.push(self.market.band_event);
-        let heads = self.heads() as u16;
+        let heads = told(self.heads());
         for h in 0..self.homes.len() {
             let all: Vec<usize> = (0..self.homes[h].souls.len()).collect();
             self.depart(h, &all, now);
