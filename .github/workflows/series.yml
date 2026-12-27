@@ -59,3 +59,19 @@ jobs:
         run: |
           chmod +x kepler-cli
           time ./kepler-cli cities --seed "$SEED" --threads 4 $OPTIONS
+
+  # Gates W2 and W6 where villages live off each other alone.
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        first_seed: [1, 11]
+    env:
+      KEPLER_BONDS: 'on'
+      KEPLER_FIRST_SEED: ${{ matrix.first_seed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p kepler-sim --test planet -- --nocapture w2_ w6_
