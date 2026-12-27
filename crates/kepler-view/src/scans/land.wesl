@@ -245,7 +245,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let broad = breadth(at);
     let small = detail(at, 37.0, footprint) * 0.6 + detail(at, 9.0, footprint) * 0.4;
     // Each gone before its own repeat could show.
-    let aerial = mix(textureSample(colours, repeat, at / NEAR_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN,
+    let aerial = mix(textureSampleBias(colours, repeat, at / NEAR_REPEAT_M, AERIAL_LAYER, -0.7).rgb / AERIAL_MEAN,
                      vec3(1.0), smoothstep(1.0, 5.0, footprint));
     let wide_aerial = textureSample(colours, repeat, turned(at) / WIDE_REPEAT_M, AERIAL_LAYER).rgb / AERIAL_MEAN;
     let patchy = patches(aerial, wide_aerial, broad);
@@ -272,8 +272,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Earth and dung trodden over the paving, thickest round its rim.
     let dirt = cobbles * clamp(smoothstep(0.42, 0.78, detail(at, 5.3, footprint) * 0.7
         + detail(at, 1.4, footprint) * 0.3) * 0.75 + 0.8 * (1.0 - smoothstep(0.3, 2.8, into.g)), 0.0, 0.85);
-    let paved = cobbles - dirt;
-    let earth = path + dirt;
+    // Wheels have pressed the stones down along the ways and filled them in.
+    let wheeled = cobbles * rut * 0.5;
+    let paved = max(cobbles - dirt - wheeled, 0.0);
+    let earth = path + cobbles - paved;
     // Flattened and muddied grass beside what is walked on.
     let verge = max(smoothstep(-2.6, 0.2, into.r), smoothstep(-2.8, 0.0, into.a)) * wild;
 
@@ -436,6 +438,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Grass is rough whatever its scan says: no sheen on a meadow.
     rough = mix(rough, 0.93, open);
 
+    // Grass has come up between the stones where fewer feet pass: at the rim,
+    // and here and there within.
+    if paved > 0.02 && snow < 0.9 {
+        let rim = 1.0 - smoothstep(0.2, 2.6, into.g + 2.4 * (detail(at, 2.3, footprint) - 0.5));
+        let joint = 1.0 - smoothstep(0.50, 0.80, ao);
+        let far_off = smoothstep(0.05, 0.3, footprint);
+        let green = paved * rim * mix(joint, 0.4, far_off);
+        colour = mix(colour, grass * 0.8, 0.85 * green * (1.0 - snow));
+        rough = mix(rough, 0.93, green);
+    }
+
     // Dark wet earth at the water's edge.
     colour *= 1.0 - 0.45 * smoothstep(0.8, 1.0, damp) * (1.0 - snow);
     // Ruts are darker, the earth between them paler.
@@ -445,7 +458,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Large, soft differences of light, as in any real meadow.
     colour *= 0.88 + 0.24 * noise(at / 1490.0);
-    colour *= clamp(1.0 + 0.22 * (lum(aerial) - 1.0), 0.8, 1.25);
+    // Seen from afar this is all that is left of the tussocks.
+    let afar = open * smoothstep(0.12, 0.6, footprint);
+    colour *= clamp(1.0 + mix(0.22, 0.62, afar) * (lum(aerial) - 1.0), 0.6, 1.5);
 
     // Rain darkens everything, bare ground most; water stands in the ruts and
     // the low places of what is walked on.

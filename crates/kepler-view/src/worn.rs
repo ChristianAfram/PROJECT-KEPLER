@@ -13,10 +13,10 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use kepler_sim::valley::Valley;
 
 use crate::road::track as road;
-use crate::settlement::contact;
 use crate::settlement::projects::{self, Marks};
 use crate::settlement::shrines::{self, Sanctuaries};
-use crate::settlement::{plan, ways};
+use crate::settlement::yard::{self, Frame, Ground, Lot};
+use crate::settlement::{contact, green, plan, ways};
 
 /// The map is a square this wide around the village square, one texel a metre.
 pub const SPAN_M: f32 = 2_048.0;
@@ -121,50 +121,33 @@ impl Worn {
         self.built = Some(built);
         self.texels = vec![[0; 4]; SIDE * SIDE];
         for (nth, track) in plan::tracks(valley, built).iter().enumerate() {
-            for pair in wander(track, nth).windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                let half = track.width * 0.5;
-                self.mark(LANE, a.min(b) - half, a.max(b) + half, |p| {
-                    half - plan::off_segment(p.into(), a.into(), b.into())
-                });
-            }
+            self.line(LANE, &wander(track, nth), track.width * 0.5);
         }
         // The tracks to the other lands, worn like a broad lane. Where the map
         // ends a strip on the ground takes over, see `road`.
         for track in road::tracks(valley).iter() {
             let half = road::WIDTH_M * 0.5;
-            for pair in track.points.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                self.mark(LANE, a.min(b) - half, a.max(b) + half, |p| {
-                    half - plan::off_segment(p.into(), a.into(), b.into())
-                });
-            }
+            self.line(LANE, &track.points, half);
         }
         let works = std::mem::take(&mut self.works);
         let paths = works.paths.iter().map(|p| (p, 1.0, LANE));
         let ditches = works.ditches.iter().map(|p| (p, 0.9, YARD));
         for (line, half, channel) in paths.chain(ditches) {
-            for pair in line.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                self.mark(channel, a.min(b) - half, a.max(b) + half, |p| {
-                    half - plan::off_segment(p.into(), a.into(), b.into())
-                });
-            }
+            self.line(channel, line, half);
         }
-        let disc = |worn: &mut Self, channel, at: Vec2, r: f32| {
-            worn.mark(channel, at - r, at + r, |p| r - p.distance(at));
-        };
-        let ways = ways(valley.homeland);
-        // Only the valley paves its square; elsewhere feet just wear it bare.
-        let square = if ways.paved { COBBLES } else { YARD };
-        disc(self, square, valley.square.into(), plan::SQUARE_R);
-        let shops = valley.workshops.iter().map(|at| (at, 7.5));
-        let homes = valley.homes.iter().take(built).map(|at| (at, ways.yard_m));
-        for (at, r) in shops.chain(homes) {
-            disc(self, YARD, Vec2::from(*at), r);
+        self.square(valley, built, &works);
+        let shops = valley.workshops.iter().map(|at| (*at, 7.5));
+        for (at, r) in shops.chain(works.yards.iter().copied()) {
+            self.bare(at.into(), r);
         }
-        for &(at, r) in &works.yards {
-            disc(self, YARD, at.into(), r);
+        let ground = Ground::new(valley, built);
+        let lots: Vec<Lot> = (0..built.min(valley.homes.len()))
+            .map(|plot| works.lots.get(plot).copied())
+            .enumerate()
+            .map(|(plot, lot)| lot.unwrap_or_else(|| Lot::plain(plot, 0)))
+            .collect();
+        for (plot, lot) in lots.iter().enumerate() {
+            self.yard(valley, &ground, plot, lot);
         }
         for field in valley.fields.iter().chain(&works.fields) {
             let (centre, half) = (Vec2::from(field.centre), Vec2::from(field.size) * 0.5);
@@ -176,7 +159,70 @@ impl Worn {
             });
         }
         self.works = works;
-        self.stands = contact::draw(valley, built);
+        self.stands = contact::draw(valley, &ground, &lots);
+    }
+
+    /// A bare place with a ragged rim.
+    fn bare(&mut self, at: Vec2, r: f32) {
+        self.mark(YARD, at - r - 2.0, at + r + 2.0, |p| {
+            r - p.distance(at) + green::ragged(p)
+        });
+    }
+
+    /// Bare where people stand and wheels pass, paved from the well outwards.
+    fn square(&mut self, valley: &Valley, built: usize, works: &Marks) {
+        for (at, r) in works.green.bare(valley) {
+            self.bare(at.into(), r);
+        }
+        // Whatever else begins at the edge of the square goes on to the well.
+        let at_edge =
+            |p: &Vec2| (p.distance(valley.square.into()) - plan::SQUARE_R + 1.0).abs() < 0.5;
+        let ends: Vec<[f32; 2]> = works
+            .paths
+            .iter()
+            .filter_map(|line| line.iter().find(|p| at_edge(p)))
+            .map(|p| p.to_array())
+            .collect();
+        let over = green::ways(valley, built, &ends);
+        for way in &over {
+            self.line(LANE, &way.line, way.half);
+        }
+        // Only the valley paves; elsewhere the ground stays as feet leave it.
+        if ways(valley.homeland).paved {
+            for (line, half) in works.green.stones(valley, &over) {
+                self.line(COBBLES, &line, half);
+            }
+        }
+    }
+
+    fn line(&mut self, channel: usize, line: &[Vec2], half: f32) {
+        for pair in line.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            self.mark(channel, a.min(b) - half, a.max(b) + half, |p| {
+                half - plan::off_segment(p.into(), a.into(), b.into())
+            });
+        }
+    }
+
+    /// The bare ground and the garden of one house.
+    fn yard(&mut self, valley: &Valley, ground: &Ground, plot: usize, lot: &Lot) {
+        let style = ways(valley.homeland).yard;
+        let things = ground.standing(valley, style, plot, lot);
+        let at = valley.homes[plot];
+        let frame = Frame::facing_square(valley, at);
+        let (at, reach) = (Vec2::from(at), yard::reach_m(lot));
+        self.mark(YARD, at - reach, at + reach, |p| {
+            let bare = yard::trodden(lot, &things, frame.local(p));
+            // Never inside the walls: that a house stands is read from there.
+            if bare > 2.4 {
+                bare
+            } else {
+                bare + 0.35 * green::ragged(p)
+            }
+        });
+        self.mark(FIELD, at - reach, at + reach, |p| {
+            yard::dug(&things, frame.local(p))
+        });
     }
 
     fn footings(&self) -> Image {
@@ -257,10 +303,7 @@ mod tests {
             let mut images = Assets::default();
             let mut worn = Worn::new(&valley, &mut images);
             worn.follow(&valley, 10, &mut images);
-            let paved = land == Homeland::Valley;
-            let square = worn.at(valley.square);
-            assert_eq!(square[COBBLES] > 0.9, paved, "{land}");
-            assert!(paved || square[YARD] > 0.9, "{land}");
+            assert!(worn.at(valley.square)[YARD] > 0.9, "{land}");
             assert!(worn.at(valley.homes[3])[YARD] > 0.9, "{land}");
             assert!(
                 worn.at(valley.homes[40])[YARD] < 0.5,
@@ -287,6 +330,39 @@ mod tests {
             for field in inside {
                 assert!(worn.at(field.centre)[FIELD] > 0.9, "{land}");
             }
+        }
+    }
+
+    #[test]
+    fn only_the_valley_paves_its_square_and_not_at_first() {
+        for land in Homeland::ALL {
+            let valley = Valley::generate_in(land, 7);
+            let mut images = Assets::default();
+            let mut worn = Worn::new(&valley, &mut images);
+            let mut stones = |people, built, years| {
+                worn.set_works(Marks {
+                    green: green::Green::after(people, built, years, false),
+                    ..Marks::default()
+                });
+                worn.follow(&valley, built, &mut images);
+                // Bare or paved wherever people stand together.
+                for at in plan::knots(&valley).into_iter().chain([valley.square]) {
+                    let w = worn.at(at);
+                    assert!(w[YARD].max(w[COBBLES]) > 0.5, "{land} year {years}");
+                }
+                let texels = worn.texels.iter().filter(|t| t[COBBLES] > 127);
+                (texels.count(), worn.at(valley.square)[COBBLES] > 0.9)
+            };
+            let (young, grown, old) = (
+                stones(210, 52, 2),
+                stones(210, 70, 20),
+                stones(390, 120, 60),
+            );
+            assert_eq!(young.0, 0, "{land}");
+            let paved = land == Homeland::Valley;
+            assert_eq!((grown.1, old.1), (paved, paved), "{land}");
+            assert!(!paved || (200 < grown.0 && grown.0 < old.0), "{land}");
+            assert!(paved || old.0 == 0, "{land}");
         }
     }
 

@@ -14,7 +14,7 @@ use super::plan::Shape;
 use super::props::{self, Prop};
 use super::wall::{self, Hole, Trim, Wall};
 use super::works::{self, CRIB_HALF};
-use super::yard::{self, Item};
+use super::yard::{Keeper, Style, Yard};
 use crate::scans::Scan;
 
 /// Mud plaster in the earths of one valley side or another.
@@ -1147,73 +1147,31 @@ pub fn drift(s: &mut Shell) {
     );
 }
 
-/// Walled round the back and sides; shade, jars and fuel within.
-pub fn yard(shape: Shape, plot: usize) -> Vec<Item> {
-    let [w, d, ..] = shape.measures();
-    let (hw, hd) = (w * 0.5, d * 0.5);
-    let roll = |n: i32| hash(plot as i32, n + 100);
-    let lived = shape.lived();
-    let mut items = Vec::new();
-    let wall = if lived {
-        Prop::MudWall
+pub static YARD: Style = Style {
+    fence: Prop::MudWall,
+    broken: Prop::BrokenMudWall,
+    hedge: None,
+    fuel: Prop::Brush,
+    stray: Prop::Drift,
+    strays: 16,
+    gardens: 0.7,
+    extras,
+};
+
+/// Shade to sit in, and jars that keep water cool.
+fn extras(yard: &mut Yard, keeper: Keeper) {
+    let (hw, hd, away) = (yard.half.x, yard.half.y, -yard.side);
+    if yard.roll(40) < 0.7 {
+        let lean = (yard.roll(41) - 0.5) * 0.3;
+        yard.put(Prop::PalmShade, away * (hw + 2.4), -hd - 2.4, lean);
+    }
+    let x = if yard.roll(42) < 0.5 {
+        0.4 - hw
     } else {
-        Prop::BrokenMudWall
+        hw - 0.4
     };
-    yard::enclose(&mut items, shape, plot, wall);
-    let mut put = |prop, x: f32, z: f32, yaw: f32| {
-        items.push(Item {
-            prop,
-            at: Vec2::new(x, z),
-            yaw,
-        });
-    };
-    if !lived {
-        for k in 0..10 {
-            let (a, b) = (roll(500 + k), roll(540 + k));
-            let (x, z) = match k % 3 {
-                0 => ((a - 0.5) * w, hd + 0.3 + b * 0.3),
-                1 => (hw + 0.4 + b * 0.5, (a - 0.5) * d),
-                _ => ((a - 0.5) * (w + 6.0), -hd - 2.0 - b * 3.0),
-            };
-            put(Prop::Drift, x, z, a * 6.3);
-        }
-        return items;
+    yard.put(Prop::Jars, x, hd + 0.5, yard.roll(43) * 6.3);
+    if keeper.means > 0 {
+        yard.put(Prop::Jars, -0.6, -hd - 0.8, yard.roll(44) * 6.3);
     }
-    let size = shape.size.unwrap_or(0);
-    let side = if size == 0 { 1.0 } else { -1.0 };
-    if roll(2) < 0.8 {
-        put(
-            Prop::PalmShade,
-            side * (hw + 2.4),
-            -hd - 1.8,
-            (roll(3) - 0.5) * 0.3,
-        );
-    }
-    put(Prop::Brush, -hw - 1.6, -hd - 1.2, (roll(4) - 0.5) * 0.4);
-    put(
-        Prop::Jars,
-        if roll(5) < 0.5 { -hw + 0.4 } else { hw - 0.4 },
-        hd + 0.5,
-        roll(6) * 6.3,
-    );
-    if roll(7) < 0.5 {
-        put(Prop::Jars, 0.6, -hd - 0.8, roll(8) * 6.3);
-    }
-    for k in 0..2 {
-        if roll(9 + k) < 0.6 {
-            put(
-                Prop::VegBed,
-                -1.6 + 3.0 * k as f32,
-                -hd - 3.4,
-                (roll(20 + k) - 0.5) * 0.1,
-            );
-        }
-    }
-    if roll(12) < 0.35 {
-        put(Prop::Trough, -hw - 2.3, 1.4, FRAC_PI_2);
-    }
-    if size == 0 && roll(15) < 0.5 {
-        put(Prop::Sacks, hw + 0.7, roll(16) - 0.5, roll(19) * 6.3);
-    }
-    items
 }

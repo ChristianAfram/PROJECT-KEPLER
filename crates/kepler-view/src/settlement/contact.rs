@@ -6,9 +6,10 @@
 use bevy::prelude::*;
 use kepler_sim::valley::Valley;
 
-use super::plan::{self, Shape, Square};
-use super::props::{PANEL_M, Prop};
-use super::yard;
+use super::plan::{self, Square};
+use super::props::PANEL_M;
+use super::ways;
+use super::yard::{Frame, Ground, Lot};
 
 /// The map is a square this wide about the village square, as `scans/land.wesl`
 /// and `terrain/grass.wesl` have it.
@@ -71,33 +72,26 @@ impl Map {
     }
 }
 
-/// The map's texels, its south-west corner first.
-pub fn draw(valley: &Valley, built: usize) -> Vec<u8> {
+/// The map's texels, its south-west corner first. `lots` are the plots ever
+/// built on.
+pub fn draw(valley: &Valley, ground: &Ground, lots: &[Lot]) -> Vec<u8> {
     let square = Vec2::from(valley.square);
     let mut map = Map {
         texels: vec![0; SIDE * SIDE],
         corner: square - SPAN_M * 0.5,
     };
     let front = |at: Vec2| (square - at).normalize_or(Vec2::Y);
-    let ground = yard::Ground::new(valley, built);
-    for (plot, &home) in valley.homes.iter().take(built).enumerate() {
-        let shape = Shape::of(plot, Some(0));
-        let (at, front) = (Vec2::from(home), front(Vec2::from(home)));
-        let side = Vec2::new(-front.y, front.x);
-        map.walls(at, front, shape.half());
-        for item in yard::layout(shape, plot) {
-            if !matches!(item.prop, Prop::Fence | Prop::BrokenFence) {
-                continue;
+    let style = ways(valley.homeland).yard;
+    for (plot, lot) in lots.iter().enumerate().take(valley.homes.len()) {
+        let at = Vec2::from(valley.homes[plot]);
+        map.walls(at, front(at), lot.shape.half());
+        let frame = Frame::facing_square(valley, valley.homes[plot]);
+        for (item, middle) in ground.standing(valley, style, plot, lot) {
+            if item.prop.bounds() {
+                let along = frame.along(item.yaw) * PANEL_M * 0.5;
+                let middle = Vec2::from(middle);
+                map.fence(middle - along, middle + along);
             }
-            let middle = at + side * item.at.x + front * item.at.y;
-            if !ground.clear(valley, plot, middle.to_array(), PANEL_M * 0.5) {
-                continue;
-            }
-            let along = side * item.yaw.cos() - front * item.yaw.sin();
-            map.fence(
-                middle - along * PANEL_M * 0.5,
-                middle + along * PANEL_M * 0.5,
-            );
         }
     }
     let halls = Square::new(valley);
@@ -121,7 +115,8 @@ mod tests {
         assert!(shade(1.0, 2.0) < 0.3 && shade(3.0, 2.0) == 0.0);
         assert!(outside(Vec2::new(3.0, 0.0), Vec2::new(2.0, 1.0)) == 1.0);
         let valley = Valley::generate_in(Homeland::Valley, 7);
-        let map = draw(&valley, 10);
+        let lots: Vec<_> = (0..10).map(|plot| Lot::plain(plot, 0)).collect();
+        let map = draw(&valley, &Ground::new(&valley, 10), &lots);
         let at = |p: [f32; 2]| {
             let q = Vec2::from(p) - Vec2::from(valley.square) + SPAN_M * 0.5;
             map[q.y as usize * SIDE + q.x as usize]

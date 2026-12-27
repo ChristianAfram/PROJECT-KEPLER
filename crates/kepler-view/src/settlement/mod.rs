@@ -23,20 +23,23 @@ pub mod contact;
 mod cottage;
 mod desert;
 mod fire;
+pub mod green;
 mod lands;
-mod mesh;
+pub(crate) mod mesh;
 pub mod plan;
 pub mod projects;
-mod props;
+pub(crate) mod props;
 mod roof;
 pub mod shrine;
 pub mod shrines;
 mod smoke;
 mod snow;
+mod tools;
 mod wall;
+mod wear;
 mod woods;
 mod works;
-mod yard;
+pub mod yard;
 
 pub use lands::{Ways, ways};
 pub(crate) use props::{SHAFT_M, WHEEL_M, bundle, cart_load, handcart, handcart_wheels, signpost};
@@ -48,16 +51,19 @@ use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use kepler_sim::clock::Date;
+use kepler_sim::clock::{DAY, Date};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::{Activity, Place};
 use kepler_sim::valley::Valley;
 use kepler_sim::{Homeland, HouseholdId, World};
 
+use self::green::Green;
 use self::projects::{Forge, ReadVillage, Village};
 use self::props::Prop;
 use self::shrines::Sanctuaries;
 use self::smoke::Smoking;
+use self::tools::Garden;
+use self::wear::Aging;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
 use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
 use crate::scans::{Built, Scans};
@@ -68,9 +74,6 @@ use crate::worn::Worn;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HouseholdMark(pub HouseholdId);
 
-/// Household sizes from which a house gets a wing, and also a shed.
-const WING_AT: usize = 5;
-const SHED_AT: usize = 7;
 /// The sim's meal hours; odd households run an hour late.
 const MEAL_HOURS: [i64; 3] = [6, 12, 18];
 /// A full granary column means food for this many days.
@@ -81,11 +84,8 @@ const LAMPS: usize = 4;
 const LAMP_LUMENS: f32 = 90_000.0;
 /// Light thrown out of a lit window onto the wall and the ground.
 const WINDOW_LUMENS: f32 = 14_000.0;
-/// Where the light version of a house takes over, and clutter ends, metres.
+/// Where the light version of a house takes over, metres.
 const HOUSE_FAR_M: (f32, f32) = (190.0, 215.0);
-const CLUTTER_END_M: (f32, f32) = (260.0, 300.0);
-/// Fences still draw the plots from farther off.
-const FENCE_END_M: (f32, f32) = (380.0, 430.0);
 
 /// Linear colours of window glow and lamplight.
 const WINDOW: LinearRgba = LinearRgba::rgb(3.2, 1.45, 0.34);
@@ -114,10 +114,20 @@ struct Kit {
     /// By shape, and whether it has burnt.
     houses: BTreeMap<(plan::Shape, bool), HouseMeshes>,
     props: BTreeMap<Prop, Handle<Mesh>>,
+    /// What all the gardens look like now.
+    garden: Garden,
     ground: yard::Ground,
 }
 
 impl Kit {
+    fn prop(&mut self, meshes: &mut Assets<Mesh>, prop: Prop) -> Handle<Mesh> {
+        let garden = self.garden;
+        self.props
+            .entry(prop)
+            .or_insert_with(|| meshes.add(shell_of(prop, garden).mesh()))
+            .clone()
+    }
+
     fn house(
         &mut self,
         meshes: &mut Assets<Mesh>,
@@ -142,13 +152,28 @@ impl Kit {
     }
 }
 
+/// The gardens go with the season, all else stays as it is.
+fn shell_of(prop: Prop, garden: Garden) -> mesh::Shell {
+    if prop == Prop::VegBed {
+        let mut shell = mesh::Shell::default();
+        tools::garden(&mut shell, garden);
+        shell
+    } else {
+        prop.shell()
+    }
+}
+
 /// What a house currently looks like, and whose it is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Dwelling {
     household: Option<HouseholdId>,
-    shape: plan::Shape,
+    lot: yard::Lot,
     burnt: bool,
 }
+
+/// A line of washing, and the number its days are rolled from.
+#[derive(Component)]
+struct Line(i32);
 
 #[derive(Component)]
 struct Home {
@@ -247,18 +272,28 @@ fn setup(
     let well = Transform::from_translation(space::ground(valley, valley.square));
     let ways = lands::ways(valley.homeland);
     let of = OfLand::of(&timeline);
-    for (shell, here) in [
+    for (turn, (shell, here)) in [
         ((ways.well)(), well),
         ((ways.hall)(), barn),
         ((ways.store)(), crib),
         (works::bridge(valley, &bridge), Transform::IDENTITY),
-    ] {
-        commands.spawn((
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut building = commands.spawn((
             Mesh3d(meshes.add(shell.mesh())),
             MeshMaterial3d(built.clone()),
             here,
             of,
         ));
+        // The bridge has no foot on the ground that rain could splash.
+        if turn < 3 {
+            building.insert(Aging {
+                since: 0,
+                turn: turn as i32,
+            });
+        }
     }
     commands.spawn((
         StoreColumn,
@@ -276,6 +311,10 @@ fn setup(
             MeshMaterial3d(built.clone()),
             here,
             of,
+            Aging {
+                since: 0,
+                turn: 10 + i as i32,
+            },
         ));
         let chimney = WorkshopChimney {
             shop: i,
@@ -321,8 +360,35 @@ fn setup(
         lit,
         houses: BTreeMap::new(),
         props: BTreeMap::new(),
+        garden: garden(&timeline),
         ground: yard::Ground::new(valley, 0),
     });
+}
+
+fn garden(timeline: &Timeline) -> Garden {
+    Garden::in_month(timeline.valley().homeland, timeline.date().month)
+}
+
+/// The gardens of the month: every bed shows the same mesh, so only that changes.
+fn tend(timeline: Res<Timeline>, mut kit: ResMut<Kit>, mut meshes: ResMut<Assets<Mesh>>) {
+    let now = garden(&timeline);
+    if kit.garden == now {
+        return;
+    }
+    kit.garden = now;
+    if let Some(bed) = kit.props.get(&Prop::VegBed) {
+        let _ = meshes.insert(bed, shell_of(Prop::VegBed, now).mesh());
+    }
+}
+
+/// Washing out and in.
+fn hang(timeline: Res<Timeline>, mut lines: Query<(&Line, &mut Visibility)>) {
+    let world = timeline.world();
+    let (day, hour) = (world.tick / DAY, timeline.date().hour);
+    for (line, mut seen) in &mut lines {
+        let hung = yard::hung(line.0, day, hour, world.weather.rain_um_h);
+        seen.set_if_neq(shown(hung));
+    }
 }
 
 /// Who holds, or last held, each plot that was ever built on.
@@ -335,19 +401,20 @@ fn occupants(world: &World) -> Vec<Option<HouseholdId>> {
     plots
 }
 
-fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>) -> Dwelling {
-    let size = household
-        .map(|id| world.household(id))
-        .filter(|h| h.plot == Some(plot as u32))
-        .map(|h| match h.members.len() {
-            n if n >= SHED_AT => 2,
-            n if n >= WING_AT => 1,
-            _ => 0,
-        });
+fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>, burnt: bool) -> Dwelling {
     Dwelling {
         household,
-        shape: plan::Shape::of(plot, size),
-        burnt: false,
+        lot: yard::Lot::of(world, plot, household, burnt),
+        burnt,
+    }
+}
+
+/// Since when a house stands, as far as the sim tells.
+fn aging(world: &World, dwelling: &Dwelling) -> Aging {
+    let home = dwelling.household.map(|id| world.household(id));
+    Aging {
+        since: home.map_or(0, |h| yard::since(world, h)),
+        turn: dwelling.lot.seed,
     }
 }
 
@@ -364,9 +431,8 @@ fn follow_homes(
     sanctuaries: Option<Res<Sanctuaries>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
-    let look = |plot: usize, household| Dwelling {
-        burnt: village.works.is_burnt(plot as u32),
-        ..dwelling(world, plot, household)
+    let look = |plot: usize, household| {
+        dwelling(world, plot, household, village.works.is_burnt(plot as u32))
     };
     let mut plots = occupants(world);
     plots.truncate(valley.homes.len());
@@ -376,6 +442,18 @@ fn follow_homes(
     if aged {
         kit.ground = yard::Ground::new(valley, built);
     }
+
+    // The lanes reach whatever has been built, and every yard is as it is kept.
+    let mut marks = projects::marks(valley, &village.works, built);
+    marks.green = Green::of(world, built);
+    marks.lots = (0..built)
+        .map(|plot| look(plot, plots[plot]).lot.marks())
+        .collect();
+    if let Some(sanctuaries) = &sanctuaries {
+        shrines::mark(&mut marks, valley, sanctuaries, built);
+    }
+    worn.set_works(marks);
+    worn.follow(valley, built, &mut images);
 
     let mut standing = vec![false; built];
     for (root, mut home) in &mut homes {
@@ -387,22 +465,25 @@ fn follow_homes(
         if now == home.shown && !aged {
             continue;
         }
-        let parts = kit.house(&mut meshes, valley.homeland, now.shape, now.burnt);
+        let parts = kit.house(&mut meshes, valley.homeland, now.lot.shape, now.burnt);
         commands.entity(home.glass).insert(shown(!now.burnt));
-        commands.entity(home.near).insert(Mesh3d(parts.near));
-        commands.entity(home.far).insert(Mesh3d(parts.far));
+        let aging = aging(world, &now);
+        commands
+            .entity(home.near)
+            .insert((Mesh3d(parts.near), aging));
+        commands.entity(home.far).insert((Mesh3d(parts.far), aging));
         commands.entity(home.glass).insert(Mesh3d(parts.glass));
         for thing in home.yard.drain(..) {
             commands.entity(thing).despawn();
         }
-        let here = plan::facing_square(valley, valley.homes[home.plot], now.shape.half());
+        let here = plan::facing_square(valley, valley.homes[home.plot], now.lot.shape.half());
         home.yard = furnish(
             &mut commands,
             &mut kit,
             &mut meshes,
             valley,
             home.plot,
-            now.shape,
+            &now.lot,
             here,
         );
         commands.entity(root).add_children(&home.yard);
@@ -411,8 +492,9 @@ fn follow_homes(
     }
     for plot in (0..built).filter(|p| !standing[*p]) {
         let now = look(plot, plots[plot]);
-        let parts = kit.house(&mut meshes, valley.homeland, now.shape, now.burnt);
-        let here = plan::facing_square(valley, valley.homes[plot], now.shape.half());
+        let parts = kit.house(&mut meshes, valley.homeland, now.lot.shape, now.burnt);
+        let here = plan::facing_square(valley, valley.homes[plot], now.lot.shape.half());
+        let aging = aging(world, &now);
         let level = |mesh: Handle<Mesh>, from: (f32, f32), to: (f32, f32)| {
             (
                 Mesh3d(mesh),
@@ -422,6 +504,7 @@ fn follow_homes(
                     end_margin: to.0..to.1,
                     use_aabb: false,
                 },
+                aging,
             )
         };
         let near = commands
@@ -447,7 +530,7 @@ fn follow_homes(
                     ..default()
                 },
                 Visibility::Hidden,
-                window_light(kit.ways, now.shape),
+                window_light(kit.ways, now.lot.shape),
             ))
             .id();
         let yard = furnish(
@@ -456,7 +539,7 @@ fn follow_homes(
             &mut meshes,
             valley,
             plot,
-            now.shape,
+            &now.lot,
             here,
         );
         let home = Home {
@@ -475,14 +558,6 @@ fn follow_homes(
             .id();
         mark(&mut commands, root, now.household);
     }
-
-    // The lanes reach whatever has been built.
-    let mut marks = projects::marks(valley, &village.works, built);
-    if let Some(sanctuaries) = &sanctuaries {
-        shrines::mark(&mut marks, valley, sanctuaries, built);
-    }
-    worn.set_works(marks);
-    worn.follow(valley, built, &mut images);
 }
 
 fn window_light(ways: &Ways, shape: plan::Shape) -> Transform {
@@ -496,43 +571,31 @@ fn furnish(
     meshes: &mut Assets<Mesh>,
     valley: &Valley,
     plot: usize,
-    shape: plan::Shape,
+    lot: &yard::Lot,
     here: Transform,
 ) -> Vec<Entity> {
-    (kit.ways.yard)(shape, plot)
-        .into_iter()
-        .filter_map(|item| {
-            let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
-            let at = space::to_valley(valley, world);
-            kit.ground
-                .clear(valley, plot, at, item.prop.radius())
-                .then(|| {
-                    let drop = space::height(valley, world) - here.translation.y;
-                    let end = if item.prop.bounds() {
-                        FENCE_END_M
-                    } else {
-                        CLUTTER_END_M
-                    };
-                    let mesh = kit
-                        .props
-                        .entry(item.prop)
-                        .or_insert_with(|| meshes.add(item.prop.shell().mesh()));
-                    commands
-                        .spawn((
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(kit.built.clone()),
-                            Transform::from_xyz(item.at.x, drop, item.at.y)
-                                .with_rotation(Quat::from_rotation_y(item.yaw)),
-                            VisibilityRange {
-                                start_margin: 0.0..0.0,
-                                end_margin: end.0..end.1,
-                                use_aabb: false,
-                            },
-                        ))
-                        .id()
-                })
-        })
-        .collect()
+    let things = kit.ground.standing(valley, kit.ways.yard, plot, lot);
+    let stand = |(item, _): (yard::Item, [f32; 2])| {
+        let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
+        let drop = space::height(valley, world) - here.translation.y;
+        let end = item.prop.end_m();
+        let mut thing = commands.spawn((
+            Mesh3d(kit.prop(meshes, item.prop)),
+            MeshMaterial3d(kit.built.clone()),
+            Transform::from_xyz(item.at.x, drop, item.at.y)
+                .with_rotation(Quat::from_rotation_y(item.yaw)),
+            VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: end.0..end.1,
+                use_aabb: false,
+            },
+        ));
+        if matches!(item.prop, Prop::Washing | Prop::Sheets) {
+            thing.insert((Line(lot.seed), Visibility::Hidden));
+        }
+        thing.id()
+    };
+    things.into_iter().map(stand).collect()
 }
 
 fn mark(commands: &mut Commands, root: Entity, household: Option<HouseholdId>) {
@@ -595,7 +658,7 @@ fn follow_life(
         let held = home
             .shown
             .household
-            .filter(|_| home.shown.shape.lived() && !home.shown.burnt);
+            .filter(|_| home.shown.lot.shape.lived() && !home.shown.burnt);
         let lit = night && held.is_some_and(|id| up_at_home(world, id));
         let glass = if lit { &kit.lit } else { &kit.glass };
         commands
@@ -605,7 +668,7 @@ fn follow_life(
         if held.is_some_and(|id| cooking(world, id)) {
             smoking
                 .0
-                .push(here.transform_point((kit.ways.smoke)(home.shown.shape)));
+                .push(here.transform_point((kit.ways.smoke)(home.shown.lot.shape)));
         }
     }
 
@@ -714,6 +777,7 @@ impl Plugin for SettlementPlugin {
                             .or_else(resource_exists_and_changed::<Sanctuaries>)
                             .or_else(day_passed),
                     ),
+                    (tend, hang, wear::age),
                     // A gift shows at once, even while paused.
                     follow_store.run_if(resource_changed::<Timeline>),
                     follow_life.run_if(
@@ -846,24 +910,17 @@ mod tests {
         }
     }
 
-    /// What stands round a house, as the viewer puts it.
-    fn standing(
-        valley: &Valley,
-        ground: &yard::Ground,
-        plot: usize,
-    ) -> Vec<(yard::Item, [f32; 2])> {
-        let shape = plan::Shape::of(plot, Some(0));
-        let here = plan::facing_square(valley, valley.homes[plot], shape.half());
-        (ways(valley.homeland).yard)(shape, plot)
-            .into_iter()
-            .filter_map(|item| {
-                let world = here.transform_point(Vec3::new(item.at.x, 0.0, item.at.y));
-                let p = space::to_valley(valley, world);
-                ground
-                    .clear(valley, plot, p, item.prop.radius())
-                    .then_some((item, p))
-            })
-            .collect()
+    /// Every yard that the sim could make on this plot, of three.
+    fn lot(plot: usize, k: usize) -> yard::Lot {
+        let trades = yard::Trade::ALL;
+        yard::Lot {
+            keeper: Some(yard::Keeper {
+                trade: trades[(plot + k) % trades.len()],
+                means: ((plot / 2 + k) % 3) as u8,
+                years: (3 - (plot / 3 + k) % 3) as u8,
+            }),
+            ..yard::Lot::plain(plot, ((plot + k) % 3) as u8)
+        }
     }
 
     #[test]
@@ -874,7 +931,10 @@ mod tests {
             let lanes = plan::tracks(&valley, valley.homes.len());
             let mut stood = 0;
             for plot in 0..valley.homes.len() {
-                for (item, p) in standing(&valley, &ground, plot) {
+                let style = ways(land).yard;
+                let things =
+                    (0..3).flat_map(|k| ground.standing(&valley, style, plot, &lot(plot, k)));
+                for (item, p) in things {
                     stood += 1;
                     // The line the worn map paints.
                     let on = lanes.iter().enumerate().any(|(nth, t)| {
@@ -885,7 +945,7 @@ mod tests {
                     assert!(!on, "{land} plot {plot}: {:?} on a lane", item.prop);
                 }
             }
-            assert!(stood > 1_000, "{land}: {stood} things");
+            assert!(stood > 3_000, "{land}: {stood} things");
         }
     }
 
@@ -897,7 +957,7 @@ mod tests {
         let ways = ways(land);
         let mut houses = BTreeMap::new();
         let mut props = BTreeMap::new();
-        let (mut near, mut far) = (0, 0);
+        let (mut near, mut far, mut yards, mut things) = (0, 0, 0, 0);
         for plot in 0..80 {
             let shape = plan::Shape::of(plot, Some((plot % 3) as u8));
             let (n, f) = *houses.entry(shape).or_insert_with(|| {
@@ -907,8 +967,9 @@ mod tests {
             });
             near += n;
             far += f;
-            for (item, _) in standing(&valley, &ground, plot) {
-                near += *props
+            for (item, _) in ground.standing(&valley, ways.yard, plot, &lot(plot, 0)) {
+                things += 1;
+                yards += *props
                     .entry(item.prop)
                     .or_insert_with(|| item.prop.shell().triangles());
             }
@@ -922,7 +983,11 @@ mod tests {
             (ways.well)(),
         ];
         near += common.iter().map(|s| s.triangles()).sum::<usize>();
-        (near, far, houses.len() * 3 + props.len())
+        println!("{land}: {things} things in 80 yards, {yards} triangles");
+        for (prop, triangles) in &props {
+            println!("  {prop:?} {triangles}");
+        }
+        (near + yards, far, houses.len() * 3 + props.len())
     }
 
     #[test]
@@ -963,6 +1028,7 @@ mod tests {
                     lit: Handle::default(),
                     houses: BTreeMap::new(),
                     props: BTreeMap::new(),
+                    garden: Garden::Ripe,
                     ground: yard::Ground::new(&valley, 0),
                 })
                 .add_systems(Update, follow_homes);
@@ -1015,12 +1081,12 @@ mod tests {
             let plots = occupants(world);
             for h in world.resident_households() {
                 let plot = h.plot.expect("a resident has a plot") as usize;
-                let d = dwelling(world, plot, plots[plot]);
+                let d = dwelling(world, plot, plots[plot], false);
                 assert_eq!(d.household, Some(h.id), "{land}");
-                assert!(d.shape.lived(), "{land}");
+                assert!(d.lot.shape.lived(), "{land}");
             }
             let empty = (0..plots.len())
-                .filter(|p| !dwelling(world, *p, plots[*p]).shape.lived())
+                .filter(|p| !dwelling(world, *p, plots[*p], false).lot.shape.lived())
                 .count();
             assert_eq!(
                 empty,

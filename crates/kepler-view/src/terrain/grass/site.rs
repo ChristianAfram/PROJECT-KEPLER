@@ -17,6 +17,8 @@ use crate::worn::{self, Worn};
 const BARE: f32 = 0.36;
 const FIELD_BARE: f32 = 0.45;
 const FRINGE: f32 = 0.15;
+/// How thick the grass still is on the village square, where nothing else is.
+const GREEN_THICK: f32 = 0.45;
 /// Bare shore beside the water, its edge ragged by so much, then a belt of
 /// reeds, metres.
 const SHORE_M: f32 = 3.2;
@@ -188,7 +190,6 @@ impl<'a> Site<'a> {
     pub fn growth(&self, p: [f32; 2]) -> Option<Growth> {
         let shore = self.river.outside(p) + RAGGED_M * super::super::noise(p, 5.0, 43);
         if shore < SHORE_M
-            || plan::distance(p, self.valley.square) < plan::SQUARE_R + 0.5
             || self
                 .keep_clear
                 .iter()
@@ -205,6 +206,10 @@ impl<'a> Site<'a> {
             || w[worn::FIELD] > FIELD_BARE
         {
             return None;
+        }
+        // What is left between the ways over the square is trodden short.
+        if plan::distance(p, self.valley.square) < plan::SQUARE_R {
+            return Some(Growth::Fringe { thick: GREEN_THICK });
         }
         // Beyond the watered ground there is only the thorn at its rim.
         if let Some(beyond) = self.beyond_green(p)

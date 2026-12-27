@@ -2,7 +2,7 @@
 //! shingle, plank or birch-bark roofs, with stone chimneys; split-rail fences,
 //! much firewood, stumps, and a store raised on posts.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
 
@@ -14,7 +14,7 @@ use super::props::{self, Prop};
 use super::roof::Roof;
 use super::wall::{self, Age, Hole, Trim, Wall};
 use super::works::{self, CRIB_HALF};
-use super::yard::{self, Item};
+use super::yard::{Keeper, Style, Yard};
 use crate::scans::Scan;
 
 /// Round logs, peeled and weathered: new, brown and silvered.
@@ -955,71 +955,31 @@ pub fn stump(s: &mut Shell) {
     }
 }
 
-/// Split rails round the yard, wood everywhere.
-pub fn yard(shape: Shape, plot: usize) -> Vec<Item> {
-    let [w, d, ..] = shape.measures();
-    let (hw, hd) = (w * 0.5, d * 0.5);
-    let roll = |n: i32| hash(plot as i32, n + 100);
-    let lived = shape.lived();
-    let mut items = Vec::new();
-    let fence = if lived {
-        Prop::RailFence
-    } else {
-        Prop::BrokenRailFence
-    };
-    yard::enclose(&mut items, shape, plot, fence);
-    let mut put = |prop, x: f32, z: f32, yaw: f32| {
-        items.push(Item {
-            prop,
-            at: Vec2::new(x, z),
-            yaw,
-        });
-    };
-    if roll(31) < 0.6 {
-        put(Prop::Stump, hw + 3.2, -hd - 3.6 + roll(32), roll(33) * 6.3);
+pub static YARD: Style = Style {
+    fence: Prop::RailFence,
+    broken: Prop::BrokenRailFence,
+    hedge: None,
+    fuel: Prop::Woodstack,
+    stray: Prop::Weeds,
+    strays: 34,
+    gardens: 0.8,
+    extras,
+};
+
+/// The clearing still shows, and winters are long.
+fn extras(yard: &mut Yard, keeper: Keeper) {
+    yard.bees(keeper);
+    let (hw, hd, away) = (yard.half.x, yard.half.y, -yard.side);
+    if yard.roll(40) < 0.6 {
+        yard.put(
+            Prop::Stump,
+            away * (hw + 4.0),
+            -hd - 3.0,
+            yard.roll(41) * 6.3,
+        );
     }
-    if !lived {
-        for k in 0..24 {
-            let (a, b) = (roll(500 + k), roll(540 + k));
-            let (x, z) = match k % 4 {
-                0 => ((a - 0.5) * w, hd + 0.4 + b * 0.5),
-                1 => ((a - 0.5) * w, -hd - 0.5 - b),
-                2 => (hw + 0.5 + b, (a - 0.5) * d),
-                _ => (-hw - 0.5 - b * 2.0, (a - 0.5) * (d + 6.0)),
-            };
-            put(Prop::Weeds, x, z, a * 6.3);
-        }
-        return items;
+    // Where the largest households have their shed.
+    if yard.lot.shape.size != Some(2) && yard.roll(42) < 0.6 {
+        yard.put(Prop::Woodstack, -1.4, -hd - 0.8, 0.05);
     }
-    let size = shape.size.unwrap_or(0);
-    put(Prop::Woodstack, 0.0, -hd - 0.8, (roll(3) - 0.5) * 0.1);
-    if roll(21) < 0.6 {
-        put(Prop::Woodstack, -hw - 1.0, 0.0, FRAC_PI_2);
-    }
-    put(Prop::ChoppingBlock, 2.0, -hd - 1.8, roll(4) * 6.3);
-    let corner = if roll(5) < 0.5 { -1.0 } else { 1.0 };
-    put(Prop::Barrel, corner * (hw - 0.3), hd + 0.55, roll(6) * 6.3);
-    if roll(7) < 0.4 {
-        put(Prop::Bench, -corner * (hw * 0.62), hd + 0.55, 0.0);
-    }
-    for k in 0..2 {
-        if roll(8 + k) < 0.5 {
-            put(
-                Prop::VegBed,
-                -hw - 0.4 + 3.1 * k as f32,
-                -hd - 3.5,
-                (roll(20 + k) - 0.5) * 0.12,
-            );
-        }
-    }
-    if roll(12) < 0.25 {
-        put(Prop::Haycock, -hw - 2.2, -hd - 1.6, roll(13) * 6.3);
-    }
-    if roll(14) < 0.3 {
-        put(Prop::Trough, -hw - 2.4, 1.6, FRAC_PI_2);
-    }
-    if size == 0 && roll(18) < 0.4 {
-        put(Prop::Stump, hw + 1.4, 0.4, roll(19) * 6.3);
-    }
-    items
 }

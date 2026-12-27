@@ -128,6 +128,16 @@ pub fn off_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     p.distance(a + ab * t)
 }
 
+/// Where the crowd stands together on the square, see `crowd`.
+pub fn knots(valley: &Valley) -> Vec<[f32; 2]> {
+    (0..14)
+        .map(|k| {
+            let out = 8.0 + (k % 3) as f32 * 7.0;
+            polar(valley.square, out, k as f32 * 2.4)
+        })
+        .collect()
+}
+
 /// Where the granary barn and the grain column beside it stand, and lamps.
 pub struct Square {
     pub barn: [f32; 2],
@@ -140,10 +150,7 @@ impl Square {
     /// workshops and the spots where people gather.
     pub fn new(valley: &Valley) -> Self {
         let centre = valley.square;
-        // The same knots of people as the crowd draws.
-        let knots: Vec<_> = (0..14)
-            .map(|k| polar(centre, 8.0 + (k % 3) as f32 * 7.0, k as f32 * 2.4))
-            .collect();
+        let knots = knots(valley);
         let room = |p: [f32; 2]| {
             let gap = |all: &[[f32; 2]], keep: f32| {
                 all.iter()
@@ -267,10 +274,9 @@ pub fn lane_tree(valley: &Valley) -> Vec<Option<usize>> {
     parent
 }
 
-/// Lanes to the first `built` plots, tracks to the nearest fields and the
-/// path to the bridge and over it.
-pub fn tracks(valley: &Valley, built: usize) -> Vec<Track> {
-    let tree = lane_tree(valley);
+/// How many of the first `built` plots pass each doorstep on the way to the
+/// square, their own among them.
+fn traffic(tree: &[Option<usize>], built: usize) -> BTreeMap<usize, u32> {
     let mut traffic = BTreeMap::new();
     for plot in 0..built {
         let mut at = Some(plot);
@@ -279,6 +285,39 @@ pub fn tracks(valley: &Valley, built: usize) -> Vec<Track> {
             at = tree[i];
         }
     }
+    traffic
+}
+
+/// Where a lane comes in at the edge of the square.
+pub struct Spoke {
+    pub edge: [f32; 2],
+    /// The first doorstep along it.
+    pub beyond: [f32; 2],
+    /// How many houses it serves.
+    pub traffic: u32,
+}
+
+pub fn spokes(valley: &Valley, built: usize) -> Vec<Spoke> {
+    let tree = lane_tree(valley);
+    traffic(&tree, built)
+        .into_iter()
+        .filter(|(i, _)| tree[*i].is_none())
+        .map(|(i, traffic)| {
+            let beyond = doorstep(valley, i);
+            Spoke {
+                edge: hub(valley, beyond),
+                beyond,
+                traffic,
+            }
+        })
+        .collect()
+}
+
+/// Lanes to the first `built` plots, tracks to the nearest fields and the
+/// path to the bridge and over it.
+pub fn tracks(valley: &Valley, built: usize) -> Vec<Track> {
+    let tree = lane_tree(valley);
+    let traffic = traffic(&tree, built);
     let mut tracks = Vec::new();
     for (&i, &n) in &traffic {
         let from = doorstep(valley, i);

@@ -22,9 +22,11 @@ use kepler_sim::valley::{Field, Valley};
 use kepler_sim::works::{SOUND, Stage, WHOLE, Work, WorkKind, Works};
 
 use super::cottage::{RUBBLE, SILVERED};
+use super::green::Green;
 use super::mesh::{Shell, Surf, hash};
 use super::plan::{self, Shape};
 use super::props::{self, Prop};
+use super::yard::Lot;
 use super::{snow, woods};
 use crate::bridge::{Phase, Timeline};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
@@ -226,14 +228,19 @@ pub fn forge(valley: &Valley, works: &Works) -> Option<Yard> {
     Some(Yard { frame, half })
 }
 
-/// What the works do to the ground: trodden yards, paths, ditches and new
-/// fields.
+/// What people do to the ground: the trodden yards, paths, ditches and new
+/// fields of the works, the square, and the yards of the houses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     pub yards: Vec<([f32; 2], f32)>,
     pub paths: Vec<Vec<Vec2>>,
     pub ditches: Vec<Vec<Vec2>>,
     pub fields: Vec<Field>,
+    /// What people have made of the middle of the village.
+    pub green: Green,
+    /// The yards in plot order, see [`Lot::marks`]; where they are not told, some
+    /// household like any other is taken to live there.
+    pub lots: Vec<Lot>,
 }
 
 pub fn marks(valley: &Valley, works: &Works, built: usize) -> Marks {

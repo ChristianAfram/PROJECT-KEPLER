@@ -2,6 +2,7 @@
 // vertex colour's alpha is how dry a roof is there; moss grows on the rest.
 
 import bevy_pbr::render::{
+    mesh_functions::{get_tag, get_world_from_local},
     mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -25,6 +26,15 @@ const EVEN: f32 = 0.7;
 const THATCH: i32 = 7;
 const COURSE_M: f32 = 0.46;
 const COURSE: f32 = 0.26;
+// Straw's own finer scan is read a little sharper than its distance asks.
+const CRISP: f32 = -0.8;
+// Years until straw has lost its yellow, and until moss has the roof.
+const STRAW_YEARS: f32 = 9.0;
+const MOSS_YEARS: f32 = 20.0;
+// Rain splashes earth this high up a wall, metres, and this strong on old ones.
+const SPLASH_M: f32 = 0.75;
+const SPLASH: f32 = 0.62;
+const SPLASHED: vec3<f32> = vec3<f32>(0.090, 0.066, 0.042);
 const MOSS: vec3<f32> = vec3<f32>(0.058, 0.074, 0.020);
 const MOSS_OLD: vec3<f32> = vec3<f32>(0.105, 0.088, 0.034);
 
@@ -71,7 +81,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Image rows run downwards, the surface upwards.
     let uv = in.uv * vec2(1.0, -1.0) / in.uv_b.y;
     let layer = i32(in.uv_b.x + 0.5);
-    var scan = textureSample(colours, repeat, uv, layer).rgb;
+    var scan = textureSampleBias(colours, repeat, uv, layer, select(0.0, CRISP, layer == THATCH)).rgb;
     let arm = textureSample(arms, repeat, uv, layer).rgb;
     let n = textureSample(normals, repeat, uv, layer).xyz * 2.0 - 1.0;
 
@@ -121,10 +131,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             down_slope *= 0.90 + 0.24 * smoothstep(0.3, 0.7, grain(q + 51.0, vec2(2.3, 1.5), footprint));
         }
     }
+    // How old roof and walls are, see settlement/wear.rs.
+    let tag = get_tag(in.instance_index);
+    let ages = (tag & 1u) == 1u;
+    let roof_years = f32((tag >> 1u) & 127u);
+    let wall_years = f32((tag >> 8u) & 127u);
     // Straw drinks the rain and goes dark; stone and clay less.
     let soak = select(0.3, 0.48, roofing);
     var colour = scan * in.color.rgb * down_slope * (1.0 - soak * wet);
-    let damp = 1.0 - in.color.a;
+    var damp = 1.0 - in.color.a;
+    if ages && roofing {
+        let grown = smoothstep(2.0, MOSS_YEARS, roof_years);
+        let shaded = clamp(-1.4 * normalize(in.world_normal).z, 0.0, 1.0);
+        damp = clamp(damp * (0.25 + 1.0 * grown) + 0.45 * grown * shaded, 0.0, 1.0);
+    }
     if damp > 0.01 && snow < 0.99 {
         // North is -z.
         let north = clamp(0.5 - 1.1 * normalize(in.world_normal).z, 0.0, 1.0);
@@ -138,9 +158,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // each roof at its own pace and fastest where it stays damp.
         let house = noise(p.xz / 9.0 + 3.0) - 0.5;
         let patchy = grain(q + 77.0, vec2(1.3, 0.9), footprint) - 0.5;
-        let age = clamp(0.55 + 1.3 * house + 0.7 * patchy + 0.5 * damp, 0.1, 0.9);
+        var years = 0.55 + 1.3 * house;
+        if ages { years = 0.06 + 0.84 * smoothstep(0.0, STRAW_YEARS, roof_years + 3.0 * house); }
+        let age = clamp(years + 0.5 * patchy + 0.4 * damp, 0.04, 0.9);
         let old = lum(colour) * vec3(1.17, 0.97, 0.72) * (0.68 + 0.5 * patchy);
         colour = mix(colour * (1.0 - 0.12 * age), old, age);
+    }
+    if ages && !roofing && N.y < 0.6 {
+        // Earth splashed up the foot of the walls, higher where the ground is
+        // soft, and runs of damp under it.
+        let foot = p.y - get_world_from_local(in.instance_index)[3].y;
+        let along = p.x + p.z;
+        let high = SPLASH_M * (0.55 + 0.9 * grain(vec2(along, 3.0), vec2(1.3, 1.0), footprint)
+            + 0.35 * (grain(vec2(along, foot), vec2(0.16, 0.22), footprint) - 0.5));
+        let old = 0.45 + 0.55 * smoothstep(0.0, 12.0, wall_years);
+        let splashed = (1.0 - smoothstep(0.1 * high, high, foot)) * old * (1.0 - snow);
+        colour = mix(colour, min(colour, SPLASHED * (1.0 + 0.4 * hollow)) * 0.85, SPLASH * splashed);
+        // Above it the wall is only a little greyer than the day it was limed.
+        colour *= 1.0 - 0.10 * old * smoothstep(0.35, 0.75, grain(vec2(along, foot * 0.3), vec2(0.8, 0.9), footprint));
     }
     if layer == TURF {
         // Grass on a roof or a wall greens and withers with the month.

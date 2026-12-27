@@ -1,12 +1,14 @@
 //! The clutter of a working village: barrels, crates, wood stacks, hay,
-//! benches, troughs, vegetable beds, paling fences, carts and weeds. One mesh
-//! each, shared by every place it stands.
+//! benches, troughs, paling fences, carts and weeds. One mesh each, shared by
+//! every place it stands. Gardens, washing and the tools of the trades are in
+//! [`tools`].
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::prelude::*;
 
 use super::mesh::{Shell, Surf, hash, noise};
+use super::tools::{self, Garden};
 use super::{desert, snow, woods};
 use crate::scans::Scan;
 
@@ -19,7 +21,6 @@ const HOOP: Surf = Surf::new(Scan::Planks, 1.0, [0.35, 0.3, 0.28]);
 const BARK: Surf = Surf::new(Scan::Bark, 0.9, [1.2, 1.15, 1.1]);
 const CUT: Surf = Surf::new(Scan::Clay, 0.6, [1.7, 1.9, 2.1]);
 const HAY: Surf = Surf::new(Scan::Thatch, 0.9, [2.9, 2.4, 1.3]);
-const SOIL: Surf = Surf::new(Scan::Chips, 1.2, [0.9, 0.95, 1.2]);
 const LEAF: Surf = Surf::new(Scan::Thatch, 0.7, [0.7, 1.6, 0.45]);
 const WEED: Surf = Surf::new(Scan::Thatch, 0.7, [1.3, 1.65, 0.6]);
 const DRY_WEED: Surf = Surf::new(Scan::Thatch, 0.7, [2.2, 1.9, 1.0]);
@@ -40,6 +41,21 @@ pub enum Prop {
     Weeds,
     Sacks,
     ChoppingBlock,
+    // Of every yard, see `tools`.
+    Gate,
+    Hedge,
+    DungHeap,
+    Washing,
+    Sheets,
+    Skeps,
+    Plough,
+    Tools,
+    Handcart,
+    Cart,
+    Sawhorse,
+    Workbench,
+    HideFrame,
+    Nets,
     // The oasis.
     MudWall,
     BrokenMudWall,
@@ -68,7 +84,18 @@ impl Prop {
             Self::Bench | Self::Fence | Self::BrokenFence => PANEL_M * 0.5,
             Self::Woodstack | Self::Trough => 1.1,
             Self::Haycock => 1.3,
-            Self::VegBed => 1.5,
+            Self::VegBed => 1.6,
+            // It hangs at the edge of the path, on purpose.
+            Self::Gate => 0.2,
+            Self::Hedge => PANEL_M * 0.5,
+            Self::DungHeap => 1.4,
+            Self::Washing | Self::Sheets => 2.2,
+            Self::Skeps | Self::Workbench | Self::HideFrame => 1.0,
+            Self::Tools => 0.4,
+            Self::Sawhorse => 1.1,
+            Self::Plough | Self::Handcart => 1.4,
+            Self::Cart => 1.9,
+            Self::Nets => 1.6,
             Self::MudWall | Self::BrokenMudWall => PANEL_M * 0.5,
             Self::RailFence | Self::BrokenRailFence => PANEL_M * 0.5,
             Self::StoneWall | Self::BrokenStoneWall => PANEL_M * 0.5,
@@ -93,7 +120,32 @@ impl Prop {
                 | Self::BrokenRailFence
                 | Self::StoneWall
                 | Self::BrokenStoneWall
+                | Self::Hedge
         )
+    }
+
+    /// Where it has dissolved with distance, metres: bounds last, then what is as
+    /// tall as a man, and last what lies about.
+    pub fn end_m(self) -> (f32, f32) {
+        match self {
+            _ if self.bounds() => (380.0, 430.0),
+            Self::Haycock | Self::PalmShade | Self::Boat | Self::Cart | Self::FishRack => {
+                (260.0, 300.0)
+            }
+            Self::Washing | Self::Sheets | Self::Woodstack | Self::PeatStack => (220.0, 250.0),
+            _ => (120.0, 145.0),
+        }
+    }
+
+    /// Radius of the ground that people wear bare about it, if they do.
+    pub fn wears(self) -> Option<f32> {
+        match self {
+            Self::DungHeap | Self::Cart => Some(1.9),
+            Self::Woodstack | Self::PeatStack | Self::Trough | Self::Sawhorse => Some(1.6),
+            Self::ChoppingBlock | Self::Workbench | Self::HideFrame | Self::Nets => Some(1.4),
+            Self::Washing | Self::Sheets | Self::FishRack | Self::Haycock => Some(1.1),
+            _ => None,
+        }
     }
 
     pub fn shell(self) -> Shell {
@@ -105,12 +157,26 @@ impl Prop {
             Self::Haycock => haycock(&mut s),
             Self::Bench => bench(&mut s),
             Self::Trough => trough(&mut s),
-            Self::VegBed => veg_bed(&mut s),
+            Self::VegBed => tools::garden(&mut s, Garden::Ripe),
             Self::Fence => fence(&mut s, false),
             Self::BrokenFence => fence(&mut s, true),
             Self::Weeds => weeds(&mut s),
             Self::Sacks => sacks(&mut s),
             Self::ChoppingBlock => chopping_block(&mut s),
+            Self::Gate => tools::gate(&mut s),
+            Self::Hedge => tools::hedge(&mut s),
+            Self::DungHeap => tools::dung_heap(&mut s),
+            Self::Washing => tools::washing(&mut s),
+            Self::Sheets => tools::sheets(&mut s),
+            Self::Skeps => tools::skeps(&mut s),
+            Self::Plough => tools::plough(&mut s),
+            Self::Tools => tools::tools(&mut s),
+            Self::Handcart => tools::handcart(&mut s),
+            Self::Cart => cart(&mut s),
+            Self::Sawhorse => tools::sawhorse(&mut s),
+            Self::Workbench => tools::workbench(&mut s),
+            Self::HideFrame => tools::hide_frame(&mut s),
+            Self::Nets => tools::nets(&mut s),
             Self::MudWall => desert::mud_wall(&mut s, false),
             Self::BrokenMudWall => desert::mud_wall(&mut s, true),
             Self::Jars => desert::jars(&mut s),
@@ -352,56 +418,6 @@ fn weeds(s: &mut Shell) {
         LEAF.shade(0.8),
         31,
     );
-}
-
-/// A dug bed with rows of cabbages and leeks.
-fn veg_bed(s: &mut Shell) {
-    s.block(
-        Vec3::new(-1.35, -0.3, -0.95),
-        Vec3::new(1.35, 0.07, 0.95),
-        SOIL,
-    );
-    for row in 0..4 {
-        let z = -0.68 + 0.45 * row as f32;
-        let ridge = Vec3::new(2.45, 0.1, 0.22);
-        s.cuboid(
-            Vec3::new(0.0, 0.07, z),
-            ridge,
-            Quat::IDENTITY,
-            SOIL.shade(0.8),
-        );
-        for k in 0..7 {
-            let jitter = hash(k, row) - 0.5;
-            let at = Vec3::new(
-                -1.08 + 0.36 * k as f32 + jitter * 0.1,
-                0.1,
-                z + jitter * 0.07,
-            );
-            if row < 2 {
-                tuft(
-                    s,
-                    at,
-                    0.2,
-                    0.03,
-                    6,
-                    0.085,
-                    LEAF.shade(0.9 + 0.3 * jitter),
-                    k + row * 9,
-                );
-            } else {
-                tuft(
-                    s,
-                    at,
-                    0.3,
-                    0.02,
-                    4,
-                    0.02,
-                    LEAF.mul(Vec3::new(1.0, 1.0, 1.4)),
-                    k + row * 9,
-                );
-            }
-        }
-    }
 }
 
 /// A panel of split palings along x, a post at its left end.

@@ -14,7 +14,7 @@ use super::plan::Shape;
 use super::props::{self, Prop};
 use super::wall::{self, Age, Wall};
 use super::works::{self, CRIB_HALF};
-use super::yard::{self, Item};
+use super::yard::{Keeper, Style, Yard};
 use crate::scans::Scan;
 
 const TURF: Surf = Surf::new(Scan::Turf, 1.6, [0.46, 0.58, 0.33]);
@@ -1126,71 +1126,26 @@ pub fn peat_stack(s: &mut Shell) {
     }
 }
 
-/// Walled with stones; fish to dry, a boat, peat against the winter.
-pub fn yard(shape: Shape, plot: usize) -> Vec<Item> {
-    let [w, d, ..] = shape.measures();
-    let (hw, hd) = (w * 0.5, d * 0.5);
-    let roll = |n: i32| hash(plot as i32, n + 100);
-    let lived = shape.lived();
-    let mut items = Vec::new();
-    let wall = if lived {
-        Prop::StoneWall
-    } else {
-        Prop::BrokenStoneWall
-    };
-    yard::enclose(&mut items, shape, plot, wall);
-    let mut put = |prop, x: f32, z: f32, yaw: f32| {
-        items.push(Item {
-            prop,
-            at: Vec2::new(x, z),
-            yaw,
-        });
-    };
-    if !lived {
-        for k in 0..22 {
-            let (a, b) = (roll(500 + k), roll(540 + k));
-            let (x, z) = match k % 3 {
-                0 => ((a - 0.5) * w, hd + 0.5 + b * 0.5),
-                1 => ((a - 0.5) * w, -hd - 1.0 - b),
-                _ => ((a - 0.5) * (w + 6.0), -hd - 2.0 - b * 2.5),
-            };
-            put(Prop::Weeds, x, z, a * 6.3);
-        }
-        return items;
+pub static YARD: Style = Style {
+    fence: Prop::StoneWall,
+    broken: Prop::BrokenStoneWall,
+    hedge: None,
+    fuel: Prop::PeatStack,
+    stray: Prop::Weeds,
+    strays: 30,
+    gardens: 0.4,
+    extras,
+};
+
+/// Fish dries by most houses, and some have their boat up for mending.
+fn extras(yard: &mut Yard, _: Keeper) {
+    let (hw, hd, away) = (yard.half.x, yard.half.y, -yard.side);
+    if yard.roll(40) < 0.6 {
+        let lean = (yard.roll(41) - 0.5) * 0.4;
+        yard.put(Prop::FishRack, away * hw * 0.5, -hd - 5.0, lean);
     }
-    let size = shape.size.unwrap_or(0);
-    if roll(1) < 0.75 {
-        put(
-            Prop::FishRack,
-            if roll(2) < 0.5 { -1.8 } else { 1.8 },
-            -hd - 3.3,
-            (roll(3) - 0.5) * 0.4,
-        );
+    if yard.roll(42) < 0.3 {
+        let lean = FRAC_PI_2 + (yard.roll(43) - 0.5) * 0.5;
+        yard.put(Prop::Boat, away * (hw + 3.2), -hd - 1.6, lean);
     }
-    if roll(4) < 0.45 {
-        put(
-            Prop::Boat,
-            -hw - 2.5,
-            0.2,
-            FRAC_PI_2 + (roll(5) - 0.5) * 0.5,
-        );
-    }
-    put(
-        Prop::PeatStack,
-        if size >= 2 { 1.6 } else { -0.6 },
-        -hd - 1.6,
-        (roll(6) - 0.5) * 0.2,
-    );
-    let corner = if roll(7) < 0.5 { -1.0 } else { 1.0 };
-    put(Prop::Barrel, corner * (hw - 0.3), hd + 0.6, roll(8) * 6.3);
-    if roll(9) < 0.35 {
-        put(Prop::Bench, -corner * (hw * 0.6), hd + 0.62, 0.0);
-    }
-    if roll(10) < 0.4 {
-        put(Prop::ChoppingBlock, 2.6, -hd - 1.6, roll(11) * 6.3);
-    }
-    if size == 0 && roll(12) < 0.5 {
-        put(Prop::Sacks, hw + 1.6, -1.0, roll(13) * 6.3);
-    }
-    items
 }

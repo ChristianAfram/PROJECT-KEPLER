@@ -10,8 +10,9 @@ use kepler_sim::Homeland;
 use super::cottage::{self, House};
 use super::mesh::Shell;
 use super::plan::Shape;
+use super::props::Prop;
 use super::works::{self, CRIB_HALF, STORE_BASE, STORE_HEIGHT, WORKSHOP_CHIMNEY};
-use super::yard::{self, Item};
+use super::yard::{Keeper, Style, Yard};
 use super::{desert, snow, woods};
 
 /// The column of grain that shows the common store.
@@ -30,8 +31,8 @@ pub struct Ways {
     pub smoke: fn(Shape) -> Vec3,
     /// Just outside a front window, where its light falls.
     pub lamp: fn(Shape) -> Vec3,
-    /// Everything that would stand round a house if there were room.
-    pub yard: fn(Shape, usize) -> Vec<Item>,
+    /// What stands round a house, see [`super::yard`].
+    pub yard: &'static Style,
     /// A forge for kind 0, a woodwright's shed for 1.
     pub workshop: fn(usize) -> Shell,
     pub workshop_smoke: Vec3,
@@ -41,10 +42,8 @@ pub struct Ways {
     pub store: fn() -> Shell,
     pub bin: Bin,
     pub well: fn() -> Shell,
-    /// Whether the square is cobbled, or bare trodden earth.
+    /// Whether the square is cobbled in time, or stays bare trodden earth.
     pub paved: bool,
-    /// Radius of the trodden ground round a house, metres.
-    pub yard_m: f32,
 }
 
 const GRAIN: Vec2 = Vec2::new(CRIB_HALF.x - 0.28, CRIB_HALF.y - 0.28);
@@ -55,11 +54,29 @@ fn front_window(shape: Shape) -> Vec3 {
     Vec3::new(-w * 0.31, 1.35, d * 0.5 + 0.45)
 }
 
+/// Bees, and winter hay for the cow beside the heap.
+fn extras(yard: &mut Yard, keeper: Keeper) {
+    yard.bees(keeper);
+    if keeper.years > 0 && yard.roll(40) < 0.35 {
+        let x = -yard.side * (yard.half.x + 3.4);
+        yard.put(Prop::Haycock, x, -yard.half.y - 0.9, yard.roll(41) * 6.3);
+    }
+}
+
 static VALLEY: Ways = Ways {
     house: cottage::house,
     smoke: Shape::chimney,
     lamp: front_window,
-    yard: yard::layout,
+    yard: &Style {
+        fence: Prop::Fence,
+        broken: Prop::BrokenFence,
+        hedge: Some(Prop::Hedge),
+        fuel: Prop::Woodstack,
+        stray: Prop::Weeds,
+        strays: 40,
+        gardens: 0.95,
+        extras,
+    },
     workshop: works::workshop,
     workshop_smoke: WORKSHOP_CHIMNEY,
     hall: works::barn,
@@ -71,14 +88,13 @@ static VALLEY: Ways = Ways {
     },
     well: works::well,
     paved: true,
-    yard_m: 6.5,
 };
 
 static DESERT: Ways = Ways {
     house: desert::house,
     smoke: desert::smoke,
     lamp: desert::lamp,
-    yard: desert::yard,
+    yard: &desert::YARD,
     workshop: desert::workshop,
     workshop_smoke: desert::WORKSHOP_SMOKE,
     hall: desert::hall,
@@ -86,14 +102,13 @@ static DESERT: Ways = Ways {
     bin: desert::BIN,
     well: desert::well,
     paved: false,
-    yard_m: 8.5,
 };
 
 static WOODS: Ways = Ways {
     house: woods::house,
     smoke: woods::smoke,
     lamp: front_window,
-    yard: woods::yard,
+    yard: &woods::YARD,
     workshop: woods::workshop,
     workshop_smoke: woods::WORKSHOP_SMOKE,
     hall: woods::barn,
@@ -101,14 +116,13 @@ static WOODS: Ways = Ways {
     bin: woods::BIN,
     well: woods::well,
     paved: false,
-    yard_m: 6.0,
 };
 
 static SNOW: Ways = Ways {
     house: snow::house,
     smoke: snow::smoke,
     lamp: snow::lamp,
-    yard: snow::yard,
+    yard: &snow::YARD,
     workshop: snow::workshop,
     workshop_smoke: snow::WORKSHOP_SMOKE,
     hall: snow::boathouse,
@@ -116,7 +130,6 @@ static SNOW: Ways = Ways {
     bin: snow::BIN,
     well: snow::well,
     paved: false,
-    yard_m: 5.5,
 };
 
 pub fn ways(land: Homeland) -> &'static Ways {
