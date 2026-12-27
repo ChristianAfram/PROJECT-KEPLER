@@ -55,6 +55,7 @@ use kepler_sim::clock::{DAY, Date};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::{Activity, Place};
 use kepler_sim::valley::Valley;
+use kepler_sim::works::Works;
 use kepler_sim::{Homeland, HouseholdId, World};
 
 use self::green::Green;
@@ -401,6 +402,38 @@ fn occupants(world: &World) -> Vec<Option<HouseholdId>> {
     plots
 }
 
+/// Plots that were ever built on, as far as the valley has them.
+pub fn built(world: &World, valley: &Valley) -> usize {
+    occupants(world).len().min(valley.homes.len())
+}
+
+/// All that the village leaves on its ground: the lanes reach whatever has been
+/// built, and every yard is as it is kept.
+pub(crate) fn marks(
+    world: &World,
+    valley: &Valley,
+    works: &Works,
+    sanctuaries: Option<&Sanctuaries>,
+) -> projects::Marks {
+    let mut plots = occupants(world);
+    plots.truncate(valley.homes.len());
+    let built = plots.len();
+    let mut marks = projects::marks(valley, works, built);
+    marks.green = Green::of(world, built);
+    marks.lots = plots
+        .into_iter()
+        .enumerate()
+        .map(|(plot, household)| {
+            let burnt = works.is_burnt(plot as u32);
+            yard::Lot::of(world, plot, household, burnt).marks()
+        })
+        .collect();
+    if let Some(sanctuaries) = sanctuaries {
+        shrines::mark(&mut marks, valley, sanctuaries, built);
+    }
+    marks
+}
+
 fn dwelling(world: &World, plot: usize, household: Option<HouseholdId>, burnt: bool) -> Dwelling {
     Dwelling {
         household,
@@ -443,15 +476,7 @@ fn follow_homes(
         kit.ground = yard::Ground::new(valley, built);
     }
 
-    // The lanes reach whatever has been built, and every yard is as it is kept.
-    let mut marks = projects::marks(valley, &village.works, built);
-    marks.green = Green::of(world, built);
-    marks.lots = (0..built)
-        .map(|plot| look(plot, plots[plot]).lot.marks())
-        .collect();
-    if let Some(sanctuaries) = &sanctuaries {
-        shrines::mark(&mut marks, valley, sanctuaries, built);
-    }
+    let marks = marks(world, valley, &village.works, sanctuaries.as_deref());
     worn.set_works(marks);
     worn.follow(valley, built, &mut images);
 

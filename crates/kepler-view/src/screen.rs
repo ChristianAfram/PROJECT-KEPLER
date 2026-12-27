@@ -20,6 +20,8 @@ pub enum Screen {
     Playing,
     /// A menu is open and time stands still.
     Paused,
+    /// The planet seen from orbit, see [`crate::globe`]. Time goes on.
+    Planet,
 }
 
 /// Run condition: the player's keys and clicks go to the world.
@@ -71,7 +73,8 @@ fn show_panels(
     mut roots: Query<&mut Node, With<SlotRoot>>,
 ) {
     let behind_title = *screen == Screen::Title || moving.is_some_and(|m| m.between_worlds());
-    let display = if behind_title || bare.0 {
+    let away = *screen == Screen::Planet;
+    let display = if behind_title || away || bare.0 {
         Display::None
     } else {
         Display::Flex

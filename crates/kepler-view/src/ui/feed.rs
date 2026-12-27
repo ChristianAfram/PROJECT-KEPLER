@@ -235,6 +235,7 @@ fn classify(kind: &EventKind) -> Option<Class> {
         K::FoodShared { .. } | K::Sheltered | K::FellInLove { .. } | K::FeudEnded { .. } => {
             class(Tone::Life, Filter::People, None)
         }
+        K::Counted(_) => class(Tone::Life, Filter::All, None),
         K::FoodRefused | K::FellOut | K::FeudBegan { .. } | K::FeudTakenUp { .. } => {
             class(Tone::Hardship, Filter::People, None)
         }

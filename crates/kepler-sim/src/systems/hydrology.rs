@@ -171,7 +171,8 @@ fn receive_streams(world: &mut World) {
     let days = (YEAR / DAY) as f64;
     let season = 1.0 + mountains.melt_swing * (TAU * (day - MELT_PEAK_DAY) / days).cos();
     let factor = weather::rain_factor(&profile.climate, world.weather.regime);
-    let um = (mountains.year_um / days * season * factor).round() as i64;
+    let far = world.locale.map_or(1.0, |l| l.water);
+    let um = (mountains.year_um * far / days * season * factor).round() as i64;
     let springs = um * mountains.springs_permille / 1000;
     world
         .water

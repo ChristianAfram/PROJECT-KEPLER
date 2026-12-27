@@ -12,8 +12,10 @@ pub mod capture;
 pub mod companion;
 pub mod crowd;
 pub mod figures;
+pub mod globe;
 pub mod keys;
 pub mod light;
+pub mod made;
 pub mod moving;
 pub mod notebook;
 mod pace;
@@ -52,6 +54,7 @@ impl Plugin for ViewPlugins {
             ui::UiPlugin,
             capture::CapturePlugin,
             (quality::QualityPlugin, pace::PacePlugin),
+            (globe::GlobePlugin, globe::GlobePicturePlugin),
         ));
     }
 }

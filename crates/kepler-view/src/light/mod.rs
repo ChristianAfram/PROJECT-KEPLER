@@ -538,6 +538,7 @@ fn relight(
     *horizon = Horizon {
         towards: bounce.horizon.towards * share,
         aside: bounce.horizon.aside * share,
+        level: bounce.horizon.level * share,
     };
     for (kind, mut volume, ..) in &mut volumes {
         let of = match kind {
@@ -722,11 +723,13 @@ fn leave(mut bounce: ResMut<Bounce>) {
 }
 
 /// The clear sky low over the land, cd/m2, which is the colour far air takes:
-/// towards the sun, and to its side.
+/// towards the sun, and to its side. And what level ground receives of the whole sky,
+/// over pi.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Horizon {
     pub towards: Vec3,
     pub aside: Vec3,
+    pub level: Vec3,
 }
 
 impl Horizon {
@@ -742,6 +745,7 @@ impl Horizon {
         Self {
             towards: low(flat),
             aside: 0.5 * (low(side) + low(-side)),
+            level: dome.level(),
         }
     }
 }

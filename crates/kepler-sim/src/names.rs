@@ -4,6 +4,8 @@
 //!
 //! The lists sound like peoples who live in such lands. They stand for no real one.
 
+pub(crate) mod places;
+
 use crate::homeland::Homeland;
 
 pub struct Names {
