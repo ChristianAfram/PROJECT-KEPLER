@@ -90,9 +90,9 @@ impl Unwatched {
         founding: Arc<Founding>,
         threads: usize,
     ) -> Self {
-        let valley = Valley::generate_on(land, seed, threads);
+        let ground = Valley::land_in(land, seed, threads);
         Self {
-            counts: Counts::of(&founding.world(&valley, Some(locale))),
+            counts: Counts::of(&founding.world(seed, (land, ground), Some(locale))),
             left: None,
             began: Began::Founded(founding),
         }
@@ -242,7 +242,9 @@ impl Began {
                 }
                 world
             }
-            Self::Founded(founding) => founding.world(&Valley::generate_in(land, seed), locale),
+            Self::Founded(founding) => {
+                founding.world(seed, (land, Valley::land_in(land, seed, 1)), locale)
+            }
         }
     }
 }

@@ -30,8 +30,7 @@ use crate::ledger::{Food, Money};
 use crate::locale::Locale;
 use crate::people::{Activity, Occupation, Person, Place, Sex, Status};
 use crate::systems::livings::full_stock;
-use crate::valley::Valley;
-use crate::world::{BASE_PRICE, StoreBand, World};
+use crate::world::{BASE_PRICE, Land, StoreBand, World};
 
 /// Fewer cannot clear, sow and build, and find nobody to marry.
 const LEAST_FOUNDERS: usize = 50;
@@ -178,9 +177,15 @@ impl Founding {
     }
 
     /// The village on its first day.
-    pub(super) fn world(&self, valley: &Valley, locale: Option<Locale>) -> World {
+    pub(super) fn world(
+        &self,
+        seed: u64,
+        (homeland, land): (Homeland, Land),
+        locale: Option<Locale>,
+    ) -> World {
         let founding = EventId(0);
-        let mut world = World::untouched(valley.seed, valley, locale, Tradition::Living, self.tick);
+        let mut world =
+            World::untouched(seed, (homeland, land), locale, Tradition::Living, self.tick);
         for (custom, form) in world.customs.held.iter_mut().zip(self.customs) {
             (custom.form, custom.since) = (form, self.tick);
         }
@@ -228,7 +233,7 @@ impl Founding {
         let (money, food) = (&mut world.money, &mut world.food);
         money.transfer(Money::Founding, Money::Treasury, self.treasury);
         food.transfer(Food::Founding, Food::Granary, self.store_g);
-        let livings = valley.homeland.profile().livings.iter();
+        let livings = homeland.profile().livings.iter();
         for (living, stock) in livings.zip(&mut world.livings.stocks) {
             if living.source == FoodSource::Herd {
                 stock.grams = (self.beasts + self.beasts_bought) as f64;

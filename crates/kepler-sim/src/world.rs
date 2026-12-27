@@ -1179,12 +1179,12 @@ impl World {
     /// them is entered.
     pub(crate) fn untouched(
         seed: u64,
-        valley: &Valley,
+        (homeland, land): (Homeland, Land),
         locale: Option<Locale>,
         tradition: Tradition,
         now: Tick,
     ) -> Self {
-        let profile = valley.homeland.profile();
+        let profile = homeland.profile();
         let waters = &profile.waters;
         let founding = EventId(0);
         let mut events = EventLog::default();
@@ -1210,11 +1210,11 @@ impl World {
             from: start,
             furthest: start,
         };
-        let land = locale.map_or_else(|| valley.land(), |l| l.land(valley.land()));
+        let land = locale.map_or(land, |l| l.land(land));
         let climate = locale.map_or(profile.climate, |l| l.climate(&profile.climate));
         let mut world = Self {
             seed,
-            homeland: valley.homeland,
+            homeland,
             tick: now,
             land,
             weather: WeatherState {
@@ -1319,7 +1319,8 @@ impl World {
     ) -> Self {
         let profile = valley.homeland.profile();
         let founding = EventId(0);
-        let mut world = Self::untouched(seed, valley, locale, tradition, 0);
+        let mut world =
+            Self::untouched(seed, (valley.homeland, valley.land()), locale, tradition, 0);
         let mut dice = world.dice("founding");
         for n in 0..profile.founding.households {
             let surnames = world.names().surnames;
