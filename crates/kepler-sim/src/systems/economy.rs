@@ -114,7 +114,7 @@ const GLUT_FROM_DAYS: i64 = 240;
 /// Days beyond the horizon at which the price target bottoms out.
 const GLUT_FULL_DAYS: i64 = 480;
 const PRICE_MAX: i64 = 6 * BASE_PRICE;
-const PRICE_MIN: i64 = BASE_PRICE * 6 / 10;
+pub(crate) const PRICE_MIN: i64 = BASE_PRICE * 6 / 10;
 /// Daily price movement, percent of the price.
 const PRICE_STEP_PERCENT: i64 = 5;
 /// Price change worth an event, percent of the last logged price.
@@ -188,7 +188,7 @@ impl System for Economy {
             // The first would come without a hall to trade in.
             caravans::visit(world, lacking, nth > 0);
         }
-        let (days, covered) = lasting_days(world, need, horizon);
+        let (days, covered) = lasting_days(world, edible(world), need, horizon);
         world.livings.covered = covered;
         world.economy.days_of_food = i32::try_from(days).unwrap_or(i32::MAX);
         move_price(world, days, horizon);
@@ -198,7 +198,7 @@ impl System for Economy {
             let need = world.household_need(home);
             let shop = shop(world, home, need, ration);
             buy_goods(world, home, need);
-            judge_food(world, home, shop);
+            judge_food(world, home, need, shop);
             judge_work(world, home, need);
         }
     }
@@ -300,26 +300,66 @@ fn checkpoints(horizon: i64) -> impl Iterator<Item = i64> {
 /// though nobody starves today for the sake of next year. The second number is
 /// the share of the need until then that is covered, permille: it says how deep
 /// they must cut into what they would rather leave alive.
-fn lasting_days(world: &World, need: i64, horizon: i64) -> (i64, i64) {
-    let held = edible(world);
-    let outlook = |day: i64, haul: i64| {
-        let food = held + haul + expected_grams(world, day);
-        let over = food - day * need;
-        if over < 0 {
-            food * horizon / (day * need)
-        } else {
-            horizon + over / need
-        }
-    };
-    let to_haul = checkpoints(horizon).map(|day| outlook(day, 0)).min();
-    let to_haul = to_haul.unwrap_or(0);
-    let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
-    let Some(haul) = livings::herd_haul(world, horizon) else {
-        return (to_haul, covered(to_haul));
-    };
-    let after = outlook(horizon + YEAR / DAY, haul);
-    let foreseen = after.max((horizon + SPARE_DAYS) * FORESIGHT_PERCENT / 100);
-    (to_haul.min(foreseen), covered(to_haul.min(after)))
+fn lasting_days(world: &World, held: i64, need: i64, horizon: i64) -> (i64, i64) {
+    outlook(world, held, need, horizon).lasting_days(held)
+}
+
+fn outlook(world: &World, held: i64, need: i64, horizon: i64) -> Outlook {
+    let next = horizon + YEAR / DAY;
+    let haul = livings::herd_haul(world, horizon);
+    Outlook {
+        held,
+        need,
+        horizon,
+        coming: checkpoints(horizon)
+            .map(|day| (day, expected_grams(world, day)))
+            .collect(),
+        after: haul.map(|haul| (next, haul + expected_grams(world, next))),
+    }
+}
+
+/// What a village can count on, from which follows what its store is worth. It holds
+/// until something but the store changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Outlook {
+    /// Food in the store that may be eaten, grams.
+    pub held: i64,
+    /// What all eat in a day.
+    pub need: i64,
+    pub horizon: i64,
+    /// Until such a day: what comes in.
+    pub coming: Vec<(i64, i64)>,
+    /// The same a year after the horizon, where the herds are the next haul.
+    pub after: Option<(i64, i64)>,
+}
+
+impl Outlook {
+    fn lasting_days(&self, held: i64) -> (i64, i64) {
+        let (need, horizon) = (self.need, self.horizon);
+        let days = |(day, coming): (i64, i64)| {
+            let food = held + coming;
+            let over = food - day * need;
+            if over < 0 {
+                food * horizon / (day * need)
+            } else {
+                horizon + over / need
+            }
+        };
+        let to_haul = self.coming.iter().map(|c| days(*c)).min().unwrap_or(0);
+        let covered = |days: i64| (days * 1000 / horizon).clamp(0, 1000);
+        let Some(after) = self.after.map(days) else {
+            return (to_haul, covered(to_haul));
+        };
+        let foreseen = after.max((horizon + SPARE_DAYS) * FORESIGHT_PERCENT / 100);
+        (to_haul.min(foreseen), covered(to_haul.min(after)))
+    }
+
+    /// What food would come to cost if there were so much more of it in the store, or
+    /// less.
+    pub fn worth(&self, more: i64) -> i64 {
+        let held = (self.held + more).max(0);
+        price_target(self.lasting_days(held).0, self.horizon)
+    }
 }
 
 /// Grams that caravans would have to bring for the store to hold on every day up
@@ -337,6 +377,10 @@ fn lacking(world: &World, need: i64, horizon: i64) -> i64 {
 /// The same as it stands now, for a caravan from another land.
 pub(crate) fn wanted(world: &World) -> i64 {
     lacking(world, mouths(world), horizon_days(world))
+}
+
+pub(crate) fn outlook_of(world: &World) -> Outlook {
+    outlook(world, edible(world), mouths(world), horizon_days(world))
 }
 
 /// Days the store has to last: until the next haul is in, by most the harvest.
@@ -545,7 +589,7 @@ fn buy_goods(world: &mut World, home: HouseholdId, need: i64) {
     }
 }
 
-fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
+fn judge_food(world: &mut World, home: HouseholdId, need: i64, shop: Shop) {
     let house = &mut world.households[home.index()];
     let open = house.short;
     if shop.obtained < SHORT_BELOW {
@@ -566,6 +610,8 @@ fn judge_food(world: &mut World, home: HouseholdId, shop: Shop) {
             }
             causes.insert(if shop.rationed { 0 } else { causes.len() }, store);
             causes.extend(burnt_pantry(world, home));
+            let missing = need * (SHORT_BELOW - shop.obtained) / 1000;
+            causes.extend(gifts_missed(world, home, missing));
             causes.extend(meagre_since(world, store));
             if world.customs.relief().workerless < SHORT_BELOW && !has_worker(world, home) {
                 // The founders would have fed them like everybody else.
@@ -608,6 +654,39 @@ fn burnt_pantry(world: &World, home: HouseholdId) -> Option<EventId> {
             && day_before.contains(&e.tick)
     });
     fire.map(|e| e.id)
+}
+
+/// What this household gave to others while food was scarce, if today they would have
+/// enough with it. As long as the store is ample a pantry fills up again, and on the
+/// smallest ration a full one is gone after `LASTS`.
+fn gifts_missed(world: &World, home: HouseholdId, missing: i64) -> Vec<EventId> {
+    const LASTS: Tick = PANTRY_DAYS * 1000 / (1000 - RATION_FLOOR) * DAY;
+    if world.ties.is_none() || world.economy.store_band == StoreBand::Ample {
+        return Vec::new();
+    }
+    let since = world.economy.store_event;
+    let mut gifts: Vec<EventId> = Vec::new();
+    let mut given = 0;
+    for giver in &world.household(home).members {
+        let log = world.events.history(*giver).iter().rev();
+        let log = log.filter_map(|e| world.events.get(*e));
+        // What they gave before they moved here was from another pantry.
+        let log = log.take_while(|e| !matches!(e.kind, EventKind::Married | EventKind::TakenIn));
+        for event in log.take_while(|e| e.id > since && world.tick - e.tick <= LASTS) {
+            if let EventKind::FoodShared { grams } = event.kind
+                && event.people.first() == Some(giver)
+                && event.household != Some(home)
+            {
+                gifts.push(event.id);
+                given += grams;
+            }
+        }
+    }
+    if given < missing {
+        return Vec::new();
+    }
+    gifts.sort_unstable();
+    gifts
 }
 
 fn judge_work(world: &mut World, home: HouseholdId, need: i64) {
@@ -1314,5 +1393,49 @@ mod tests {
         let home = burnt_out.expect("somebody's house");
         world.tick += DAY;
         assert_eq!(burnt_pantry(&world, home), None);
+    }
+    /// The store is empty and every pantry full. One home gives half a week of it away
+    /// and goes short sooner; another gives a mouthful, which changes nothing.
+    #[test]
+    fn who_goes_short_because_they_gave_says_so() {
+        let mut world = Sim::new(3).world().clone();
+        world.bind(crate::Bonds::On);
+        let homes: Vec<HouseholdId> = world.resident_households().map(|h| h.id).collect();
+        for &home in &homes {
+            let full = PANTRY_DAYS * world.household_need(home);
+            let missing = (full - world.food.balance(Food::Pantry(home))).max(0);
+            let pantry = Food::Pantry(home);
+            world.food.transfer(Food::Granary, pantry, missing);
+        }
+        world.food.transfer(Food::Granary, Food::Spoiled, i64::MAX);
+        world.tick += DAY;
+        Economy::run(&mut world);
+        let [much, little, to] = [homes[0], homes[1], homes[2]];
+        let gave = [(much, 7 * world.household_need(much) / 2), (little, 1)];
+        let gave = gave.map(|(home, grams)| {
+            let people = [home, to].map(|h| world.household(h).members[0]);
+            let (from, pantry) = (Food::Pantry(home), Food::Pantry(to));
+            world.food.transfer(from, pantry, grams);
+            let kind = EventKind::FoodShared { grams };
+            let tick = world.tick;
+            world
+                .events
+                .push(tick, kind, &[FOUNDING], &people, Some(to), false)
+        });
+        for _ in 0..12 {
+            world.tick += DAY;
+            Economy::run(&mut world);
+            eat(&mut world);
+        }
+        let short = |home: HouseholdId| {
+            let event = world.household(home).short.expect("short");
+            world.events.get(event).expect("logged")
+        };
+        assert!(short(much).tick < short(little).tick);
+        assert!(short(much).causes.contains(&gave[0]));
+        for home in [little, to] {
+            let causes = &short(home).causes;
+            assert!(!gave.iter().any(|g| causes.contains(g)), "{causes:?}");
+        }
     }
 }

@@ -155,7 +155,7 @@ fn season_days(world: &World) -> (f64, f64) {
 }
 
 fn perfect_yield(world: &World) -> f64 {
-    world.homeland.profile().crop.perfect_g_per_ha
+    world.homeland.profile().crop.perfect_g_per_ha * world.fertility()
 }
 
 /// Grain in the store that is spoken for: seed for the land still to be sown
@@ -182,7 +182,7 @@ pub(super) fn seed_reserve(world: &World) -> i64 {
 /// Land that feeds those who live here for a year, a middling harvest given.
 fn needed_ha(world: &World) -> f64 {
     let year = (world.daily_need() * YEAR / DAY) as f64;
-    year / world.homeland.profile().crop.net_middling_g_per_ha
+    year / (world.homeland.profile().crop.net_middling_g_per_ha * world.fertility())
 }
 
 /// Land the village still means to sow: what it needs, and beyond that only

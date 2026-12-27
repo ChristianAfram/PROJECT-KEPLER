@@ -146,6 +146,7 @@ impl Counts {
             *net *= scale;
         }
         self.moves.now *= scale;
+        self.nameless *= scale;
         for home in &mut self.homes {
             home.weight *= scale;
             home.house = NOBODY;

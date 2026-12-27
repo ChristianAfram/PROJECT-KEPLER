@@ -17,8 +17,10 @@
 //! grow by what is told of the years between: see `systems::ties::catch_up`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::folk::{MAX_AWAY, of_age_or_mishap, yearly_risk};
+use super::found::Founding;
 use super::log::{Entry, Told};
 use super::numbers::faith::CLEAR;
 use super::sky::HERE;
@@ -32,11 +34,13 @@ use crate::gods::{FIRST_FAVOUR, Faith, Feeling, God, WithGods, price};
 use crate::homeland::Homeland;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Favour, Food, Money, Water};
+use crate::locale::Locale;
 use crate::names::Names;
 use crate::people::{Activity, HouseholdStatus, MAX, Occupation, Person, Place, Sex, Status};
 use crate::sim::Sim;
 use crate::systems::ties;
 use crate::ties::Bonds;
+use crate::valley::Valley;
 use crate::works::Idea;
 use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, World};
 
@@ -44,27 +48,77 @@ use crate::world::{FieldStage, Regime, RegimeStay, StateHash, Swing, WaterMark, 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unwatched {
     pub counts: Counts,
-    /// As it was left. `None` if nobody ever looked: then the seed knows the founding.
+    /// As it was left. `None` if nobody ever looked: then its beginning tells.
     /// Ties and feuds rest in it: counting neither needs nor changes them.
-    left: Option<Box<World>>,
-    /// Whether its people have ties, if nobody ever looked.
-    bonds: Bonds,
+    pub(super) left: Option<Box<World>>,
+    pub(super) began: Began,
+    /// Whether its people have ties.
+    pub(crate) bonds: Bonds,
+}
+
+/// How a settlement began. Its first day can be made again from this and its seed.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Began {
+    /// By people from the wide world, from where others go on coming.
+    InTheWorld,
+    /// As one of the first villages of a land where nobody else lives.
+    First,
+    /// By people of another village.
+    Founded(Arc<Founding>),
+}
+
+/// What somebody finds who looks again.
+pub(crate) struct Found {
+    pub sim: Sim,
+    /// Of those who had only a number: who it is.
+    pub people: BTreeMap<u32, PersonId>,
+    /// By entry of the counted history: the event that it is from now on.
+    pub events: Vec<EventId>,
 }
 
 impl Unwatched {
     pub fn founded(land: Homeland, seed: u64) -> Self {
-        Self {
-            counts: Counts::of(Sim::found(land, seed).world()),
-            left: None,
-            bonds: Bonds::Off,
-        }
+        Self::founded_among(land, seed, WithGods::Off)
     }
 
     /// The same, with or without gods who live on what people believe.
     pub fn founded_among(land: Homeland, seed: u64, gods: WithGods) -> Self {
+        Self::begun(land, seed, None, Began::InTheWorld, gods)
+    }
+
+    /// One of the first villages of a land where nobody else lives.
+    pub(crate) fn first(land: Homeland, seed: u64, locale: Locale, gods: WithGods) -> Self {
+        Self::begun(land, seed, Some(locale), Began::First, gods)
+    }
+
+    pub(crate) fn founded_by(
+        land: Homeland,
+        seed: u64,
+        locale: Locale,
+        founding: Arc<Founding>,
+        bonds: Bonds,
+        threads: usize,
+    ) -> Self {
+        let ground = Valley::land_in(land, seed, threads);
         Self {
-            counts: Counts::of(Sim::found_among(land, seed, Tradition::Living, gods).world()),
+            counts: Counts::of(&founding.world(seed, (land, ground), Some(locale))),
             left: None,
+            began: Began::Founded(founding),
+            bonds,
+        }
+    }
+
+    fn begun(
+        land: Homeland,
+        seed: u64,
+        locale: Option<Locale>,
+        began: Began,
+        gods: WithGods,
+    ) -> Self {
+        Self {
+            counts: Counts::of(&began.world(land, seed, locale, gods)),
+            left: None,
+            began,
             bonds: Bonds::Off,
         }
     }
@@ -87,6 +141,7 @@ impl Unwatched {
             counts: Counts::of(&world),
             bonds: world.bonds(),
             left: Some(Box::new(world)),
+            began: Began::InTheWorld,
         }
     }
 
@@ -104,33 +159,26 @@ impl Unwatched {
 
     /// Watch again.
     pub fn look(self) -> Sim {
-        self.look_and_find().0
+        self.look_and_find().sim
     }
 
-    /// Watch again. By entry of the counted history, the event that it is from now on.
-    pub(crate) fn look_and_find(self) -> (Sim, Vec<EventId>) {
-        let Self {
-            mut counts,
-            left,
-            bonds,
-        } = self;
-        let mut world = left.map_or_else(
-            || {
-                let gods = match counts.belief() {
-                    Some(_) => WithGods::On,
-                    None => WithGods::Off,
-                };
-                let sim = Sim::found_among(counts.homeland, counts.seed, Tradition::Living, gods);
-                sim.with_ties(bonds).into_world()
-            },
-            |world| *world,
-        );
-        // Powers can be used on it the moment it is left.
+    /// Also what became of whom and what the counts knew by a number.
+    pub(crate) fn look_and_find(self) -> Found {
+        let mut world = self.before();
+        if self.left.is_none() {
+            world.bind(self.bonds);
+        }
+        let mut counts = self.counts;
+        // Powers can be used on it the moment it is left, and people go from it.
         let used = counts.log.entries().len() > counts.origin.index() + 2;
-        if counts.tick > counts.since || used {
+        if counts.tick > counts.since || used || !counts.fates.moved.is_empty() {
             counts.close_the_books();
             let look = Look::at(&counts, world);
-            return (Sim::from_world(look.world), look.events);
+            return Found {
+                sim: Sim::from_world(look.world),
+                people: look.people,
+                events: look.events,
+            };
         }
         // Only what stood there already was told: the land, the taking over, the weather.
         let events = vec![EventId(0), EventId(0), world.weather.regime_event];
@@ -140,14 +188,49 @@ impl Unwatched {
                 gods.of_mut(god).hand(belief.of(god).hand.into());
             }
         }
-        (Sim::from_world(world), events)
+        Found {
+            sim: Sim::from_world(world),
+            people: BTreeMap::new(),
+            events,
+        }
+    }
+
+    /// The world as it was left, if ever somebody looked.
+    pub(crate) fn left(&self) -> Option<&World> {
+        self.left.as_deref()
+    }
+
+    /// By whom it was founded, as long as nobody has looked since.
+    pub(super) fn founding(&self) -> Option<&Founding> {
+        match &self.began {
+            Began::Founded(founding) if self.left.is_none() => Some(founding),
+            _ => None,
+        }
+    }
+
+    /// The world as it was when the counting began.
+    pub(super) fn before(&self) -> World {
+        match &self.left {
+            Some(world) => World::clone(world),
+            None => {
+                let counts = &self.counts;
+                let gods = match counts.belief() {
+                    Some(_) => WithGods::On,
+                    None => WithGods::Off,
+                };
+                self.began
+                    .world(counts.homeland, counts.seed, counts.locale, gods)
+            }
+        }
     }
 
     /// All the favour that the log says this god got here, less what it paid.
     pub(crate) fn told_favour(&self, god: God) -> i64 {
-        let before = match &self.left {
-            Some(world) => told_favour(world, god),
-            None => FIRST_FAVOUR,
+        let before = match (&self.left, &self.began) {
+            (Some(world), _) => told_favour(world, god),
+            // The gods of founders are the same that they were.
+            (None, Began::Founded(_)) => 0,
+            (None, _) => FIRST_FAVOUR,
         };
         let told = self
             .counts
@@ -166,6 +249,30 @@ impl Unwatched {
     /// An event from before the counting began.
     pub(crate) fn known(&self, event: EventId) -> Option<&Event> {
         self.left.as_ref()?.events.get(event)
+    }
+}
+
+impl Began {
+    fn world(&self, land: Homeland, seed: u64, locale: Option<Locale>, gods: WithGods) -> World {
+        match self {
+            Self::InTheWorld => Sim::found_among(land, seed, Tradition::Living, gods).into_world(),
+            Self::First => {
+                let valley = Valley::generate_in(land, seed);
+                let mut world = World::found_at(seed, &valley, locale, Tradition::Living);
+                world.census.hinterland_founders = 0;
+                world.census.hinterland_pool = 0;
+                if gods == WithGods::On {
+                    world.gods_come();
+                }
+                if let Some(gods) = &mut world.gods {
+                    gods.one_of_many = true;
+                }
+                world
+            }
+            Self::Founded(founding) => {
+                founding.world(seed, (land, Valley::land_in(land, seed, 1)), locale)
+            }
+        }
     }
 }
 
@@ -209,6 +316,62 @@ struct Late {
     told: Vec<EventId>,
     known: Vec<EventId>,
     person: Option<PersonId>,
+}
+
+fn dice(counts: &Counts, stream: &str, tick: Tick) -> Dice {
+    let stream = format!("{stream} {}", counts.homeland);
+    Dice::new(counts.seed, &stream, tick)
+}
+
+/// The name of somebody whom nobody has seen yet, by the number alone.
+pub(super) fn given_name(counts: &Counts, soul: &Soul) -> String {
+    let names = Names::of(counts.homeland);
+    let given = match soul.sex {
+        Sex::Female => names.female,
+        Sex::Male => names.male,
+    };
+    let mut dice = dice(counts, &format!("name {}", soul.id), counts.since);
+    (*dice.pick(given)).to_string()
+}
+
+/// The entry about those they came with, by the first number of them. Whoever came
+/// later has a higher number, so half of the history is ruled out at each step.
+fn came_with(counts: &Counts, number: u32) -> Option<(u32, EventId)> {
+    let nth = number.checked_sub(UNSEEN)?;
+    let entries = counts.log.entries();
+    let arrival = |entry: &Entry| match entry.told {
+        Told::WedHere { heads, first }
+        | Told::Came {
+            heads,
+            back: 0,
+            first,
+            ..
+        } => Some((first, u32::from(heads))),
+        Told::CameFrom { heads, first, .. } => Some((first, heads)),
+        _ => None,
+    };
+    let (mut from, mut to, mut last) = (0, entries.len(), None);
+    while from < to {
+        let middle = usize::midpoint(from, to);
+        let mut later = entries[middle..to].iter().zip(middle..);
+        match later.find_map(|(entry, n)| Some((arrival(entry)?, n))) {
+            Some(((first, heads), n)) if first <= nth => {
+                last = Some((first, heads, EventId(n as u32)));
+                from = n + 1;
+            }
+            _ => to = middle,
+        }
+    }
+    let (first, heads, event) = last?;
+    (nth < first + heads).then_some((first, event))
+}
+
+/// Of all who are called after the one with this number. Strangers who came together
+/// share one.
+pub(super) fn surname_drawn(counts: &Counts, number: u32) -> String {
+    let family = came_with(counts, number).map_or(number, |(first, _)| first);
+    let mut dice = dice(counts, &format!("surname {family}"), counts.since);
+    (*dice.pick(Names::of(counts.homeland).surnames)).to_string()
 }
 
 /// What the gods gave and took while nobody looked, by the log.
@@ -301,8 +464,7 @@ impl<'a> Look<'a> {
     }
 
     fn dice(&self, stream: &str, tick: Tick) -> Dice {
-        let stream = format!("{stream} {}", self.counts.homeland);
-        Dice::new(self.counts.seed, &stream, tick)
+        dice(self.counts, stream, tick)
     }
 
     /// The event for what the counts cite, `before` for what lay before them.
@@ -606,6 +768,21 @@ impl<'a> Look<'a> {
             | Told::Left { .. }
             | Told::Came { .. }
             | Told::TakenIn { .. }
+            | Told::NoPlotLeft { .. }
+            | Told::Founders { .. }
+            | Told::WedAway { .. }
+            | Told::WedHere { .. }
+            | Told::WentTo { .. }
+            | Told::CameFrom { .. }
+            | Told::CameBack { .. }
+            | Told::ShopOpened { .. }
+            | Told::ShopClosed { .. }
+            | Told::GoodsSold { .. }
+            | Told::GoodsBought { .. }
+            | Told::LoadsSent { .. }
+            | Told::LoadsCame { .. }
+            | Told::Bridge { .. }
+            | Told::Over { .. }
             | Told::Lived { .. }
             | Told::Looked { .. }) => EventKind::Counted(told),
         };
@@ -639,6 +816,7 @@ impl<'a> Look<'a> {
             (Food::Harvest, food.harvested),
             (Food::Bought, food.bought),
             (Food::CarriedIn, food.carried_in - given.grams),
+            (Food::Road, food.received),
             (Food::Gift, given.grams),
         ];
         for (source, grams) in came.into_iter().chain(won) {
@@ -652,6 +830,7 @@ impl<'a> Look<'a> {
             (Food::CarriedOut, food.carried_out - given.offered),
             (Food::Offered, given.offered),
             (Food::Burnt, food.burnt),
+            (Food::Road, food.founders + food.sent),
         ];
         for (sink, grams) in went {
             world.food.transfer(Food::Granary, sink, grams);
@@ -666,6 +845,9 @@ impl<'a> Look<'a> {
             .money
             .transfer(Money::Gift, Money::Treasury, given.pence);
         world.money.transfer(Money::Treasury, beyond, money.spent);
+        let (road, went) = (Money::Road, money.founders + money.sent);
+        world.money.transfer(road, Money::Treasury, money.received);
+        world.money.transfer(Money::Treasury, road, went);
 
         let waters = &counts.waters;
         let all = Water::Soil;
@@ -745,6 +927,13 @@ impl<'a> Look<'a> {
             person.hungry = None;
             person.weak = None;
         }
+        for (id, at, to) in &self.counts.fates.moved {
+            let person = &mut self.world.people[*id as usize];
+            person.status = Status::Moved { to: *to, at: *at };
+            person.partner = None;
+            person.hungry = None;
+            person.weak = None;
+        }
     }
 
     fn parties<'p>(&self, lost: &'p [Gone]) -> Vec<Party<'p>>
@@ -782,16 +971,11 @@ impl<'a> Look<'a> {
         new.sort_by_key(|s| s.id);
         for soul in new {
             let id = PersonId(self.world.people.len() as u32);
-            let mut dice = self.dice(&format!("name {}", soul.id), self.counts.since);
-            let names = self.world.names();
-            let given = match soul.sex {
-                Sex::Female => names.female,
-                Sex::Male => names.male,
-            };
+            let known = self.counts.incomers.get(&soul.id);
             let person = Person {
                 id,
-                given: (*dice.pick(given)).to_string(),
-                surname: self.surname(soul, names),
+                given: known.map_or_else(|| given_name(self.counts, soul), |i| i.given.clone()),
+                surname: known.map_or_else(|| self.surname(soul), |i| i.surname.clone()),
                 sex: soul.sex,
                 born: Tick::from(soul.born) * MONTH,
                 mother: self.person(soul.mother),
@@ -823,37 +1007,19 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// The entry about those they came with, by the first number of them.
-    fn came_with(&self, number: u32) -> Option<(u32, EventId)> {
-        self.entries().find_map(|(entry, event)| match entry.told {
-            Told::Came {
-                heads,
-                back: 0,
-                first,
-                ..
-            } if (first..first + u32::from(heads)).contains(&(number - UNSEEN)) => {
-                Some((first, event))
-            }
-            _ => None,
-        })
-    }
-
     /// Of the father, else of the mother. Strangers who came together share one.
-    fn surname(&self, soul: &Soul, names: &Names) -> String {
-        let elder = [soul.father, soul.mother, soul.id];
-        let from = elder.into_iter().find(|n| *n != NOBODY).unwrap_or(soul.id);
+    fn surname(&self, soul: &Soul) -> String {
+        let from = soul.elder();
         if let Some(parent) = self.person(from) {
             return self.world.person(parent).surname.clone();
         }
-        let family = self.came_with(from).map_or(from, |(first, _)| first);
-        let mut dice = self.dice(&format!("surname {family}"), self.counts.since);
-        (*dice.pick(names.surnames)).to_string()
+        surname_drawn(self.counts, from)
     }
 
     /// What tells that they came, or how many were born in their year.
     fn origin(&self, soul: &Soul) -> EventId {
-        if let Some((_, event)) = self.came_with(soul.id) {
-            return event;
+        if let Some((_, event)) = came_with(self.counts, soul.id) {
+            return self.events[event.index()];
         }
         let born = Tick::from(soul.born) * MONTH;
         let mut told = self.entries().filter(|(entry, _)| {

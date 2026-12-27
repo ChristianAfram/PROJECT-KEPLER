@@ -403,7 +403,7 @@ pub(super) fn are_siblings(a: &Person, b: &Person) -> bool {
             || a.father.is_some() && a.father == b.father)
 }
 
-pub(super) fn matches(world: &World, a: &Person, b: &Person) -> bool {
+fn matches(world: &World, a: &Person, b: &Person) -> bool {
     a.sex != b.sex
         && a.household != b.household
         && (a.age(world.tick) - b.age(world.tick)).abs() <= MARRIAGE_AGE_GAP
@@ -412,7 +412,35 @@ pub(super) fn matches(world: &World, a: &Person, b: &Person) -> bool {
         && !is_parent(b, a)
 }
 
+/// The same where people have ties: there close kin neither love nor marry.
+pub(super) fn may_love(world: &World, a: &Person, b: &Person) -> bool {
+    matches(world, a, b) && !share_forebears(world, a, b)
+}
+
+/// Whether two people are close kin: one is a parent or grandparent of the other, or
+/// they have one of these in common, as uncles, aunts and first cousins do.
+fn share_forebears(world: &World, a: &Person, b: &Person) -> bool {
+    let (a, b) = (forebears(world, a), forebears(world, b));
+    a.iter().flatten().any(|p| b.contains(&Some(*p)))
+}
+
+/// Somebody, their parents and their grandparents, as far as they are known here.
+fn forebears(world: &World, p: &Person) -> [Option<PersonId>; 7] {
+    let parents = |p: Option<PersonId>| {
+        let p = p.map(|p| world.person(p));
+        [p.and_then(|p| p.mother), p.and_then(|p| p.father)]
+    };
+    let [a, b] = parents(p.mother);
+    let [c, d] = parents(p.father);
+    [Some(p.id), p.mother, p.father, a, b, c, d]
+}
+
 fn marriages(world: &mut World, dice: &mut Dice) {
+    let suits = if world.ties.is_some() {
+        may_love
+    } else {
+        matches
+    };
     for id in world.residents.clone() {
         let roof = roof(world);
         if roof == 0 && world.free_plot().is_none() {
@@ -426,7 +454,7 @@ fn marriages(world: &mut World, dice: &mut Dice) {
             .residents
             .iter()
             .map(|m| world.person(*m))
-            .filter(|m| may_marry(world, m) && matches(world, bride, m))
+            .filter(|m| may_marry(world, m) && suits(world, bride, m))
             .map(|m| m.id)
             .collect();
         if suitors.is_empty() {

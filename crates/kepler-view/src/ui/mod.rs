@@ -16,6 +16,7 @@ pub use look::label;
 pub mod actions;
 pub mod chart;
 pub mod chronicle;
+mod counsel;
 pub mod faith;
 pub mod feed;
 pub mod hints;
@@ -25,6 +26,7 @@ pub mod look;
 pub mod map;
 pub mod menu;
 mod place;
+mod stories;
 pub mod time;
 mod tools;
 
@@ -300,6 +302,8 @@ impl Plugin for UiPlugin {
                 place::PlacePlugin,
                 tools::ToolsPlugin,
                 faith::FaithPlugin,
+                counsel::CounselPlugin,
+                stories::StoriesPlugin,
             ));
     }
 }

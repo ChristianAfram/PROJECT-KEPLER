@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::log::Told;
 use super::numbers::{faith as f, fire, seen as s, worship as w};
-use super::numbers::{rival as r, shrines as sh};
+use super::numbers::{migration as m, rival as r, shrines as sh};
 use super::sky::HERE;
 use super::wards::Of;
 use super::{Counts, Home};
@@ -58,6 +58,9 @@ const ANSWERED: i32 = 916;
 const STILL_PRAYED_TO: u8 = 7;
 const BETWEEN_RELIEFS: u8 = 6;
 const BETWEEN_HARSH_YEARS: u8 = 120;
+/// `rival::IN_MEMORY`, and `faith::SILENT`, months.
+const IN_MEMORY: u8 = 60;
+const SILENT: u8 = 12;
 /// Days a month on which the rival may think of a deed, and on which it may answer.
 const DAYS_TO_ACT: i32 = 28;
 const DAYS_TO_ANSWER: i32 = 6;
@@ -69,8 +72,9 @@ const DAYS_BETWEEN: i32 = 14;
 /// most do. The player picks the one that does so most, the rival any that does.
 /// Measured in the full world: 1.1 to 1.3, and 0.3 to 0.6.
 const PICKS: [f64; 2] = [1.2, 0.45];
-/// The same again is so much less likely.
-const AGAIN: u64 = 8;
+/// So many of its last deeds count when it chooses the next, as long as it did
+/// anything within so many months.
+const AGAIN: usize = r::REPEATS;
 /// It has lost. Fewer are months in which nobody believed in it.
 const LOST: u8 = u8::MAX;
 /// Months of life before anybody has an opinion of gods: `faith::TALKS_AT`.
@@ -407,6 +411,25 @@ impl Happening {
     }
 }
 
+/// What people hold who go from one village to another: as much, and as unlike each
+/// other, as those who stay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Creed {
+    /// In the order of `God::ALL`: trust and fear, and whether it is forgotten.
+    gods: [([Mood; 2], bool); 2],
+}
+
+impl Creed {
+    /// What so many of them hold of a god, those who hold least first.
+    pub(crate) fn drawn(&self, god: God, feeling: Feeling, heads: usize) -> Vec<i32> {
+        self.gods[god as usize].0[feeling as usize].drawn(heads)
+    }
+
+    pub(crate) fn is_lost(&self, god: God) -> bool {
+        self.gods[god as usize].1
+    }
+}
+
 /// See the module.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Belief {
@@ -423,8 +446,9 @@ pub struct Belief {
     harsh: u8,
     /// What the last prayer to it brought.
     brought: u16,
-    /// Which power it used last, by `rival::kind_of`. More than any if none.
-    last: u8,
+    /// The powers it used last, by `rival::kind_of` and one more, four bits each, the
+    /// latest lowest. None is nothing.
+    lately: u32,
     /// Whether this is not the only village the gods know: then whoever counts them all
     /// sees whether a god is forgotten.
     pub(crate) one_of_many: bool,
@@ -436,12 +460,36 @@ pub struct Belief {
 }
 
 impl Belief {
+    /// Every entry of the log that it cites.
+    pub(super) fn reasons(&self) -> impl Iterator<Item = EventId> {
+        let moods = self.gods.iter().flat_map(|g| [g.trust, g.fear]);
+        let shrines = self.shrines.iter();
+        moods
+            .flat_map(|m| [m.raised, m.lowered])
+            .chain(shrines.flat_map(|s| {
+                [Some(s.begun_by), Some(s.event), s.parted]
+                    .into_iter()
+                    .flatten()
+            }))
+    }
+
     pub fn of(&self, god: God) -> &OfGod {
         &self.gods[god as usize]
     }
 
     fn of_mut(&mut self, god: God) -> &mut OfGod {
         &mut self.gods[god as usize]
+    }
+
+    /// The god whom the village trusts or fears most.
+    fn foremost(&self) -> God {
+        let held = |god: God| {
+            let most = Feeling::ALL.map(|of| self.of(god).mood(of).mean() as i32);
+            most[0].max(most[1])
+        };
+        // As in the full model the rival is it if both are held alike.
+        let [you, rival] = God::ALL;
+        if held(you) > held(rival) { you } else { rival }
     }
 
     pub fn shrines(&self) -> &[Shrine] {
@@ -519,7 +567,7 @@ impl Belief {
             relieved: u8::MAX,
             harsh: u8::MAX,
             brought: 0,
-            last: u8::MAX,
+            lately: 0,
             rain_mm: 0,
             one_of_many: gods.one_of_many,
             mourned: 0,
@@ -583,16 +631,49 @@ impl Belief {
                     self.of_mut(god).thank((ago / (YEAR / 4)) as u16);
                 }
                 E::Prayed { god, .. } => self.of_mut(god).prayed = months,
-                E::RivalDeed(command) => {
-                    self.last = kind_of(command) as u8;
+                E::RivalDeed(command)
+                | E::Counted(Told::Deed {
+                    god: God::Rival,
+                    command,
+                }) => {
+                    if ago < Tick::from(IN_MEMORY) * MONTH {
+                        self.remember(command);
+                    }
                     match command {
                         Command::GiftGrain { .. } => self.relieved = months,
-                        Command::Drought { .. } | Command::Cold { .. } => self.harsh = months,
+                        c if is_harsh(c) => self.harsh = months,
                         _ => {}
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn remember(&mut self, deed: Command) {
+        let all = self.lately << 4 | (kind_of(deed) as u32 + 1);
+        self.lately = all & ((1 << (4 * AGAIN)) - 1);
+    }
+
+    /// How many of the rival's last deeds were of the same kind.
+    fn seen_lately(&self, deed: Command) -> u64 {
+        if self.of(God::Rival).acted >= IN_MEMORY {
+            return 0;
+        }
+        let kind = kind_of(deed) as u32 + 1;
+        let same = |n: &usize| self.lately >> (4 * n) & 15 == kind;
+        (0..AGAIN).filter(same).count() as u64
+    }
+
+    /// Share of the village that would name this god when something comes. One who does
+    /// nothing and in whom few believe is a tale: only they think of it.
+    fn thinks_of(&self, god: God) -> f64 {
+        let (own, believing) = (self.of(god), self.of(god).believing());
+        let tale = own.acted >= SILENT && believing * (f::FEW as f64) < 1.0;
+        match (own.is_lost(), tale) {
+            (true, _) => 0.0,
+            (_, true) => believing,
+            _ => 1.0,
         }
     }
 
@@ -633,6 +714,9 @@ impl Belief {
             let doubts = 1.0 - other.fear.mean() / WHOLLY / 2.0;
             own.fear.rise(share, part(f::AFRAID) * doubts, why);
             own.trust.fall(share, part(f::FORSAKEN), why);
+            // The other one did not guard them.
+            let other = self.of_mut(god.other());
+            other.trust.fall(share, part(f::UNGUARDED), why);
         }
     }
 
@@ -648,11 +732,13 @@ impl Belief {
             let share = (mourned * HOUSE / heads * named[god as usize]).min(1.0);
             if share > 0.0 {
                 let raised = self.of(god).fear.raised;
-                let lowered = self.of(god).trust.lowered;
+                let lowered = God::ALL.map(|g| self.of(g).trust.lowered);
                 self.sway(god, false, share, 1.0, why);
                 // It is no reason for the village.
-                let own = self.of_mut(god);
-                (own.fear.raised, own.trust.lowered) = (raised, lowered);
+                self.of_mut(god).fear.raised = raised;
+                for (g, was) in God::ALL.into_iter().zip(lowered) {
+                    self.of_mut(g).trust.lowered = was;
+                }
             }
         }
     }
@@ -663,9 +749,6 @@ impl Belief {
         let speaks = |god: God| {
             let g = god as usize;
             let (own, other) = (self.of(god), self.of(god.other()));
-            if own.is_lost() {
-                return 0.0;
-            }
             let (trust, fear) = (own.trust.mean(), own.fear.mean());
             let voice = if seen.good {
                 trust + fear / 4.0
@@ -693,7 +776,7 @@ impl Belief {
                     + f64::from(known[g]) * f64::from(f::KNOWN_FOR)
                     + aimed * f64::from(f::AIMED))
                     / WHOLLY;
-            sum * sum
+            sum * sum * self.thinks_of(god)
         };
         let [you, rival] = God::ALL.map(speaks);
         let both = you + rival;
@@ -717,6 +800,11 @@ fn kind_of_deed(command: Command) -> Option<Kind> {
 /// Favour from people who hold so much together: `worship::worth`.
 fn worth(held: f64, rate: i64) -> i64 {
     rate * (held as i64 * 10).isqrt() / 100
+}
+
+/// What it sends once in many years.
+fn is_harsh(command: Command) -> bool {
+    harms(command) && !matches!(command, Command::Strike { .. })
 }
 
 fn harms(command: Command) -> bool {
@@ -744,6 +832,32 @@ impl Counts {
         let old_enough = |born: i32| self.months() - born >= TALKS_AT;
         let souls = self.homes.iter().flat_map(|h| &h.souls);
         souls.filter(|s| old_enough(s.born)).count() as f64
+    }
+
+    /// Share of the people who would rather live elsewhere for fear of a god, and what
+    /// it did within the last year: `migration::dread`.
+    pub(super) fn dread(&self) -> Option<(f64, EventId)> {
+        let belief = self.belief.as_ref()?;
+        let of = |god: God| {
+            let own = belief.of(god);
+            let deed = self.log.get(own.fear.raised)?;
+            let blamed = matches!(
+                deed.told,
+                Told::Credited {
+                    verdict: Verdict::Blame,
+                    ..
+                }
+            );
+            if !blamed || self.tick - deed.tick() > m::DREADS_FOR {
+                return None;
+            }
+            let (trust, fear) = (own.trust, own.fear);
+            let apart = trust.spread().hypot(fear.spread()).max(1.0);
+            let more = below((fear.mean() - trust.mean()) / apart);
+            Some((fear.at_least(m::DREADS).min(more), fear.raised))
+        };
+        let both = God::ALL.into_iter().filter_map(of);
+        both.max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     // ---- who did it --------------------------------------------------------
@@ -775,7 +889,8 @@ impl Counts {
     /// Share of the village that names each god.
     fn who_did_it(&self, belief: &Belief, seen: &Happening) -> [f64; 2] {
         let mut dice = self.dice(&format!("who did {} {}", seen.what, seen.kind as u8));
-        if dice.unit() >= belief.wonders(seen.good, seen.odd) {
+        let known = God::ALL.map(|god| belief.thinks_of(god));
+        if dice.unit() >= belief.wonders(seen.good, seen.odd) * known[0].max(known[1]) {
             return [0.0; 2];
         }
         let [you, rival] = belief.named(seen, self.prayed_lately(belief, seen));
@@ -860,7 +975,8 @@ impl Counts {
         } else {
             own.blamed = own.blamed.saturating_add(u8::from(everybody));
         }
-        if everybody {
+        // Of two gods only the one they hold with most tells them how to live.
+        if everybody && belief.foremost() == god {
             let lesson = match verdict {
                 Verdict::Thanks => Lesson::Blessed,
                 Verdict::Blame => Lesson::Dreaded,
@@ -933,6 +1049,29 @@ impl Counts {
         for god in self.belief.iter_mut().flat_map(|b| &mut b.gods) {
             for mood in [&mut god.trust, &mut god.fear] {
                 mood.mix(share, STRANGERS / 2.0, STRANGERS / 12f64.sqrt());
+            }
+        }
+    }
+
+    /// What somebody takes along who goes to another village.
+    pub(super) fn creed(&self) -> Option<Creed> {
+        let belief = self.belief.as_ref()?;
+        let of_god = |god| {
+            let own = belief.of(god);
+            (Feeling::ALL.map(|f| *own.mood(f)), own.is_lost())
+        };
+        Some(Creed {
+            gods: God::ALL.map(of_god),
+        })
+    }
+
+    /// So many came from another village with what is held there.
+    pub(super) fn listen_to(&mut self, creed: &Creed, heads: usize) {
+        let share = heads as f64 / self.heads().max(1) as f64;
+        let gods = self.belief.iter_mut().flat_map(|b| &mut b.gods);
+        for (own, (theirs, _)) in gods.zip(&creed.gods) {
+            for (mood, held) in [&mut own.trust, &mut own.fear].into_iter().zip(theirs) {
+                mood.mix(share, held.mean(), held.spread());
             }
         }
     }
@@ -1550,7 +1689,15 @@ impl Counts {
         if own.is_lost() || self.homes.is_empty() || i64::from(own.hand) < price(&RIVALS_LEAST) {
             return false;
         }
+        // With hardly anybody left to win and a shrine of its own it does a deed a year.
+        let unopposed = belief.of(God::You).believing() * (r::OPPOSED as f64) < 1.0;
+        let honoured = |s: &Shrine| s.god == God::Rival && s.stage == Stage::Standing;
+        let content = unopposed && own.believing() >= 0.5 && belief.shrines.iter().any(honoured);
+        if content && own.acted < 12 {
+            return false;
+        }
         let character = Character::of(self.seed);
+        let cruel = character.is_cruel();
         let mut dice = self.dice(if early { "rival, early" } else { "rival" });
         let you = belief.of(God::You);
         let asked = own.prayed == 0 && !early;
@@ -1576,11 +1723,12 @@ impl Counts {
         let (to_please, to_harm) = (stirs(to_please), stirs(to_harm));
         let losing = own.believing() < you.believing();
         let mut reserve = if losing { 0 } else { character.reserve };
-        let saves = !asked && own.prayed < STILL_PRAYED_TO;
+        let saves = !cruel && !asked && own.prayed < STILL_PRAYED_TO;
         if saves {
             reserve = reserve.max(r::FOR_A_PRAYER);
         }
-        let taken = early || losing && saves;
+        let rich = i64::from(own.hand) >= r::RICH;
+        let taken = !rich && (early || losing && saves);
         let brought = if early { belief.brought } else { 0 };
         let held = i64::from(own.hand) - i64::from(brought);
         let mut wants = self.look_round(belief, &character, asked, &mut dice);
@@ -1591,25 +1739,33 @@ impl Counts {
             let costs = price(&want.command);
             (urgent || if bad { to_harm } else { to_please })
                 && (!taken || bad)
-                && (!bad || costs * r::PLENTY <= held)
+                && (!bad || cruel || costs * r::PLENTY <= held)
                 && costs > 0
                 && costs <= held - spare
         });
+        // Who would rather be dreaded gives only to those who pray.
+        if cruel && !asked && wants.iter().any(|w| harms(w.command)) {
+            wants.retain(|w| harms(w.command));
+        }
         for first in [Why::Prayer, Why::Answer] {
             if wants.iter().any(|w| w.why == first) {
                 wants.retain(|w| w.why == first);
                 break;
             }
         }
-        let last = usize::from(belief.last);
-        let weight = |w: &Want| {
-            let again = kind_of(w.command) == last;
-            u64::from(w.score) * character.taste(w.command) * if again { 1 } else { AGAIN }
-        };
-        let total: u64 = wants.iter().map(weight).sum();
+        // The same again is less of a wonder, the more so the oftener they saw it.
+        let weights: Vec<u64> = wants
+            .iter()
+            .map(|w| {
+                let seen = 1 + belief.seen_lately(w.command);
+                let weight = u64::from(w.score) * character.taste(w.command) * 1000;
+                let seldom = cruel && !harms(w.command);
+                weight / (seen * seen) / if seldom { r::SELDOM } else { 1 }
+            })
+            .collect();
+        let total: u64 = weights.iter().sum();
         let mut drawn = (dice.unit() * total as f64) as u64;
-        for want in wants {
-            let weight = weight(&want);
+        for (want, weight) in wants.into_iter().zip(weights) {
             if drawn >= weight {
                 drawn -= weight;
                 continue;
@@ -1617,10 +1773,10 @@ impl Counts {
             if self.act(God::Rival, want.command, &want.causes)
                 && let Some(belief) = &mut self.belief
             {
-                belief.last = kind_of(want.command) as u8;
+                belief.remember(want.command);
                 match want.command {
                     Command::GiftGrain { .. } => belief.relieved = 0,
-                    Command::Drought { .. } | Command::Cold { .. } => belief.harsh = 0,
+                    c if is_harsh(c) => belief.harsh = 0,
                     _ => {}
                 }
             }
@@ -1645,7 +1801,8 @@ impl Counts {
         let short = self.homes.iter().filter(|h| h.short).count();
         let band = self.market.band;
         let in_want = short * 15 > homes;
-        let presents = self.presents(own, character);
+        let presents = self.presents(belief, character, asked);
+        let open = self.an_idea(dice);
         let mut want = |command, score, why, causes: &[EventId]| {
             wants.push(Want {
                 command,
@@ -1659,7 +1816,13 @@ impl Counts {
             let why = Why::Prayer;
             match trouble {
                 Some(store) if band != StoreBand::Ample => {
+                    // Bread, or what buys it, or what lets more of it grow.
                     want(self.bread(own), 600, why, &[store]);
+                    for present in &presents {
+                        if !matches!(present, Command::GiftGrain { .. }) {
+                            want(*present, 600, why, &[store]);
+                        }
+                    }
                 }
                 Some(dry) => want(Command::Rain { mm: 40 }, 600, why, &[dry]),
                 None => match self.wish() {
@@ -1669,11 +1832,11 @@ impl Counts {
                     Some(Wish::Bread) => want(self.bread(own), 600, why, &[self.origin]),
                     Some(Wish::Silver) => {
                         let burnt = self.works.burnt.first().map(|b| b.event);
-                        want(presents[1], 600, why, &[burnt.unwrap_or(self.origin)]);
+                        want(presents[0], 600, why, &[burnt.unwrap_or(self.origin)]);
                     }
                     None => {
-                        for present in presents {
-                            want(present, 400, why, &[moods[1]]);
+                        for present in presents.iter().chain(&open) {
+                            want(*present, 400, why, &[moods[1]]);
                         }
                     }
                 },
@@ -1726,19 +1889,32 @@ impl Counts {
             );
         }
         let answers = you.acted <= 2 && you.acted > 0 && own.acted >= you.acted;
-        let losing = own.believing() < you.believing();
         let rich = i64::from(own.hand) >= r::RICH;
         let left_alone = own.prayed >= STILL_PRAYED_TO;
         if answers && left_alone {
-            for present in presents {
-                want(present, 500 + character.kindness / 4, Why::Answer, &moods);
+            for present in &presents {
+                let score = 500 + character.kindness / 4;
+                want(*present, score, Why::Answer, &moods);
+            }
+        }
+        // What the player is thanked for it can do as well.
+        if answers && let Some((deed, command)) = self.last_of_the_player() {
+            let thanked = matches!(
+                command,
+                Command::Rain { .. }
+                    | Command::OpenStores { .. }
+                    | Command::Settlers { .. }
+                    | Command::Fair { .. }
+            );
+            if thanked {
+                want(command.bounded(), 500, Why::Answer, &[deed]);
             }
         }
         let weak = you.believing() < 0.5;
         let score = if weak { 450 } else { 150 };
-        if (rich && !losing) || left_alone {
-            for present in presents {
-                want(present, score, Why::Other, &moods);
+        if rich || left_alone {
+            for present in &presents {
+                want(*present, score, Why::Other, &moods);
             }
         }
         let plots = i64::from(self.land.home_plots) - homes as i64;
@@ -1747,23 +1923,20 @@ impl Counts {
             let settlers = Command::Settlers { households: 1 };
             want(settlers, score / 2, Why::Other, &moods);
         }
-        if self.builds() && self.works.idea.is_none() && self.works.under_way().is_none() {
-            let open: Vec<WorkKind> = WorkKind::ALL
-                .into_iter()
-                .filter(|k| self.can_have(*k))
-                .collect();
-            // Whom they listen to in some house.
-            let house = &self.homes[dice.below(homes)].souls;
-            let grown = house.iter().find(|s| s.trade.works());
-            if let (Some(soul), false) = (grown, open.is_empty()) {
-                let work = *dice.pick(&open);
-                let person = PersonId(soul.id);
-                want(Command::Inspire { person, work }, score, Why::Other, &moods);
-            }
+        if let Some(inspire) = open {
+            want(inspire, score, Why::Other, &moods);
         }
-        // It frightens those who follow the player and do not hold with it yet.
-        let followers = you.trust.at_least(BELIEVES) * (1.0 - own.believing());
-        let at_ease = band == StoreBand::Ample && heads >= r::FRIGHTENED as i64;
+        // It frightens those who follow the player and do not hold with it yet, and a
+        // cruel one all who do not dread it.
+        let cruel = character.is_cruel();
+        let followers = if cruel {
+            1.0 - own.fear.at_least(r::DREAD)
+        } else {
+            you.trust.at_least(BELIEVES) * (1.0 - own.believing())
+        };
+        let full = band == StoreBand::Ample;
+        let fed = full || cruel && band == StoreBand::Low;
+        let at_ease = fed && heads >= r::FRIGHTENED as i64;
         if at_ease && !self.rebuilds() && followers >= 0.2 {
             let cruelty = f64::from(1000 - character.kindness);
             let (why, answering) = if answers {
@@ -1774,11 +1947,12 @@ impl Counts {
             let score = (cruelty * (0.5 + followers / 2.0)) as u32 + answering;
             let at = Mark::Home(dice.below(homes) as u32);
             want(Command::Strike { at }, score, why, &moods[..1]);
-            if heads >= r::FEVERED as i64 {
+            let old = self.tick >= Tick::from(BETWEEN_HARSH_YEARS) * MONTH;
+            let harsh = belief.harsh >= BETWEEN_HARSH_YEARS && full && old;
+            if harsh && heads >= r::FEVERED as i64 {
                 want(Command::Fever { severity: 1 }, score, why, &moods[..1]);
             }
-            let old = self.tick >= Tick::from(BETWEEN_HARSH_YEARS) * MONTH;
-            if belief.harsh >= BETWEEN_HARSH_YEARS && self.sky.held.is_empty() && old {
+            if harsh && self.sky.held.is_empty() {
                 want(Command::Drought { years: 1 }, score, why, &moods[..1]);
                 want(Command::Cold { years: 1 }, score, why, &moods[..1]);
             }
@@ -1795,15 +1969,63 @@ impl Counts {
         Command::GiftGrain { tons: tons as u32 }
     }
 
+    /// What the player did last, if that is no older than the rival would answer.
+    fn last_of_the_player(&self) -> Option<(EventId, Command)> {
+        let lately = self.log.entries().iter().enumerate().rev();
+        let mut lately = lately.take_while(|(_, e)| self.tick - e.tick() <= 2 * MONTH);
+        lately.find_map(|(n, e)| match e.told {
+            Told::Deed {
+                god: God::You,
+                command,
+            } => Some((EventId(n as u32), command)),
+            _ => None,
+        })
+    }
+
+    /// `rival::inspire`: an idea for somebody, where nobody has one and nothing is being
+    /// built.
+    fn an_idea(&self, dice: &mut Dice) -> Option<Command> {
+        if !self.builds() || self.works.idea.is_some() || self.works.under_way().is_some() {
+            return None;
+        }
+        let open: Vec<WorkKind> = WorkKind::ALL
+            .into_iter()
+            .filter(|k| self.can_have(*k))
+            .collect();
+        // Whom they listen to in some house.
+        let house = &self.homes[dice.below(self.homes.len())].souls;
+        let grown = house.iter().find(|s| s.trade.works())?;
+        let person = PersonId(grown.id);
+        (!open.is_empty()).then(|| Command::Inspire {
+            person,
+            work: *dice.pick(&open),
+        })
+    }
+
     /// `rival::presents`.
-    fn presents(&self, own: &OfGod, character: &Character) -> [Command; 2] {
+    fn presents(&self, belief: &Belief, character: &Character, asked: bool) -> Vec<Command> {
+        let own = belief.of(God::Rival);
         let spends = i64::from(own.hand) * character.openhanded / 1000;
         let spends = spends.max(r::LEAST_GIFT);
         let most_grain = r::MOST_GRAIN.max(self.need * r::PRESENT_DAYS / 1_000_000);
         let most_silver = r::MOST_SILVER.max(self.heads() * r::SILVER_EACH);
         let tons = (spends / r::FAVOUR_PER_TONNE).min(most_grain) as u32;
         let pounds = (spends * r::POUNDS_PER_FAVOUR).min(most_silver) as u32;
-        [Command::GiftGrain { tons }, Command::GiftMoney { pounds }]
+        let mut presents = vec![Command::GiftMoney { pounds }];
+        let full = self.market.band == StoreBand::Ample;
+        // Nobody marvels at grain in a full store, unless they have just prayed.
+        if !full || asked {
+            presents.push(Command::GiftGrain { tons });
+        }
+        let poor = self.homes.iter().any(|h| h.short || h.workless);
+        if poor && full && belief.open_stores == 0 {
+            presents.push(Command::OpenStores { months: 3 });
+        }
+        let dry = matches!(self.waters.soil_band, SoilBand::Dry | SoilBand::Parched);
+        if self.fields.stage == FieldStage::Growing && dry {
+            presents.push(Command::Rain { mm: 40 });
+        }
+        presents
     }
 }
 

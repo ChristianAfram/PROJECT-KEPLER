@@ -227,6 +227,25 @@ impl Default for Choices {
     }
 }
 
+/// The powers that help a village and whose least amount `held` pays for.
+pub(super) fn within_reach(held: i64) -> Vec<&'static str> {
+    let helps = [
+        Kind::Rain,
+        Kind::Grain,
+        Kind::Silver,
+        Kind::Stores,
+        Kind::Fair,
+    ];
+    let paid = |kind: &Kind| {
+        let trial = Trial {
+            power: *kind,
+            amount: kind.limits().min,
+        };
+        price(&trial.command()) <= held
+    };
+    helps.into_iter().filter(paid).map(Kind::noun).collect()
+}
+
 /// The most of a power that `held` favour pays for, and no less than the
 /// smallest there is to have.
 fn affordable(kind: Kind, held: i64) -> u32 {

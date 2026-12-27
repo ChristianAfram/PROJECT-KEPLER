@@ -140,7 +140,7 @@ impl Counts {
     }
 
     fn feel_the_season(&mut self) {
-        let climate = &self.homeland.profile().climate;
+        let climate = &self.climate();
         let mean = f64::from(self.sky.mean_mc) / 1000.0;
         let off = warmth(climate, self.sky.regime);
         if mean >= c::HEAT_C {
@@ -157,7 +157,18 @@ impl Counts {
     }
 
     fn drawn_to(&self, kind: CustomKind, held: &Custom) -> Option<(Form, c::Reasons)> {
-        let lived = || self.customs.memories.iter().filter(|m| m.tick > held.since);
+        let all = &self.customs.memories;
+        // Thanks for the gift that filled the store are the same good year, not another.
+        let year = |m: &Memory| m.tick.div_euclid(YEAR);
+        let refilled = |of: &Memory| {
+            let mut filled = all.iter().filter(|m| m.lesson == Lesson::Refilled);
+            filled.any(|m| year(m) == year(of))
+        };
+        let counts = |m: &&Memory| m.lesson != Lesson::Blessed || !refilled(m);
+        let lived = || {
+            let since = all.iter().filter(|m| m.tick > held.since);
+            since.filter(counts)
+        };
         let weight = |lesson: Lesson, reasons: c::Reasons| {
             let row = reasons.iter().find(|(l, _)| *l == lesson);
             row.map_or(0, |(_, weight)| *weight)
@@ -327,7 +338,7 @@ impl Counts {
                     .min(self.market.treasury / (w::MEND_PENCE * self.scale))
                     .max(0);
                 self.market.treasury -= done * w::MEND_PENCE * self.scale;
-                self.money.spent += done * w::MEND_PENCE * self.scale;
+                self.pay_out(done * w::MEND_PENCE * self.scale);
                 condition += done as i32;
                 *labour -= done * w::MEND_MINUTES * self.scale;
             }
@@ -455,7 +466,7 @@ impl Counts {
             return;
         }
         self.market.treasury -= pence;
-        self.money.spent += pence;
+        self.pay_out(pence);
         let told = Told::Begun {
             work: idea.kind,
             nth: nth as u8,

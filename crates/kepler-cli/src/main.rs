@@ -10,7 +10,9 @@
 //! lock: files are replaced whole.
 
 mod believe;
+mod cities;
 mod compare;
+mod many;
 mod planet;
 mod realm;
 
@@ -28,6 +30,7 @@ use kepler_sim::events::{DeathReason, FoodSource};
 use kepler_sim::gods::{God, Gods};
 use kepler_sim::ledger::Food;
 use kepler_sim::people::Status;
+use kepler_sim::rules::Rules;
 use kepler_sim::save::{
     Archive, Archives, Diff, DiffRow, SaveError, Saved, TRUNK, Timeline, VERSION,
 };
@@ -303,8 +306,9 @@ enum Action {
     Save { to: PathBuf },
     /// Replace the working file with another file.
     Load { from: PathBuf },
-    /// Time a fresh world against gate G5, or many far settlements against gate E1, or
-    /// hold the coarse model against the full one.
+    /// Time a fresh world against gate G5, many far settlements against gate E1 or the
+    /// villages of a planet against gate W3, or hold the coarse model against the full
+    /// one.
     Bench {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=MAX_YEARS))]
         years: i64,
@@ -335,10 +339,44 @@ enum Action {
         /// The first seed of `--keep`, to run them in parts.
         #[arg(long, default_value_t = 1, requires = "keep")]
         from: u32,
-        /// Threads for `--settlements` and `--compare`. The result is the same on any
-        /// number.
+        /// Time the villages that found each other on the planet of `--seed`.
+        #[arg(long, group = "many", conflicts_with = "land")]
+        world: bool,
+        /// Threads for `--settlements`, `--compare` and `--world`. The result is the
+        /// same on any number.
         #[arg(long, default_value_t = 4, requires = "many", value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
+    },
+    /// Let the villages of a planet live, and tell how large they grow and what holds
+    /// them back. Changes no world.
+    Cities {
+        #[arg(long)]
+        seed: u64,
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        years: u32,
+        /// Years from one table to the next.
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(10..=10_000))]
+        every: u32,
+        /// By the rule of moves, which is on trial.
+        #[arg(long)]
+        moves: bool,
+        /// By the rule of goods, which is on trial.
+        #[arg(long)]
+        goods: bool,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=256))]
+        threads: u32,
+    },
+    /// Make up a planet from a seed: its main numbers, and a map of it. Changes no
+    /// world.
+    Planet {
+        #[arg(long)]
+        seed: u64,
+        /// Write a map to this file, as a PPM picture.
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print the numbers as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -471,7 +509,9 @@ fn execute(cli: &Cli) -> Result<Report, String> {
         | Action::Why { .. }
         | Action::Road { .. }
         | Action::Diff { .. }
-        | Action::Bench { .. } => None,
+        | Action::Bench { .. }
+        | Action::Cities { .. }
+        | Action::Planet { .. } => None,
     };
     let text = match &cli.action {
         Action::New {
@@ -634,8 +674,12 @@ fn execute(cli: &Cli) -> Result<Report, String> {
             keep,
             villages,
             from,
+            world,
             threads,
         } => {
+            if *world {
+                return many::world(*years, *seed, *threads, *gods);
+            }
             if let (Some(seeds), Some(keep)) = (compare, keep) {
                 let large = i64::from(*villages);
                 return Ok(compare::weighed(
@@ -649,13 +693,26 @@ fn execute(cli: &Cli) -> Result<Report, String> {
                 });
             }
             return Ok(match (settlements, land) {
-                (Some(settlements), _) => {
-                    planet::bench(*settlements, *years, *seed, *threads, *gods)
-                }
+                (Some(settlements), _) => many::bench(*settlements, *years, *seed, *threads, *gods),
                 (None, Lands::One(land)) => bench(*years, *seed, *land),
                 (None, Lands::All) => realm::bench(*years, *seed),
             });
         }
+        Action::Cities {
+            seed,
+            years,
+            every,
+            moves,
+            goods,
+            threads,
+        } => {
+            let rules = Rules {
+                moves: *moves,
+                goods: *goods,
+            };
+            cities::show(*seed, *years, *every, rules, *threads as usize)?
+        }
+        Action::Planet { seed, map, json } => planet::show(*seed, map.as_deref(), *json)?,
     };
     Ok(Report { text, passed: true })
 }
@@ -721,6 +778,7 @@ fn explain(error: SaveError, path: &Path) -> String {
             format!("{path} has save version {found}, but this build reads version {VERSION}")
         }
         SaveError::Corrupt => format!("{path} is damaged"),
+        SaveError::VersionOfMany { .. } | SaveError::AnotherPlanet => format!("{path}: {error}"),
         SaveError::OlderRules => format!("{path}: {error}"),
         SaveError::NoSuchBranch(name) => {
             format!("{path} has no branch named '{}'", name.escape_debug())

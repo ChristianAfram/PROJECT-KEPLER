@@ -4,6 +4,8 @@
 //! smaller ids than their effect, so the graph is acyclic by construction.
 //! Only the weather, the player and the founding itself may have no cause.
 
+pub(crate) mod old;
+
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Tick;
@@ -71,7 +73,7 @@ pub enum DeathReason {
     Fever,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LeaveReason {
     Hunger,
     NoWork,
@@ -661,8 +663,9 @@ impl EventLog {
                 unique.push(*cause);
             }
         }
+        let elsewhere = || matches!(&kind, EventKind::Counted(t) if t.elsewhere().is_some());
         assert!(
-            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some(),
+            !unique.is_empty() || kind.may_be_root() || kind.far_cause().is_some() || elsewhere(),
             "{kind:?} at {tick} has no cause"
         );
         let event = Event {

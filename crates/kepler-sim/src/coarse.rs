@@ -23,26 +23,39 @@
 pub mod belief;
 mod folk;
 pub mod food;
+pub mod found;
+pub mod goods;
 mod homes;
+mod keep;
 pub mod log;
 pub mod look;
+pub mod moves;
 mod numbers;
 pub mod sky;
+pub mod trade;
 mod wards;
 mod ways;
+pub(crate) mod wed;
 pub mod weigh;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use self::goods::Wares;
+use self::trade::Loads;
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
 use crate::customs::Customs;
 use crate::dice::Dice;
 use crate::events::{DeathReason, Event, EventKind};
+use crate::homeland::Climate;
 use crate::homeland::{Drinks, Homeland};
-use crate::ids::{EventId, PersonId};
+use crate::ids::{EventId, PersonId, Who};
 use crate::ledger::{Food, Money, Water};
+use crate::locale::Locale;
 use crate::people::{HouseholdStatus, Occupation, Sex};
+use crate::rules::Rules;
 use crate::works::{WorkKind, Works};
 use crate::world::{Land, StateHash, World};
 use belief::Belief;
@@ -50,7 +63,7 @@ use food::{Fields, FoodBook, Market, MoneyBook, Stock};
 pub use homes::Hearths;
 use log::{Log, Told};
 pub use numbers::works::Lived;
-use sky::{Day, Sky, Waters};
+use sky::{Day, Ground, Sky, Waters};
 
 /// Those who work, first the four who fill the common store.
 const TRADES: [Occupation; 6] = [
@@ -150,6 +163,12 @@ impl Soul {
     fn was_seen(&self) -> bool {
         self.id < UNSEEN
     }
+
+    /// Whose surname they bear: the father's, else the mother's, else one of their own.
+    fn elder(&self) -> u32 {
+        let elders = [self.father, self.mother];
+        elders.into_iter().find(|n| *n != NOBODY).unwrap_or(self.id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +247,11 @@ pub struct Heads {
     pub away_died: i64,
     /// Gone for good.
     pub away_lost: i64,
+    /// Went to found another settlement.
+    pub founders: i64,
+    /// Went to live in another, and came from one.
+    pub sent: i64,
+    pub received: i64,
 }
 
 /// What is told once a year.
@@ -299,6 +323,8 @@ struct Fates {
     ended: Vec<(u32, Tick)>,
     /// Away for longer than anybody comes back from.
     lost: Vec<Gone>,
+    /// Went to live in another settlement: who, when, and in what land.
+    moved: Vec<(u32, Tick, Homeland)>,
 }
 
 impl Fates {
@@ -345,6 +371,10 @@ pub struct Counts {
     since: Tick,
     /// How many were born or came since, which numbers them.
     numbered: u32,
+    /// Nameless people beyond the land, of whom strangers come.
+    nameless: i64,
+    /// Who came from other settlements and lives, by number.
+    incomers: BTreeMap<u32, wed::Incomer>,
     fates: Fates,
 
     /// By trade, what each worked today for the common store and at their own craft,
@@ -357,6 +387,16 @@ pub struct Counts {
     hands: [i64; 6],
     of_trade: [i64; 6],
 
+    #[serde(skip)]
+    pub(crate) loads: Loads,
+    #[serde(skip)]
+    pub(crate) wares: Wares,
+    /// Those of the whole planet, which hashes them.
+    #[serde(skip)]
+    pub(crate) rules: Rules,
+    /// As in [`World::locale`].
+    #[serde(skip)]
+    locale: Option<Locale>,
     /// What they believe, in a world with gods. Not part of the state of others, so
     /// it is hashed apart.
     #[serde(skip)]
@@ -382,7 +422,8 @@ impl Counts {
     pub fn of(world: &World) -> Self {
         assert_eq!(world.tick % DAY, 0, "a settlement is counted at midnight");
         let mut log = Log::default();
-        let land = log.push(0, Told::Land, &[]);
+        let founded = world.events.get(EventId(0)).map_or(0, |e| e.tick);
+        let land = log.push(founded, Told::Land, &[]);
         let residents = world.residents.len() as u32;
         let homes = world.resident_households().count() as u32;
         let taken = Told::TakenOver { residents, homes };
@@ -511,12 +552,18 @@ impl Counts {
             flooded: false,
             since: world.tick,
             numbered: 0,
+            nameless: world.census.hinterland_pool(),
+            incomers: BTreeMap::new(),
             fates: Fates::default(),
             hours: [[0; 2]; 6],
             site_minutes: 0,
             need: 0,
             hands: [0; 6],
             of_trade: [0; 6],
+            loads: Loads::default(),
+            wares: Wares::default(),
+            rules: Rules::default(),
+            locale: world.locale,
             belief: None,
             keep: None,
             scale: 1,
@@ -568,11 +615,29 @@ impl Counts {
 
     // ---- reading -----------------------------------------------------------
 
+    pub(crate) fn locale(&self) -> Option<Locale> {
+        self.locale
+    }
+
     pub fn heads(&self) -> i64 {
         self.homes
             .iter()
             .map(|h| h.weight * h.souls.len() as i64)
             .sum()
+    }
+
+    /// Who somebody is who came from another settlement.
+    pub(crate) fn incomer(&self, number: u32) -> Option<Who> {
+        self.incomers.get(&number).map(|i| i.who)
+    }
+
+    pub(crate) fn incomers(&self) -> impl Iterator<Item = (u32, Who)> {
+        self.incomers.iter().map(|(n, i)| (*n, i.who))
+    }
+
+    /// Who lives here, by number.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> {
+        self.homes.iter().flat_map(|h| &h.souls).map(|s| s.id)
     }
 
     fn heads_away(&self) -> i64 {
@@ -605,7 +670,9 @@ impl Counts {
     fn money_here(&self) -> i64 {
         let purses = self.homes.iter().map(|h| h.weight * h.purse);
         let away = self.away.iter().map(|g| g.weight * g.purse);
-        self.market.treasury + self.owed.money + purses.chain(away).sum::<i64>()
+        let wares = self.wares.orders + self.wares.till;
+        let common = self.market.treasury + self.owed.money + wares;
+        common + purses.chain(away).sum::<i64>()
     }
 
     /// Violations of law 3. Empty when healthy.
@@ -615,12 +682,21 @@ impl Counts {
             ("food", self.food_here() - self.food.held()),
             (
                 "money",
-                self.money_here() - self.money.opening - self.money.earned + self.money.spent,
+                self.money_here() - self.money.opening - self.money.earned
+                    + self.money.spent
+                    + self.money.founders
+                    + self.money.sent
+                    - self.money.received,
             ),
             ("water", self.waters.error()),
             (
                 "people",
-                self.heads() - c.opening - c.born - c.came - c.returned + c.died + c.left,
+                self.heads() - c.opening - c.born - c.came - c.returned
+                    + c.died
+                    + c.left
+                    + c.founders
+                    + c.sent
+                    - c.received,
             ),
             (
                 "people away",
@@ -645,8 +721,17 @@ impl Counts {
     /// Hash of the complete state, history included.
     pub fn hash(&self) -> StateHash {
         let mut bytes = postcard::to_stdvec(self).expect("state serialises");
+        if let Some(locale) = &self.locale {
+            bytes = postcard::to_extend(locale, bytes).expect("state serialises");
+        }
         if let Some(belief) = &self.belief {
             bytes = postcard::to_extend(belief, bytes).expect("state serialises");
+        }
+        if self.loads != Loads::default() {
+            bytes = postcard::to_extend(&self.loads, bytes).expect("state serialises");
+        }
+        if self.wares != Wares::default() {
+            bytes = postcard::to_extend(&self.wares, bytes).expect("state serialises");
         }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
@@ -719,11 +804,17 @@ impl Counts {
         next_number(&mut self.numbered)
     }
 
+    fn climate(&self) -> Climate {
+        let usual = self.homeland.profile().climate;
+        self.locale.map_or(usual, |l| l.climate(&usual))
+    }
+
     fn day(&mut self, gains: &crate::works::Gains, hearths: &mut Hearths) {
         let profile = self.homeland.profile();
-        let climate = &profile.climate;
+        let climate = &self.climate();
+        let sky = self.locale.map_or(self.seed, |l| l.sky);
         let start = self.tick;
-        if let Some((regime, command)) = self.sky.turn(climate, self.seed, start) {
+        if let Some((regime, command)) = self.sky.turn(climate, sky, start) {
             self.sky.regime = regime;
             let because = command.map(|c| match c.0 ^ sky::HERE {
                 here if here < sky::HERE => EventId(here),
@@ -735,7 +826,7 @@ impl Counts {
                 self.live_through(Lived::Cold, self.sky.regime_event, wards::Of::All);
             }
         }
-        let day = Day::draw(climate, self.seed, start, self.sky.regime);
+        let day = Day::draw(climate, sky, start, self.sky.regime);
         self.tick += DAY;
         let sent = self.belief.as_mut().map(|b| std::mem::take(&mut b.rain_mm));
         let rain_um = day.rain_um + i64::from(sent.unwrap_or(0)) * 1000;
@@ -750,8 +841,13 @@ impl Counts {
         } else {
             0.0
         };
+        let ground = Ground {
+            profile,
+            land: &self.land,
+            water: self.locale.map_or(1.0, |l| l.water),
+        };
         self.waters
-            .pass(profile, &self.land, &self.sky, self.tick, rain_um, watered);
+            .pass(&ground, &self.sky, self.tick, rain_um, watered);
         let was = self.waters.soil_band;
         let (_, river) = self.waters.turn();
         self.notice_ground(was, river);
@@ -823,6 +919,16 @@ impl Counts {
     }
 
     // ---- plumbing ----------------------------------------------------------
+
+    /// Numbers go on from those given before somebody looked, so that nobody ever gets
+    /// that of another.
+    pub(crate) fn number_from(&mut self, given: u32) {
+        self.numbered = given;
+    }
+
+    pub(crate) fn numbers_given(&self) -> u32 {
+        self.numbered
+    }
 
     fn tell(&mut self, told: Told, because: &[EventId]) -> EventId {
         self.log.push(self.tick, told, because)
