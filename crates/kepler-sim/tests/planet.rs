@@ -12,12 +12,14 @@ use kepler_sim::coarse::Counts;
 use kepler_sim::coarse::log::Told;
 use kepler_sim::continent::Continent;
 use kepler_sim::events::LeaveReason;
+use kepler_sim::gods::WithGods;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::planet::sites::{APART_KM, GOOD, POOR};
 use kepler_sim::planet::sphere::{add, compass, distance_km, dot, lat_lon, scale, sub, unit};
 use kepler_sim::planet::travel::{DOWN, UP};
 use kepler_sim::planet::ways::Grade;
 use kepler_sim::planet::{CellId, Dir, Flow, Planet, RADIUS_KM, Site, Sphere, Wet, ground};
+use kepler_sim::rules::Rules;
 use kepler_sim::settlements::{Life, Settlement};
 use kepler_sim::world::StoreBand;
 
@@ -712,7 +714,13 @@ fn runs() -> &'static [Run] {
 
 /// What becomes of one continent, and what is wrong with its foundings and loads.
 fn found_villages(seed: u64) -> Run {
-    let mut land = Continent::new(Planet::new(seed)).expect("room for four villages");
+    // The rule of bonds is on trial, and the gates must hold with it too.
+    let rules = Rules {
+        bonds: std::env::var("KEPLER_BONDS").is_ok_and(|s| s == "on"),
+        ..Rules::default()
+    };
+    let land = Continent::by(Planet::new(seed), WithGods::Off, rules);
+    let mut land = land.expect("room for four villages");
     let (mut lived, mut hungry) = (Vec::new(), [Hungry::default(); 2]);
     for _ in 0..W2_YEARS {
         land.advance_years(1, 1);
