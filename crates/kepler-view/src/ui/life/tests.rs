@@ -10,10 +10,13 @@ use bevy::text::TextPlugin;
 use bevy::ui_widgets::{Activate, Button, ButtonPlugin, TextInputPlugin};
 use bevy::window::{Ime, PrimaryWindow, WindowPlugin};
 use kepler_sim::clock::{DAY, YEAR};
-use kepler_sim::life::{Choice, Evening, Open, Standing};
+use kepler_sim::events::Reason;
+use kepler_sim::life::{Choice, Evening, Met, OfHouse, Open, Relation, Standing};
+use kepler_sim::people::{Occupation, Sex};
 use kepler_sim::{Bonds, Sim, WithMyths};
 
 use super::view::LifeRoot;
+use super::words::Names;
 use super::*;
 use crate::bridge::worlds::Worlds;
 use crate::bridge::{BridgePlugin, install};
@@ -469,6 +472,7 @@ fn courting_is_never_offered_to_or_by_anybody_under_18() {
             free_at: 0,
             until: 180,
             beside: Vec::new(),
+            standing: None,
             open: vec![open(Choice::Court(other)), open(Choice::Refuse(other))],
         };
         words::open_with(world, &evening, me, other).len()
@@ -494,4 +498,199 @@ fn a_long_sentence_breaks_in_even_lines() {
     assert!(lines.iter().all(|l| *l > 30 && *l <= 64), "{lines:?}");
     assert_eq!(words::balanced(long).replace('\n', " "), long);
     assert_eq!(words::balanced("She died."), "She died.");
+}
+
+/// What must not be said of anybody young, nor to them.
+const AS_OF_COURTING: [&str; 10] = [
+    "like", "fond", "love", "heart", "marr", "promised", "court", "warm", "distance", "care for",
+];
+
+#[test]
+fn whoever_is_under_18_is_named_as_what_they_are() {
+    use Reason::*;
+    let sim = village();
+    let mut world = sim.world().clone();
+    for person in &mut world.people {
+        person.born = world.tick - 15 * YEAR;
+    }
+    let relations = [
+        Relation::Partner,
+        Relation::Parent,
+        Relation::Child,
+        Relation::Sibling,
+        Relation::Kin,
+        Relation::Love,
+        Relation::Friend,
+        Relation::Grudge,
+        Relation::Liked,
+        Relation::Disliked,
+        Relation::Known,
+        Relation::Stranger,
+    ];
+    let reasons = [
+        Unmoved,
+        Stranger,
+        LarderLow,
+        LarderFull,
+        Gain,
+        TakesWork,
+        Grief,
+        Newborn,
+        Helped,
+        TurnedThemAway,
+        Old,
+        Young,
+        Feud,
+        Likes,
+        Dislikes,
+        LovesAnother,
+        Proud,
+        Generous,
+        NoRoom,
+        Regarded,
+        LittleRegard,
+        AskedAgain,
+        Restless,
+        Trouble,
+        Refused,
+        Promised,
+        TooStubborn,
+        HouseStays,
+    ];
+    let clean = |words: &str| {
+        let lower = words.to_lowercase();
+        for no in AS_OF_COURTING {
+            assert!(!lower.contains(no), "{words}");
+        }
+    };
+    let names = Names { world: &world };
+    let trades = [Occupation::Farmer, Occupation::Child, Occupation::Crafter];
+    for &person in &world.residents {
+        for is in relations {
+            for trade in trades {
+                let house = OfHouse {
+                    parent: Some((Sex::Male, Occupation::Farmer)),
+                    next_door: trade == Occupation::Child,
+                };
+                for child in [Some(house), None] {
+                    let met = Met {
+                        id: person,
+                        name: world.person(person).name(),
+                        age: 15,
+                        trade,
+                        married: true,
+                        is,
+                        feud: false,
+                        in_need: false,
+                        lately: Vec::new(),
+                        toward: None,
+                        child,
+                    };
+                    let (line, known) = words::about(&world, &met, 30);
+                    assert!(line.starts_with("15, "), "{line}");
+                    clean(&line);
+                    known.iter().for_each(|k| clean(k));
+                }
+            }
+        }
+        for reason in reasons {
+            clean(&names.why(person, Choice::Trade(Occupation::Farmer), reason));
+        }
+    }
+    // As it is said of a farmer's child who learns the trade at home.
+    let person = world.residents[0];
+    let met = |trade| Met {
+        id: person,
+        name: "Ada Holm".into(),
+        age: 15,
+        trade,
+        married: false,
+        is: Relation::Liked,
+        feud: false,
+        in_need: false,
+        lately: Vec::new(),
+        toward: None,
+        child: Some(OfHouse {
+            parent: Some((Sex::Male, Occupation::Farmer)),
+            next_door: true,
+        }),
+    };
+    let learns = words::about(&world, &met(Occupation::Farmer), 30).0;
+    assert!(learns.contains("learns to farm with"), "{learns}");
+    let home = words::about(&world, &met(Occupation::Child), 30).0;
+    assert!(
+        home.contains("farmer's") && home.contains("from next door"),
+        "{home}"
+    );
+}
+
+#[test]
+fn everybody_beside_opens_something_and_stories_tell_themselves_apart() {
+    // Old enough a village to have stories to tell apart.
+    let mut sim = village();
+    sim.advance(8 * YEAR);
+    let mut app = game(sim);
+    let who = somebody(world(&app));
+    take_up(&mut app, who);
+    let mut stories = 0;
+    let evening = kepler_sim::life::evening(world(&app)).expect("an evening");
+    // Everybody a click or a key can reach, shown in the bar or not.
+    let all: Vec<PersonId> = [who]
+        .into_iter()
+        .chain(evening.beside.iter().map(|m| m.id))
+        .collect();
+    for person in all {
+        app.world_mut()
+            .resource_mut::<Life>()
+            .wanted
+            .push(Do::Person(person));
+        steps(&mut app, 3);
+        let panel = page::page(life(&app), world(&app)).panel.expect("opens");
+        assert!(!panel.rows.is_empty() || panel.said.is_some(), "{panel:?}");
+        // One story alone stands among the rest, and says whom it is told.
+        for row in &panel.rows {
+            if matches!(row.what, Do::Choose(Choice::Tell { .. }, _)) {
+                told_apart(row.words.split_once(": ").expect("whom").1);
+                stories += 1;
+            }
+        }
+        if !panel
+            .rows
+            .iter()
+            .any(|r| r.what == Do::Group(words::Group::Tales))
+        {
+            continue;
+        }
+        app.world_mut()
+            .resource_mut::<Life>()
+            .wanted
+            .push(Do::Group(words::Group::Tales));
+        steps(&mut app, 3);
+        let mut lines = std::collections::BTreeSet::new();
+        loop {
+            let panel = page::page(life(&app), world(&app)).panel.expect("open");
+            for row in &panel.rows {
+                assert!(!row.words.starts_with("Tell "), "{}", row.words);
+                told_apart(&row.words);
+                stories += 1;
+            }
+            let new = panel.rows.iter().filter(|r| lines.insert(r.words.clone()));
+            let new = new.count();
+            if new == 0 || panel.more == 0 {
+                break;
+            }
+            assert_eq!(new, panel.rows.len(), "two alike: {:?}", panel.rows);
+            app.world_mut().resource_mut::<Life>().wanted.push(Do::More);
+            steps(&mut app, 3);
+        }
+    }
+    assert!(stories > 0, "no story was to be told");
+}
+
+/// A line of the list of stories: never cut, and when it was stands last.
+fn told_apart(line: &str) {
+    assert!(!line.contains('\u{2026}'), "{line}");
+    let when = line.rsplit(", ").next().expect("a when");
+    let dated = when.starts_with("year ") || when == "long ago" || when.ends_with("time");
+    assert!(dated, "{line}");
 }

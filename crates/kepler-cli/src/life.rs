@@ -115,7 +115,7 @@ pub fn evening(world: &World) -> String {
     };
     let _ = writeln!(out, "beside them:");
     for other in &evening.beside {
-        let _ = writeln!(out, "  {}", seen(other));
+        let _ = writeln!(out, "  {}", seen(other, known.who.age));
     }
     let left = (evening.until - evening.free_at) as f64 / HOUR as f64;
     let _ = writeln!(out, "{left:.1} hours are left, for:");
@@ -134,8 +134,23 @@ pub fn evening(world: &World) -> String {
     out
 }
 
-fn seen(other: &Met) -> String {
+/// Of anybody young, or to them, nothing is said that could be read as courting: who
+/// is not family is a neighbour.
+fn seen(other: &Met, mine: i32) -> String {
+    let young = other.age < life::ADULT_FROM || mine < life::ADULT_FROM;
     let relation = match other.is {
+        Relation::Partner
+        | Relation::Love
+        | Relation::Friend
+        | Relation::Grudge
+        | Relation::Liked
+        | Relation::Disliked
+        | Relation::Known
+        | Relation::Stranger
+            if young =>
+        {
+            "a neighbour"
+        }
         Relation::Partner => "married to them",
         Relation::Parent => "their parent",
         Relation::Child => "their child",

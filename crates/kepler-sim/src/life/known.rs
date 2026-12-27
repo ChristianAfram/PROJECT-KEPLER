@@ -2,17 +2,19 @@
 //!
 //! All a front end may show while a life is lived is in [`Known`] and [`Evening`].
 //! They are types of their own and hold no event, no number of anybody's feelings and
-//! nothing that a god sees: not what others feel or are like, what their houses hold,
-//! what they believe, whose doing anything was or whether people were right about it,
-//! nor what any answer will be. What is told of others is what a villager sees or what
-//! the two went through together.
+//! nothing that a god sees: not what others feel for anybody else or are like, what
+//! their houses hold, what they believe, whose doing anything was or whether people
+//! were right about it, nor what any answer will be. What is told of others is what a
+//! villager sees or what the two went through together, and whether somebody they know
+//! is warm to them or keeps their distance, which one notices, and how they are
+//! thought of themselves.
 //!
 //! `approximate`: who stands beside somebody of an evening is drawn from their ties,
 //! their neighbours and luck. Nobody's way over the square is simulated.
 
 use std::cmp::Reverse;
 
-use super::{Choice, will_of};
+use super::{ADULT_FROM, Choice, will_of};
 use crate::clock::{DAY, HOUR, MONTH, Tick};
 use crate::customs::{CustomKind, Form};
 use crate::dice::Dice;
@@ -20,7 +22,7 @@ use crate::events::EventKind;
 use crate::gods::{Feeling, God};
 use crate::ids::PersonId;
 use crate::ledger::{Food, Money};
-use crate::people::{Occupation, Person, Status};
+use crate::people::{Occupation, Person, Sex, Status};
 use crate::systems::{demography, life as acts};
 use crate::tales::{About, TaleId, Telling};
 use crate::ties::{FRIENDS_AT, TieKind};
@@ -58,9 +60,28 @@ pub struct Met {
     /// Whether their house goes short. Only of who is seen: one's own, and those one
     /// stands beside.
     pub in_need: bool,
-    /// What is known of how their house is placed, the thing that says most. Only of
-    /// those of another house that one stands beside.
-    pub lately: Option<Lately>,
+    /// What is known of how their house is placed, what says most first, two things
+    /// at most. Only of those of another house that one stands beside.
+    pub lately: Vec<Lately>,
+    /// What they feel for who looks at them, where one knows them well enough to
+    /// tell. Only of who is seen, and only between two adults.
+    pub toward: Option<Toward>,
+    /// Whose child they are, as anybody can see. Only of those under [`ADULT_FROM`].
+    pub child: Option<OfHouse>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Warm,
+    Cold,
+}
+
+/// A young person, as the village knows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfHouse {
+    /// Their father, or else their mother, who lives with them.
+    pub parent: Option<(Sex, Occupation)>,
+    pub next_door: bool,
 }
 
 /// Something a villager knows of a neighbour's house before asking them for anything.
@@ -183,6 +204,8 @@ pub struct Evening {
     pub free_at: Tick,
     pub until: Tick,
     pub beside: Vec<Met>,
+    /// Whether people here think well of them or little, where they can tell.
+    pub standing: Option<Toward>,
     /// What there is still time for.
     pub open: Vec<Open>,
 }
@@ -281,6 +304,8 @@ pub fn evening(world: &World) -> Option<Evening> {
         free_at,
         until,
         beside: beside.map(|p| met(world, me, p, true)).collect(),
+        standing: acts::standing_of(world, me.id)
+            .map(|good| if good { Toward::Warm } else { Toward::Cold }),
         open: open.filter(|o| free_at + o.minutes <= until).collect(),
     })
 }
@@ -372,6 +397,12 @@ fn next_door(world: &World, me: &Person) -> Vec<u32> {
     homes.collect()
 }
 
+/// What is shown of one who is stood beside.
+#[cfg(test)]
+pub(crate) fn shown_of(world: &World, me: PersonId, other: PersonId) -> Met {
+    met(world, world.person(me), world.person(other), true)
+}
+
 /// `seen`: whether they are there to be looked at.
 fn met(world: &World, me: &Person, other: &Person, seen: bool) -> Met {
     let feud = world.ties.as_ref().is_some_and(|t| {
@@ -387,14 +418,49 @@ fn met(world: &World, me: &Person, other: &Person, seen: bool) -> Met {
         is: relation(world, me, other),
         feud,
         in_need: seen && world.household(other.household).short.is_some(),
-        lately: lately(world, me, other).filter(|_| seen),
+        lately: if seen {
+            lately(world, me, other)
+        } else {
+            Vec::new()
+        },
+        toward: toward(world, me, other).filter(|_| seen),
+        child: of_house(world, me, other),
     }
 }
 
-fn lately(world: &World, me: &Person, other: &Person) -> Option<Lately> {
+fn toward(world: &World, me: &Person, other: &Person) -> Option<Toward> {
+    let grown = |p: &Person| p.age(world.tick) >= ADULT_FROM;
+    if me.id == other.id || !grown(me) || !grown(other) {
+        return None;
+    }
+    let ties = world.ties.as_ref()?;
+    // Whom one has had nothing to do with, one cannot read.
+    ties.get(me.id, other.id)?;
+    let felt = ties.get(other.id, me.id)?.warmth;
+    match felt {
+        _ if felt >= FELT => Some(Toward::Warm),
+        _ if felt <= -FELT => Some(Toward::Cold),
+        _ => None,
+    }
+}
+
+fn of_house(world: &World, me: &Person, other: &Person) -> Option<OfHouse> {
+    if other.age(world.tick) >= ADULT_FROM {
+        return None;
+    }
+    let parents = [other.father, other.mother].into_iter().flatten();
+    let mut parents = parents.map(|p| world.person(p));
+    let parent = parents.find(|p| p.is_resident() && p.household == other.household);
+    Some(OfHouse {
+        parent: parent.map(|p| (p.sex, p.occupation)),
+        next_door: other.household_in(&next_door(world, me)),
+    })
+}
+
+fn lately(world: &World, me: &Person, other: &Person) -> Vec<Lately> {
     let home = other.household;
     if home == me.household {
-        return None;
+        return Vec::new();
     }
     let owed = acts::owed(world, me.id, other.id).map(|(fed, _, at)| {
         if fed {
@@ -403,12 +469,14 @@ fn lately(world: &World, me: &Person, other: &Person) -> Option<Lately> {
             Lately::TurnedAway(at)
         }
     });
-    owed.or_else(|| acts::mourns(world, home).map(|_| Lately::Mourning))
-        .or_else(|| acts::newborn(world, home).map(|_| Lately::Newborn))
-        .or_else(|| {
-            let low = acts::days_of_food(world, home) < acts::LOW_DAYS;
-            low.then_some(Lately::LarderLow)
-        })
+    let low = acts::days_of_food(world, home) < acts::LOW_DAYS;
+    let all = [
+        owed,
+        acts::mourns(world, home).map(|_| Lately::Mourning),
+        acts::newborn(world, home).map(|_| Lately::Newborn),
+        low.then_some(Lately::LarderLow),
+    ];
+    all.into_iter().flatten().take(2).collect()
 }
 
 fn relation(world: &World, me: &Person, other: &Person) -> Relation {

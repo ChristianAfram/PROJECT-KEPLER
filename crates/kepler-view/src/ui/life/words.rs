@@ -6,15 +6,17 @@
 use kepler_sim::clock::{Date, HOUR, Season, Tick};
 use kepler_sim::events::{DeathReason, EventKind, Reason};
 use kepler_sim::life::{
-    self, Choice, Evening, HeirBy, LIVED_FROM, Larder, Lately, Met, Open, Relation,
+    self, ADULT_FROM, Choice, Evening, HeirBy, LIVED_FROM, Larder, Lately, Met, OfHouse, Open,
+    Relation, Toward,
 };
 use kepler_sim::narrate;
 use kepler_sim::people::{Occupation, Sex, Status};
 use kepler_sim::tales::{Slot, TaleId};
 use kepler_sim::{Event, God, PersonId, WorkKind, World};
 
-/// Courting is never put on screen where either is younger.
-pub const COURTS_FROM: i32 = 18;
+/// Courting is never put on screen where either is younger, nor any word about two
+/// people that could be read as courting.
+pub const COURTS_FROM: i32 = ADULT_FROM;
 
 /// The first of a name, for a sentence.
 pub fn first(name: &str) -> &str {
@@ -67,6 +69,16 @@ impl Names<'_> {
         Some(words.replace("it was your doing", "it was the old god's doing"))
     }
 
+    /// A story in a few words, as a line of the list of them: what it is of, who,
+    /// and when, last.
+    pub fn headline(&self, tale: TaleId, change: Option<Slot>) -> Option<String> {
+        let told = life::would_tell(self.world, tale, change)?;
+        let known = life::known(self.world)?;
+        let about = known.stories.iter().find(|s| s.tale == tale)?.about;
+        let words = narrate::headline(self.world, about, &told, change);
+        Some(words.replace("it was your doing", "it was the old god's doing"))
+    }
+
     /// A choice as something to decide. `to` is who it is put to.
     pub fn choice(&self, choice: Choice, to: Option<PersonId>) -> String {
         let to = to.map_or_else(|| "them".into(), |p| self.person(p));
@@ -99,7 +111,11 @@ impl Names<'_> {
 
     /// What weighed most, as the simulation logged it with the answer. `asked`
     /// is who answered.
-    fn why(&self, asked: PersonId, choice: Choice, reason: Reason) -> String {
+    pub(super) fn why(&self, asked: PersonId, choice: Choice, reason: Reason) -> String {
+        // Where either of the two is young, in words that are about a house.
+        let age = |p: PersonId| self.world.person(p).age(self.world.tick);
+        let mine = life::known(self.world).map(|k| k.who.age);
+        let young = age(asked) < ADULT_FROM || mine.is_some_and(|a| a < ADULT_FROM);
         let person = self.world.person(asked);
         let (she, her, herself) = match person.sex {
             Sex::Female => ("She", "her", "she"),
@@ -115,6 +131,15 @@ impl Names<'_> {
             "his"
         };
         match reason {
+            Reason::Unmoved if young => {
+                format!("Nothing spoke for it either way: {herself} simply chose so.")
+            }
+            Reason::Likes if young => format!("{she} thinks well of you."),
+            Reason::Dislikes if young => format!("{she} does not think well of you."),
+            Reason::Gain if young => format!("It would do {her} family good."),
+            Reason::LovesAnother | Reason::Refused | Reason::Promised if young => {
+                "It was not to be.".into()
+            }
             Reason::Unmoved => {
                 format!("Nothing about the two of you spoke for it: {herself} simply chose so.")
             }
@@ -349,8 +374,8 @@ fn lately(sex: Sex, lately: Lately) -> String {
     }
 }
 
-pub fn about(world: &World, met: &Met) -> String {
-    let is = match met.is {
+fn relation(is: Relation) -> &'static str {
+    match is {
         Relation::Partner => "married to you",
         Relation::Parent => "your parent",
         Relation::Child => "your child",
@@ -363,23 +388,106 @@ pub fn about(world: &World, met: &Met) -> String {
         Relation::Disliked => "somebody you do not like",
         Relation::Known => "somebody you know",
         Relation::Stranger => "somebody you hardly know",
+    }
+}
+
+/// What a young person is in the village, or a grown one to a young one: what they
+/// are, and nothing of what anybody feels.
+fn as_they_are(sex: Sex, met: &Met) -> String {
+    let female = sex == Sex::Female;
+    let pick = |she: &'static str, he: &'static str| if female { she } else { he };
+    match met.is {
+        Relation::Parent => return format!("your {}", pick("mother", "father")),
+        Relation::Child => return format!("your {}", pick("daughter", "son")),
+        Relation::Sibling => return format!("your {}", pick("sister", "brother")),
+        Relation::Kin => return "of your kin".into(),
+        _ => {}
+    }
+    let Some(OfHouse { parent, next_door }) = &met.child else {
+        return "a neighbour".into();
     };
-    let mut line = format!("{}, {is}", age_and_trade(met.age, met.trade));
-    if met.married && met.is != Relation::Partner {
+    let works = !matches!(met.trade, Occupation::Child | Occupation::Elder);
+    let daughter = pick("daughter", "son");
+    let house = || {
+        if *next_door {
+            "from next door".into()
+        } else {
+            let surname = met.name.rsplit(' ').next().unwrap_or(&met.name);
+            format!("of the {surname} house")
+        }
+    };
+    match parent {
+        Some((theirs, trade)) if works && *trade == met.trade => {
+            let with = match theirs {
+                Sex::Female => "mother",
+                Sex::Male => "father",
+            };
+            format!(
+                "learns {} with {} {with}",
+                to_learn(*trade),
+                pick("her", "his")
+            )
+        }
+        _ if works => format!("learns {}", to_learn(met.trade)),
+        Some((_, trade)) if !matches!(trade, Occupation::Child | Occupation::Elder) => {
+            format!("{}'s {daughter} {}", trade.name(), house())
+        }
+        Some(_) => format!("a {daughter} {}", house()),
+        None => "a neighbour's child".into(),
+    }
+}
+
+/// Who somebody is to whoever is lived in, who is `mine` years old, and apart from
+/// that the few things that are known of how they stand, to be weighed before asking.
+pub fn about(world: &World, met: &Met, mine: i32) -> (String, Vec<String>) {
+    let sex = world.person(met.id).sex;
+    let young = met.age < ADULT_FROM;
+    let mut line = if young {
+        format!("{}, {}", met.age, as_they_are(sex, met))
+    } else {
+        let is = if mine < ADULT_FROM {
+            as_they_are(sex, met)
+        } else {
+            relation(met.is).into()
+        };
+        format!("{}, {is}", age_and_trade(met.age, met.trade))
+    };
+    if met.married && met.is != Relation::Partner && !young {
         line += ", married";
     }
+    let her = match sex {
+        Sex::Female => "her",
+        Sex::Male => "his",
+    };
+    let mut known = Vec::new();
     if met.feud {
-        line += ". Their house is at feud with yours";
+        known.push(format!("{} house is at feud with yours", capital(her)));
     }
+    match met.toward {
+        Some(Toward::Warm) => known.push("Warm to you".into()),
+        Some(Toward::Cold) => known.push(format!("Keeps {her} distance")),
+        None => {}
+    }
+    let short = |l: &Lately| met.in_need && *l == Lately::LarderLow;
+    let lately_of = met.lately.iter().filter(|l| !short(l));
+    known.extend(lately_of.map(|l| lately(sex, *l)));
     if met.in_need {
-        line += ". Their house goes short";
+        known.push(format!("{} house goes short", capital(her)));
     }
-    if let Some(known) = met.lately {
-        line += "\n";
-        line += &lately(world.person(met.id).sex, known);
-    }
-    line
+    known.truncate(KNOWN_LINES);
+    (line, known)
 }
+
+/// How whoever is lived in is thought of, as they can tell themselves.
+pub fn standing(of_them: Toward) -> String {
+    match of_them {
+        Toward::Warm => "People here think well of you".into(),
+        Toward::Cold => "Your word does not carry far here".into(),
+    }
+}
+
+/// The most that is said of somebody before asking.
+const KNOWN_LINES: usize = 3;
 
 /// Kinds of choice that are many, and open a short list of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

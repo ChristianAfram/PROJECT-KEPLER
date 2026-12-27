@@ -10,7 +10,8 @@ use super::page::{self, Page, Panel, Sheet, Strip};
 use super::{Do, Life};
 use crate::bridge::Timeline;
 use crate::camera::MainCamera;
-use crate::crowd::PersonMark;
+use crate::crowd::{Gathering, PersonMark};
+use crate::figures::Clip;
 use crate::keys::{Act, Keys, key_name};
 use crate::screen::{Bare as Away, Screen};
 use crate::ui::look::{Appear, Bare, Icon, Tip, capitals, icon_button, on_picture, shade, thread};
@@ -24,6 +25,8 @@ const LAYER: i32 = 20;
 const MOST_IN_A_LINE: usize = 10;
 /// Above the head of whom the name is for, metres at true size.
 const HEAD_M: f32 = 1.72;
+/// The same of somebody sitting on a stool.
+const SEATED_M: f32 = 1.3;
 
 /// Everything built here.
 #[derive(Component)]
@@ -306,9 +309,12 @@ fn spawn_panel(commands: &mut Commands, root: Entity, panel: &Panel, chosen: usi
         ChildOf(head),
     ));
     commands.spawn((
-        label(panel.about.as_str(), theme::SMALL, theme::QUIET),
+        label(panel.about.as_str(), theme::BODY, theme::SOFT),
         ChildOf(body),
     ));
+    for line in &panel.known {
+        commands.spawn((label(line.as_str(), theme::BODY, theme::INK), ChildOf(body)));
+    }
     commands.spawn((thread(PANEL_WIDTH - 40.0, false), ChildOf(body)));
     if panel.within && panel.said.is_none() {
         let line = commands.spawn((row(4.0), ChildOf(body))).id();
@@ -535,14 +541,21 @@ pub(super) fn unfold(
 pub(super) fn tag(
     camera: Option<Single<(&Camera, &GlobalTransform), With<MainCamera>>>,
     people: Query<(&PersonMark, &Transform)>,
+    gathering: Option<Res<Gathering>>,
+    scale: Option<Res<UiScale>>,
     mut tags: Query<(&Tag, &mut Node, &mut Visibility, &ComputedNode)>,
 ) {
     let Some(camera) = camera else { return };
     let (camera, eye) = *camera;
+    // Every length of a node is multiplied by this when it is laid out.
+    let scale = scale.map_or(1.0, |s| s.0).max(0.1);
+    let circle = gathering.as_ref().and_then(|g| g.0.as_ref());
     for (tag, mut node, mut visibility, own) in &mut tags {
         let at = people.iter().find(|(mark, _)| mark.0 == tag.0);
         let at = at.and_then(|(_, at)| {
-            let head = at.translation + Vec3::Y * HEAD_M * at.scale.y;
+            let sits = circle.and_then(|c| c.poses.get(&tag.0)) == Some(&Clip::Sit);
+            let height = if sits { SEATED_M } else { HEAD_M };
+            let head = at.translation + Vec3::Y * height * at.scale.y;
             camera.world_to_viewport(eye, head).ok()
         });
         let Some(at) = at else {
@@ -550,7 +563,8 @@ pub(super) fn tag(
             continue;
         };
         let size = own.size() * own.inverse_scale_factor();
-        (node.left, node.top) = (px(at.x - size.x / 2.0), px(at.y - size.y));
+        let corner = at - Vec2::new(size.x / 2.0, size.y);
+        (node.left, node.top) = (px(corner.x / scale), px(corner.y / scale));
         visibility.set_if_neq(Visibility::Inherited);
     }
 }

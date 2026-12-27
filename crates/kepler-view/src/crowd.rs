@@ -135,6 +135,16 @@ pub(crate) struct Circle {
     pub ahead: [f32; 2],
     /// Where each stands and which way they face.
     pub stands: BTreeMap<PersonId, ([f32; 2], [f32; 2])>,
+    /// What those do who do not simply stand.
+    pub poses: BTreeMap<PersonId, Clip>,
+}
+
+impl Circle {
+    /// What somebody of the gathering does, `None` for who is not of it.
+    fn pose(&self, id: PersonId) -> Option<Clip> {
+        let there = self.stands.contains_key(&id);
+        there.then(|| self.poses.get(&id).copied().unwrap_or(Clip::Stand))
+    }
 }
 
 /// Nobody who is not of the gathering is seen this near its middle, metres.
@@ -460,7 +470,7 @@ struct Figure {
     size: Vec2,
     tool: Entity,
     /// Stands in a gathering.
-    met: bool,
+    met: Option<Clip>,
 }
 
 /// The motion on screen, which belongs to the picture and not to the sim.
@@ -760,12 +770,8 @@ fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
             (false, false) => Clip::Walk,
         };
     }
-    if figure.met {
-        return match (figure.weak, jitter(id.0, 0, 33) < 0.45) {
-            (true, _) => Clip::Sit,
-            (false, true) => Clip::Talk,
-            (false, false) => Clip::Stand,
-        };
+    if let Some(pose) = figure.met {
+        return if figure.weak { Clip::Sit } else { pose };
     }
     if let Some(work) = figure.goal.work
         && figure.activity == Activity::Working
@@ -885,7 +891,7 @@ fn follow(
                 let (from, _) = figure.walk.at(start);
                 figure.walk = Walk::new(&river, from, goal.at, start);
             }
-            figure.met = circle.is_some_and(|c| c.stands.contains_key(&id));
+            figure.met = circle.and_then(|c| c.pose(id));
             figure.goal = goal;
             figure.activity = activity;
             figure.posture = posture;
@@ -939,7 +945,7 @@ fn follow(
             dress,
             size,
             tool,
-            met: circle.is_some_and(|c| c.stands.contains_key(&id)),
+            met: circle.and_then(|c| c.pose(id)),
         };
         let entity = commands
             .spawn((

@@ -51,7 +51,25 @@ fn elsewhere(world: &World, me: PersonId) -> Vec<HouseholdId> {
     homes.filter(|h| *h != own).collect()
 }
 
-const HIDDEN: [Hidden; 15] = [
+const HIDDEN: [Hidden; 16] = [
+    ("how much others feel for them", |world, me| {
+        let everybody = world.residents.clone();
+        let ties = world.ties.as_mut().expect("ties");
+        let mut changed = false;
+        for from in everybody.iter().filter(|p| **p != me) {
+            if let Some(tie) = ties.get_mut(*from, me) {
+                // Warmer where warm and colder where cold, on the same side of felt.
+                let further = match tie.warmth {
+                    100.. => 3,
+                    ..=-100 => -3,
+                    _ => continue,
+                };
+                tie.warmth += further;
+                changed = true;
+            }
+        }
+        changed
+    }),
     ("favour", |world, _| {
         let gods = world.gods.as_mut().expect("gods");
         for god in God::ALL {
@@ -79,12 +97,14 @@ const HIDDEN: [Hidden; 15] = [
         }
         changed
     }),
-    ("what others feel", |world, me| {
+    // Whether somebody known is warm to them or keeps their distance is noticed.
+    // What they feel for anybody else is not, nor how much.
+    ("what others feel for others", |world, me| {
         let everybody = world.residents.clone();
         let ties = world.ties.as_mut().expect("ties");
         let mut changed = false;
         for from in everybody.iter().filter(|p| **p != me) {
-            for to in &everybody {
+            for to in everybody.iter().filter(|p| **p != me) {
                 if let Some(tie) = ties.get_mut(*from, *to) {
                     tie.warmth = -tie.warmth - 1;
                     changed = true;

@@ -316,10 +316,16 @@ fn circle_of(timeline: &Timeline, who: PersonId) -> Option<Circle> {
     let middle = stage::open_ground(valley, home.copied().unwrap_or(valley.square));
     let others: Vec<PersonId> = words::those_shown(&evening).iter().map(|m| m.id).collect();
     let ahead = ahead(world, valley.square, middle);
+    // The eldest of them has the stool.
+    let age = |p: &PersonId| world.person(*p).age(world.tick);
+    let eldest = others.iter().copied().max_by_key(|p| (age(p), *p));
+    let seated = eldest.filter(|_| others.len() > 2);
+    let (stands, poses) = stage::arrange(middle, ahead, who, &others, seated);
     Some(Circle {
         middle,
         ahead,
-        stands: stage::arrange(middle, ahead, who, &others),
+        stands,
+        poses,
     })
 }
 

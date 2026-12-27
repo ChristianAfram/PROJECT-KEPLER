@@ -41,6 +41,43 @@ pub fn telling(world: &World, about: About, told: &Telling) -> String {
     words
 }
 
+/// A story in a few words, to be told from others in a list: what it is of, who is
+/// named or how many, and when, last. With `changed`, what that slot now says, as
+/// somebody would tell it who tells it otherwise.
+pub fn headline(world: &World, about: About, told: &Telling, changed: Option<Slot>) -> String {
+    let who = || match told.hero {
+        Some(hero) => deed(about, &called(world, hero)),
+        None => format!("{} of us", number(told.number).trim_end_matches(" of us")),
+    };
+    let mut words = capitalise(subject(about));
+    words += ": ";
+    words += &match changed {
+        None | Some(Slot::When) => who(),
+        Some(Slot::Hero) => format!("your way, {}", who()),
+        Some(Slot::Doer) => match told.doer {
+            Some(god) => format!("your way, it was {}", behind(god)),
+            None => "your way, no god had a hand in it".into(),
+        },
+        Some(Slot::Number) => format!(
+            "your way, {} of us",
+            number(told.number).trim_end_matches(" of us")
+        ),
+        Some(Slot::Place) => format!("your way, {}", scene(world, about, told.place)),
+        Some(Slot::Lesson) => match told.lesson {
+            Moral::Nothing => "your way, it teaches nothing".into(),
+            lesson => format!("your way, {}", moral(lesson)),
+        },
+    };
+    if told.place.land != world.homeland && changed != Some(Slot::Place) {
+        words += &format!(", {}", told.place.land.profile().place);
+    }
+    words += &match told.when {
+        When::Year(year) => format!(", year {year}"),
+        other => format!(", {}", when(other)),
+    };
+    words
+}
+
 /// What a god did, as those who tell it say. The reader is the player.
 fn behind(god: God) -> &'static str {
     match god {

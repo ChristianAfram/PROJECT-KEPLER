@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use kepler_sim::PersonId;
 use kepler_sim::valley::{Field, Valley};
 
+use crate::figures::Clip;
 use crate::settlement::plan::Square;
 
 /// How far from any roof a group stands, so that the eye behind it stays clear.
@@ -89,14 +90,22 @@ pub(crate) fn open_ground(valley: &Valley, from: [f32; 2]) -> [f32; 2] {
         .unwrap_or(from)
 }
 
-/// Whoever is lived in near the eye, the others in rows beyond, turned to them.
-/// `ahead` is the way the eye looks, of unit length.
+/// Which of those on a half circle talk with their neighbour: the first of each pair
+/// is heard, the second listens.
+const PAIRS: [(usize, usize); 2] = [(1, 2), (4, 3)];
+/// How much of somebody who talks with a neighbour is still turned to me.
+const STILL_TO_ME: f32 = 0.35;
+
+/// Whoever is lived in near the eye, the others in a half circle beyond: some turned
+/// to them, some to a neighbour, and `seated`, if anybody, on a stool. `ahead` is the
+/// way the eye looks, of unit length.
 pub(crate) fn arrange(
     middle: [f32; 2],
     ahead: [f32; 2],
     me: PersonId,
     others: &[PersonId],
-) -> BTreeMap<PersonId, Stand> {
+    seated: Option<PersonId>,
+) -> (BTreeMap<PersonId, Stand>, BTreeMap<PersonId, Clip>) {
     let (ahead, middle) = (Vec2::from(ahead), Vec2::from(middle));
     let right = Vec2::new(ahead.y, -ahead.x);
     let mine = middle - ahead * MINE_BACK_M - right * MINE_SIDE_M;
@@ -117,7 +126,41 @@ pub(crate) fn arrange(
             all.insert(*who, (at.to_array(), facing.to_array()));
         }
     }
-    all
+    let mut poses = BTreeMap::new();
+    for of_ring in others.chunks(ON_ONE) {
+        for (a, b) in PAIRS {
+            let (Some(&a), Some(&b)) = (of_ring.get(a), of_ring.get(b)) else {
+                continue;
+            };
+            if seated == Some(a) || seated == Some(b) {
+                continue;
+            }
+            for (one, two) in [(a, b), (b, a)] {
+                let at = Vec2::from(all[&one].0);
+                let to_two = (Vec2::from(all[&two].0) - at).normalize_or(ahead);
+                let to_me = (mine - at).normalize_or(-ahead);
+                let facing = (to_two + to_me * STILL_TO_ME).normalize_or(to_me);
+                all.insert(one, (all[&one].0, facing.to_array()));
+            }
+            poses.insert(a, Clip::Talk);
+        }
+    }
+    if let Some(sits) = seated.filter(|p| all.contains_key(p)) {
+        poses.insert(sits, Clip::Sit);
+    }
+    (all, poses)
+}
+
+/// How far to the eye's right of the middle the farthest of them stands.
+pub(crate) fn reaches_right(
+    middle: [f32; 2],
+    ahead: [f32; 2],
+    stands: &BTreeMap<PersonId, Stand>,
+) -> f32 {
+    let right = Vec2::new(ahead[1], -ahead[0]);
+    let out = stands.values();
+    let out = out.map(|(at, _)| (Vec2::from(*at) - Vec2::from(middle)).dot(right));
+    out.fold(0.0, f32::max)
 }
 
 #[cfg(test)]
@@ -135,7 +178,8 @@ mod tests {
         assert!(near.fold(f32::INFINITY, f32::min) >= ROOF_CLEAR_M);
 
         let others: Vec<PersonId> = (1..16).map(PersonId).collect();
-        let all = arrange(at, [1.0, 0.0], PersonId(0), &others);
+        let seated = Some(PersonId(6));
+        let (all, poses) = arrange(at, [1.0, 0.0], PersonId(0), &others, seated);
         assert_eq!(all.len(), 16);
         for (a, one) in &all {
             for (b, two) in &all {
@@ -145,12 +189,18 @@ mod tests {
         }
         let mine = all[&PersonId(0)].0[0];
         assert!(others.iter().all(|p| all[p].0[0] > mine), "beyond me");
+        // Most are turned to me, the others to the one beside them, never away.
+        let mut to_me = 0;
         for (at, facing) in others.iter().map(|p| all[p]) {
-            let to_me = Vec2::from(all[&PersonId(0)].0) - Vec2::from(at);
-            assert!(
-                to_me.normalize().dot(Vec2::from(facing)) > 0.99,
-                "turned to me"
-            );
+            let mine = Vec2::from(all[&PersonId(0)].0) - Vec2::from(at);
+            let turned = mine.normalize().dot(Vec2::from(facing));
+            assert!(turned > -0.3, "turned their back");
+            to_me += usize::from(turned > 0.99);
         }
+        assert!(to_me > 0 && to_me < others.len(), "{to_me}");
+        assert_eq!(poses[&PersonId(6)], Clip::Sit);
+        assert!(poses.values().any(|c| *c == Clip::Talk));
+        let far = reaches_right(at, [1.0, 0.0], &all);
+        assert!(all.values().all(|(p, _)| at[1] - p[1] <= far + 1e-3));
     }
 }

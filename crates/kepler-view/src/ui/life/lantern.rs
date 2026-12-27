@@ -4,6 +4,7 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
+use super::stage;
 use crate::bridge::Timeline;
 use crate::crowd::Gathering;
 use crate::space;
@@ -11,14 +12,17 @@ use crate::space;
 /// Below this height of the sun, as the upward part of the way to it, it is lit.
 const DUSK: f32 = 0.16;
 const POST_M: f32 = 2.1;
-const LUMENS: f32 = 60_000.0;
+const LUMENS: f32 = 95_000.0;
 /// The light itself hangs higher and nearer the middle than the post, so that both
 /// ends of the half circle are seen and nobody beside the post is burnt white.
 const INWARD_M: f32 = 2.3;
 const LIGHT_M: f32 = 3.2;
 /// It stands off the open side of the half circle, where it is in front of nobody:
-/// so far to the eye's right of the middle, and so far nearer the eye.
-const ASIDE_M: f32 = 3.7;
+/// so far to the eye's right of whoever stands farthest that way, and so far nearer
+/// the eye than the middle.
+const BEYOND_M: f32 = 1.4;
+/// Where the light hangs, from the middle, however far out the post is.
+const LIGHT_ASIDE_M: f32 = 3.7;
 const NEARER_M: f32 = 0.7;
 const RANGE_M: f32 = 14.0;
 /// The light of the flame behind its panes.
@@ -52,7 +56,8 @@ pub(super) fn light(
     }
     let ahead = Vec2::from(circle.ahead);
     let right = Vec2::new(ahead.y, -ahead.x);
-    let at = Vec2::from(circle.middle) + right * ASIDE_M - ahead * NEARER_M;
+    let far = stage::reaches_right(circle.middle, circle.ahead, &circle.stands);
+    let at = Vec2::from(circle.middle) + right * (far + BEYOND_M) - ahead * NEARER_M;
     let foot = space::ground(timeline.valley(), at.to_array());
     let wood = materials.add(StandardMaterial {
         base_color: Color::srgb(0.16, 0.11, 0.07),
@@ -64,7 +69,8 @@ pub(super) fn light(
         emissive: FLAME,
         ..default()
     });
-    let inward = space::ground(timeline.valley(), (at - right * INWARD_M).to_array()) - foot;
+    let lit = Vec2::from(circle.middle) + right * (LIGHT_ASIDE_M - INWARD_M) - ahead * NEARER_M;
+    let inward = space::ground(timeline.valley(), lit.to_array()) - foot;
     let lantern = commands
         .spawn((
             Lantern,

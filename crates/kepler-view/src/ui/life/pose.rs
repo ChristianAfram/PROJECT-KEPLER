@@ -114,7 +114,8 @@ fn placed(world: &World, group: Option<Group>) -> Option<PersonId> {
         let of_it = |o: &Open| group.is_none() || Group::of(o.choice) == group;
         evening.open.iter().any(|o| o.to == Some(p) && of_it(o))
     };
-    let mut placed = known.iter().filter(|m| m.lately.is_some());
+    let said = |m: &&&life::Met| !m.lately.is_empty() || m.toward.is_some();
+    let mut placed = known.iter().filter(said);
     placed.find(|m| asked(m.id)).map(|m| m.id)
 }
 
@@ -134,7 +135,9 @@ fn hand(
         let person = match open.as_str() {
             "self" => Some(me),
             "auto" => busiest(timeline.world(), me, posing.group),
-            "known" => placed(timeline.world(), posing.group),
+            // Somebody of whom something is known, else whoever has most to be asked.
+            "known" => placed(timeline.world(), posing.group)
+                .or_else(|| busiest(timeline.world(), me, posing.group)),
             number => number.parse().ok().map(PersonId),
         };
         life.wanted.extend(person.map(Do::Person));

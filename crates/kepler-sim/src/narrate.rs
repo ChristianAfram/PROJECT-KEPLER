@@ -27,7 +27,7 @@ use crate::world::{Regime, RiverBand, SoilBand, World};
 mod tales;
 
 pub(crate) use tales::hero_name;
-pub use tales::{root, telling, told};
+pub use tales::{headline, root, telling, told};
 
 /// One plain English sentence, no trailing full stop, no id or date.
 pub fn describe(world: &World, event: &Event) -> String {

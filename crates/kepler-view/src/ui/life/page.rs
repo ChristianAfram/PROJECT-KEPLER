@@ -1,7 +1,7 @@
 //! What stands on screen in a life, as data. Everything here is made of what the
 //! person knows and of what stands open this evening.
 
-use kepler_sim::life::{self, Met, Open, Standing};
+use kepler_sim::life::{self, Choice, Met, Open, Standing};
 use kepler_sim::{PersonId, World};
 
 use super::words::{self, Group, Names};
@@ -34,6 +34,8 @@ pub(super) struct Row {
 pub(super) struct Panel {
     pub name: String,
     pub about: String,
+    /// What is known of how they stand, a line each.
+    pub known: Vec<String>,
     pub rows: Vec<Row>,
     /// How many more there are behind these.
     pub more: usize,
@@ -162,14 +164,26 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
     } else {
         evening.beside.iter().find(|m| m.id == open)?
     };
-    let (name, about) = if open == who {
-        ("You".into(), "What concerns nobody here".into())
+    let (name, (about, facts)) = if open == who {
+        let own = ("What concerns nobody here".into(), Vec::new());
+        ("You".into(), own)
     } else {
-        (met.name.clone(), words::about(world, met))
+        let (line, mut facts) = words::about(world, met, known.who.age);
+        // How one is thought of counts where one asks them to stand behind something.
+        let word = evening.open.iter().any(|o| {
+            let asks = matches!(
+                o.choice,
+                Choice::SpeakForWork(_) | Choice::SpeakForCustom(_)
+            );
+            asks && o.to == Some(open)
+        });
+        facts.extend(evening.standing.filter(|_| word).map(words::standing));
+        (met.name.clone(), (line, facts))
     };
     let mut panel = Panel {
         name,
         about,
+        known: facts,
         rows: Vec::new(),
         more: 0,
         within: false,
@@ -189,9 +203,23 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
         return Some(panel);
     }
     let names = Names { world };
-    let row = |o: &Open| {
+    // A story stands in the list as what tells it from the others, never cut; the
+    // whole of it unfolds under the pointer. `alone` says whom it would be told.
+    let row = |o: &Open, alone: bool| {
         let full = names.choice(o.choice, o.to);
-        let short = words::cut(&full);
+        let headline = match o.choice {
+            Choice::Tell { tale, change } => names.headline(tale, change),
+            _ => None,
+        };
+        let short = match headline {
+            Some(line) if alone => {
+                let whom = o.to.map(|p| world.person(p).given.clone());
+                let whom = whom.unwrap_or_else(|| "them".into());
+                Some(format!("Tell {whom}: {line}"))
+            }
+            Some(line) => Some(line),
+            None => words::cut(&full),
+        };
         Row {
             time: words::minutes(o.minutes),
             what: Do::Choose(o.choice, o.to),
@@ -205,17 +233,17 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
             panel.within = true;
             all.iter()
                 .filter(inside(Some(group)))
-                .map(|o| row(o))
+                .map(|o| row(o, false))
                 .collect()
         }
         None => {
-            let own = all.iter().filter(inside(None)).map(|o| row(o));
+            let own = all.iter().filter(inside(None)).map(|o| row(o, true));
             let groups = Group::ALL.into_iter().filter_map(|group| {
                 let mut of_it = all.iter().filter(inside(Some(group)));
                 let first = of_it.next()?;
                 // One alone needs no list of its own.
                 Some(match of_it.next() {
-                    None => row(first),
+                    None => row(first, true),
                     Some(_) => Row {
                         words: group.line(&world.person(open).given),
                         full: None,

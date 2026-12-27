@@ -17,8 +17,8 @@ mod leaks;
 
 pub use became::{Became, Lasting, became, choices, reached};
 pub use known::{
-    Evening, Known, Larder, Lately, Met, Moment, Open, Relation, Remembered, Story, evening, known,
-    next_evening,
+    Evening, Known, Larder, Lately, Met, Moment, OfHouse, Open, Relation, Remembered, Story,
+    Toward, evening, known, next_evening,
 };
 pub(crate) use known::{beside, free_at, tonight};
 
@@ -572,6 +572,9 @@ pub(crate) fn prays(world: &World, person: PersonId, god: God) -> Option<bool> {
 /// From this age on a life can be lived.
 pub const LIVED_FROM: i32 = 14;
 
+/// From this age on somebody is asked to stand behind something, and may be courted.
+pub const ADULT_FROM: i32 = 18;
+
 /// In whom the life of somebody who has died goes on: the grown child they were
 /// closest to, else husband or wife, else the nearest kin, and of these whom they were
 /// closest to. If only children are left, the closest of them, who has to grow up
@@ -646,6 +649,9 @@ fn partner(world: &World, dead: PersonId) -> Option<PersonId> {
     let partner = world.person(dead).partner?;
     world.person(partner).is_resident().then_some(partner)
 }
+
+#[cfg(test)]
+pub(crate) use known::shown_of;
 
 #[cfg(test)]
 mod tests {

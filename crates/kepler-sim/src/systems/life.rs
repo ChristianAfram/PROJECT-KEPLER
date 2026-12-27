@@ -35,7 +35,7 @@ use crate::events::{DeathReason, EventKind, Reason, Refusal};
 use crate::gods::God;
 use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::ledger::{Food, Money};
-use crate::life::{self, Choice, LIVED_FROM, Lives, Passing, Will};
+use crate::life::{self, ADULT_FROM, Choice, LIVED_FROM, Lives, Passing, Will};
 use crate::people::{Occupation, Person, Status};
 use crate::systems::{System, customs, demography, migration, tales, works};
 use crate::ties::{TieKind, Trait};
@@ -58,6 +58,8 @@ const TO_LEAVE: i32 = 470;
 /// The odds are even where all that is weighed comes to this, and each point away
 /// from it counts so many times: luck decides only what is close.
 const EVEN: i32 = 500;
+/// From what weight on somebody knows how they are thought of.
+const TOLD_STANDING: i32 = 60;
 const DECIDED: i32 = 3;
 /// What wholly loving or hating who asks adds or takes, and the least and most that all
 /// of it can come to.
@@ -397,15 +399,22 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
     let others = others.filter(|p| world.person(*p).household != who.household);
     let others: Vec<PersonId> = others.collect();
     // A word is said to whom they like best.
-    let listener = others.iter().copied();
     let warmth = |p: PersonId| felt(p).map_or(0, |t| t.warmth);
-    let listener = listener.max_by_key(|p| (warmth(*p), std::cmp::Reverse(*p)));
-    if listener.is_some() && world.customs.tradition == Tradition::Living {
+    let liked_best = |of: &[PersonId]| {
+        let of = of.iter().copied();
+        of.max_by_key(|p| (warmth(*p), std::cmp::Reverse(*p)))
+    };
+    let listener = liked_best(&others);
+    // Nobody young is asked to stand behind anything: the word goes to the grown.
+    let grown_up = |p: &PersonId| world.person(*p).age(world.tick) >= ADULT_FROM;
+    let adults: Vec<PersonId> = others.iter().copied().filter(grown_up).collect();
+    let backer = liked_best(&adults);
+    if backer.is_some() && world.customs.tradition == Tradition::Living {
         for (work, because) in works::talked_of(world) {
-            ask(Choice::SpeakForWork(work), listener, Some(because));
+            ask(Choice::SpeakForWork(work), backer, Some(because));
         }
         for (form, because) in customs::talked_of(world) {
-            ask(Choice::SpeakForCustom(form), listener, Some(because));
+            ask(Choice::SpeakForCustom(form), backer, Some(because));
         }
     }
     if listener.is_some() {
@@ -424,7 +433,7 @@ pub(crate) fn questions(world: &World, me: PersonId, beside: &[PersonId]) -> Vec
     ask(Choice::Stay, None, trouble);
     if migration::leavers_with(world, me).is_some() {
         ask(Choice::Go, None, trouble);
-        if let Some(first) = others.first() {
+        if let Some(first) = adults.first() {
             ask(Choice::LeadOut, Some(*first), trouble);
         }
     }
@@ -436,6 +445,18 @@ fn behind(world: &World, who: PersonId) -> i32 {
     let ties = world.ties.iter().flat_map(|t| t.all());
     let theirs = ties.filter(|t| t.to == who && world.person(t.from).is_resident());
     theirs.map(|t| t.warmth).sum()
+}
+
+/// What their standing weighs with anybody whom they ask to stand behind something.
+fn followed(world: &World, who: PersonId) -> i32 {
+    (behind(world, who) / 20).clamp(-LOOKED_UP_TO, LOOKED_UP_TO)
+}
+
+/// Their standing in the village, where it is enough for them to tell it themselves:
+/// whether it is good.
+pub(crate) fn standing_of(world: &World, who: PersonId) -> Option<bool> {
+    let followed = followed(world, who);
+    (followed.abs() >= TOLD_STANDING).then_some(followed > 0)
 }
 
 fn choose(world: &mut World, choice: Choice, command: EventId) {
@@ -485,7 +506,7 @@ fn choose(world: &mut World, choice: Choice, command: EventId) {
             let mut along = Vec::new();
             for p in beside {
                 let (home, own) = (world.person(p).household, world.person(me).household);
-                let goes = world.person(p).age(world.tick) >= LIVED_FROM
+                let goes = world.person(p).age(world.tick) >= ADULT_FROM
                     && migration::leavers_with(world, p).is_some();
                 if home != own && goes && !homes.contains(&home) && homes.len() < ASKED_ALONG {
                     homes.push(home);
@@ -953,7 +974,7 @@ fn weigh(
         }
         Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) | Choice::Tell { .. } => {
             let mut w = Weighed::new(TO_A_WORD);
-            let followed = (behind(world, me) / 20).clamp(-LOOKED_UP_TO, LOOKED_UP_TO);
+            let followed = followed(world, me);
             let regard = if followed > 0 {
                 Reason::Regarded
             } else {
@@ -985,6 +1006,7 @@ mod tests {
     use crate::gods::WithGods;
     use crate::homeland::Homeland;
     use crate::life::{Heir, Standing};
+    use crate::life::{Lately, Toward};
     use crate::sim::Sim;
     use crate::tales::{Slot, TaleId, WithMyths};
     use crate::ties::Bonds;
@@ -1225,6 +1247,30 @@ mod tests {
     }
 
     #[test]
+    fn nobody_under_18_is_asked_to_stand_behind_anything() {
+        let (mut asked, mut with_young) = (0, 0);
+        for years in 4..24 {
+            let world = village(years);
+            let age = |p: PersonId| world.person(p).age(world.tick);
+            for &me in world.residents.iter().filter(|p| age(**p) >= LIVED_FROM) {
+                let beside = life::beside(&world, me, world.tick);
+                with_young += usize::from(beside.iter().any(|p| age(*p) < ADULT_FROM));
+                for q in questions(&world, me, &beside) {
+                    let backs = matches!(
+                        q.choice,
+                        Choice::SpeakForWork(_) | Choice::SpeakForCustom(_) | Choice::LeadOut
+                    );
+                    if let Some(to) = q.to.filter(|_| backs) {
+                        assert!(age(to) >= ADULT_FROM, "{:?} of {to}", q.choice);
+                        asked += 1;
+                    }
+                }
+            }
+        }
+        assert!(asked > 0 && with_young > 0, "{asked} {with_young}");
+    }
+
+    #[test]
     fn over_two_hundred_asked_the_reason_named_is_the_one_that_counted() {
         let sim = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
         let mut sim = sim.with_ties(Bonds::On).with_myths(WithMyths::On);
@@ -1243,7 +1289,7 @@ mod tests {
             Choice::SpeakForCustom(Form::Feast),
             Choice::LeadOut,
         ];
-        let (mut asked_of, mut unmoved, mut guessed) = (0, 0, 0);
+        let (mut asked_of, mut unmoved, mut guessed, mut before) = (0, 0, 0, 0);
         for (n, me) in grown.iter().enumerate() {
             for (m, asked) in grown.iter().enumerate().skip(n % 7).step_by(7) {
                 let choice = choices[(n + m) % choices.len()];
@@ -1285,11 +1331,37 @@ mod tests {
                 }
                 asked_of += 1;
                 guessed += usize::from(said.yes == (weighed.leans() >= EVEN));
+                // The same with no more than the list shows before asking.
+                let seen = life::shown_of(&world, *me, *asked);
+                let knows = |reason| match reason {
+                    // Age and how one stands to them are in their line.
+                    Reason::Stranger | Reason::Feud | Reason::Old | Reason::Young => true,
+                    Reason::Likes => seen.toward == Some(Toward::Warm),
+                    Reason::Dislikes => seen.toward == Some(Toward::Cold),
+                    Reason::Helped => seen.lately.iter().any(|l| matches!(l, Lately::Fed(_))),
+                    Reason::TurnedThemAway => {
+                        let turned = |l: &Lately| matches!(l, Lately::TurnedAway(_));
+                        seen.lately.iter().any(turned)
+                    }
+                    Reason::Grief => seen.lately.contains(&Lately::Mourning),
+                    Reason::Newborn => seen.lately.contains(&Lately::Newborn),
+                    Reason::LarderLow => seen.in_need || seen.lately.contains(&Lately::LarderLow),
+                    _ => false,
+                };
+                let word = matches!(choice, Choice::SpeakForWork(_) | Choice::SpeakForCustom(_));
+                let regard = standing_of(&world, *me).filter(|_| word);
+                let shown = weighed.terms.iter().filter(|t| {
+                    let told = matches!(t.reason, Reason::Regarded | Reason::LittleRegard);
+                    knows(t.reason) || told && regard.is_some()
+                });
+                let leans = weighed.base + shown.map(|t| t.weight).sum::<i32>();
+                before += usize::from(said.yes == (leans >= EVEN));
             }
         }
-        println!("{asked_of} asked, {unmoved} unmoved, {guessed} guessed");
+        println!("{asked_of} asked, {unmoved} unmoved, {guessed} guessed, {before} before");
         assert!(asked_of >= 200, "{asked_of}");
         assert!(unmoved * 10 <= asked_of, "{unmoved} of {asked_of}");
         assert!(guessed * 100 >= asked_of * 72, "{guessed} of {asked_of}");
+        assert!(before * 100 >= asked_of * 70, "{before} of {asked_of}");
     }
 }
