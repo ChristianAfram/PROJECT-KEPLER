@@ -27,7 +27,7 @@ use crate::people::{Sex, daily_need};
 pub(super) const PARTS: i64 = 16;
 
 /// What joining homes left over, or took too much of: grams and pence.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Owed {
     pub food: i64,
     pub money: i64,
@@ -36,7 +36,14 @@ pub struct Owed {
     /// Homes joined: that had only as many heads, also as many of each sex, and also of
     /// each sex as many children.
     pub joined: [i64; 3],
+    /// By how many the men of each generation outnumber the women more than they did,
+    /// since those who stay are of other ages than those who go. Were it left to grow,
+    /// brides and grooms would not find each other.
+    pub men: Vec<i64>,
 }
+
+/// So many generations of three years, after which the numbers are used again.
+const GENERATIONS: i32 = 40;
 
 pub(super) const fn one() -> i64 {
     1
@@ -193,8 +200,8 @@ impl Counts {
         self
     }
 
-    pub fn owed(&self) -> Owed {
-        self.owed
+    pub fn owed(&self) -> &Owed {
+        &self.owed
     }
 
     /// How many homes are kept, and how many they stand for.
@@ -233,10 +240,24 @@ impl Counts {
         let held = [self.food_here(), self.money_here()];
         for strict in (0..3).rev() {
             let kind = |h: &Home| Kind::of_home(h, now, price, strict);
-            let joined = join(&mut self.homes, keep, kind, |h| &mut h.weight, &mut dice);
+            let joined = join(
+                &mut self.homes,
+                keep,
+                kind,
+                |h| &mut h.weight,
+                &mut dice,
+                &mut self.owed.men,
+            );
             self.owed.joined[strict as usize] += joined;
             let kind = |g: &Gone| Kind::of_gone(g, now, price, strict);
-            join(&mut self.away, keep / 2, kind, |g| &mut g.weight, &mut dice);
+            join(
+                &mut self.away,
+                keep / 2,
+                kind,
+                |g| &mut g.weight,
+                &mut dice,
+                &mut self.owed.men,
+            );
         }
         // What is over or missing goes to all of them or comes from all, to each by what
         // they have, so that nobody changes places and who has nothing gets nothing.
@@ -267,6 +288,7 @@ fn join<T>(
     kind: impl Fn(&T) -> Kind,
     weight: impl Fn(&mut T) -> &mut i64,
     dice: &mut Dice,
+    owed: &mut Vec<i64>,
 ) -> i64 {
     let before = all.len();
     if before <= keep {
@@ -274,7 +296,7 @@ fn join<T>(
     }
     let mut kinds: Vec<Kind> = all.iter().map(kind).collect();
     while all.len() > keep {
-        let pairs = pair(&kinds, all.len() - keep, dice);
+        let pairs = pair(&kinds, all.len() - keep, dice, owed);
         if pairs.is_empty() {
             break;
         }
@@ -314,12 +336,44 @@ fn hand_on(owed: &mut i64, mut holders: Vec<(i64, &mut i64)>) {
     *owed -= given as i64;
 }
 
+/// The chance that `one` stays and not `other`: by weight, but if there are too many men
+/// or women of the ages in which the two differ, so much less that this is expected to be
+/// made good.
+fn chance_to_stay(one: &Kind, other: &Kind, owed: &[i64]) -> f64 {
+    let all = (one.weight + other.weight) as f64;
+    let mut apart: Vec<(usize, i64)> = Vec::new();
+    let less = other.sexes.iter().map(|(at, by)| (*at, -by));
+    for (at, by) in one.sexes.iter().copied().chain(less) {
+        match apart.iter_mut().find(|a| a.0 == at) {
+            Some(a) => a.1 += by,
+            None => apart.push((at, by)),
+        }
+    }
+    let differ: i64 = apart.iter().map(|(_, by)| by * by).sum();
+    let too_many: i64 = apart.iter().map(|(at, by)| owed[*at] * by).sum();
+    let chance = one.weight as f64 / all;
+    if differ == 0 {
+        return chance;
+    }
+    // Never by more than there is room for on both sides, or the light would stay more
+    // often than their weight says, and those are mostly homes where something happened.
+    let room = chance.min(1.0 - chance);
+    chance - (too_many as f64 / (all * differ as f64)).clamp(-room, room)
+}
+
+fn place_of(soul: &Soul) -> (usize, i64) {
+    let generation = soul.born.div_euclid(36).rem_euclid(GENERATIONS);
+    let counts = if soul.sex == Sex::Male { 1 } else { -1 };
+    (generation as usize, counts)
+}
+
 /// So many of the next in line each is held against.
 const NEXT: usize = 6;
 
 /// At most `many` pairs of homes to be joined: who stays and who goes. The light and
 /// the like are joined first; who stays is drawn by weight.
-fn pair(kinds: &[Kind], many: usize, dice: &mut Dice) -> Vec<(usize, usize)> {
+fn pair(kinds: &[Kind], many: usize, dice: &mut Dice, owed: &mut Vec<i64>) -> Vec<(usize, usize)> {
+    owed.resize(GENERATIONS as usize, 0);
     let mut order: Vec<usize> = (0..kinds.len()).collect();
     order.sort_unstable_by_key(|n| {
         let kind = &kinds[*n];
@@ -367,12 +421,18 @@ fn pair(kinds: &[Kind], many: usize, dice: &mut Dice) -> Vec<(usize, usize)> {
     joined.sort_unstable_by_key(|(older, _)| (kinds[*older].oldest, *older));
     let mut lot = dice.unit();
     for (stays, goes) in &mut joined {
-        let (older, younger) = (kinds[*stays].weight, kinds[*goes].weight);
-        lot += older as f64 / (older + younger) as f64;
+        lot += chance_to_stay(&kinds[*stays], &kinds[*goes], owed);
         if lot >= 1.0 {
             lot -= 1.0;
         } else {
             std::mem::swap(stays, goes);
+        }
+        let more = kinds[*goes].weight;
+        for (at, by) in &kinds[*stays].sexes {
+            owed[*at] += more * by;
+        }
+        for (at, by) in &kinds[*goes].sexes {
+            owed[*at] -= more * by;
         }
     }
     joined
@@ -389,6 +449,8 @@ struct Kind {
     /// How many of each trade, four bits each.
     trades: u32,
     oldest: i32,
+    /// The place of each in `Owed::men`, and what they count there.
+    sexes: Vec<(usize, i64)>,
     /// Days that their food and their silver last.
     food: f64,
     silver: f64,
@@ -417,6 +479,7 @@ impl Kind {
             heads,
             trades,
             oldest: souls.iter().map(|s| s.born).min().unwrap_or(0),
+            sexes: souls.iter().map(place_of).collect(),
             health: health as f64 / souls.len().max(1) as f64,
             ..Self::default()
         }
@@ -529,7 +592,7 @@ mod tests {
         let (kinds, throws) = (kinds(weights), 40_000);
         let mut stayed = [0; 6];
         for _ in 0..throws {
-            for (stays, _) in pair(&kinds, 3, &mut dice) {
+            for (stays, _) in pair(&kinds, 3, &mut dice, &mut Vec::new()) {
                 stayed[stays] += 1;
             }
         }
@@ -537,6 +600,40 @@ mod tests {
             let meant = weights[n] as f64 / (weights[n] + weights[n ^ 1]) as f64;
             let share = f64::from(stayed) / f64::from(throws);
             assert!((share - meant).abs() < 0.0125, "{n}: {share} for {meant}");
+        }
+    }
+
+    /// A man too many makes it less likely that another stays, but on the average it is
+    /// the weight that says who does, also for a light one against a heavy one.
+    #[test]
+    fn too_many_men_of_an_age_are_made_good() {
+        let of = |weight, sexes: &[(usize, i64)]| Kind {
+            weight,
+            sexes: sexes.to_vec(),
+            ..Kind::default()
+        };
+        let (son, daughter) = (of(1, &[(3, 1), (5, -1)]), of(40, &[(3, -1), (5, 1)]));
+        let chance = |debt: i64| {
+            let mut owed = vec![0; GENERATIONS as usize];
+            owed[3] = debt;
+            chance_to_stay(&son, &daughter, &owed)
+        };
+        let meant = 1.0 / 41.0;
+        assert_eq!(chance(0), meant);
+        assert!(chance(2) < meant && chance(-2) > meant);
+        for debt in [1, 7, 400, 100_000] {
+            assert!(chance(debt) >= 0.0);
+            assert!((chance(debt) + chance(-debt) - 2.0 * meant).abs() < 1e-12);
+        }
+        // Where the two are alike there is nothing to make good.
+        assert_eq!(chance_to_stay(&son, &son, &[9; GENERATIONS as usize]), 0.5);
+
+        // Of many that are joined one after the other as many sons stay as were there.
+        let (mut dice, mut owed) = (Dice::new(4, "sons", 0), Vec::new());
+        let kinds = [of(5, &[(3, 1), (5, -1)]), of(5, &[(3, -1), (5, 1)])];
+        for _ in 0..2_000 {
+            pair(&kinds, 1, &mut dice, &mut owed);
+            assert!(owed[3].abs() <= 20, "{}", owed[3]);
         }
     }
 
