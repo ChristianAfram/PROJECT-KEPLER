@@ -16,6 +16,7 @@ use crate::clock::{DAY, YEAR};
 use crate::continent::goods::Good;
 use crate::ids::EventId;
 use crate::settlements::Cited;
+use crate::world::BASE_PRICE;
 
 /// Days from one fair to the next.
 pub(crate) const FAIR_DAYS: i64 = 90;
@@ -36,6 +37,28 @@ pub struct Wares {
     pub minutes: i64,
 }
 
+/// Pence since the counting began, by the rule of bonds: part of what
+/// [`super::MoneyBook`] counts as earned and spent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Silver {
+    /// Dug out of the ground.
+    pub mined: i64,
+    /// Worn away and lost.
+    pub worn: i64,
+    /// How dear all is for the silver that there is in the village, of 1000. 0 where
+    /// nobody has asked yet, which counts as 1000.
+    level: i64,
+}
+
+/// Days of food that all silver of a village buys at the normal price where things cost
+/// what they always did. Where there is less of it all is cheaper.
+const HELD_DAYS: i64 = 120;
+/// Prices are whole pence, and nobody reckons in less.
+const LEVEL: (i64, i64) = (50, 5000);
+
+/// Of all silver so many parts are lost in a year.
+const WORN_OF: i64 = 200;
+
 /// What a village brings to the fair.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stall {
@@ -50,6 +73,8 @@ pub(crate) struct Stall {
     pub skill: f64,
     /// How much of what they eat people spend on goods, 1 being as much again.
     pub ease: f64,
+    /// How dear all is there, 1 being as ever.
+    pub level: f64,
 }
 
 impl Counts {
@@ -85,6 +110,7 @@ impl Counts {
             living: a_day * LIVING_PERCENT as f64 / 100.0 / MINUTES_A_DAY as f64,
             skill,
             ease: self.wares.orders as f64 / eaten.max(1) as f64,
+            level: self.level() as f64 / 1000.0,
         }
     }
 
@@ -93,12 +119,77 @@ impl Counts {
     pub(crate) fn after_fair(&mut self, paid: i64, own: i64, got: i64) {
         let wares = &mut self.wares;
         assert!(own <= paid && own <= got && paid <= wares.orders);
-        // What nobody made near enough comes from beyond the map, as it always did.
-        self.money.spent += std::mem::take(&mut wares.orders) - paid;
+        let left = std::mem::take(&mut wares.orders) - paid;
+        if self.rules.bonds {
+            // What nobody made near enough neighbours do for each other.
+            self.market.treasury += left;
+        } else {
+            // It comes from beyond the map, as it always did.
+            self.money.spent += left;
+        }
         wares.till += got;
         wares.minutes = 0;
         self.money.sent += paid - own;
         self.money.received += got - own;
+    }
+
+    /// Those who work at a craft dug silver and are paid with it until the next fair.
+    pub(crate) fn mine(&mut self, pence: i64) {
+        self.wares.till += pence;
+        self.money.earned += pence;
+        self.silver.mined += pence;
+    }
+
+    pub(crate) fn tell_mined(&mut self, pence: i64, left: i64) {
+        let told = Told::SilverDug {
+            pence: u32::try_from(pence).unwrap_or(u32::MAX),
+            left: left as u8,
+        };
+        self.tell(told, &[self.market.haul]);
+    }
+
+    /// Pence for what costs so much where silver is as common as it always was.
+    pub(super) fn dear(&self, pence: i64) -> i64 {
+        match self.silver.level {
+            0 => pence,
+            level => (pence * level / 1000).max(1),
+        }
+    }
+
+    pub(super) fn level(&self) -> i64 {
+        self.dear(1000)
+    }
+
+    /// Prices follow the silver there is, within about a year.
+    pub(super) fn follow_silver(&mut self) {
+        let purses: i64 = self.homes.iter().map(|h| h.purse).sum();
+        let silver = purses + self.market.treasury + self.wares.orders + self.wares.till;
+        let normal = HELD_DAYS * self.people_need() * BASE_PRICE / 1000;
+        let now = (silver * 1000 / normal.max(1)).clamp(LEVEL.0, LEVEL.1);
+        let level = &mut self.silver.level;
+        if *level == 0 {
+            *level = now;
+            self.market.price = self.dear(self.market.price);
+            self.market.price_logged = self.market.price;
+        } else {
+            *level += (now - *level) / 12;
+        }
+    }
+
+    /// Once a year.
+    pub(super) fn wear_silver(&mut self) {
+        let purses = self.homes.iter_mut().map(|h| &mut h.purse);
+        let common = [
+            &mut self.market.treasury,
+            &mut self.wares.orders,
+            &mut self.wares.till,
+        ];
+        for purse in purses.chain(common) {
+            let lost = *purse / WORN_OF;
+            *purse -= lost;
+            self.money.spent += lost;
+            self.silver.worn += lost;
+        }
     }
 
     /// What feeds the hands here, and who came last to lend one.

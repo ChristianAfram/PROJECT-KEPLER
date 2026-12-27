@@ -302,13 +302,14 @@ impl Counts {
             Stage::Standing if neglected => condition -= points(work.kind.lasts()),
             Stage::Standing => {
                 condition -= points(w::WEAR_DAYS);
+                let pence = self.dear(w::MEND_PENCE);
                 let most = (WHOLE - condition).min(w::MENDED_A_DAY);
                 let done = i64::from(most)
                     .min(*labour / w::MEND_MINUTES)
-                    .min(self.market.treasury / w::MEND_PENCE)
+                    .min(self.market.treasury / pence)
                     .max(0);
-                self.market.treasury -= done * w::MEND_PENCE;
-                self.pay_out(done * w::MEND_PENCE);
+                self.market.treasury -= done * pence;
+                self.pay_out(done * pence);
                 condition += done as i32;
                 *labour -= done * w::MEND_MINUTES;
             }
@@ -426,7 +427,7 @@ impl Counts {
         let ruin = self.works.get(idea.kind, nth).is_some();
         let of_new = if ruin { w::RUIN_PERCENT } else { 100 };
         let Cost { pence, minutes } = idea.kind.cost();
-        let pence = pence * here.pence_percent * of_new / 10_000;
+        let pence = self.dear(pence * here.pence_percent * of_new / 10_000);
         let wanted = w::FEWEST.max(w::PEOPLE_PER_WORK * (self.works.standing().count() + 1));
         if !self.works.burnt.is_empty()
             || self.works.under_way().is_some()

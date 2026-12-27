@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use self::goods::Wares;
+use self::goods::{Silver, Wares};
 use self::trade::{Dues, Loads};
 use crate::clock::{DAY, MONTH, Tick, YEAR};
 use crate::commands::Recent;
@@ -368,6 +368,8 @@ pub struct Counts {
     pub(crate) wares: Wares,
     #[serde(skip)]
     pub(crate) dues: Dues,
+    #[serde(skip)]
+    pub silver: Silver,
     /// Those of the whole planet, which hashes them.
     #[serde(skip)]
     pub(crate) rules: Rules,
@@ -527,6 +529,7 @@ impl Counts {
             loads: Loads::default(),
             wares: Wares::default(),
             dues: Dues::default(),
+            silver: Silver::default(),
             rules: Rules::default(),
             locale: world.locale,
             belief: None,
@@ -683,6 +686,9 @@ impl Counts {
         if self.dues != Dues::default() {
             bytes = postcard::to_extend(&self.dues, bytes).expect("state serialises");
         }
+        if self.silver != Silver::default() {
+            bytes = postcard::to_extend(&self.silver, bytes).expect("state serialises");
+        }
         StateHash(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -719,6 +725,9 @@ impl Counts {
     fn month(&mut self, hearths: &mut Hearths) {
         if let Some(belief) = &mut self.belief {
             belief.next_month(self.tick / MONTH);
+        }
+        if self.rules.bonds {
+            self.follow_silver();
         }
         hearths.load(&self.homes);
         hearths.worth(&self.works);
@@ -813,6 +822,9 @@ impl Counts {
     }
 
     fn close_year(&mut self) {
+        if self.rules.bonds {
+            self.wear_silver();
+        }
         let year = std::mem::take(&mut self.year);
         let kg = |grams: i64| (grams / 1000) as u32;
         let life = [self.origin];

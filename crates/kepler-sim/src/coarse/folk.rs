@@ -656,7 +656,8 @@ impl Counts {
         let today = self.tick.rem_euclid(YEAR) / DAY;
         let expected = self.homeland.profile().haul.expected;
         let to_harvest = (expected - today - 1).rem_euclid(YEAR / DAY) + 1;
-        let draws = self.market.days_of_food > to_harvest && self.market.price <= BASE_PRICE;
+        let draws =
+            self.market.days_of_food > to_harvest && self.market.price <= self.dear(BASE_PRICE);
         let plenty = if draws { m::ARRIVE_FOR_PLENTY } else { 0.0 };
         let pull = plenty + m::ARRIVE_FOR_WORK * self.idle_land();
         if !dice.chance(pull * self.customs.welcome_percent() as f64 / 100.0) {

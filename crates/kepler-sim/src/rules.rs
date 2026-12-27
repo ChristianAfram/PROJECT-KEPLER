@@ -12,6 +12,18 @@ pub struct Rules {
     /// map.
     pub goods: bool,
     /// The villages of a planet live off each other alone: nothing is bought or sold
-    /// beyond it, those who are good to others are knelt to, and dues go up to them.
+    /// beyond it, those who are good to others are knelt to, and dues go up to them. The
+    /// other two are part of it.
     pub bonds: bool,
+}
+
+impl Rules {
+    /// With those that others need.
+    pub(crate) fn whole(self) -> Self {
+        Self {
+            moves: self.moves || self.bonds,
+            goods: self.goods || self.bonds,
+            ..self
+        }
+    }
 }

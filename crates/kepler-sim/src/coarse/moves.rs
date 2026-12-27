@@ -92,7 +92,7 @@ impl Counts {
         let pay: i64 = self.homes.iter().map(|h| h.income).sum();
         Prospect {
             pay: pay as f64 / hands.max(1) as f64,
-            price: self.market.price.max(BASE_PRICE / 2) as f64,
+            price: self.market.price.max(self.dear(BASE_PRICE / 2)) as f64,
             has_room: self.free_plots() > 0,
         }
     }

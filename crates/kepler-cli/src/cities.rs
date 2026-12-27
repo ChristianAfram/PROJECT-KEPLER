@@ -13,8 +13,9 @@ use kepler_sim::continent::{Continent, Far};
 use kepler_sim::events::LeaveReason;
 use kepler_sim::ids::SettlementId;
 use kepler_sim::people::Occupation;
-use kepler_sim::planet::Planet;
 use kepler_sim::planet::sites::Reason;
+use kepler_sim::planet::ways::Grade;
+use kepler_sim::planet::{CellId, Planet};
 use kepler_sim::rules::Rules;
 use kepler_sim::settlements::{Life, Settlement};
 
@@ -203,10 +204,64 @@ fn table(
     let mut own = Means::default();
     own.add(land, first, was(first));
     own.tell(text, &format!("the largest, {}", first.id));
+    gates(text, land, &all, before);
     silver(text, land);
     shops(text, land);
     who_moved(text, land);
     why_there(text, land, first);
+}
+
+/// What a town is: so many people, under half of the hands in the fields and a third of
+/// the food from others, by the last ten years.
+const TOWN: i64 = 2_000;
+
+/// The numbers that gates W5 and C5 ask for.
+fn gates(
+    text: &mut String,
+    land: &Continent,
+    all: &[(i64, &Settlement)],
+    before: &BTreeMap<SettlementId, Food>,
+) {
+    let mut roads: BTreeMap<CellId, usize> = BTreeMap::new();
+    let ways = land.ways().history().ways.iter();
+    for ((a, b), _) in ways.filter(|(_, w)| w.grade == Grade::Road) {
+        *roads.entry(*a).or_insert(0) += 1;
+        *roads.entry(*b).or_insert(0) += 1;
+    }
+    let well = |v: &Settlement| {
+        land.planet().site(v.site).is_some_and(|s| {
+            s.river_m3_s >= GREAT_RIVER
+                || s.reasons.get(Reason::Harbour) > 0
+                || roads.get(&s.cell).is_some_and(|n| *n >= 3)
+        })
+    };
+    let share = |some: &[(i64, &Settlement)]| {
+        let of = some.iter().filter(|(_, v)| well(v)).count();
+        100.0 * of as f64 / some.len().max(1) as f64
+    };
+    let is_town = |(heads, v): &(i64, &Settlement)| {
+        let Some(c) = counts(v).filter(|_| *heads >= TOWN) else {
+            return false;
+        };
+        let hands = || {
+            c.homes
+                .iter()
+                .flat_map(|h| &h.souls)
+                .filter(|s| s.trade.works())
+        };
+        let fields = hands().filter(|s| s.trade.feeds()).count();
+        let was = before.get(&v.id).unwrap_or(&[0; 4]);
+        let need = c.people_need() * YEAR / kepler_sim::clock::DAY * i64::from(LATELY);
+        fields * 2 < hands().count() && (food(c)[2] - was[2]) * 3 >= need
+    };
+    let towns = all.iter().filter(|a| is_town(a)).count();
+    let tenth = all.len().div_ceil(10);
+    let _ = writeln!(
+        text,
+        "  gates: {towns} towns; {:.0} % of the largest tenth are well placed and {:.0} % of all",
+        share(&all[all.len() - tenth..]),
+        share(all),
+    );
 }
 
 /// Whether there is enough of it to pay with.
@@ -222,6 +277,17 @@ fn silver(text: &mut String, land: &Continent) {
         spent += m.spent;
         sold += c.food.sold;
         bought += c.food.bought;
+    }
+    if land.rules().bonds {
+        let lodes = land.silver().lodes.iter();
+        let settled = lodes.filter(|(_, l)| l.left < l.full).count();
+        let _ = writeln!(
+            text,
+            "  silver: {} pence a head; since the beginning {earned} dug in {settled} places and {spent} \
+             worn away or lost with people",
+            held / heads.max(1),
+        );
+        return;
     }
     let _ = writeln!(
         text,

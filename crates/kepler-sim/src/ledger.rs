@@ -153,7 +153,11 @@ accounts! {
         Gift: Source,
         /// As [`Food::Dues`].
         Dues: External,
-    } per_household Purse later 1
+        /// Dug out of the ground.
+        Ore: Source,
+        /// Coins and spoons are worn away and lost.
+        Worn: Sink,
+    } per_household Purse later 3
 }
 
 accounts! {

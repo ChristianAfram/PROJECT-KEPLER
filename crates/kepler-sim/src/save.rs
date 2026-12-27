@@ -51,10 +51,12 @@ use crate::world::{
 /// Version 7 brought [`World::works`]. A world of version 6 has none and begins to
 /// build after the tick at which it is loaded.
 /// Version 8 brought [`World::gods`]. Older worlds have none and get none.
-/// Version 9 brought what other settlements do to one: new kinds of events, after all
-/// older ones, and accounts for dues that a book gets when it first uses them. What
-/// version 8 wrote is a file of version 9 as it stands.
-pub const VERSION: u32 = 9;
+/// Versions 9 and 10 are those of KEPLER 1.3, which this program does not read yet.
+/// Version 11 brought what other settlements do to one: new kinds of events, after all
+/// older ones, and accounts that a book gets when it first uses them. What version 8
+/// wrote is a file of version 11 as it stands.
+pub const VERSION: u32 = 11;
+const OF_1_3: [u32; 2] = [9, 10];
 const BEFORE_ROADS: u32 = 4;
 const BEFORE_POWERS: u32 = 5;
 const BEFORE_WORKS: u32 = 6;
@@ -444,7 +446,7 @@ impl<W: Timeline> Archives<W> {
         let rest = bytes.strip_prefix(&W::MAGIC).ok_or(SaveError::NotASave)?;
         let (version, rest) = rest.split_first_chunk::<4>().ok_or(SaveError::Corrupt)?;
         let found = u32::from_le_bytes(*version);
-        if !(W::OLDEST..=VERSION).contains(&found) {
+        if !(W::OLDEST..=VERSION).contains(&found) || OF_1_3.contains(&found) {
             return Err(SaveError::Version { found });
         }
         let (checksum, payload) = rest.split_first_chunk::<32>().ok_or(SaveError::Corrupt)?;
@@ -1498,6 +1500,11 @@ mod tests {
         assert!(matches!(
             Archive::from_bytes(&newer),
             Err(SaveError::Version { found }) if found == VERSION + 1
+        ));
+        newer[8..12].copy_from_slice(&OF_1_3[0].to_le_bytes());
+        assert!(matches!(
+            Archive::from_bytes(&newer),
+            Err(SaveError::Version { found }) if found == OF_1_3[0]
         ));
     }
 

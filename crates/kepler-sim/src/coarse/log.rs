@@ -332,6 +332,11 @@ pub enum Told {
         /// How the one that gave most paid it.
         most: Cited,
     },
+    /// In a year. `left`: of a hundred parts that lay in the ground.
+    SilverDug {
+        pence: u32,
+        left: u8,
+    },
 }
 
 /// Why dues are paid.
@@ -586,6 +591,10 @@ impl Told {
                 pounds(pence),
                 of(payers, "settlement", "settlements")
             ),
+            Self::SilverDug { pence, left } => format!(
+                "silver for {} was dug within a year; {left} in a hundred parts are left",
+                pounds(pence)
+            ),
             Self::LoadsSent { called_by, kg, ask } => format!(
                 "{} of food were sold to {}, where it was dear, for {ask} pence a kilogram",
                 tonnes(kg),
@@ -801,6 +810,10 @@ impl Told {
             Self::Over { heads: 0 },
             Self::Over { heads },
             Self::Fever { ill: 9, died: 1 },
+            Self::SilverDug {
+                pence: 250,
+                left: 80,
+            },
             Self::StateFell {
                 had: 9,
                 left: 3,

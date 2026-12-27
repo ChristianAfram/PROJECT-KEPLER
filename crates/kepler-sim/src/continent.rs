@@ -21,6 +21,7 @@
 pub mod bonds;
 pub mod goods;
 pub mod moves;
+pub mod silver;
 pub mod trade;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use std::sync::Arc;
 
 use self::goods::Goods;
 use self::moves::Moves;
+use self::silver::Silver;
 use self::trade::Trade;
 use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::Counts;
@@ -72,6 +74,8 @@ pub struct Continent {
     trade: Trade,
     moves: Moves,
     goods: Goods,
+    /// Empty but by the rule of bonds.
+    silver: Silver,
 }
 
 impl Continent {
@@ -94,6 +98,7 @@ impl Continent {
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
         let mut villages = Settlements::first(planet.seed, &sites, gods);
+        let rules = rules.whole();
         villages.rules = rules;
         Some(Self {
             villages,
@@ -106,12 +111,21 @@ impl Continent {
             trade: Trade::default(),
             moves: Moves::default(),
             goods: Goods::default(),
+            silver: if rules.bonds {
+                Silver::of(&planet)
+            } else {
+                Silver::default()
+            },
             planet,
         })
     }
 
     pub fn planet(&self) -> &Planet {
         &self.planet
+    }
+
+    pub fn rules(&self) -> Rules {
+        self.villages.rules
     }
 
     pub fn ways(&self) -> &Ways {
@@ -149,7 +163,8 @@ impl Continent {
             all.update(&postcard::to_stdvec(&more).expect("moves serialise"));
         }
         if rules.bonds {
-            all.update(b"bonds");
+            let more = postcard::to_stdvec(&self.silver);
+            all.update(&more.expect("silver serialises"));
         }
         StateHash(*all.finalize().as_bytes())
     }
@@ -171,6 +186,7 @@ impl Continent {
                 self.hold_fair();
                 if self.tick() % YEAR == 0 {
                     self.turn_shops();
+                    self.tell_silver();
                 }
             }
             if self.tick() % YEAR == 0 {
@@ -378,6 +394,7 @@ impl Continent {
             ));
         }
         wrong.extend(self.audit_loads());
+        wrong.extend(self.audit_silver());
         let mut lived_in: Vec<SiteId> = self.living().map(|v| v.site).collect();
         lived_in.sort_unstable();
         if !self.ways.history().settled.keys().eq(&lived_in) {

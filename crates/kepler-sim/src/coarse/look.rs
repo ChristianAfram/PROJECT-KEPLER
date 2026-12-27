@@ -743,6 +743,7 @@ impl<'a> Look<'a> {
             | Told::DuesPaid { .. }
             | Told::DuesMissed { .. }
             | Told::DuesCame { .. }
+            | Told::SilverDug { .. }
             | Told::LoadsSent { .. }
             | Told::LoadsCame { .. }
             | Told::Bridge { .. }
@@ -803,14 +804,23 @@ impl<'a> Look<'a> {
         }
 
         let money = &counts.money;
-        let beyond = Money::Hinterland;
+        let (beyond, silver) = (Money::Hinterland, &counts.silver);
+        let earned = money.earned - silver.mined;
         world
             .money
-            .transfer(beyond, Money::Treasury, money.earned - given.pence);
+            .transfer(beyond, Money::Treasury, earned - given.pence);
         world
             .money
             .transfer(Money::Gift, Money::Treasury, given.pence);
-        world.money.transfer(Money::Treasury, beyond, money.spent);
+        world
+            .money
+            .transfer(Money::Treasury, beyond, money.spent - silver.worn);
+        world
+            .money
+            .transfer(Money::Ore, Money::Treasury, silver.mined);
+        world
+            .money
+            .transfer(Money::Treasury, Money::Worn, silver.worn);
         for (account, came, went) in [
             (
                 Money::Road,

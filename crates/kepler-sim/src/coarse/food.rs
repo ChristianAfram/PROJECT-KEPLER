@@ -747,7 +747,8 @@ impl Counts {
     }
 
     fn affordable(&self) -> i64 {
-        let Some(caravans) = &self.homeland.profile().caravans else {
+        let caravans = self.homeland.profile().caravans.as_ref();
+        let Some(caravans) = caravans.filter(|_| !self.rules.bonds) else {
             return 0;
         };
         let purse = self.market.treasury * caravans.purse_percent / 100;
@@ -890,8 +891,8 @@ impl Counts {
         let spoiled = self.market.store_g * gains.spoiling / (1000 * e::SPOIL_DIVISOR);
         self.market.store_g -= spoiled;
         self.food.spoiled += spoiled;
-        let excess = self.edible(gains) - self.customs.sell_above_days() * need;
-        if excess > 0 {
+        let excess = self.excess(gains);
+        if excess > 0 && !self.rules.bonds {
             let sold = excess * e::EXPORT_PERCENT / 100;
             let pence = sold * self.market.price / 2 / 1000;
             self.market.store_g -= sold;
@@ -912,6 +913,12 @@ impl Counts {
         self.turn_band(need, lasting, horizon, hearths.heads);
         let ration = self.ration(need, lasting, horizon);
         self.feed_homes(ration, hearths);
+    }
+
+    /// What is in the store beyond what the village keeps.
+    pub(super) fn excess(&self, gains: &Gains) -> i64 {
+        let need = self.people_need().max(daily_need(18));
+        self.edible(gains) - self.customs.sell_above_days() * need
     }
 
     fn visits_today(&self) -> bool {
@@ -952,11 +959,12 @@ impl Counts {
             horizon,
             coming: coming.map(|day| (day, ahead.food(day))).collect(),
             after: haul.map(|haul| (next, haul + ahead.food(next))),
+            level: self.level(),
         }
     }
 
     fn move_price(&mut self, lasting: i64, horizon: i64) {
-        let target = price_target(lasting, horizon);
+        let target = self.dear(price_target(lasting, horizon));
         let price = self.market.price;
         let step = (price * e::PRICE_STEP_PERCENT / 100).max(1);
         self.market.price += (target - price).clamp(-step, step);
@@ -965,17 +973,21 @@ impl Counts {
 
     fn tell_price(&mut self) {
         let (price, from) = (self.market.price, self.market.price_logged);
-        if price <= BASE_PRICE {
+        let normal = self.dear(BASE_PRICE);
+        if price <= normal {
             self.market.dear = None;
         }
-        if (price - from).abs() * 100 < from * e::PRICE_LOG_PERCENT {
+        // A step of a penny is not worth telling, however few of them there are.
+        if (price - from).abs() * 100 < from * e::PRICE_LOG_PERCENT
+            || self.rules.bonds && (price - from).abs() < 2
+        {
             return;
         }
         self.market.price_logged = price;
         let because = [self.market.band_event, self.market.haul];
         let (low, high) = (
-            price < from && price < BASE_PRICE,
-            price > from && price > BASE_PRICE,
+            price < from && price < normal,
+            price > from && price > normal,
         );
         let (from, to) = (from as u32, price as u32);
         // Around the normal price it says little, and little follows from it.

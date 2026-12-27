@@ -3,7 +3,8 @@
 //! At the end of each month a village where food is dear is sold some by its
 //! neighbours: as much as still pays for the days of the way once it is gone from the
 //! one and has come to the other, so that dear years are shared. The village where it
-//! is dearest is served first, and buys where food and way together cost least. Nobody
+//! is dearest is served first, and buys where food and way together cost least. By the
+//! rule of bonds food need not be dear for that, only cheaper elsewhere. Nobody
 //! sends anything for any other reason: a village that is hungry and has no money gets
 //! nothing.
 //!
@@ -55,6 +56,8 @@ pub struct Deal {
     pub days: f64,
     /// Whether a road leads all the way.
     pub by_cart: bool,
+    /// How dear all is where the drivers live, of 1000.
+    pub level: i64,
 }
 
 impl Deal {
@@ -67,7 +70,8 @@ impl Deal {
     }
 
     pub(crate) fn wages(&self) -> i64 {
-        (self.loads() as f64 * self.days * load_day(self.by_cart)) as i64
+        let pence = self.loads() as f64 * self.days * load_day(self.by_cart);
+        (pence * self.level as f64 / 1000.0) as i64
     }
 
     pub(crate) fn kg(&self) -> u32 {
@@ -123,9 +127,9 @@ pub(super) fn load_day(by_cart: bool) -> f64 {
     }
 }
 
-/// What the way adds to a kilogram.
-fn way_costs(way: Way) -> f64 {
-    way.days * load_day(way.by_cart) / (LOAD_G / 1000) as f64
+/// What the way adds to a kilogram, by what the drivers eat and earn at home.
+fn way_costs(way: Way, level: i64) -> f64 {
+    way.days * load_day(way.by_cart) / (LOAD_G / 1000) as f64 * level as f64 / 1000.0
 }
 
 /// The way from one village to another as it is now.
@@ -161,7 +165,13 @@ impl Continent {
         let mut outlooks: Vec<_> = self.villages().iter().map(living).collect();
         let of = |o: &Option<Outlook>| o.as_ref().map_or(BASE_PRICE, |o| o.worth(0));
         let worth: Vec<i64> = outlooks.iter().map(of).collect();
-        let dear = worth.iter().zip(0..).filter(|(w, _)| **w > BASE_PRICE);
+        // By the rule of bonds whoever can get it cheaper from others buys, dear or not.
+        let from = if self.villages.rules.bonds {
+            0
+        } else {
+            BASE_PRICE
+        };
+        let dear = worth.iter().zip(0..).filter(|(w, _)| **w > from);
         let mut dear: Vec<_> = dear.map(|(w, n)| (-w, SettlementId(n))).collect();
         dear.sort_unstable();
         let mut days_left = vec![DRIVING_DAYS; worth.len()];
@@ -172,7 +182,12 @@ impl Continent {
 
     /// Who could sell to this village, by what a kilogram costs once it is there: who,
     /// which way, and what it costs from the next of them.
-    fn sellers(&self, buyer: SettlementId, worth: &[i64]) -> Vec<(SettlementId, Way, f64)> {
+    fn sellers(
+        &self,
+        buyer: SettlementId,
+        worth: &[i64],
+        outlooks: &[Option<Outlook>],
+    ) -> Vec<(SettlementId, Way, f64)> {
         let here = self.villages()[buyer.index()].site;
         let near = self.ways.neighbours(here, REACH_DAYS).iter();
         let price = worth[buyer.index()] as f64;
@@ -188,7 +203,8 @@ impl Continent {
                     days: route.map_or(n.back, |r| r.0),
                     by_cart: route.is_some_and(|r| r.1 == Grade::Road),
                 };
-                let there = asks + way_costs(way);
+                let level = outlooks[seller.index()].as_ref()?.level;
+                let there = asks + way_costs(way, level);
                 (there < price).then_some((there, seller, way))
             })
             .collect();
@@ -209,19 +225,25 @@ impl Continent {
         let village = &self.villages()[buyer.index()];
         let mut purse = village.treasury() * PURSE_PERCENT / 100;
         // No food costs less than at the cheapest.
-        if purse * 1000 < LOAD_G * PRICE_MIN {
+        let cheapest = if self.villages.rules.bonds {
+            1
+        } else {
+            PRICE_MIN
+        };
+        if purse * 1000 < LOAD_G * cheapest {
             return;
         }
-        for (seller, way, next) in self.sellers(buyer, worth) {
+        for (seller, way, next) in self.sellers(buyer, worth, outlooks) {
             let Way { days, by_cart } = way;
             let days_left = &mut days_left[seller.index()];
             let trips = (*days_left / (2.0 * days)) as i64;
-            let way = way_costs(way);
             let (Some(sellers), Some(buyers)) =
                 (&outlooks[seller.index()], &outlooks[buyer.index()])
             else {
                 continue;
             };
+            let level = sellers.level;
+            let way = way_costs(way, level);
             let there = |loads: i64| sellers.worth(-loads * LOAD_G) as f64 + way;
             let here = |loads: i64| buyers.worth(loads * LOAD_G) as f64;
             // As many as still pay when they are gone there and have come here.
@@ -245,6 +267,7 @@ impl Continent {
                 ask,
                 days,
                 by_cart,
+                level,
             };
             if self.deal(seller, buyer, &deal).is_none() {
                 continue;

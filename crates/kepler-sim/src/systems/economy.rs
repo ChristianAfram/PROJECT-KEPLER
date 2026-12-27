@@ -314,6 +314,7 @@ fn outlook(world: &World, held: i64, need: i64, horizon: i64) -> Outlook {
             .map(|day| (day, expected_grams(world, day)))
             .collect(),
         after: haul.map(|haul| (next, haul + expected_grams(world, next))),
+        level: 1000,
     }
 }
 
@@ -330,6 +331,8 @@ pub(crate) struct Outlook {
     pub coming: Vec<(i64, i64)>,
     /// The same a year after the horizon, where the herds are the next haul.
     pub after: Option<(i64, i64)>,
+    /// How dear all is there for the silver there is, 1000 being as ever.
+    pub level: i64,
 }
 
 impl Outlook {
@@ -357,7 +360,8 @@ impl Outlook {
     /// less.
     pub fn worth(&self, more: i64) -> i64 {
         let held = (self.held + more).max(0);
-        price_target(self.lasting_days(held).0, self.horizon)
+        let worth = price_target(self.lasting_days(held).0, self.horizon);
+        (worth * self.level / 1000).max(1)
     }
 }
 

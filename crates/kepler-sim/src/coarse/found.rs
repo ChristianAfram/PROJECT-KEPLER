@@ -654,8 +654,9 @@ impl Unwatched {
         let mut treasury = counts.market.treasury * gone / heads;
         counts.market.store_g -= store_g;
         counts.market.treasury -= treasury;
-        let tools = (treasury / TOOLS_PENCE).min(hands as i64);
-        let mut paid = tools * TOOLS_PENCE;
+        let (tool, beast) = (counts.dear(TOOLS_PENCE), counts.dear(BASE_PRICE));
+        let tools = (treasury / tool).min(hands as i64);
+        let mut paid = tools * tool;
         let beasts = if keeps_herds(land) {
             counts.give_beasts(gone, heads)
         } else {
@@ -669,8 +670,8 @@ impl Unwatched {
             let wanted =
                 full_stock(living, &counts.land, counts.locale.as_ref()) as i64 * gone / firsts;
             let purse = (treasury - paid) * BEASTS_PERCENT / 100;
-            beasts_bought = (wanted - beasts).clamp(0, purse.max(0) * 1000 / BASE_PRICE);
-            paid += beasts_bought * BASE_PRICE / 1000;
+            beasts_bought = (wanted - beasts).clamp(0, purse.max(0) * 1000 / beast);
+            paid += beasts_bought * beast / 1000;
         }
         treasury -= paid;
 
@@ -690,7 +691,12 @@ impl Unwatched {
         };
         counts.food.founders += founding.food();
         counts.money.founders += founding.money();
-        counts.money.spent += paid;
+        if counts.rules.bonds {
+            // To those who made the tools and tamed the beasts.
+            counts.pay_out(paid);
+        } else {
+            counts.money.spent += paid;
+        }
         counts.census.founders += gone;
         counts.moves.gone(gone - returned);
         assert_eq!(gone, wish.heads as i64, "whoever wished to go went");

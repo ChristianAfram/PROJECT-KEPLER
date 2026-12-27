@@ -9,7 +9,8 @@
 //! they have eaten. A workshop asks what feeds its hands, and more while it cannot make
 //! all that is wanted. Its goods go to whoever pays least for the way, as loads on the
 //! ways there are. What nobody near enough makes comes from beyond the map, as it does
-//! for a valley alone; but nobody there buys what is made here.
+//! for a valley alone; but nobody there buys what is made here. By the rule of bonds
+//! nothing comes from there: the silver is paid for work at home.
 //!
 //! At the turn of the year a workshop opens where hands are idle and the silver spent
 //! within reach, on what would be cheaper from there, would feed them. It closes after
@@ -197,12 +198,21 @@ struct Sale {
 }
 
 /// What a fair knows of all villages.
-struct Fair {
+pub(super) struct Fair {
     stalls: Vec<Option<Stall>>,
     /// Pence that can still be sold for.
     room: Vec<f64>,
     /// Pence for a minute of plain work.
     asks: Vec<f64>,
+}
+
+impl Fair {
+    /// Minutes of work in this village that nobody bought, and what feeds a hand for one.
+    pub(super) fn unsold(&self, village: SettlementId) -> Option<(f64, f64)> {
+        let stall = self.stalls.get(village.index())?.as_ref()?;
+        let paid = self.asks[village.index()] * stall.skill;
+        (paid > 0.0).then(|| (self.room[village.index()] / paid, stall.living))
+    }
 }
 
 impl Goods {
@@ -254,6 +264,7 @@ impl Continent {
         }
         self.ask_anew(&fair);
         self.settle_up(&fair, &sales);
+        self.dig(&fair);
     }
 
     fn set_out_stalls(&mut self) -> Fair {
@@ -289,8 +300,9 @@ impl Continent {
         days * load_day(by_cart) / good.rank().minutes_a_load()
     }
 
-    /// Who may buy a good made in this village and what the way adds, itself first.
-    fn reach(&self, good: Good, home: SettlementId) -> Vec<(SettlementId, f64)> {
+    /// Who may buy a good made in this village and what the way adds, itself first,
+    /// where all is so dear.
+    fn reach(&self, good: Good, home: SettlementId, level: f64) -> Vec<(SettlementId, f64)> {
         let known = match good.rank() {
             Rank::Everyday => HEARD_OF,
             Rank::Town | Rank::Rare => usize::MAX,
@@ -299,7 +311,7 @@ impl Continent {
         let near = self.ways.neighbours(site, REACH_DAYS).iter();
         let near = near.filter_map(|n| Some((*self.at.get(&n.site)?, n.days)));
         let near = near.take(known);
-        let near = near.map(|(id, days)| (id, self.way_adds(good, home, id, days)));
+        let near = near.map(|(id, days)| (id, self.way_adds(good, home, id, days) * level));
         std::iter::once((home, 0.0)).chain(near).collect()
     }
 
@@ -318,7 +330,8 @@ impl Continent {
             if of.good != good || fair.room[home] < 1.0 {
                 continue;
             }
-            for (buyer, way) in self.reach(good, of.home) {
+            let level = fair.stalls[home].as_ref().map_or(1.0, |s| s.level);
+            for (buyer, way) in self.reach(good, of.home, level) {
                 if purse[buyer.index()] >= 1.0 {
                     offers.push((fair.asks[home] + way, buyer, shop));
                 }
@@ -565,7 +578,9 @@ impl Continent {
         };
         let ask = stall.living * self.goods.scarce[n] / stall.skill;
         let g = good as usize;
-        let reach = self.reach(good, SettlementId(n as u32)).into_iter();
+        let reach = self
+            .reach(good, SettlementId(n as u32), stall.level)
+            .into_iter();
         let would =
             reach.filter(|(b, way)| ask + way < self.goods.cost[b.index()][g] * (1.0 - CHEAPER_BY));
         // A young village has not been to four fairs yet.

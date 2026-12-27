@@ -46,6 +46,8 @@ struct Block {
     /// Minutes of work an hour by trade, and of all who fill the common store.
     hands: [Row; 6],
     gatherers: Row,
+    /// What they got today for their work but silver, in pence.
+    in_kind: Row,
     // What the others are asked:
     pantry: Row,
     short_days: Row,
@@ -99,6 +101,16 @@ struct Sums {
     eaten: Row,
     short: Row,
     fell_short: Row,
+}
+
+/// What homes get out of the store for their work.
+#[derive(Default)]
+struct Shares {
+    /// By trade.
+    a_minute: [f64; 6],
+    price: f64,
+    kept: Row,
+    feasted: Row,
 }
 
 /// Division of whole numbers by a whole number, with one product: the quotient is
@@ -279,16 +291,31 @@ impl Hearths {
 impl Counts {
     /// The common store pays every day for what was done for it, by the hour; what
     /// crafters make is sold beyond the map, or by the rule of goods at the fairs.
+    ///
+    /// By the rule of bonds they also share by the hour what the store does not need, as
+    /// nobody beyond the map buys it: it fills the pantries, and the rest is feasted on.
     pub(super) fn pay_wages(&mut self, gains: &Gains, hearths: &mut Hearths) {
+        let spare = if self.rules.bonds {
+            self.excess(gains).max(0) * e::EXPORT_PERCENT / 100
+        } else {
+            0
+        };
         let worked = self.hours.iter().zip(self.hands);
         let total_hours: i64 = worked.map(|(hours, hands)| hands * hours[0]).sum();
         let pool = self.market.treasury / e::PAYOUT_DIVISOR;
         let (mut wages_for, mut sales_for) = ([0.0; 6], [0.0; 6]);
+        let mut shares = Shares {
+            price: self.market.price as f64,
+            ..Shares::default()
+        };
         for (slot, [common, own]) in self.hours.into_iter().enumerate() {
             let share = i128::from(pool) * i128::from(common) * i128::from(PENNY);
             let share = share.checked_div(i128::from(total_hours)).unwrap_or(0);
             let craft = own * e::CRAFT_PENCE_PER_100_MIN * gains.craft;
             wages_for[slot] = per_minute(share as i64);
+            let share = i128::from(spare) * i128::from(common) * i128::from(PENNY);
+            let share = share.checked_div(i128::from(total_hours)).unwrap_or(0);
+            shares.a_minute[slot] = per_minute(share as i64);
             sales_for[slot] = per_minute(craft * (PENNY / 1000) / 100_000);
         }
         // Only crafters and woodcutters sell.
@@ -301,8 +328,13 @@ impl Counts {
         }
         let (mut wages, mut sales) = (Row::default(), Row::default());
         for block in &mut hearths.blocks {
+            if self.rules.bonds {
+                block.share(&mut shares);
+            }
             block.earn(&wages_for, &sales_for, &mut wages, &mut sales);
         }
+        self.market.store_g -= total(&shares.kept) + total(&shares.feasted);
+        self.food.eaten += total(&shares.feasted);
         self.market.treasury -= total(&wages);
         if self.rules.goods {
             self.wares.till -= total(&sales);
@@ -409,6 +441,23 @@ impl Block {
         self.steady[n] = self.settled[n] * full * fed;
     }
 
+    /// What the store does not need goes to those who worked for it.
+    fn share(&mut self, shares: &mut Shares) {
+        for n in 0..ABREAST {
+            let hands = self.hands.iter().zip(&shares.a_minute);
+            let grams = PENNIES.down(hands.map(|(h, a_minute)| h[n] * a_minute).sum());
+            let room = most(PANTRY_DAYS * self.need[n] - self.pantry[n], 0.0);
+            let kept = least(grams, room);
+            let feasted = grams - kept;
+            self.pantry[n] += kept;
+            shares.kept[n] += kept;
+            shares.feasted[n] += feasted;
+            // A feast is worth as much as what was sold beyond the map fetched.
+            self.in_kind[n] = THOUSANDTH.down((kept + feasted / 2.0).floor() * shares.price);
+            self.look_after(n);
+        }
+    }
+
     fn earn(
         &mut self,
         wages_for: &[f64; 6],
@@ -440,6 +489,7 @@ impl Block {
             sales[n] += sale;
             let earned = wage + sale;
             self.purse[n] += earned;
+            let earned = earned + self.in_kind[n];
             // Rounded away from zero so the average can reach its target.
             let gap = earned - self.income[n];
             let step = OF_INCOME.up(most(gap, -gap)) * (1.0 - 2.0 * yes(gap < 0.0));

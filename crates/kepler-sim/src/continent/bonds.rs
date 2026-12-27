@@ -134,7 +134,8 @@ impl Ties {
     }
 
     /// It takes the place of what is remembered of the same kind with the same
-    /// settlement. If there is no room, what lies back furthest is forgotten.
+    /// settlement. If there is no room, what lies back furthest is forgotten, and kin
+    /// and what bound it to its lord only if there is nothing else.
     pub fn remember(&mut self, new: Dealing) {
         let same = |d: &Dealing| (d.who, d.what) == (new.who, new.what);
         if let Some(old) = self.dealings.iter_mut().find(|d| same(d)) {
@@ -142,7 +143,12 @@ impl Ties {
             return;
         }
         if self.dealings.len() == Self::MOST {
-            let oldest = (0..Self::MOST).min_by_key(|n| self.dealings[*n].year);
+            let bound = self.bond.map(|b| (b.to, b.what));
+            let stays = |d: &Dealing| d.what == What::Kin || bound == Some((d.who, d.what));
+            let oldest = (0..Self::MOST).min_by_key(|n| {
+                let dealing = &self.dealings[*n];
+                (stays(dealing), dealing.year)
+            });
             self.dealings.remove(oldest.unwrap_or(0));
         }
         self.dealings.push(new);
@@ -161,6 +167,17 @@ mod tests {
             year,
             what,
             much: 7,
+        }
+    }
+
+    fn bond(to: u32, what: What) -> Bond {
+        let (home, nth) = (SettlementId(99), 4);
+        Bond {
+            to: SettlementId(to),
+            knelt: Cited { home, nth },
+            arrears: 0,
+            since: 12,
+            what,
         }
     }
 
@@ -210,5 +227,20 @@ mod tests {
         });
         let bytes = postcard::to_stdvec(&ties).expect("saves");
         assert_eq!(postcard::from_bytes::<Ties>(&bytes).expect("loads"), ties);
+    }
+
+    #[test]
+    fn kin_and_what_bound_it_are_not_forgotten_for_chance_loads() {
+        let mut ties = Ties {
+            bond: Some(bond(1, What::Water)),
+            ..Ties::default()
+        };
+        let old = [dealing(0, What::Kin, 1), dealing(1, What::Water, 2)];
+        old.into_iter().for_each(|d| ties.remember(d));
+        for n in 0..100 {
+            ties.remember(dealing(2 + n, What::Fed, 100 + n as u16));
+        }
+        assert_eq!(ties.dealings().len(), Ties::MOST);
+        assert_eq!(ties.dealings()[..2], old);
     }
 }
