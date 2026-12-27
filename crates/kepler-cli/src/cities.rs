@@ -53,6 +53,7 @@ pub fn show(
     let mut land = land.ok_or("no continent has room for four villages")?;
     let mut text = String::new();
     let mut before: BTreeMap<SettlementId, Food> = BTreeMap::new();
+    let mut was = Census::of(&land);
     for year in 1..=years {
         land.advance_years(1, threads);
         if year % every == (every - LATELY) % every {
@@ -61,6 +62,9 @@ pub fn show(
         }
         if year % every == 0 {
             table(&mut text, &land, (seed, year), &before);
+            let now = Census::of(&land);
+            now.tell(&mut text, &land, &was, every);
+            was = now;
         }
     }
     let wrong = land.audit();
@@ -71,6 +75,68 @@ pub fn show(
     };
     let _ = writeln!(text, "audit: {audit}\nstate hash: {}", land.hash());
     Ok(text)
+}
+
+/// What became of all people since the beginning, and how many there are.
+struct Census {
+    heads: i64,
+    born: i64,
+    died: i64,
+    starved: i64,
+    lost: i64,
+}
+
+impl Census {
+    fn of(land: &Continent) -> Self {
+        let sum = |of: fn(&Counts) -> i64| land.villages().iter().filter_map(counts).map(of).sum();
+        Self {
+            heads: land.living().map(|v| v.life.residents()).sum(),
+            born: sum(|c| c.census.born),
+            died: sum(|c| c.census.died),
+            starved: sum(|c| c.census.starved),
+            lost: sum(|c| c.census.away_died + c.census.away_lost),
+        }
+    }
+
+    /// Whether there are few villages because people are few, or because nobody goes.
+    fn tell(&self, text: &mut String, land: &Continent, was: &Self, years: u32) {
+        let lived = (self.heads + was.heads) as f64 / 2.0 * f64::from(years);
+        let a_year = |now: i64, was: i64| 1000.0 * (now - was) as f64 / lived.max(1.0);
+        let mut founded: BTreeMap<String, u32> = BTreeMap::new();
+        let since = land.tick() - Tick::from(years) * YEAR;
+        for entry in land.villages().iter().filter_map(counts) {
+            let entries = entry.log.entries().iter().rev();
+            for entry in entries.take_while(|e| e.tick() > since) {
+                if let Told::Founders { why, .. } = entry.told {
+                    *founded.entry(format!("{why:?}")).or_insert(0) += 1;
+                }
+            }
+        }
+        let wishes = land
+            .living()
+            .filter_map(counts)
+            .map(|c| (c, c.who_would_go()));
+        let (mut would, mut could) = (0, 0);
+        for (c, wish) in wishes.filter_map(|(c, w)| Some((c, w?))) {
+            would += 1;
+            could += u32::from(c.can_provide(&wish, c.homeland));
+        }
+        let penniless = land
+            .living()
+            .filter_map(counts)
+            .filter(|c| c.silver_held() == 0);
+        let _ = writeln!(
+            text,
+            "  people: of 1000 in a year {:.1} are born, {:.1} die, {:.1} of them of hunger, and {:.1} \
+             leave for good; villages founded for {founded:?}; {would} would found one now and {could} \
+             have the food; {} have no silver at all",
+            a_year(self.born, was.born),
+            a_year(self.died, was.died),
+            a_year(self.starved, was.starved),
+            a_year(self.lost, was.lost),
+            penniless.count(),
+        );
+    }
 }
 
 /// Sums over some villages, each of them counting alike.

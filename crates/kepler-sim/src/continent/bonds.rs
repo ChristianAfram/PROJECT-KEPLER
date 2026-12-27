@@ -158,8 +158,9 @@ impl Ties {
     }
 
     /// It takes the place of what is remembered of the same kind with the same
-    /// settlement. If there is no room, what lies back furthest is forgotten, and kin
-    /// and what bound it to its lord only if there is nothing else.
+    /// settlement. If there is no room, what weighs least by now is forgotten, so that
+    /// founders outlast a chance load for a lifetime, and a good year of loads outlasts
+    /// a single traveller. What its lord did only fades, and is never crowded out.
     pub fn remember(&mut self, new: Dealing) {
         let same = |d: &Dealing| (d.who, d.what) == (new.who, new.what);
         if let Some(old) = self.dealings.iter_mut().find(|d| same(d)) {
@@ -167,13 +168,15 @@ impl Ties {
             return;
         }
         if self.dealings.len() == Self::MOST {
-            let bound = self.bond.map(|b| (b.to, b.what));
-            let stays = |d: &Dealing| d.what == What::Kin || bound == Some((d.who, d.what));
-            let oldest = (0..Self::MOST).min_by_key(|n| {
-                let dealing = &self.dealings[*n];
-                (stays(dealing), dealing.year)
-            });
-            self.dealings.remove(oldest.unwrap_or(0));
+            let lord = self.bond.map(|b| b.to);
+            let weight = |d: &Dealing| (Some(d.who) == lord, d.weight(new.year).abs());
+            let less = |a: (bool, f64), b: (bool, f64)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1));
+            let of = |n: &usize| weight(&self.dealings[*n]);
+            let least = (0..Self::MOST).min_by(|a, b| less(of(a), of(b)));
+            let Some(least) = least.filter(|n| less(of(n), weight(&new)).is_le()) else {
+                return;
+            };
+            self.dealings.remove(least);
         }
         self.dealings.push(new);
     }
@@ -316,7 +319,8 @@ pub struct Fall {
 /// One and all who are under it, by years.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Under {
-    /// How many there were at the end of each of the last years, itself included.
+    /// How many there were at the end of each of the last years in which it was under
+    /// nobody, itself included.
     counts: VecDeque<u32>,
     /// Since when it has been a state without anybody above it.
     since: Option<u16>,
@@ -694,6 +698,11 @@ impl Continent {
             if state.since.is_some_and(|since| year - since >= LASTED) {
                 bonds.lasted.insert(*id);
             }
+            if lords[id.index()].is_some() {
+                // Part of another state now, and what it loses is that one's loss.
+                state.counts.clear();
+                return now > 1;
+            }
             if state.counts.len() == FALL_YEARS {
                 state.counts.pop_front();
             }
@@ -830,13 +839,45 @@ mod tests {
             bond: Some(bond(1, What::Water)),
             ..Ties::default()
         };
-        let old = [dealing(0, What::Kin, 1), dealing(1, What::Water, 2)];
-        old.into_iter().for_each(|d| ties.remember(d));
-        for n in 0..100 {
+        let founders = Dealing {
+            much: 50,
+            ..dealing(0, What::Kin, 100)
+        };
+        let bound = [dealing(1, What::Water, 100), dealing(1, What::Fed, 1)];
+        ties.remember(founders);
+        bound.into_iter().for_each(|d| ties.remember(d));
+        for n in 0..40 {
             ties.remember(dealing(2 + n, What::Fed, 100 + n as u16));
         }
         assert_eq!(ties.dealings().len(), Ties::MOST);
-        assert_eq!(ties.dealings()[..2], old);
+        assert_eq!(ties.dealings()[0], founders);
+        assert_eq!(ties.dealings()[1..3], bound);
+    }
+
+    #[test]
+    fn a_traveller_pushes_out_neither_founders_nor_a_good_year() {
+        let mut ties = Ties::default();
+        let kin = |who, much| Dealing {
+            much,
+            ..dealing(who, What::Kin, 100)
+        };
+        let fed = Dealing {
+            much: 80,
+            ..dealing(1, What::Fed, 100)
+        };
+        ties.remember(kin(0, 50));
+        ties.remember(fed);
+        for n in 0..30 {
+            ties.remember(kin(2 + n, 1));
+        }
+        assert_eq!(ties.dealings().len(), Ties::MOST);
+        assert_eq!(ties.dealings()[..2], [kin(0, 50), fed]);
+        // Nor does he take the place of what weighs more than he does.
+        let mut full = Ties::default();
+        (0..Ties::MOST as u32).for_each(|n| full.remember(kin(n, 9)));
+        let before = full.clone();
+        full.remember(kin(99, 1));
+        assert_eq!(full, before);
     }
 
     #[test]

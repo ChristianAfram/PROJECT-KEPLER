@@ -160,10 +160,15 @@ impl Counts {
         self.dear(1000)
     }
 
+    /// Pence in purses, in the treasury and on the way to goods and back.
+    pub fn silver_held(&self) -> i64 {
+        let purses: i64 = self.homes.iter().map(|h| h.purse).sum();
+        purses + self.market.treasury + self.wares.orders + self.wares.till
+    }
+
     /// Prices follow the silver there is, within about a year.
     pub(super) fn follow_silver(&mut self) {
-        let purses: i64 = self.homes.iter().map(|h| h.purse).sum();
-        let silver = purses + self.market.treasury + self.wares.orders + self.wares.till;
+        let silver = self.silver_held();
         let normal = HELD_DAYS * self.people_need() * BASE_PRICE / 1000;
         let now = (silver * 1000 / normal.max(1)).clamp(LEVEL.0, LEVEL.1);
         let level = &mut self.silver.level;
