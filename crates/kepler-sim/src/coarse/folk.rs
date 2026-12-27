@@ -435,23 +435,27 @@ impl Counts {
                 let suits = |(h, b): &(usize, i32)| {
                     *h != bride_home && ((now - b) / 12 - age).abs() <= d::MARRIAGE_AGE_GAP
                 };
-                let suitors = men.iter().filter(|m| suits(m)).count();
-                if suitors == 0 {
+                // Most find nobody whoever is there. Only the others need to look.
+                let luck = dice.unit();
+                if luck >= d::WEDDING_CHANCE {
                     continue;
                 }
-                let nth = dice.below(suitors);
-                let Some(at) = (0..men.len()).filter(|i| suits(&men[*i])).nth(nth) else {
+                let bride = self.homes[bride_home].single(Sex::Female, born, &free);
+                let Some(bride) = bride else {
                     continue;
                 };
-                let (groom_home, groom_born) = men[at];
-                let find = |home: &Home, sex: Sex, born: i32| {
-                    let mut souls = home.souls.iter();
-                    souls.position(|s| s.sex == sex && s.born == born && free(s))
-                };
-                let (Some(bride), Some(groom)) = (
-                    find(&self.homes[bride_home], Sex::Female, born),
-                    find(&self.homes[groom_home], Sex::Male, groom_born),
-                ) else {
+                let mut suitors: Vec<usize> = (0..men.len()).filter(|i| suits(&men[*i])).collect();
+                let mut drawn = None;
+                while drawn.is_none() && !suitors.is_empty() {
+                    let at = suitors.swap_remove(dice.below(suitors.len()));
+                    let (home, born) = men[at];
+                    let groom = self.homes[home].single(Sex::Male, born, &free);
+                    // Close kin are not thought of.
+                    drawn = groom
+                        .filter(|g| !self.are_kin([(bride_home, bride), (home, *g)]))
+                        .map(|g| (at, home, g));
+                }
+                let Some((at, groom_home, groom)) = drawn else {
                     continue;
                 };
                 let mut chance = d::WEDDING_CHANCE * self.dares([bride_home, groom_home]);
@@ -463,9 +467,7 @@ impl Counts {
                 {
                     chance *= d::HUNGRY_FACTOR;
                 }
-                // Whoever would have their own kin looks for another next month.
-                let close = || self.are_kin([(bride_home, bride), (groom_home, groom)]);
-                if !dice.chance(chance) || close() {
+                if luck >= chance {
                     continue;
                 }
                 let room = |host: usize, guest: usize, who: usize| {
@@ -1005,6 +1007,12 @@ impl Soul {
 impl Home {
     pub(super) fn works(&self) -> bool {
         self.workers > 0
+    }
+
+    /// Where somebody free of this month of birth is among those of the home.
+    fn single(&self, sex: Sex, born: i32, free: &impl Fn(&Soul) -> bool) -> Option<usize> {
+        let mut souls = self.souls.iter();
+        souls.position(|s| s.sex == sex && s.born == born && free(s))
     }
 
     fn husband(&self, wife: &Soul) -> Option<&Soul> {
