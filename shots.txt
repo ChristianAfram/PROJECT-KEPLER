@@ -1,0 +1,4 @@
+down_k1 --width 640 --height 360 --quality low --many 0 --trip 30,9,1.2,0.03
+down_k2 --width 640 --height 360 --quality low --many 0 --trip 30,9,1.2,0.03
+down_k3 --width 640 --height 360 --quality low --many 0 --trip 30,9,1.2,0.03
+down_k4 --width 640 --height 360 --quality low --many 0 --trip 30,9,1.2,0.03

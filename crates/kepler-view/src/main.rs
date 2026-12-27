@@ -319,7 +319,8 @@ fn main() -> AppExit {
             DefaultPlugins
                 .set(window)
                 .set(render)
-                .set(kepler_view::scans::asset_plugin()),
+                .set(kepler_view::scans::asset_plugin())
+                .set(bevy::log::LogPlugin { custom_layer: |_| Some(Box::new(probe::Slow)), ..default() }),
         )
         .insert_resource(Rig::at(view))
         .insert_resource(plan)
@@ -330,4 +331,39 @@ fn main() -> AppExit {
     drop(app);
     kept::wait_for_all();
     end
+}
+
+mod probe {
+    use bevy::log::tracing::{Id, Subscriber, field::{Field, Visit}, span::Attributes};
+    use bevy::log::tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
+    use std::{fmt::Debug, time::Instant};
+    pub struct Slow;
+    struct Name(String);
+    struct At(Instant);
+    struct Reads<'a>(&'a mut String);
+    impl Visit for Reads<'_> {
+        fn record_debug(&mut self, f: &Field, v: &dyn Debug) {
+            self.0.push_str(&format!(" {}={v:?}", f.name()));
+        }
+    }
+    impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Slow {
+        fn on_new_span(&self, a: &Attributes<'_>, id: &Id, c: Context<'_, S>) {
+            let mut n = a.metadata().name().to_string();
+            a.record(&mut Reads(&mut n));
+            if let Some(s) = c.span(id) { s.extensions_mut().replace(Name(n)); }
+        }
+        fn on_enter(&self, id: &Id, c: Context<'_, S>) {
+            if let Some(s) = c.span(id) { s.extensions_mut().replace(At(Instant::now())); }
+        }
+        fn on_exit(&self, id: &Id, c: Context<'_, S>) {
+            let Some(s) = c.span(id) else { return };
+            let e = s.extensions();
+            let (Some(at), Some(n)) = (e.get::<At>(), e.get::<Name>()) else { return };
+            let ms = at.0.elapsed().as_millis();
+            if ms > 100 {
+                let t = std::thread::current();
+                eprintln!("SPAN {ms} ms {} on {:?} {:?}", n.0, t.name(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000);
+            }
+        }
+    }
 }
