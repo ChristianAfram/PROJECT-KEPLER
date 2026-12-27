@@ -313,7 +313,9 @@ impl Village<'_> {
         self.make_kin(a, b, CLOSEST, why);
         let couple = i64::from(a.0);
         let loved = Dice::new(self.world.seed, "wed for love", couple).chance(WED_FOR_LOVE);
-        let (kind, why) = if loved {
+        // It is told as of now. Of the old nobody says any more how it began.
+        let of_age = |p: PersonId| demography::of_age(self.person(p), now);
+        let (kind, why) = if loved && of_age(a) && of_age(b) {
             let kind = EventKind::FellInLove { returned: true };
             (TieKind::Love, self.log(kind, &[why], [a, b]))
         } else {

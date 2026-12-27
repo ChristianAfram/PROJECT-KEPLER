@@ -855,6 +855,8 @@ fn e3_ties_and_feuds_outlast_the_time_in_which_nobody_looks() {
                 let told = world.events.get(tie.why).expect("told");
                 match (tie.kind, &told.kind) {
                     (TieKind::Love, EventKind::FellInLove { .. }) if told.approximate => {
+                        let ages = people.map(|p| p.age(told.tick));
+                        assert!(ages.iter().all(|a| (18..=45).contains(a)), "{at}: {ages:?}");
                         loves += 1;
                     }
                     (TieKind::Grudge, EventKind::FellOut) if told.approximate => {
