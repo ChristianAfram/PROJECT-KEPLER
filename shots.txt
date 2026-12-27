@@ -1,0 +1,8 @@
+tr5_edge --years 5 --month 6 --hour 15 --distance 150 --pitch 4 --at 630,1080 --turn 180 --quality high
+tr5_edgeb --years 5 --month 6 --hour 12 --distance 150 --pitch 4 --at 620,1100 --turn 270 --quality high
+tr5_woods --years 3 --month 6 --hour 15 --land woods --distance 60 --pitch 5 --at -140,170 --quality high
+tr5_poplar --years 5 --month 6 --hour 15 --distance 60 --pitch 4 --at -546,595 --quality high
+tr5_poplar10 --years 5 --month 6 --hour 12 --distance 12 --pitch 3 --at -546,595 --quality high
+tr5_snow --years 3 --month 7 --hour 12 --land snow --distance 30 --pitch 4 --at 278,-1184 --quality high
+tr5_oak45 --years 5 --month 6 --hour 14 --distance 60 --pitch 4 --at 159,-63 --quality high
+tr5_birch12 --years 5 --month 10 --hour 13 --distance 14 --pitch 6 --at 1232,224 --quality high
