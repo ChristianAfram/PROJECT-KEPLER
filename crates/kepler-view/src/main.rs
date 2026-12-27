@@ -109,6 +109,9 @@ struct Args {
     /// With --shot a numbered picture is taken at each.
     #[arg(long, value_delimiter = ',', requires = "many", requires = "frames")]
     trip: Vec<f64>,
+    /// The month the flight begins in: the world goes on until then.
+    #[arg(long, requires = "trip", value_parser = clap::value_parser!(u8).range(1..=12))]
+    trip_month: Option<u8>,
     /// Quit after this many frames and report frame times. Turns vsync off.
     #[arg(long)]
     frames: Option<u32>,
@@ -281,6 +284,7 @@ fn main() -> AppExit {
     app.insert_resource(Tour(args.visit));
     app.insert_resource(Trip {
         heights: args.trip,
+        month: args.trip_month,
         shot: args.shot.clone(),
     });
     app.add_plugins(

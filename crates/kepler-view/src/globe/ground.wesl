@@ -11,7 +11,11 @@ import kepler_view::globe::air::{
     develop, grain, noise3, scatter, sun_way, sunlight, turned, Air, GROUND, SUN,
 };
 
-import kepler_view::globe::near::{crown, dune, framed, furrows, octaves, relief, seen, wave, Dune, Relief, Tree};
+import kepler_view::globe::near::{
+    crown, dulled, dune, framed, furrows, octaves, relief, seen, wave, wither, Dune, Relief, Tree, Wither, TWIGS,
+};
+
+import kepler_view::globe::tone::{hazed, shown};
 
 struct Ground {
     // Shares of spring, summer, autumn and winter.
@@ -24,6 +28,20 @@ struct Ground {
     // Along the square's sides on the ground.
     right: vec4<f32>,
     above: vec4<f32>,
+    village: Likeness,
+}
+
+// Where the likeness of a village's land lies: its middle in kilometres and how much
+// it counts, and east and north there.
+struct Likeness {
+    middle: vec4<f32>,
+    east: vec4<f32>,
+    north: vec4<f32>,
+    // The light, the air and the eye of the village's picture, see sky::Seen.
+    sun: vec4<f32>,
+    sky: vec4<f32>,
+    haze: vec4<f32>,
+    grade: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> ground: Ground;
@@ -37,6 +55,12 @@ struct Ground {
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var traits: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var waves: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var wrapped: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var likeness: texture_2d<f32>;
+
+// As in terrain/likeness.rs.
+const LIKENESS_KM: f32 = 16.0;
+// As in sky/air.wesl.
+const VIGNETTE: f32 = 0.26;
 
 struct Vertex {
     @builtin(instance_index) instance: u32,
@@ -86,6 +110,11 @@ fn far_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, colour: vec4<f32>, lean: v
     var normal = normalize(up + (lean.rgb - 0.5));
     var base = colour.rgb;
     base *= mix(1.0 + 0.22 * fine + 0.2 * finer, 1.0, water);
+    let year = wither(dot(warmth, ground.season), dot(warmth, vec4<f32>(0.25)));
+    // Woods are the dark green of what is painted.
+    let leafy = smoothstep(0.075, 0.040, dot(base, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let bare = mix(dulled(base, 0.75 * year.grass), mix(base, TWIGS, 0.6 * year.leaves * smoothstep(0.0, 9.0, dot(warmth, vec4<f32>(0.25)))), leafy);
+    base = mix(base, bare, 1.0 - water);
     let bump = vec3<f32>(
         grain(at + vec3<f32>(31.0, 0.0, 0.0), 3.0, pixel),
         grain(at + vec3<f32>(0.0, 47.0, 0.0), 3.0, pixel),
@@ -175,7 +204,7 @@ fn sea_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, metres: f32, off: f32, mou
     return Look(base, up, 1.0 - foam, ruffle, 1.0, 1.0);
 }
 
-fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: vec3<f32>, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>) -> Look {
+fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: vec3<f32>, place: vec2<f32>, colour: vec4<f32>, lean: vec4<f32>, warmth: vec4<f32>, told: vec4<f32>, kind: vec4<f32>, village: vec4<f32>, held: f32) -> Look {
     let shore = clamp(eased(told.r, ground.reading.y), -TOLD_KM, TOLD_KM);
     let river = eased(told.g, ground.reading.z);
     // Towards the sea a river widens.
@@ -210,7 +239,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let green = smoothstep(0.25, 0.7, damp);
     let by_river = smoothstep(0.02, 0.8, river);
     let force = (0.10 + 0.12 * green + 1.1 * kind.r) * mix(0.2, 1.0, by_river) * mix(0.35, 1.0, smoothstep(0.0, TOLD_KM, shore));
-    let dunes = kind.g * smoothstep(0.08, TOLD_KM, shore) * smoothstep(0.1, 0.5, river);
+    let dunes = (1.0 - held) * kind.g * smoothstep(0.08, TOLD_KM, shore) * smoothstep(0.1, 0.5, river);
     let hills = relief(waves, wrapped, at, up, start, force * (1.0 - 0.95 * dunes), green, pixel);
     var slope = hills.slope;
     let crest = hills.crest;
@@ -229,6 +258,8 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     base = mix(base, base * vec3<f32>(1.32, 1.10, 0.95), 0.75 * parched);
     let moist = clamp(-crest + 0.6 * broad.w, 0.0, 1.0) * green;
     base = mix(base, base * vec3<f32>(0.50, 0.72, 0.55), 0.8 * moist);
+    let year = wither(warm, mean);
+    base = dulled(base, 0.75 * year.grass);
     // Bare soil shows on crests, on slopes and in worn patches.
     let worn = noise(at + 5.0, 0.62, 7, long_pixel).w + 0.22 * crest + 0.5 * min(steep, 0.6);
     let bare = smoothstep(0.30, 0.46, worn) * (1.0 - 0.35 * green);
@@ -236,7 +267,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
 
     // Rock where it is steep, in beds and with scree below.
     let beds = noise(at * vec3<f32>(1.0, 2.6, 1.0), 0.5, 6, pixel).w;
-    let rock = smoothstep(0.24, 0.66, steep * (0.55 + 0.9 * rocky) + 0.10 * beds) * smoothstep(0.05, 0.4, rocky);
+    let rock = (1.0 - held) * smoothstep(0.24, 0.66, steep * (0.55 + 0.9 * rocky) + 0.10 * beds) * smoothstep(0.05, 0.4, rocky);
     let stone = mix(vec3<f32>(0.080, 0.069, 0.060), vec3<f32>(0.20, 0.172, 0.142), smoothstep(-0.75, 0.75, 0.7 * beds + 0.7 * crest));
     base = mix(base, stone * (1.0 + 0.4 * small.w), 0.92 * rock);
 
@@ -273,6 +304,10 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let channel = smoothstep(0.055, 0.02, old) * flat_floor * seen(0.12, pixel);
     base = mix(base, vec3<f32>(0.042, 0.066, 0.024), 0.6 * channel * smoothstep(0.1, 0.3, damp));
 
+    // Round a village that stands its own land shows through.
+    base = mix(base, village.rgb * (1.0 + 0.10 * small.w), held);
+    slope = mix(slope, start / 1.5, 0.95 * held);
+
     // Woods, with frayed edges, thickest in the hollows, thin on the rock.
     let fray = noise(at + 4.0, 0.5, 7, pixel);
     let riparian = 0.5 * smoothstep(0.10 + half_wide, 0.0, river) * step(0.0005, half_wide) * smoothstep(0.15, 0.4, damp);
@@ -280,20 +315,22 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let clumps = noise(at + 8.0, 0.11, 4, pixel);
     // None on the sand or in the water.
     let dry_land = smoothstep(0.05, 0.13, shore) * mix(1.0, smoothstep(0.0, 0.012, river - half_wide), clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0));
-    let stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
+    var stand = colour.a * 2.0 - 1.0 + 0.62 * fray.w + 0.40 * kinds.w + 0.22 * clumps.w - 0.26 * crest - 0.9 * rock
         - 0.35 * bare + riparian - 0.25 * channel - 3.0 * dunes - 1.5 * (1.0 - dry_land);
+    stand = mix(stand, 2.4 * village.a - 1.2 + 0.25 * clumps.w - 1.5 * (1.0 - dry_land), held);
     // Here a wood ends at a line, there it thins out over half a kilometre.
     let thins = 0.04 + 0.34 * smoothstep(-0.15, 0.4, noise(at + 16.0, 4.3, 3, pixel).w);
     let sharp = thins * smoothstep(0.003, 0.02, pixel) + 0.03;
     var cover = smoothstep(-sharp, sharp, stand);
     // Scrub and young trees around it.
-    let scrub = smoothstep(-0.65, 0.05, stand) * max(green, 0.25) * (1.0 - rock);
-    base = mix(base, vec3<f32>(0.056, 0.066, 0.028) * (1.0 + 0.5 * small.w + 0.5 * clumps.w), 0.62 * scrub);
+    let scrub = smoothstep(-0.65, 0.05, stand) * max(green, 0.25) * (1.0 - rock) * (1.0 - 0.95 * held);
+    base = mix(base, vec3<f32>(0.056, 0.066, 0.028) * (1.0 + 0.5 * small.w + 0.5 * clumps.w), 0.62 * scrub * (1.0 - 0.55 * year.leaves));
     let conifer = vec3<f32>(0.017, 0.029, 0.017);
-    let broadleaf = vec3<f32>(0.034, 0.050, 0.018);
+    let broadleaf = mix(vec3<f32>(0.034, 0.050, 0.018), TWIGS, 0.9 * year.leaves);
     let jungle = vec3<f32>(0.018, 0.043, 0.015);
     var trees = mix(conifer, broadleaf, smoothstep(0.0, 12.0, mean + 8.0 * kinds.w + 3.0 * crest));
     trees = mix(trees, jungle, smoothstep(19.0, 24.0, mean));
+    trees = mix(trees, village.rgb, held * smoothstep(0.4, 0.8, village.a));
     trees *= 1.0 + 0.30 * kinds.w + 0.75 * clumps.w;
     // The crowns of a wood make a rough skin that light rakes over.
     let skin = (clumps.xyz * 0.11 * 0.55 + small.xyz * 0.19 * 0.16);
@@ -304,7 +341,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     let thrown = smoothstep(0.0, 0.06, sunward) * seen(0.03, pixel);
     var under = 0.7 * thrown;
     slope = mix(slope, slope * 0.8 - skin, cover);
-    slope -= small.xyz * 0.19 * 0.10 * (1.0 - cover) * (1.0 - 0.85 * dunes);
+    slope -= small.xyz * 0.19 * 0.10 * (1.0 - cover) * (1.0 - 0.85 * dunes) * (1.0 - held);
     // From near they stand up from the ground: single trees nineteen
     // metres apart, and further off groups of them.
     var faces = vec3<f32>(0.0, 0.0, 1.0);
@@ -327,7 +364,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
             base *= mix(1.0, lit * mix(0.62, 1.15, tuft.tint), 0.75 * low * tuft.cover);
         }
         // In a wood they close; bushes and lone trees are strewn over the open.
-        let strewn = (0.03 + 0.30 * scrub + 0.10 * smoothstep(0.1, 0.5, small.w)) * smoothstep(0.12, 0.45, damp) * (1.0 - rock) * dry_land;
+        let strewn = (0.03 + 0.30 * scrub + 0.10 * smoothstep(0.1, 0.5, small.w)) * smoothstep(0.12, 0.45, damp) * (1.0 - rock) * dry_land * (1.0 - held);
         let dense = clamp(max(0.97 * smoothstep(-0.12, 0.10, stand), strewn), 0.0, 1.0);
         let tree = crown(q, to_eye, dense, rim);
         let other = crown(q, to_sun, dense, 0.35);
@@ -337,9 +374,9 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
         // Light goes some way through leaves.
         faces = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), tree.faces + 0.55 * to_sun + 0.40 * leaf.xyz, stands * tree.cover));
         // Each its own green, lighter at the top, dark where it meets the next.
-        let own = mix(vec3<f32>(0.80, 0.86, 0.85), vec3<f32>(1.45, 1.28, 1.05), tree.tint * tree.tint);
+        let own = mix(vec3<f32>(0.80, 0.86, 0.85), mix(vec3<f32>(1.45, 1.28, 1.05), vec3<f32>(1.15), year.leaves), tree.tint * tree.tint);
         let inner = mix(0.55, 1.20, smoothstep(-0.1, 0.9, tree.faces.z)) * mix(0.45, 1.0, tree.cover) * (1.0 + 0.45 * leaf.w);
-        trees = mix(trees, trees * 1.5 * own * inner, stands);
+        trees = mix(trees, trees * mix(1.5, 1.15, held) * own * inner, stands);
     }
     base = mix(base, trees, cover);
     var sunned = sunlit * (1.0 - under * (1.0 - cover));
@@ -347,9 +384,10 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     // Snow by today's warmth: it stays in the hollows and leaves the crests and
     // the steep faces.
     let drifts = noise(at + 11.0, 3.4, 7, pixel).w;
-    var lying = smoothstep(0.8, -3.2, warm + 7.0 * drifts + 5.5 * crest + 9.0 * steep - 2.0);
+    // Thin at its edges, and none of it left in a mild week.
+    var lying = smoothstep(1.2, -4.6, warm + 4.0 * drifts + 3.0 * small.w + 4.0 * crest + 9.0 * steep);
     lying *= 1.0 - 0.92 * smoothstep(0.42, 0.62, steep + 0.14 * beds);
-    lying *= 1.0 - 0.72 * cover;
+    lying *= (1.0 - 0.72 * cover) * (1.0 - held);
     let white = vec3<f32>(0.66, 0.70, 0.76) * (1.0 + 0.10 * drifts + 0.06 * small.w);
     base = mix(base, white, 0.95 * lying);
 
@@ -376,7 +414,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
         let bar = smoothstep(0.12, 0.34, bend * (told.a * 2.0 - 1.0) * 2.2) * smoothstep(0.004, 0.012, half_wide) * smoothstep(0.10, 0.95 * TOLD_KM, shore);
         let strand = smoothstep(0.012 + 0.7 * half_wide, 0.0, off) * clamp(half_wide / (2.0 * pixel) - 0.5, 0.0, 1.0)
             * clamp(0.30 + 1.8 * noise(at + 18.0, 0.33, 4, pixel).w + bar, 0.0, 1.0);
-        base = mix(base, vec3<f32>(0.255, 0.215, 0.150) * (1.0 + 0.3 * small.w), strand * mix(0.45, 0.95, bar) * (1.0 - 0.5 * cover) * (1.0 - lying));
+        base = mix(base, vec3<f32>(0.255, 0.215, 0.150) * (1.0 + 0.3 * small.w), strand * (1.0 - 0.9 * held) * mix(0.45, 0.95, bar) * (1.0 - 0.5 * cover) * (1.0 - lying));
         // Never thinner than a pixel, but fainter for it.
         let thick = max(half_wide, 0.55 * pixel);
         let firm = mix(0.30, 1.0, min(half_wide / thick, 1.0));
@@ -400,7 +438,7 @@ fn near_look(at: vec3<f32>, up: vec3<f32>, pixel: f32, long_pixel: f32, toward: 
     }
 
     // Hollows see less of the sky.
-    let airy = clamp(1.0 + 0.45 * crest * smoothstep(0.02, 0.35, steep), 0.6, 1.2) * (1.0 - 0.35 * under * (1.0 - cover));
+    let airy = clamp(1.0 + 0.45 * (1.0 - held) * crest * smoothstep(0.02, 0.35, steep), 0.6, 1.2) * (1.0 - 0.35 * under * (1.0 - cover));
     var normal = normalize(up - slope);
     let stood = stands * cover * (1.0 - lying) * (1.0 - min(1.4 * open, 1.0));
     normal = normalize(mix(normal, ground.right.xyz * faces.x + ground.above.xyz * faces.y + up * faces.z, stood));
@@ -427,6 +465,10 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let warmth = textureSample(climate, clamped, select(in.uv, coarse, is_near)) * 80.0 - 40.0;
     let told = textureSample(fields, clamped, in.uv);
     let kind = textureSample(traits, clamped, coarse);
+    let from_village = in.world - ground.village.middle.xyz;
+    let laid = vec2<f32>(dot(from_village, ground.village.east.xyz), -dot(from_village, ground.village.north.xyz)) / LIKENESS_KM;
+    let village = textureSample(likeness, clamped, laid + 0.5);
+    let held = ground.village.middle.w * smoothstep(0.49, 0.36, length(laid)) * step(length(from_village), LIKENESS_KM);
     let up = normalize(in.world);
     let sun = sun_way();
     let eye = in.world - view.world_position;
@@ -441,7 +483,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let foot = vec2<f32>(length(dpdx(in.world)), length(dpdy(in.world)));
         let narrow = max(0.8 * sqrt(foot.x * foot.y), 1e-4);
         let wide = max(0.45 * max(foot.x, foot.y), narrow);
-        look = near_look(in.world, up, narrow, wide, -view_way, place, colour, lean, warmth, told, kind);
+        look = near_look(in.world, up, narrow, wide, -view_way, place, colour, lean, warmth, told, kind, village, held);
     } else {
         look = far_look(in.world, up, pixel, colour, lean, warmth);
     }
@@ -457,7 +499,10 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let shade = 1.0 - 0.55 * cover * smoothstep(20.0, 60.0, length(view.world_position) - GROUND);
     let direct = sunlight(up * (GROUND + 0.5)) * SUN * shade;
     let sky = vec3<f32>(0.14, 0.18, 0.27) * smoothstep(-0.18, 0.35, noon) * (0.7 + 0.3 * shade);
-    let towards = max(dot(normal, sun), 0.0) * smoothstep(-0.05, 0.08, noon);
+    // From near a low sun rakes over the land; the sky and the ground about give back
+    // most of what a slope turned away would lose.
+    let rake = select(0.0, 0.55 * smoothstep(0.65, 0.2, noon), is_near);
+    let towards = max(mix(dot(normal, sun), noon, rake), 0.0) * smoothstep(-0.05, 0.08, noon);
     var light = base * (direct * towards * 0.82 * look.sunned + sky * look.airy);
     // The night side by moon and stars, so that the lands are still there.
     light += base * vec3<f32>(0.0035, 0.005, 0.009);
@@ -485,5 +530,21 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
 
     let air: Air = scatter(view.world_position, view_way, off);
     let seen = light * air.through + air.light;
-    return vec4<f32>(develop(seen, in.position.xy), 1.0);
+    var picture = develop(seen, in.position.xy);
+    let there = ground.village;
+    if there.sun.a > 0.0 {
+        // The same ground as the village's camera sees it.
+        var lit = base * (there.sun.rgb * towards * look.sunned + there.sky.rgb * look.airy);
+        // Water has the sky in it.
+        lit = mix(lit, there.haze.rgb * vec3<f32>(0.17, 0.27, 0.32) + 0.35 * lit, 0.75 * open);
+        let eye_m = (length(view.world_position) - GROUND) * 1000.0 - there.grade.z;
+        let at_m = (length(in.world) - GROUND) * 1000.0 - there.grade.z;
+        lit = mix(lit, there.haze.rgb, hazed(eye_m, at_m, off * 1000.0, there.grade.y, there.haze.a));
+        // Its lens is darker at the corners, as in sky/air.wesl.
+        let corner = (in.position.xy - view.viewport.xy) / view.viewport.zw * 2.0 - 1.0;
+        let off_axis = 0.5 * dot(corner, corner);
+        lit *= 1.0 - VIGNETTE * off_axis * off_axis;
+        picture = mix(picture, shown(lit, there.sky.a, there.grade.x), there.sun.a);
+    }
+    return vec4<f32>(picture, 1.0);
 }

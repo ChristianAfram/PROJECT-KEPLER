@@ -31,7 +31,7 @@ pub const FIELD: usize = 2;
 /// The trodden yard under and round each building.
 pub const YARD: usize = 3;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Worn {
     pub image: Handle<Image>,
     texels: Vec<[u8; 4]>,
@@ -62,7 +62,7 @@ pub fn wander(track: &plan::Track, nth: usize) -> Vec<Vec2> {
 
 /// The map as a land is found, and its picture for the graphics card.
 pub(crate) struct Drawn {
-    worn: Worn,
+    pub(crate) worn: Worn,
     picture: Image,
 }
 

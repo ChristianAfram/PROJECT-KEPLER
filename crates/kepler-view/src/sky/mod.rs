@@ -86,6 +86,60 @@ const SHEET: (f32, f32) = (0.68, 0.95);
 /// How much of the light a cloud's shadow takes on a clear day.
 const CLOUD_SHADOW: f32 = 0.42;
 
+/// The light, the air and the eye of the village's picture, for whoever draws the same
+/// land in another way: the planet's ground close by (`globe/tone.wesl`). Nothing here
+/// is set, it is read from what the lights, the camera and [`Air`] were given.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// What a white level face sends to the eye for a sun straight above it.
+    pub sun: Vec3,
+    /// And what it sends from the whole sky.
+    pub sky: Vec3,
+    pub saturation: f32,
+    pub contrast: f32,
+    /// Colour of the haze, and how much of it a metre at the square adds.
+    pub haze: Vec4,
+    /// Metres over which it thins to a third.
+    pub haze_height: f32,
+}
+
+/// Optical depth of the air from the top down, by colour: `approximate`, after the
+/// Earth's.
+const DEPTH: Vec3 = Vec3::new(0.055, 0.105, 0.235);
+/// The clear sky's light on level ground as a share of the sun's above the air.
+const SKYLIGHT: Vec3 = Vec3::new(0.055, 0.075, 0.105);
+/// What the rest of the way to the screen does to the ground, small shades and the air's
+/// own blue among it: the share of the light, and of the haze. Measured in two pictures
+/// of one land, `approximate`.
+const SHADED: Vec3 = Vec3::new(0.82, 0.90, 0.99);
+const AERIAL: f32 = 2.1;
+
+fn tell(
+    sun: Single<(&DirectionalLight, &Transform), With<Sun>>,
+    ambient: Res<GlobalAmbientLight>,
+    camera: Single<(&Exposure, &ColorGrading, &Air), With<MainCamera>>,
+    mut seen: ResMut<Seen>,
+) {
+    let ((sun, at), (exposure, grading, air)) = (sun.into_inner(), camera.into_inner());
+    let high = at.back().y;
+    let rgb = |c: Color| {
+        let c = c.to_linear();
+        Vec3::new(c.red, c.green, c.blue)
+    };
+    let to_eye = exposure.exposure() * grading.global.exposure.exp2();
+    let above = rgb(sun.color) * sun.illuminance / std::f32::consts::PI * to_eye;
+    let through = (-DEPTH / high.max(0.04)).map(f32::exp);
+    let day = smooth(-0.1, 0.25, high);
+    seen.set_if_neq(Seen {
+        sun: above * SHADED * through * smooth(-0.02, 0.05, high),
+        sky: above * SKYLIGHT * day + rgb(ambient.color) * ambient.brightness * to_eye,
+        saturation: grading.global.post_saturation,
+        contrast: grading.midtones.contrast,
+        haze: air.haze.truncate().extend(AERIAL * air.haze.w),
+        haze_height: air.mist.w,
+    });
+}
+
 /// The weather as shown: the sim's, eased.
 #[derive(Resource, Default)]
 struct Mood {
@@ -401,12 +455,15 @@ impl Plugin for SkyPlugin {
         lightning::register(app);
         app.add_plugins(air::AirPlugin)
             .init_resource::<Mood>()
+            .init_resource::<Seen>()
             .add_systems(Leave, forget::<Mood>)
             .add_systems(Startup, spawn_lights)
             .add_systems(PostStartup, dress_camera)
             .add_systems(
                 Update,
-                (ease, light, shadows, air).chain().in_set(Phase::Show),
+                (ease, light, shadows, air, tell)
+                    .chain()
+                    .in_set(Phase::Show),
             );
     }
 }

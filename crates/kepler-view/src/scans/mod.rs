@@ -75,6 +75,8 @@ pub struct Season {
     pub wet: f32,
     /// 1 at the lowest quality, where the ground goes without its finer shapes.
     pub plain: f32,
+    /// How bare the broadleaves of the far woods stand.
+    pub leafless: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]

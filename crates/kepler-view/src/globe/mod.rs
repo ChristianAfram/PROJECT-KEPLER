@@ -143,8 +143,43 @@ struct Making {
     kept: Option<Arc<Made>>,
 }
 
+/// A square with all that the graphics card is to be given, made off the frame.
+struct Laid {
+    key: Key,
+    middle: DVec3,
+    mesh: Mesh,
+    bounds: Aabb,
+    /// Colour, leans, climate, fields and traits; the last two only from near.
+    pictures: [Option<Image>; 5],
+}
+
+impl Laid {
+    fn of(patch: patch::Patch) -> Self {
+        let (mesh, bounds) = mesh_of(&patch, patch::indices());
+        let near = patch.is_near();
+        let picture = |data: Vec<u8>, srgb: bool| {
+            let side = (data.len() / 4).isqrt();
+            let (data, levels) = patch::with_mips(data, side, srgb);
+            material::picture(data, side, levels, srgb)
+        };
+        Self {
+            key: patch.key,
+            middle: patch.middle,
+            mesh,
+            bounds,
+            pictures: [
+                Some(picture(patch.albedo, true)),
+                Some(picture(patch.normal, false)),
+                Some(picture(patch.climate, false)),
+                near.then(|| picture(patch.fields, false)),
+                near.then(|| picture(patch.traits, false)),
+            ],
+        }
+    }
+}
+
 enum Square {
-    Making(Task<patch::Patch>),
+    Making(Task<Laid>),
     Ready {
         entity: Entity,
         material: Handle<Ground>,
@@ -161,6 +196,7 @@ struct Scene {
     squares: BTreeMap<Key, Square>,
     shown: Vec<Key>,
     season: Vec4,
+    likeness: (Handle<Image>, material::Likeness),
     frame: u64,
 }
 
@@ -379,6 +415,7 @@ fn prepare(
         squares: BTreeMap::new(),
         shown: Vec::new(),
         season: Vec4::from_array(shares),
+        likeness: default(),
         frame: 0,
     });
     commands.insert_resource(Atlas {
@@ -483,22 +520,33 @@ fn stream(
     let pose = pose_of(&world, &orbit);
     let sight = lod::Sight::of(&pose, f64::from(size.x), f64::from(size.y), pose.lens);
 
-    // The season turns slowly: told to every square when it can be seen.
+    // The season turns slowly: told to every square when it can be seen. So does the
+    // land of a village that somebody comes to.
     let season = near.season(sun::seasons(minutes(&hour, timeline.as_deref())));
-    if season.distance(scene.season) > 0.02 {
+    let mut likeness = match &near.likeness {
+        Some((picture, at)) => (picture.clone(), *at),
+        None => (scene.blank.clone(), default()),
+    };
+    likeness.1.middle.w = near.share as f32;
+    let turns = scene.likeness.1.differs(&likeness.1);
+    if season.distance(scene.season) > 0.02 || likeness.0 != scene.likeness.0 || turns {
         scene.season = season;
+        scene.likeness = likeness;
+        let (picture, at) = scene.likeness.clone();
         for square in scene.squares.values() {
             if let Square::Ready { material, .. } = square
                 && let Some(mut material) = materials.get_mut(material)
             {
                 material.season = season;
+                material.likeness = picture.clone();
+                material.village = at;
             }
         }
     }
 
     // What has been made.
     let mut uploads = 0;
-    let mut ready: Vec<patch::Patch> = Vec::new();
+    let mut ready: Vec<Laid> = Vec::new();
     for square in scene.squares.values_mut() {
         if uploads >= UPLOADS {
             break;
@@ -510,22 +558,16 @@ fn stream(
             uploads += 1;
         }
     }
-    for patch in ready {
-        let (mesh, bounds) = mesh_of(&patch, patch::indices());
-        let near = patch.is_near();
-        let mut add = |data: Vec<u8>, srgb: bool| {
-            let side = (data.len() / 4).isqrt();
-            let (data, levels) = patch::with_mips(data, side, srgb);
-            images.add(material::picture(data, side, levels, srgb))
-        };
-        let (fields, traits) = if near {
-            (add(patch.fields, false), add(patch.traits, false))
-        } else {
-            (scene.blank.clone(), scene.blank.clone())
-        };
-        let told = material::told(patch.key);
+    for made in ready {
+        let blank = scene.blank.clone();
+        let [albedo, leans, climate, fields, traits] = made
+            .pictures
+            .map(|p| p.map_or_else(|| blank.clone(), |p| images.add(p)));
+        let told = material::told(made.key);
         let material = materials.add(Ground {
             season: scene.season,
+            village: scene.likeness.1,
+            likeness: scene.likeness.0.clone(),
             square: told.square,
             reading: told.reading,
             right: told.right,
@@ -533,24 +575,24 @@ fn stream(
             fields,
             traits,
             waves: scene.waves.clone(),
-            albedo: add(patch.albedo, true),
-            leans: add(patch.normal, false),
-            climate: add(patch.climate, false),
+            albedo,
+            leans,
+            climate,
             clouds: scene.clouds.clone(),
         });
         let entity = commands
             .spawn((
                 OfGlobe,
-                Mesh3d(meshes.add(mesh)),
+                Mesh3d(meshes.add(made.mesh)),
                 MeshMaterial3d(material.clone()),
-                Transform::from_translation(cube::render_f32(patch.middle)),
-                bounds,
+                Transform::from_translation(cube::render_f32(made.middle)),
+                made.bounds,
                 Visibility::Hidden,
                 RenderLayers::layer(LAYER),
             ))
             .id();
         scene.squares.insert(
-            patch.key,
+            made.key,
             Square::Ready {
                 entity,
                 material,
@@ -584,7 +626,7 @@ fn stream(
         }
         if !scene.squares.contains_key(key) {
             let (terrain, key) = (world.terrain.clone(), *key);
-            let task = pool.spawn(async move { patch::build(&terrain, key) });
+            let task = pool.spawn(async move { Laid::of(patch::build(&terrain, key)) });
             scene.squares.insert(key, Square::Making(task));
             busy += 1;
         }

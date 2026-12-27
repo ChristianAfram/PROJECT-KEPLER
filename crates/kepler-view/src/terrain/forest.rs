@@ -732,6 +732,12 @@ fn fell(
     grown.felled = felled;
 }
 
+/// Share of a land's broadleaves that stand without leaves in a month.
+pub(super) fn leafless(homeland: kepler_sim::Homeland, month: u8) -> f32 {
+    let months = &flora::of(homeland).leaf_months;
+    material::season(months[usize::from(month.clamp(1, 12)) - 1]).bare
+}
+
 pub(super) fn follow(
     timeline: Res<Timeline>,
     snow: Res<Snow>,
