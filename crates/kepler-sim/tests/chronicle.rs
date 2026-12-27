@@ -1083,6 +1083,40 @@ fn with_gods_every_entry_still_cites_what_happened() {
     }
 }
 
+/// Its rise and fall joined in one entry, no turn is lost, and the last word is how the
+/// shrine is.
+#[test]
+fn what_is_told_of_a_shrine_is_all_and_ends_with_how_it_is() {
+    let (mut turns, mut joined) = (0, 0);
+    for run in faithful() {
+        let entries = of_realm(&run.realm);
+        for world in run.realm.lands() {
+            let of_land = entries.iter().filter(|e| e.land == world.homeland);
+            let told: Vec<_> = of_land.filter(|e| e.kind == EntryKind::Shrine).collect();
+            joined += told.iter().filter(|e| e.text.contains(" later ")).count();
+            for event in world.events.iter() {
+                let falls = match event.kind {
+                    EventKind::ShrineRuined { .. } => true,
+                    EventKind::ShrineFinished { .. } => false,
+                    _ => continue,
+                };
+                turns += 1;
+                let telling: Vec<_> = told
+                    .iter()
+                    .filter(|e| e.events.contains(&event.id))
+                    .collect();
+                let what = format!("seed {} {}: {}", run.seed, world.homeland, event.id);
+                assert_eq!(telling.len(), 1, "{what}");
+                if telling[0].until == event.tick {
+                    assert_eq!(telling[0].text.ends_with("fell."), falls, "{what}");
+                }
+            }
+        }
+    }
+    println!("{turns} turns, {joined} entries tell several");
+    assert!(joined > 0);
+}
+
 #[test]
 fn what_a_god_did_is_never_told_as_natural_or_as_the_others() {
     let mut rivals = 0;
@@ -1197,6 +1231,39 @@ fn print_of(text: &str) -> u64 {
     })
 }
 
+/// Joining a return to the change it undoes loses none, and what an entry says last is
+/// how it was from then on.
+fn each_change_of_custom_is_told_once(realm: &Realm, entries: &[Entry]) {
+    for world in realm.lands() {
+        let customs = entries.iter().filter(|e| e.kind == EntryKind::Custom);
+        let customs: Vec<_> = customs.filter(|e| e.land == world.homeland).collect();
+        let mut held = BTreeMap::new();
+        for event in world.events.iter() {
+            let EventKind::CustomChanged { kind, to, .. } = event.kind else {
+                continue;
+            };
+            held.insert(kind as usize, to);
+            let cites = |e: &&&Entry| e.events.contains(&event.id);
+            let telling: Vec<_> = customs.iter().filter(cites).collect();
+            assert_eq!(telling.len(), 1, "{}: {}", world.homeland, event.id);
+            let entry = telling[0];
+            if entry.events.last() != Some(&event.id) {
+                continue;
+            }
+            let first = world.events.get(entry.events[0]).expect("cited");
+            let EventKind::CustomChanged { from, to: new, .. } = first.kind else {
+                panic!("{}", entry.title);
+            };
+            let back = entry.text.ends_with("it went back to that.");
+            let says = if back { from } else { new };
+            assert_eq!(says, to, "{}: {}", world.homeland, entry.text);
+        }
+        for (kind, form) in held {
+            assert_eq!(world.customs.held[kind].form, form);
+        }
+    }
+}
+
 /// Every kind of order, in a world without gods, told as it was before there were
 /// any.
 #[test]
@@ -1236,8 +1303,9 @@ fn a_world_without_gods_has_the_chronicle_it_had() {
     let others = entries.iter().filter(|e| e.kind != EntryKind::Custom);
     let others: Vec<Entry> = others.cloned().collect();
     println!("{} of them not of customs", others.len());
+    each_change_of_custom_is_told_once(&realm, &entries);
     assert_eq!(
         [print(&entries), print(&others)],
-        [5_955_537_663_300_186_187, 15_886_904_427_614_123_168]
+        [11_399_290_895_514_589_679, 15_886_904_427_614_123_168]
     );
 }

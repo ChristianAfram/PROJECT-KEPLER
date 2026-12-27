@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{DAY, Date, MONTH, Season, Tick, YEAR};
 use crate::commands::{Command, LoggedCommand};
-use crate::customs::CustomKind;
+use crate::customs::{CustomKind, Form};
 use crate::events::{
     ArriveReason, DeathReason, Event, EventKind, Far, FoodSource, LeaveReason, StockBand,
 };
@@ -70,6 +70,9 @@ const OLD_AGE: i32 = 85;
 /// A work that stood so long is missed.
 const OLD_WORK: Tick = 20 * YEAR;
 const HOUSE_AGE: Tick = 50 * YEAR;
+/// Going back to the old way within so long of leaving it is one story with that. The
+/// entry stays open until then, since only what is open may still change.
+const ONLY_TRIED: Tick = 10 * YEAR;
 const MORE_THAN: [i32; 8] = [150, 250, 300, 400, 500, 600, 800, 1000];
 const FEWER_THAN: [i32; 4] = [150, 100, 50, 25];
 
@@ -140,6 +143,20 @@ pub struct Entry {
     pub people: Vec<PersonId>,
     /// Worth telling the player as it happens.
     pub weighty: bool,
+}
+
+impl Entry {
+    /// Tell one thing more of the same story.
+    fn go_on(&mut self, world: &World, event: &Event, words: &str) {
+        self.text += &format!(" {words}");
+        self.until = event.tick;
+        self.events.push(event.id);
+        for cause in event.causes.iter().map(|c| here(world, *c)) {
+            if !self.causes.contains(&cause) {
+                self.causes.push(cause);
+            }
+        }
+    }
 }
 
 /// The whole chronicle of a land by itself, in time order.
@@ -251,6 +268,15 @@ struct Winter {
     title: Option<String>,
 }
 
+/// A change of custom and each going back on it.
+#[derive(Clone, Debug)]
+struct Trial {
+    kind: CustomKind,
+    /// The way they had, and the one they took up.
+    ways: [Form; 2],
+    entry: Entry,
+}
+
 #[derive(Clone, Debug)]
 struct Order {
     event: EventId,
@@ -329,6 +355,8 @@ struct Reading {
     spell: Option<Spell>,
     winter: Option<Winter>,
     orders: Vec<Order>,
+    /// The new ways that may yet be given up again.
+    trials: Vec<Trial>,
     /// Who is away, and since which event.
     gone: BTreeMap<PersonId, EventId>,
     residents: i32,
@@ -440,6 +468,38 @@ impl Reading {
         self.done.push(told.entry(world));
     }
 
+    /// They changed a custom. Going back on a change is told with it.
+    fn new_way(&mut self, world: &World, event: &Event, kind: CustomKind, ways: [Form; 2]) {
+        if let Some(known) = self.trials.iter().position(|t| t.kind == kind) {
+            let trial = &mut self.trials[known];
+            let entry = &mut trial.entry;
+            // The first, third and so on took up the new way, those between gave it up.
+            let back = entry.events.len() % 2 == 1;
+            let [old, new] = trial.ways;
+            let (expected, what) = if back {
+                ([new, old], "went back to that")
+            } else {
+                ([old, new], "took up the new way again")
+            };
+            if ways == expected {
+                let after = span_words(event.tick - entry.until);
+                entry.go_on(world, event, &format!("After {after} it {what}."));
+                return;
+            }
+            self.done.push(self.trials.remove(known).entry);
+        }
+        let title = format!("{}, year {}", custom_name(kind), year(event.tick));
+        let text = format!(
+            "{}. Until then it {}.",
+            describe(world, event),
+            ways[0].practised()
+        );
+        let mut told = Told::of(world, EntryKind::Custom, event, title, text);
+        told.title = self.claim(told.title);
+        let entry = told.entry(world);
+        self.trials.push(Trial { kind, ways, entry });
+    }
+
     /// Time has come to `now`: end what has run out.
     fn pass(&mut self, world: &World, now: Tick) {
         let over = |h: &Hunger| h.over.is_some_and(|(at, _)| now > at + HUNGER_OVER);
@@ -487,6 +547,11 @@ impl Reading {
         {
             self.done.push(fire_entry(world, &fire, false));
         }
+        let settled = |t: &Trial| now >= t.entry.tick + ONLY_TRIED;
+        while let Some(at) = self.trials.iter().position(settled) {
+            self.done.push(self.trials.remove(at).entry);
+        }
+        self.shrines_settled(now);
         while let Some(at) = self.orders.iter().position(|o| now > o.since + AFTERMATH) {
             let order = self.orders.remove(at);
             let until = order.since + AFTERMATH;
@@ -629,17 +694,8 @@ impl Reading {
             } => self.scarcity(world, event, *source),
             EventKind::HarvestDone { grams, .. } => self.harvest(world, event, *grams),
             EventKind::GranaryRecovered { days } => self.caravan(world, event, *days),
-            EventKind::CustomChanged { kind, from, .. } => {
-                let title = format!("{}, year {}", custom_name(*kind), year(tick));
-                let text = format!(
-                    "{}. Until then it {}.",
-                    describe(world, event),
-                    from.practised()
-                );
-                self.tell(
-                    world,
-                    Told::of(world, EntryKind::Custom, event, title, text),
-                );
+            EventKind::CustomChanged { kind, from, to, .. } => {
+                self.new_way(world, event, *kind, [*from, *to]);
             }
             EventKind::WeatherTurned { regime } => self.weather(world, event, *regime),
             EventKind::WinterCame { .. } => {
@@ -1313,6 +1369,11 @@ impl Reading {
         if let Some(fire) = &self.fire {
             entries.push(fire_entry(world, fire, true));
         }
+        let trials = self.trials.iter().map(|t| &t.entry);
+        entries.extend(trials.chain(self.faith.open_shrines()).map(|entry| Entry {
+            going: true,
+            ..entry.clone()
+        }));
         for order in &self.orders {
             entries.extend(order_entry(world, order, now, true));
         }
@@ -2365,7 +2426,8 @@ fn new_ways(lands: &[World], since: Tick) -> Progress {
 mod tests {
     use super::*;
     use crate::commands::Mark;
-    use crate::customs::Tradition;
+    use crate::customs::{Lesson, Tradition};
+    use crate::gods::WithGods;
     use crate::sim::Sim;
 
     /// A world a day old, and a way to write into its log what no system does
@@ -2465,6 +2527,71 @@ mod tests {
             let cited = entry.events.iter().filter_map(|id| world.events.get(*id));
             assert!(cited.flat_map(|e| &e.people).any(|p| p == who));
         }
+    }
+
+    /// A world in which newcomers are let come and sent for in turn, with so long
+    /// before each change.
+    fn to_and_fro(gods: WithGods, times: usize, apart: Tick) -> World {
+        let sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, gods);
+        let mut w = sim.into_world();
+        for n in 0..times {
+            w.tick += apart;
+            let ways = [Form::Welcome, Form::SentFor];
+            change(&mut w, ways[n % 2], ways[1 - n % 2]);
+        }
+        w
+    }
+
+    fn change(w: &mut World, from: Form, to: Form) {
+        let why = w.emit(EventKind::GranaryEmpty, &[EventId(0)]);
+        let kind = EventKind::CustomChanged {
+            kind: CustomKind::Newcomers,
+            from,
+            to,
+            lesson: Lesson::LeftHungry,
+            years: 4,
+        };
+        w.emit(kind, &[why]);
+    }
+
+    fn customs_told(w: &World) -> Vec<Entry> {
+        let all = of_world(w).into_iter();
+        all.filter(|e| e.kind == EntryKind::Custom).collect()
+    }
+
+    #[test]
+    fn a_way_given_up_again_is_told_with_its_beginning() {
+        for gods in [WithGods::On, WithGods::Off] {
+            let w = to_and_fro(gods, 3, 4 * YEAR);
+            let told = customs_told(&w);
+            assert_eq!(told.len(), 1);
+            assert!(
+                told[0].text.ends_with(
+                    "Until then it let newcomers settle as they came. After 4 years it went \
+                     back to that. After 4 years it took up the new way again."
+                ),
+                "{}",
+                told[0].text
+            );
+            assert!(told[0].going, "it may yet be given up");
+            assert_eq!((told[0].events.len(), told[0].causes.len()), (3, 3));
+            cites_within_its_time(&w, &told[0]);
+            // What comes ten years after the first change is a story of its own.
+            let told = customs_told(&to_and_fro(gods, 2, ONLY_TRIED));
+            assert_eq!(told.len(), 2);
+            assert_eq!([told[0].going, told[1].going], [false, true]);
+            assert!(told.iter().all(|e| e.events.len() == 1));
+        }
+    }
+
+    #[test]
+    fn a_third_way_is_no_going_back() {
+        let mut w = to_and_fro(WithGods::Off, 1, YEAR);
+        w.tick += YEAR;
+        change(&mut w, Form::SentFor, Form::KinOnly);
+        let told = customs_told(&w);
+        assert_eq!(told.len(), 2);
+        assert_eq!([told[0].going, told[1].going], [false, true]);
     }
 
     #[test]
