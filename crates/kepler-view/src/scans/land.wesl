@@ -14,6 +14,7 @@ import kepler_view::scans::meadow::{
     AERIAL_LAYER, AERIAL_MEAN, NEAR_REPEAT_M, WIDE_REPEAT_M, FOOT_SPAN_M,
 };
 import kepler_view::light::gloss::dullness;
+import kepler_view::light::contact::deepened;
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32, plain: f32, leafless: f32 }
 
@@ -275,7 +276,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wild = 1.0 - max(max(cobbles, soil), path);
     // Earth and dung trodden over the paving, thickest round its rim.
     let dirt = cobbles * clamp(smoothstep(0.42, 0.78, detail(at, 5.3, footprint) * 0.7
-        + detail(at, 1.4, footprint) * 0.3) * 0.75 + 0.8 * (1.0 - smoothstep(0.3, 2.8, into.g)), 0.0, 0.85);
+        + detail(at, 1.4, footprint) * 0.3) * 0.5 + 0.7 * (1.0 - smoothstep(0.3, 2.8, into.g)), 0.0, 0.85);
     // Wheels have pressed the stones down along the ways and filled them in.
     let wheeled = cobbles * rut * 0.5;
     let paved = max(cobbles - dirt - wheeled, 0.0);
@@ -481,8 +482,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     colour = mix(colour, MIRE, wet * paved * (0.3 + 0.55 * mire));
     let hollow = detail(at, 4.2, footprint) * 0.65 + detail(at, 0.8, footprint) * 0.35
         + 0.30 * rut + 0.05 * lane;
-    let puddle = smoothstep(0.73, 0.78, hollow) * clamp(earth + 0.5 * paved, 0.0, 1.0)
-        * smoothstep(0.05, 0.5, wet);
+    // Clods and pebbles break the water's edge, and about it lies a hand's breadth
+    // of soft mud that shines without mirroring.
+    let edge = hollow + 0.09 * (detail(at, 0.23, footprint) - 0.5) + 0.05 * (detail(at, 0.07, footprint) - 0.5);
+    let soft = clamp(earth + 0.5 * paved, 0.0, 1.0) * smoothstep(0.05, 0.5, wet);
+    let puddle = smoothstep(0.735, 0.785, edge) * soft;
+    let brim = smoothstep(0.64, 0.76, edge) * soft * (1.0 - puddle);
+    colour *= 1.0 - 0.35 * brim;
+    rough = mix(rough, 0.42, 0.7 * brim);
     colour = mix(colour, vec3(0.040, 0.032, 0.024), puddle * 0.7);
     rough = mix(rough, 0.07, puddle);
     slope *= 1.0 - puddle;
@@ -626,7 +633,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.reflectance *= 1.0 - wet * (1.0 - puddle) * mix(0.7, mix(0.8, 0.5, film), hard);
     // Or the whole square would be one pale mirror of the sky.
     pbr.specular_occlusion *= mix(1.0, mix(GLOSS_MUD, GLOSS_FILM, film), wet * hard * (1.0 - puddle));
-    pbr.diffuse_occlusion *= mix(ao, 1.0, smoothstep(0.1, 1.0, footprint));
+    pbr.diffuse_occlusion = deepened(pbr.diffuse_occlusion) * mix(ao, 1.0, smoothstep(0.1, 1.0, footprint));
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));

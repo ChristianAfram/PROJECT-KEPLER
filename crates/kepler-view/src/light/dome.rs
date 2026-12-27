@@ -25,6 +25,9 @@ const SUN_STEPS: usize = 14;
 /// The sky is kept as a table: heights, and turns away from the sun.
 const ROWS: usize = 18;
 const COLUMNS: usize = 16;
+/// By what share the low clouds about a hidden sun are brighter than the mean, and
+/// those opposite darker: even a closed sky has a side, and gives one to walls.
+const LEANS: f32 = 0.42;
 /// Heights at which light scattered many times is worked out.
 const LEVELS: usize = 6;
 
@@ -49,6 +52,8 @@ pub struct Dome {
     pub direct: Vec<Shine>,
     /// Mean light of the clouds over the whole sky, cd/m2.
     cover: Vec3,
+    /// Level, towards where the clouds are brighter, and by what share.
+    leans: Vec3,
 }
 
 /// Scattered by gas, by dust, and lost altogether, per metre.
@@ -242,7 +247,15 @@ impl Dome {
             direct: direct.collect(),
             skies: shining.map(|b| Sky::new(*b)).collect(),
             cover,
+            leans: Vec3::ZERO,
         }
+    }
+
+    /// The same with its clouds, as far as they are `closed`, brighter on the side
+    /// of the body behind them. Level ground receives as much as before.
+    pub fn leaning(mut self, body: Vec3, closed: f32) -> Self {
+        self.leans = body.with_y(0.0).normalize_or_zero() * (LEANS * closed);
+        self
     }
 
     /// How bright the sky is there, cd/m2, without the bodies themselves. Below
@@ -250,7 +263,8 @@ impl Dome {
     pub fn towards(&self, ray: Vec3) -> Vec3 {
         let skies: Vec3 = self.skies.iter().map(|s| s.towards(ray)).sum();
         // The standard closed sky: three times as bright overhead as low down.
-        skies + self.cover * (3.0 / 7.0) * (1.0 + 2.0 * ray.y.max(0.0))
+        skies
+            + self.cover * (3.0 / 7.0) * (1.0 + 2.0 * ray.y.max(0.0)) * (1.0 + self.leans.dot(ray))
     }
 
     /// What a level surface under the open sky receives, over pi: cd/m2.
@@ -340,5 +354,20 @@ mod tests {
         assert!((dome.level() / cover - 1.0).abs().max_element() < 0.03);
         assert!(dome.towards(Vec3::Y).x > 2.5 * dome.towards(Vec3::X).x);
         assert_eq!(dome.ground(Vec3::ZERO), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_closed_sky_has_a_brighter_side_and_no_more_light() {
+        let even = Dome::new(&[], Vec3::splat(3_000.0));
+        let body = at_height(50.0);
+        let leaning = even.clone().leaning(body, 1.0);
+        let side = body.with_y(0.0).normalize();
+        assert!(leaning.towards(side).y > 1.8 * leaning.towards(-side).y);
+        assert!((leaning.level().y / even.level().y - 1.0).abs() < 0.02);
+        assert_eq!(leaning.towards(Vec3::Y), even.towards(Vec3::Y));
+        assert_eq!(
+            even.clone().leaning(body, 0.0).towards(side),
+            even.towards(side)
+        );
     }
 }

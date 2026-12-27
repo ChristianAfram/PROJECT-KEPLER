@@ -122,6 +122,15 @@ pub struct Keeper {
     pub years: u8,
 }
 
+/// 0 poor, 1 with enough, 2 rich, by the silver a head in pence.
+pub fn means(silver: i64) -> u8 {
+    match silver {
+        ..ENOUGH => 0,
+        ENOUGH..PLENTY => 1,
+        _ => 2,
+    }
+}
+
 /// A house and the ground about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lot {
@@ -147,11 +156,7 @@ impl Lot {
             let years = (world.tick - since(world, h)) / YEAR;
             Keeper {
                 trade: Trade::of_household(world, h),
-                means: match silver / h.members.len().max(1) as i64 {
-                    ..ENOUGH => 0,
-                    ENOUGH..PLENTY => 1,
-                    _ => 2,
-                },
+                means: means(silver / h.members.len().max(1) as i64),
                 years: match years {
                     ..DUG => 0,
                     DUG..FENCED => 1,
@@ -285,8 +290,9 @@ impl Yard {
         for k in 0..n {
             if self.roll(salt + k) >= lost {
                 let at = from + step * (k as f32 + 0.5);
-                // No two neighbours of a hedge alike.
-                let turned = prop == Prop::Hedge && self.roll(salt + 50 + k) < 0.5;
+                // No two neighbours of a hedge or a wall alike.
+                let either_way = matches!(prop, Prop::Hedge | Prop::MudWall | Prop::StoneWall);
+                let turned = either_way && self.roll(salt + 50 + k) < 0.5;
                 self.put(prop, at.x, at.y, yaw + if turned { PI } else { 0.0 });
             }
         }
@@ -409,14 +415,17 @@ impl Yard {
     /// The tools of the trade, by the front of the house where they are at hand.
     fn work(&mut self, style: &Style, keeper: Keeper) {
         let (hw, hd) = (self.half.x, self.half.y);
-        let (x, z) = (-hw - 1.6, hd + 1.9);
-        let turn = (self.roll(30) - 0.5) * 0.5;
+        // Put down where the work ended, not where it would look well.
+        let x = -hw - 1.35 - 0.6 * self.roll(33);
+        let z = hd + 1.3 + 0.9 * self.roll(34);
+        let turn = (self.roll(30) - 0.5) * 1.4;
+        let at_wall = hw * (0.5 + 0.2 * self.roll(35));
         // Beside the house, where no wing stands.
         let beside = (self.lot.shape.size == Some(0)).then_some(hw + 2.2);
         let extra = match keeper.trade {
             Trade::Fields => {
                 self.put(Prop::Plough, x, z, turn);
-                self.put(Prop::Tools, hw * 0.62, hd + 0.2, 0.0);
+                self.put(Prop::Tools, at_wall, hd + 0.2, 0.0);
                 Prop::Handcart
             }
             Trade::Woods => {
@@ -441,7 +450,7 @@ impl Yard {
             }
             Trade::Herds => {
                 self.put(Prop::Trough, x, z, turn);
-                self.put(Prop::Tools, hw * 0.62, hd + 0.2, 0.0);
+                self.put(Prop::Tools, at_wall, hd + 0.2, 0.0);
                 Prop::Haycock
             }
             Trade::Rest => return,

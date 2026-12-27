@@ -37,6 +37,9 @@ impl Surf {
     }
 }
 
+/// What the colour's alpha says of plaster laid by hand: more than all dry.
+const HAND_LAID: f32 = 2.0;
+
 /// A repeatable number in 0..1.
 pub fn hash(a: i32, b: i32) -> f32 {
     let mut h = (a as u32).wrapping_mul(0x9E37_79B1) ^ (b as u32).wrapping_mul(0x85EB_CA77);
@@ -298,6 +301,14 @@ impl Shell {
     pub fn damp_since(&mut self, first: usize, damp: impl Fn(Vec3) -> f32) {
         for (at, colour) in self.at.iter().zip(&mut self.colour).skip(first) {
             colour[3] = 1.0 - damp(Vec3::from(*at)).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Marks the vertices from `first` on as plaster that hands have spread, see
+    /// `scans/built.wesl`. Such a face is never damp.
+    pub fn plaster_since(&mut self, first: usize) {
+        for colour in self.colour.iter_mut().skip(first) {
+            colour[3] = HAND_LAID;
         }
     }
 

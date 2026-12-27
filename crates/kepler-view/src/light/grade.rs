@@ -54,17 +54,23 @@ const CONTRAST: f32 = 1.16;
 const LOW_SUN_CONTRAST: f32 = 0.04;
 /// More in rain, whose wet shows its darks.
 const RAIN_CONTRAST: f32 = 0.04;
+/// More under cloud by day, whose light leaves little between the sky's side of a
+/// thing and its underside.
+const GREY_CONTRAST: f32 = 0.08;
 /// The brightness that contrast leaves alone: a grey card in the light.
 const PIVOT: f32 = 0.20;
 /// Stray light in the lens on a bright day: dark cloth in the shade keeps its
 /// folds. A low sun and the night have none, their black is meant.
 const VEIL: f32 = 0.003;
 /// Steps by which rain is shown darker than a dry grey sky.
-const RAIN_EV: f32 = 0.55;
+const RAIN_EV: f32 = 0.15;
 /// Colour after the tone curve, which washes it out: by day, under grey sky, in
 /// the dark, where the eye hardly sees any.
 const COLOUR_DAY: f32 = 1.10;
 const COLOUR_GREY: f32 = 1.0;
+/// And so much more while the sun is high, clear or behind cloud: the curve washes
+/// out a bright picture most.
+const COLOUR_HIGH: f32 = 0.12;
 const COLOUR_NIGHT: f32 = 0.72;
 
 /// Parts of a step that the curve's points are told to.
@@ -162,7 +168,10 @@ fn adapt(
 /// shade beside it stays blue.
 pub fn grade(look: &Look, wet: f32) -> ColorGrading {
     let grey = look.grey * look.day;
-    let power = CONTRAST + LOW_SUN_CONTRAST * look.golden + RAIN_CONTRAST * wet;
+    let power = CONTRAST
+        + LOW_SUN_CONTRAST * look.golden
+        + GREY_CONTRAST * grey * look.high
+        + RAIN_CONTRAST * wet;
     let veil = VEIL * look.day * (1.0 - look.golden);
     let section = ColorGradingSection {
         gamma: 1.0 / power,
@@ -170,7 +179,8 @@ pub fn grade(look: &Look, wet: f32) -> ColorGrading {
         lift: veil,
         ..default()
     };
-    let colour = COLOUR_NIGHT.lerp(COLOUR_DAY.lerp(COLOUR_GREY, grey), look.day);
+    let by_day = COLOUR_DAY.lerp(COLOUR_GREY, grey) + COLOUR_HIGH * look.high;
+    let colour = COLOUR_NIGHT.lerp(by_day, look.day);
     ColorGrading {
         global: ColorGradingGlobal {
             post_saturation: colour,

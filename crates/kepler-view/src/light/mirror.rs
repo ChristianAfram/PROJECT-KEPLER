@@ -221,6 +221,7 @@ impl Plugin for MirrorPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "gloss.wesl");
         load_shader_library!(app, "across.wesl");
+        load_shader_library!(app, "contact.wesl");
         embedded_asset!(app, "mirror.wesl");
         app.init_resource::<Sky>()
             .add_plugins((

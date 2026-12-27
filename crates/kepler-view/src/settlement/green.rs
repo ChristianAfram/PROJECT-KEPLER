@@ -21,7 +21,7 @@ const FIRST_YEARS: i64 = 4;
 const PAVED_BY_HOUSE: f32 = 0.35;
 /// What the building of a hall adds, square metres.
 const HALL_FORECOURT: f32 = 300.0;
-const MOST_PAVED: f32 = 1_500.0;
+const MOST_PAVED: f32 = 2_400.0;
 /// The map is drawn anew when so much has been added, square metres.
 const PAVING_STEP: f32 = 40.0;
 /// Of the paving, the share that lies about the well; the rest follows the ways.
@@ -68,12 +68,17 @@ impl Green {
         }
     }
 
+    /// Whether the village has got as far as laying stones, or would have.
+    pub fn settled(self) -> bool {
+        self.paved > 0
+    }
+
     fn area(self) -> f32 {
         f32::from(self.paved) * PAVING_STEP
     }
 
     /// Radius of the paving about the well, metres.
-    fn core_m(self) -> f32 {
+    pub fn core_m(self) -> f32 {
         (self.area() * CORE_SHARE / std::f32::consts::PI).sqrt()
     }
 

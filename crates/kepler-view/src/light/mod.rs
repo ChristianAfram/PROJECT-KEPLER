@@ -97,9 +97,16 @@ pub struct Daylight {
     pub moon: Option<Shine>,
     /// Mean light of clouds or night sky over the whole dome, cd/m2.
     pub cover: Vec3,
+    /// How far clouds close the day's sky, 0..=1.
+    pub closed: f32,
 }
 
 impl Daylight {
+    fn dome(&self) -> Dome {
+        let sun = self.sun.map_or(Vec3::ZERO, |s| s.towards);
+        Dome::new(&self.bodies(), self.cover).leaning(sun, self.closed)
+    }
+
     fn bodies(&self) -> Vec<Shine> {
         self.sun.iter().chain(&self.moon).copied().collect()
     }
@@ -116,6 +123,7 @@ impl Daylight {
         };
         differs(self.sun, other.sun)
             || differs(self.moon, other.moon)
+            || (self.closed - other.closed).abs() > 2.0 * CHANGED
             || self.cover.distance(other.cover)
                 > CHANGED * self.cover.length().max(other.cover.length())
     }
@@ -416,7 +424,7 @@ fn set_up(
         Set::New(plan) => Arc::new(plan.build()),
         Set::Kept(stage) => stage,
     };
-    let dome = Dome::new(&daylight.bodies(), daylight.cover);
+    let dome = daylight.dome();
     let beyond = dome.ground(ground);
     let open = probes::open(&dome, beyond);
     Lit {
@@ -692,7 +700,7 @@ fn show_open(bounce: &mut Bounce, daylight: &Daylight, ground: Vec3, images: &mu
     if bounce.shown.as_ref().is_some_and(|s| !s.is_past(daylight)) {
         return;
     }
-    let dome = Dome::new(&daylight.bodies(), daylight.cover);
+    let dome = daylight.dome();
     let beyond = dome.ground(ground);
     let cube = probes::open(&dome, beyond);
     let grid = Grid {
@@ -851,6 +859,7 @@ mod tests {
             }),
             moon: None,
             cover: Vec3::splat(300.0),
+            closed: 0.0,
         };
         let now = day(30.0, 1e5);
         assert!(!now.is_past(&day(30.3, 1.01e5)));

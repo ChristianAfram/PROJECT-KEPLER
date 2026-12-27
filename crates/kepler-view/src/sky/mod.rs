@@ -170,6 +170,12 @@ fn tell(
     });
 }
 
+/// How much of that the eye makes up for where cloud has taken most of the sun.
+const EYE_IN_SHADE: f32 = 0.7;
+/// By what share a closed sky is brighter than the clouds' own colours say while
+/// the sun behind it is high, as the eye is opened by as much.
+const BRIGHT_COVER: f32 = 0.5;
+
 /// The weather as shown: the sim's, eased.
 #[derive(Resource, Default)]
 struct Mood {
@@ -392,6 +398,7 @@ fn light(
         sun: shine(towards_sun, look.sun_colour * look.sun_lux),
         moon: shine(towards_moon, MOON_COLOUR * look.moon_lux),
         cover: look.fill_colour * look.fill,
+        closed: look.grey * look.day,
     });
 
     let (mut exposure, mut grading) = camera.into_inner();
@@ -419,7 +426,8 @@ fn cloud_light(towards: Vec3, look: &Look, grey: f32, rain: f32) -> (Vec3, Vec3,
         .lerp(Vec3::new(0.52, 0.48, 0.64), 0.6 * look.golden)
         .lerp(Vec3::new(0.66, 0.69, 0.74), grey)
         * dark;
-    let below = Vec3::new(0.27, 0.32, 0.44).lerp(Vec3::new(0.50, 0.52, 0.56), grey) * dark;
+    let closed = Vec3::new(0.50, 0.52, 0.56) * (1.0 + BRIGHT_COVER * look.high);
+    let below = Vec3::new(0.27, 0.32, 0.44).lerp(closed, grey) * dark;
     (
         direct * dark + moon,
         night.lerp(above, look.day),
@@ -498,6 +506,7 @@ fn air(
         .physical_viewport_size()
         .map_or(900.0, |size| size.y as f32);
     let shadow = CLOUD_SHADOW
+        * (1.0 - EYE_IN_SHADE * grey)
         * smooth(2.0, 12.0, elevation_deg(towards_sun))
         * (1.0 - sheet)
         * smooth(0.02, 0.15, mood.cloud);

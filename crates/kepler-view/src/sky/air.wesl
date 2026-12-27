@@ -32,6 +32,8 @@ struct Air {
 @group(0) @binding(5) var repeat: sampler;
 @group(0) @binding(6) var billows: texture_3d<f32>;
 
+// How much of a cloud's shadow is seen close to the eye.
+const SHADE_ABOUT_EYE: f32 = 0.3;
 // Clouds stand in this layer above the village square, metres.
 const BASE: f32 = 1200.0;
 const TOP: f32 = 2300.0;
@@ -372,7 +374,10 @@ fn air_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let here = map_at(at.xz + up.xz + 62.0 * f32(i) * vec2<f32>(cos(turn), sin(turn)));
             body += footprint(here.r + 0.12 * (here.g - 0.45)) * 0.2;
         }
-        rgb *= 1.0 - air.sunlit.w * smoothstep(0.0, 1.0, body);
+        // An eye gets used to the shade it stands in, and sees it as dark only on
+        // the land beyond.
+        let used_to = mix(SHADE_ABOUT_EYE, 1.0, smoothstep(40.0, 420.0, distance));
+        rgb *= 1.0 - air.sunlit.w * used_to * smoothstep(0.0, 1.0, body);
     }
 
     // Haze: the depth of the valley.

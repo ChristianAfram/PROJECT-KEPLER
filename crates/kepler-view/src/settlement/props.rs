@@ -3,7 +3,7 @@
 //! every place it stands. Gardens, washing and the tools of the trades are in
 //! [`tools`].
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
 
@@ -24,6 +24,9 @@ const HAY: Surf = Surf::new(Scan::Thatch, 0.9, [2.9, 2.4, 1.3]);
 const LEAF: Surf = Surf::new(Scan::Thatch, 0.7, [0.7, 1.6, 0.45]);
 const WEED: Surf = Surf::new(Scan::Thatch, 0.7, [1.3, 1.65, 0.6]);
 const DRY_WEED: Surf = Surf::new(Scan::Thatch, 0.7, [2.2, 1.9, 1.0]);
+const RUST: Surf = Surf::new(Scan::Thatch, 0.7, [1.5, 0.75, 0.4]);
+const BLOSSOM: Surf = Surf::new(Scan::Clay, 0.6, [2.4, 2.9, 3.4]);
+const CUT_STONE: Surf = Surf::new(Scan::OldStone, 2.4, [1.15, 1.12, 1.05]);
 const SACK: Surf = Surf::new(Scan::Clay, 0.6, [2.3, 2.9, 3.6]);
 const WATER: Surf = Surf::new(Scan::Clay, 2.0, [0.12, 0.2, 0.25]);
 
@@ -39,6 +42,10 @@ pub enum Prop {
     Fence,
     BrokenFence,
     Weeds,
+    // On the square, see `square`.
+    Stall,
+    StoneTrough,
+    Kerb,
     Sacks,
     ChoppingBlock,
     // Of every yard, see `tools`.
@@ -82,7 +89,9 @@ impl Prop {
             Self::Barrel | Self::Crate | Self::ChoppingBlock => 0.4,
             Self::Sacks | Self::Weeds => 0.6,
             Self::Bench | Self::Fence | Self::BrokenFence => PANEL_M * 0.5,
-            Self::Woodstack | Self::Trough => 1.1,
+            Self::Woodstack | Self::Trough | Self::StoneTrough => 1.1,
+            Self::Stall => 1.5,
+            Self::Kerb => 0.2,
             Self::Haycock => 1.3,
             Self::VegBed => 1.6,
             // It hangs at the edge of the path, on purpose.
@@ -129,9 +138,12 @@ impl Prop {
     pub fn end_m(self) -> (f32, f32) {
         match self {
             _ if self.bounds() => (380.0, 430.0),
-            Self::Haycock | Self::PalmShade | Self::Boat | Self::Cart | Self::FishRack => {
-                (260.0, 300.0)
-            }
+            Self::Haycock
+            | Self::PalmShade
+            | Self::Boat
+            | Self::Cart
+            | Self::FishRack
+            | Self::Stall => (260.0, 300.0),
             Self::Washing | Self::Sheets | Self::Woodstack | Self::PeatStack => (220.0, 250.0),
             _ => (120.0, 145.0),
         }
@@ -157,6 +169,9 @@ impl Prop {
             Self::Haycock => haycock(&mut s),
             Self::Bench => bench(&mut s),
             Self::Trough => trough(&mut s),
+            Self::Stall => stall(&mut s),
+            Self::StoneTrough => stone_trough(&mut s),
+            Self::Kerb => kerb(&mut s),
             Self::VegBed => tools::garden(&mut s, Garden::Ripe),
             Self::Fence => fence(&mut s, false),
             Self::BrokenFence => fence(&mut s, true),
@@ -341,6 +356,144 @@ fn bench(s: &mut Shell) {
     }
 }
 
+/// A board on trestles under a cloth, with whatever there is to sell on it. The
+/// buyer stands before +z.
+fn stall(s: &mut Shell) {
+    let (x, front, back) = (1.15, 0.55, -0.6);
+    for (px, pz, high) in [
+        (-x, front, 1.95),
+        (x, front, 2.0),
+        (-x, back, 2.3),
+        (x, back, 2.25),
+    ] {
+        log(
+            s,
+            Vec3::new(px, -0.3, pz),
+            Vec3::new(px * 0.98, high, pz),
+            0.035,
+        );
+    }
+    for (z, lift) in [(0.14, 0.0), (0.36, 0.008), (0.58, -0.004)] {
+        s.block(
+            Vec3::new(-x - 0.12, 0.80 + lift, z - 0.105),
+            Vec3::new(x + 0.12, 0.84 + lift, z + 0.105),
+            GREY_WOOD,
+        );
+    }
+    for px in [-0.8, 0.8] {
+        s.block(
+            Vec3::new(px - 0.04, -0.1, 0.1),
+            Vec3::new(px + 0.04, 0.8, 0.55),
+            WOOD.shade(0.8),
+        );
+    }
+    // The cloth hangs between its poles and over the front.
+    const ACROSS: usize = 8;
+    let cloth = |i: usize, j: usize, under: f32| {
+        let u = i as f32 / ACROSS as f32;
+        let (z, y) = [
+            (back - 0.1, 2.27),
+            (0.0, 2.04),
+            (front + 0.15, 1.95),
+            (front + 0.2, 1.72),
+        ][j];
+        let sag = 0.13 * (u * PI).sin() + 0.02 * noise(u * 6.0, z * 4.0);
+        let hem = if j == 3 { 0.05 * (u * 19.0).sin() } else { 0.0 };
+        Vec3::new((u - 0.5) * 2.0 * (x + 0.1), y - sag + hem - under, z)
+    };
+    let dyed = |i: usize| {
+        if i.is_multiple_of(2) {
+            Vec3::ONE
+        } else {
+            Vec3::new(0.95, 0.52, 0.36)
+        }
+    };
+    s.sheet(
+        (ACROSS, 3),
+        SACK,
+        |i, j| (cloth(i, 3 - j, 0.0), dyed(i)),
+        |_, _| false,
+    );
+    s.sheet(
+        (ACROSS, 3),
+        SACK.shade(0.6),
+        |i, j| (cloth(i, j, 0.012), dyed(i)),
+        |_, _| false,
+    );
+    // Two sacks, a crate and some heads of cabbage.
+    let mut goods = Shell::default();
+    crate_box(&mut goods, Vec3::new(-0.75, 0.84, 0.3), 0.34);
+    for (px, pz, r) in [(-0.2, 0.3, 0.13), (0.08, 0.42, 0.12), (0.02, 0.2, 0.12)] {
+        let foot = Vec3::new(px, 0.84, pz);
+        goods.lathe(
+            foot,
+            &[
+                (r * 0.6, 0.0),
+                (r, r * 0.7),
+                (r * 0.7, r * 1.5),
+                (0.0, r * 1.7),
+            ],
+            7,
+            LEAF,
+        );
+    }
+    for (px, r) in [(0.55, 0.17), (0.92, 0.15)] {
+        let foot = Vec3::new(px, 0.84, 0.32);
+        goods.lathe(
+            foot,
+            &[(r, 0.0), (r * 1.1, 0.14), (r * 0.8, 0.28), (0.05, 0.33)],
+            8,
+            SACK.shade(0.85),
+        );
+    }
+    s.place(&goods, Transform::IDENTITY);
+    crate_box(s, Vec3::new(0.7, 0.0, -0.35), 0.45);
+}
+
+/// Cut from one block, its rim worn down where the animals drink.
+fn stone_trough(s: &mut Shell) {
+    let (x, z, wall) = (0.95, 0.36, 0.09);
+    for side in [-1.0f32, 1.0] {
+        s.block(
+            Vec3::new(-x, -0.2, side * (z - 0.5 * wall) - 0.5 * wall),
+            Vec3::new(x, 0.52 + 0.02 * side, side * (z - 0.5 * wall) + 0.5 * wall),
+            CUT_STONE,
+        );
+        s.block(
+            Vec3::new(side * (x - 0.5 * wall) - 0.5 * wall, -0.2, -z + wall),
+            Vec3::new(side * (x - 0.5 * wall) + 0.5 * wall, 0.49, z - wall),
+            CUT_STONE.shade(0.94),
+        );
+    }
+    s.block(
+        Vec3::new(-x + wall, 0.0, -z + wall),
+        Vec3::new(x - wall, 0.44, z - wall),
+        WATER,
+    );
+}
+
+/// Four stones on edge, sunk and tilted by the wheels of years, one half gone.
+fn kerb(s: &mut Shell) {
+    let mut x = -super::square::KERB_M * 0.5;
+    for k in 0..4 {
+        let long = 0.30 + 0.13 * hash(k, 91);
+        let high = [0.13, 0.10, 0.03, 0.12][k as usize];
+        s.cuboid(
+            Vec3::new(
+                x + long * 0.5,
+                high * 0.5 - 0.09,
+                0.05 * (hash(k, 92) - 0.5),
+            ),
+            Vec3::new(long - 0.02, high + 0.18, 0.17 + 0.05 * hash(k, 93)),
+            Quat::from_rotation_z(0.10 * (hash(k, 94) - 0.5))
+                * Quat::from_rotation_x(0.22 * (hash(k, 95) - 0.5))
+                * Quat::from_rotation_y(0.14 * (hash(k, 96) - 0.5)),
+            CUT_STONE.shade(0.8 + 0.35 * hash(k, 97)),
+        );
+        x += long;
+    }
+}
+
 fn trough(s: &mut Shell) {
     let wood = GREY_WOOD.shade(0.7);
     for z in [-0.27, 0.27] {
@@ -402,24 +555,76 @@ pub(super) fn tuft(
 }
 
 fn weeds(s: &mut Shell) {
-    for k in 0..7 {
+    for k in 0..6 {
         let r = |n| hash(k, n) - 0.5;
-        let at = Vec3::new(r(20) * 1.1, -0.05, r(21) * 1.1);
+        let at = Vec3::new(r(20) * 1.2, -0.05, r(21) * 1.2);
         let surf = if k % 3 == 0 { DRY_WEED } else { WEED };
-        let tall = 0.55 + 0.7 * hash(k, 22);
-        tuft(s, at, tall, 0.2, 13, 0.045, surf, k);
+        let tall = 0.35 + 0.75 * hash(k, 22).powi(2);
+        drooping(s, at, tall, 9, 0.022 + 0.012 * hash(k, 23), surf, k);
     }
     // Docks and nettles among the grass.
-    tuft(
-        s,
-        Vec3::new(0.15, 0.0, 0.2),
-        0.45,
-        0.2,
-        14,
-        0.09,
-        LEAF.shade(0.8),
-        31,
-    );
+    let dock = Vec3::new(0.15, 0.0, 0.2);
+    tuft(s, dock, 0.42, 0.2, 9, 0.085, LEAF.shade(0.8), 31);
+    tuft(s, dock + Vec3::Y * 0.3, 0.55, 0.05, 3, 0.03, RUST, 35);
+    for (k, at) in [
+        (0, Vec3::new(-0.4, 0.0, 0.3)),
+        (1, Vec3::new(0.35, 0.0, -0.35)),
+    ] {
+        umbel(s, at, 0.75 + 0.3 * hash(k, 24), k);
+    }
+}
+
+/// Grass that has grown long and hangs over: each blade in three pieces, the last
+/// of them bent down.
+fn drooping(s: &mut Shell, at: Vec3, tall: f32, blades: i32, broad: f32, surf: Surf, seed: i32) {
+    let first = s.vertices();
+    for k in 0..blades {
+        let r = |n| hash(seed * 73 + k, n);
+        let a = r(1) * TAU;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let side = out.cross(Vec3::Y) * broad * (0.6 + r(2));
+        let long = tall * (0.55 + 0.6 * r(3));
+        let hangs = 0.25 + 0.75 * r(4);
+        let root = at + out * 0.16 * r(5);
+        let low = root + (out * 0.14 * hangs + Vec3::Y * 0.5) * long;
+        let high = low + (out * 0.34 * hangs + Vec3::Y * (0.42 - 0.22 * hangs)) * long;
+        let tip = high + (out * 0.34 * hangs + Vec3::Y * (0.24 - 0.5 * hangs)) * long;
+        let shade = surf.shade(0.7 + 0.6 * r(6));
+        s.leaf(
+            [root - side, root + side, low + side, low - side],
+            shade.shade(0.7),
+        );
+        s.leaf(
+            [low - side, low + side, high + side * 0.7, high - side * 0.7],
+            shade,
+        );
+        s.leaf(
+            [high - side * 0.7, high + side * 0.7, tip],
+            shade.shade(1.2),
+        );
+    }
+    s.lift_since(first);
+}
+
+/// Cow parsley: a bent stalk that carries small flat plates of white.
+fn umbel(s: &mut Shell, foot: Vec3, tall: f32, seed: i32) {
+    let first = s.vertices();
+    let r = |n| hash(seed, n + 400);
+    let top = foot + Vec3::new((r(1) - 0.5) * 0.4, tall, (r(2) - 0.5) * 0.4);
+    let side = Vec3::X * 0.008;
+    s.leaf([foot - side, foot + side, top], WEED);
+    for k in 0..5 {
+        let a = k as f32 * 2.4 + r(3);
+        let away = 0.035 + 0.075 * (k % 3) as f32 * 0.5;
+        let at = top + Vec3::new(a.cos() * away, 0.03 * r(k + 5), a.sin() * away);
+        let (x, z) = (Vec3::X * 0.035, Vec3::Z * 0.035);
+        s.leaf(
+            [at - x, at + z, at + x, at - z],
+            BLOSSOM.shade(0.8 + 0.4 * r(k + 9)),
+        );
+        s.leaf([foot.lerp(top, 0.8), at, at + side], WEED);
+    }
+    s.lift_since(first);
 }
 
 /// A panel of split palings along x, a post at its left end.

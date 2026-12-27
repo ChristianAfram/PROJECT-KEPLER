@@ -1,0 +1,13 @@
+y3_valley --years 5 --month 7 --hour 11 --at -62,76 --turn 70 --distance 16 --pitch 7 --quality high
+y3_valleyback --years 5 --month 9 --hour 15 --at -67,84 --turn 250 --distance 20 --pitch 16 --quality high
+y3_desert --land desert --years 5 --month 6 --hour 10 --at -28,65 --turn 55 --distance 16 --pitch 7 --quality high
+y3_woods --land woods --years 5 --month 6 --hour 11 --rain --at 34,61 --turn 0 --distance 16 --pitch 7 --quality high
+y3_snow --land snow --years 5 --month 7 --hour 11 --at 0,71 --turn 32 --distance 16 --pitch 7 --quality high
+y3_noon --years 19 --month 6 --hour 12 --at -62,76 --turn 70 --distance 16 --pitch 7 --gods off --quality high
+y3_sq20 --years 19 --month 6 --hour 12 --distance 60 --gods off --quality high
+y3_sq60 --years 59 --month 6 --hour 12 --distance 60 --gods off --quality high
+y3_sq60near --years 59 --month 6 --hour 12 --distance 26 --pitch 12 --gods off --quality high
+y3_empty --land woods --years 39 --month 6 --hour 11 --at 34,61 --turn 357 --distance 18 --pitch 7 --gods off --quality high
+y3_oct300 --years 5 --month 10 --hour 14 --distance 300 --quality high
+y3_valley_eve --years 5 --month 7 --hour 19 --at -62,76 --turn 70 --distance 16 --pitch 7 --quality high
+y3_desert_eve --land desert --years 5 --month 6 --hour 19 --at -28,65 --turn 55 --distance 16 --pitch 7 --quality high

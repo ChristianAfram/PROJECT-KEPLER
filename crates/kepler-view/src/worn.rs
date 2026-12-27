@@ -204,16 +204,7 @@ impl Worn {
         for (at, r) in works.green.bare(valley) {
             self.bare(at.into(), r);
         }
-        // Whatever else begins at the edge of the square goes on to the well.
-        let at_edge =
-            |p: &Vec2| (p.distance(valley.square.into()) - plan::SQUARE_R + 1.0).abs() < 0.5;
-        let ends: Vec<[f32; 2]> = works
-            .paths
-            .iter()
-            .filter_map(|line| line.iter().find(|p| at_edge(p)))
-            .map(|p| p.to_array())
-            .collect();
-        let over = green::ways(valley, built, &ends);
+        let over = works.over_square(valley, built);
         for way in &over {
             self.line(LANE, &way.line, way.half);
         }

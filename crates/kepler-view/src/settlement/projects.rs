@@ -22,7 +22,7 @@ use kepler_sim::valley::{Field, Valley};
 use kepler_sim::works::{SOUND, Stage, WHOLE, Work, WorkKind, Works};
 
 use super::cottage::{RUBBLE, SILVERED};
-use super::green::Green;
+use super::green::{self, Green, Way};
 use super::mesh::{Shell, Surf, hash};
 use super::plan::{self, Shape};
 use super::props::{self, Prop};
@@ -241,6 +241,22 @@ pub struct Marks {
     /// The yards in plot order, see [`Lot::marks`]; where they are not told, some
     /// household like any other is taken to live there.
     pub lots: Vec<Lot>,
+}
+
+impl Marks {
+    /// The ways over the square: whatever else begins at its edge goes on to the
+    /// well.
+    pub fn over_square(&self, valley: &Valley, built: usize) -> Vec<Way> {
+        let well = Vec2::from(valley.square);
+        let at_edge = |p: &&Vec2| (p.distance(well) - plan::SQUARE_R + 1.0).abs() < 0.5;
+        let ends: Vec<[f32; 2]> = self
+            .paths
+            .iter()
+            .filter_map(|line| line.iter().find(at_edge))
+            .map(|p| p.to_array())
+            .collect();
+        green::ways(valley, built, &ends)
+    }
 }
 
 pub fn marks(valley: &Valley, works: &Works, built: usize) -> Marks {

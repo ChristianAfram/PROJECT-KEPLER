@@ -22,6 +22,8 @@ const DEAD: Surf = Surf::new(Scan::Thatch, 0.7, [1.6, 1.25, 0.7]);
 const GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [1.1, 1.5, 0.5]);
 const BLUE_GREEN: Surf = Surf::new(Scan::Thatch, 0.7, [1.0, 1.4, 0.75]);
 const HEDGE: Surf = Surf::new(Scan::Thatch, 0.5, [0.95, 1.4, 0.42]);
+/// Leaves of this spring among the older ones.
+const FRESH: Vec3 = Vec3::new(1.35, 1.15, 0.8);
 const LINEN: Surf = Surf::new(Scan::Clay, 1.3, [2.1, 2.55, 3.0]);
 const SKIN: Surf = Surf::new(Scan::Clay, 0.9, [1.25, 1.1, 0.95]);
 const CORD: Surf = Surf::new(Scan::Planks, 0.5, [0.8, 0.7, 0.5]);
@@ -195,54 +197,80 @@ pub fn gate(s: &mut Shell) {
     );
 }
 
-/// A hedge, a panel long: cut now and then, and never to a line.
+/// A hedge, a panel long: bushes of several heights that have grown into each
+/// other, cut now and then and never to a line. Both ends are alike.
 pub fn hedge(s: &mut Shell) {
-    const ALONG: usize = 9;
-    let half = PANEL_M * 0.5 + 0.2;
+    const ALONG: usize = 12;
+    let half = PANEL_M * 0.5 + 0.25;
     let across = [
-        (-0.3, -0.1),
-        (-0.46, 0.45),
-        (-0.4, 0.95),
-        (-0.12, 1.22),
-        (0.16, 1.2),
-        (0.42, 0.9),
-        (0.44, 0.4),
-        (0.3, -0.1),
+        (-0.30, -0.1),
+        (-0.50, 0.40),
+        (-0.42, 0.85),
+        (-0.14, 1.08),
+        (0.18, 1.06),
+        (0.46, 0.78),
+        (0.48, 0.36),
+        (0.30, -0.1),
     ];
-    // Bushes side by side, some higher than others.
-    let bush = |x: f32| 0.5 + 0.32 * (x * 5.2 + 0.8).sin() + 0.18 * (x * 11.3).sin();
+    // Middle, half width and height of each bush; between them one sees through.
+    let bushes = [
+        (-0.92, 0.42, 0.86),
+        (-0.36, 0.46, 1.22),
+        (0.22, 0.34, 0.80),
+        (0.62, 0.36, 1.08),
+        (1.02, 0.40, 0.84),
+    ];
+    let bush = |x: f32| {
+        let one = |(at, wide, high): &(f32, f32, f32)| {
+            high * (1.0 - ((x - at) / wide).powi(2)).max(0.0).sqrt()
+        };
+        bushes.iter().map(one).fold(0.42, f32::max)
+    };
     s.sheet(
         (ALONG, across.len() - 1),
         HEDGE,
         |i, j| {
             let x = half - 2.0 * half * i as f32 / ALONG as f32;
             let (z, y) = across[j];
-            let n = noise(x * 3.7 + 5.0, y * 3.1 + z * 4.0);
-            let round = 0.66 + 0.5 * bush(x) + 0.3 * n;
-            let shade = 0.4 + 0.45 * (y / 1.2).max(0.0) + 0.3 * n;
+            let n = noise(x * 5.3 + 5.0, y * 4.7 + z * 6.0);
+            let high = bush(x);
+            // Dark between the bushes and below, where no leaf gets light.
+            let shade = 0.16 + 0.62 * (y / 1.1).max(0.0) * high + 0.3 * n;
             (
                 Vec3::new(
-                    x + 0.06 * n,
-                    y * (0.68 + 0.5 * bush(x) + 0.2 * n),
-                    z * round,
+                    x + 0.10 * n,
+                    y * (0.9 * high + 0.22 * n + 0.08),
+                    z * (0.42 + 0.62 * high + 0.35 * n),
                 ),
-                Vec3::splat(shade.max(0.15)),
+                Vec3::splat(shade.max(0.08)),
             )
         },
         |_, _| false,
     );
-    // Shoots all over it, longest on top.
-    for k in 0..30 {
+    // Shoots all over it, longest on top; some leaves fresh, some old.
+    for k in 0..34 {
         let r = |n: i32| hash(k, n + 300);
         let a = PI * (0.08 + 0.84 * r(1));
         let x = (r(2) - 0.5) * 2.0 * half;
+        let high = bush(x);
         let at = Vec3::new(
             x,
-            0.2 + 0.95 * a.sin() * (0.68 + 0.5 * bush(x)),
-            0.36 * a.cos(),
+            0.12 + 0.92 * a.sin() * high,
+            0.44 * a.cos() * (0.42 + 0.62 * high),
         );
-        let surf = HEDGE.shade(0.9 + 0.8 * r(4));
-        tuft(s, at, 0.24 + 0.24 * r(5), 0.16, 3, 0.055, surf, k + 90);
+        let surf = HEDGE
+            .shade(0.8 + 1.0 * r(4))
+            .mul(Vec3::ONE.lerp(FRESH, r(6)));
+        tuft(
+            s,
+            at,
+            0.16 + 0.30 * r(5) * r(5),
+            0.18,
+            3,
+            0.05,
+            surf,
+            k + 90,
+        );
     }
 }
 
@@ -453,11 +481,12 @@ pub fn plough(s: &mut Shell) {
     );
 }
 
-/// A rake, a spade and a scythe against a wall that lies at -z.
+/// A rake slid half down the wall that lies at -z, a scythe hung in its place, a
+/// spade left standing in the earth and a bucket kicked over.
 pub fn tools(s: &mut Shell) {
     let lean =
         |x: f32, long: f32, tilt: f32| (Vec3::new(x, 0.0, 0.34), Vec3::new(x + tilt, long, 0.02));
-    let (a, b) = lean(-0.45, 1.75, 0.08);
+    let (a, b) = lean(-0.35, 1.5, -0.62);
     log(s, a, b, 0.018);
     s.beam(
         b - Vec3::X * 0.32,
@@ -478,15 +507,41 @@ pub fn tools(s: &mut Shell) {
             POLE,
         );
     }
-    let (a, b) = lean(0.0, 1.15, -0.05);
-    log(s, a + Vec3::Y * 0.3, b, 0.02);
-    s.cuboid(
-        a + Vec3::new(0.0, 0.16, -0.04),
-        Vec3::new(0.2, 0.34, 0.025),
-        Quat::from_rotation_x(-0.28),
+    let (a, b) = (Vec3::new(0.18, 0.2, 0.72), Vec3::new(0.34, 1.12, 0.98));
+    log(s, a, b, 0.02);
+    s.beam(
+        b - Vec3::X * 0.07,
+        b + Vec3::X * 0.07,
+        0.035,
+        0.03,
+        Vec3::Z,
+        POLE,
+    );
+    s.beam(
+        a - (b - a).normalize_or(Vec3::Y) * 0.26,
+        a + Vec3::Y * 0.03,
+        0.2,
+        0.025,
+        Vec3::Z,
         IRON,
     );
-    let (a, b) = lean(0.5, 1.7, 0.1);
+    let mut bucket = Shell::default();
+    bucket.lathe(
+        Vec3::ZERO,
+        &[(0.0, 0.01), (0.11, 0.0), (0.15, 0.27)],
+        9,
+        POLE,
+    );
+    bucket.lathe(
+        Vec3::ZERO,
+        &[(0.14, 0.27), (0.10, 0.02), (0.0, 0.03)],
+        9,
+        POLE.shade(0.4),
+    );
+    let fallen = Transform::from_xyz(-0.35, 0.12, 0.62)
+        .with_rotation(Quat::from_rotation_y(0.7) * Quat::from_rotation_x(1.45));
+    s.place(&bucket, fallen);
+    let (a, b) = lean(0.72, 1.72, 0.05);
     log(s, a, b, 0.02);
     // The blade in four pieces along its curve.
     let blade = |t: f32| b + Vec3::new(-0.85 * t, -0.06 - 0.28 * t * t, 0.04);

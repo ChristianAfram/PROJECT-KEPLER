@@ -21,6 +21,10 @@ use crate::scans::Scan;
 const LOGS: [[f32; 3]; 3] = [[2.3, 2.0, 1.55], [1.5, 1.45, 1.4], [2.3, 2.35, 2.3]];
 const END_GRAIN: Surf = Surf::new(Scan::Clay, 0.6, [1.7, 1.9, 2.1]);
 const FRAME: Surf = Surf::new(Scan::Planks, 1.4, [2.6, 2.3, 1.9]);
+/// A rail split this year against one that has weathered.
+const NEW_RAIL: Vec3 = Vec3::new(1.12, 0.80, 0.55);
+/// Posts stand in the wet and go green.
+const MOSSY_POST: Vec3 = Vec3::new(0.88, 1.02, 0.72);
 const SPLIT: Surf = Surf::new(Scan::Planks, 1.6, [1.9, 1.8, 1.65]);
 const SHINGLE: Surf = Surf::new(Scan::Shingles, 2.1, [0.5, 0.46, 0.42]);
 const PLANK_ROOF: Surf = Surf::new(Scan::Planks, 2.4, [1.35, 1.25, 1.15]);
@@ -915,7 +919,10 @@ pub fn rail_fence(s: &mut Shell, broken: bool) {
             0.09,
             0.06 + 0.02 * hash(k, 62),
             out,
-            SPLIT.shade(0.65 + 0.45 * hash(k, 63)),
+            // Rails are replaced one by one: new ones brown, old ones silver.
+            SPLIT
+                .mul(Vec3::ONE.lerp(NEW_RAIL, hash(k, 64)))
+                .shade(0.6 + 0.65 * hash(k, 63)),
         );
     }
     for side in [-0.09, 0.09] {
@@ -925,7 +932,7 @@ pub fn rail_fence(s: &mut Shell, broken: bool) {
             0.08,
             0.08,
             Vec3::Z,
-            SPLIT.shade(0.55),
+            SPLIT.mul(MOSSY_POST).shade(0.62),
         );
     }
 }

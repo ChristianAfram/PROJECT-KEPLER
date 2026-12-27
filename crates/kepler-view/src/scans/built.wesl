@@ -9,6 +9,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
 };
 import kepler_view::light::gloss::dullness;
+import kepler_view::light::contact::{deepened, high_sun};
 
 import kepler_view::scans::meadow::{noise, lum};
 
@@ -37,6 +38,24 @@ const SPLASH: f32 = 0.62;
 const SPLASHED: vec3<f32> = vec3<f32>(0.090, 0.066, 0.042);
 const MOSS: vec3<f32> = vec3<f32>(0.058, 0.074, 0.020);
 const MOSS_OLD: vec3<f32> = vec3<f32>(0.105, 0.088, 0.034);
+
+// The ground before a wall lies in the wall's own shade: its foot gets this much
+// less light than its head, up to this height in metres.
+const FOOT_SHUT: f32 = 0.34;
+const FOOT_M: f32 = 1.5;
+// New straw is glossy, dressed stone and lime a little: how much smoother than its
+// scan a covering of straw is, and how much more it mirrors.
+const STRAW_GLOSS: vec2<f32> = vec2<f32>(0.68, 1.5);
+
+// Clay plaster that hands have spread, marked by the vertex colour's alpha.
+const CLAY: i32 = 0;
+const HAND_LAID: f32 = 1.5;
+// The reach of one sweep of the hand, and how far apart the fingers leave ridges.
+const SWEEP_M: f32 = 0.42;
+const FINGER_M: f32 = 0.034;
+// Timber: every fence, cart and barrel has weathered in its own way.
+const PLANKS: i32 = 4;
+const BARK: i32 = 10;
 
 struct Season { tint: vec3<f32>, dry: f32, snow: f32, wet: f32 }
 
@@ -72,6 +91,39 @@ fn moss(q: vec2<f32>, damp: f32, north: f32, hollow: f32, footprint: f32) -> f32
     return smoothstep(least, least + 0.22, n) * smoothstep(0.02, 0.2, w);
 }
 
+struct Plaster { tilt: vec2<f32>, tint: vec3<f32> }
+
+// Sweeps of the hand, patches that were mended with other earth, and cracks
+// where nobody mended. `q` is metres along and up the wall.
+fn plaster(q: vec2<f32>, footprint: f32) -> Plaster {
+    var out: Plaster;
+    let mended = smoothstep(0.60, 0.65, 0.75 * grain(q + 23.0, vec2(1.25, 0.8), footprint)
+        + 0.25 * grain(q + 9.0, vec2(0.17, 0.17), footprint));
+    out.tint = mix(vec3(1.0), vec3(1.20, 1.16, 1.08), mended);
+    // Each sweep an arc about an elbow somewhere below.
+    let near = 1.0 - smoothstep(0.2, 0.7, footprint / FINGER_M);
+    if near > 0.0 {
+        let grid = q / SWEEP_M + 0.35 * vec2(noise(q * 3.1), noise(q * 3.1 + 40.0));
+        let cell = floor(grid);
+        let turn = 6.2832 * noise(cell * 1.7 + 0.5);
+        let from_elbow = grid - cell - 0.5 + 0.85 * vec2(cos(turn), sin(turn));
+        let far = length(from_elbow);
+        let rim = max(abs(grid.x - cell.x - 0.5), abs(grid.y - cell.y - 0.5));
+        let force = near * (1.0 - smoothstep(0.25, 0.5, rim)) * (0.3 + 0.7 * noise(cell * 2.3 + 7.0));
+        let ridge = 6.2832 * far * SWEEP_M / FINGER_M;
+        out.tilt = from_elbow / max(far, 0.01) * cos(ridge) * 0.16 * force;
+        out.tint *= 1.0 + 0.06 * sin(ridge) * force;
+    }
+    // A crack runs where a slow noise crosses its middle, jagged by a quick one.
+    let wide = 0.006 + 0.7 * footprint;
+    let bent = q + 0.07 * (vec2(noise(q / 0.09), noise(q / 0.09 + 60.0)) - 0.5);
+    let off = abs(noise(bent / vec2(0.85, 1.2) + 5.0) - 0.5);
+    let open = (1.0 - smoothstep(0.4 * wide, 1.4 * wide, off)) * min(0.009 / wide, 1.0);
+    let neglected = smoothstep(0.42, 0.6, noise(q / 1.9 + 33.0)) * (1.0 - mended);
+    out.tint *= 1.0 - 0.75 * open * neglected;
+    return out;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // Levels of detail dissolve into one another.
@@ -83,7 +135,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let layer = i32(in.uv_b.x + 0.5);
     var scan = textureSampleBias(colours, repeat, uv, layer, select(0.0, CRISP, layer == THATCH)).rgb;
     let arm = textureSample(arms, repeat, uv, layer).rgb;
-    let n = textureSample(normals, repeat, uv, layer).xyz * 2.0 - 1.0;
+    var n = textureSample(normals, repeat, uv, layer).xyz * 2.0 - 1.0;
+    let stroke = min(length(dpdx(in.uv)), length(dpdy(in.uv))) * 1.5;
+    if layer == CLAY && in.color.a > HAND_LAID {
+        let worked = plaster(in.uv, stroke);
+        n = normalize(n + vec3(worked.tilt, 0.0));
+        scan *= worked.tint;
+    }
 
     // The surface's own directions, from how uv runs over it.
     let N = normalize(pbr.world_normal);
@@ -131,19 +189,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             down_slope *= 0.90 + 0.24 * smoothstep(0.3, 0.7, grain(q + 51.0, vec2(2.3, 1.5), footprint));
         }
     }
+    // How much of the light the ground at the foot of a wall shuts off.
+    var at_foot = 0.0;
     // How old roof and walls are, see settlement/wear.rs.
     let tag = get_tag(in.instance_index);
     let ages = (tag & 1u) == 1u;
     let roof_years = f32((tag >> 1u) & 127u);
     let wall_years = f32((tag >> 8u) & 127u);
     // Straw drinks the rain and goes dark; stone and clay less.
-    let soak = select(0.3, 0.48, roofing);
+    let soak = select(0.24, 0.40, roofing);
     var colour = scan * in.color.rgb * down_slope * (1.0 - soak * wet);
-    var damp = 1.0 - in.color.a;
+    var damp = max(1.0 - in.color.a, 0.0);
     if ages && roofing {
         let grown = smoothstep(2.0, MOSS_YEARS, roof_years);
         let shaded = clamp(-1.4 * normalize(in.world_normal).z, 0.0, 1.0);
         damp = clamp(damp * (0.25 + 1.0 * grown) + 0.45 * grown * shaded, 0.0, 1.0);
+    }
+    if !ages && (layer == PLANKS || layer == BARK) {
+        let stands = get_world_from_local(in.instance_index)[3].xz;
+        let silver = noise(stands * 5.3);
+        colour *= mix(vec3(1.10, 0.98, 0.86), vec3(0.90, 0.95, 1.0), silver)
+            * (0.74 + 0.52 * noise(stands * 7.9 + 11.0));
     }
     if damp > 0.01 && snow < 0.99 {
         // North is -z.
@@ -168,6 +234,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Earth splashed up the foot of the walls, higher where the ground is
         // soft, and runs of damp under it.
         let foot = p.y - get_world_from_local(in.instance_index)[3].y;
+        at_foot = FOOT_SHUT * high_sun() * (1.0 - smoothstep(0.0, FOOT_M, foot));
         let along = p.x + p.z;
         let high = SPLASH_M * (0.55 + 0.9 * grain(vec2(along, 3.0), vec2(1.3, 1.0), footprint)
             + 0.35 * (grain(vec2(along, foot), vec2(0.16, 0.22), footprint) - 0.5));
@@ -188,10 +255,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = vec4(mix(colour, vec3(0.87, 0.865, 0.86), snow), 1.0);
     // A wet roof gleams; a wet wall only darkens.
     let gleam = select(0.6, 0.85, roofing) * wet * smoothstep(-0.1, 0.4, N.y);
-    pbr.material.perceptual_roughness = mix(max(arm.g, 0.3), select(0.3, 0.2, roofing), gleam);
-    pbr.material.reflectance *= 1.0 + 0.6 * gleam;
+    let gloss = select(vec2(1.0), STRAW_GLOSS, layer == THATCH && snow < 0.5);
+    pbr.material.perceptual_roughness = mix(max(arm.g * gloss.x, 0.3), select(0.3, 0.2, roofing), gleam);
+    pbr.material.reflectance *= gloss.y * (1.0 + 0.6 * gleam);
     pbr.material.metallic = 0.0;
-    pbr.diffuse_occlusion *= arm.r;
+    pbr.diffuse_occlusion = deepened(pbr.diffuse_occlusion) * arm.r * (1.0 - at_foot);
 
     // Shadows are looked up a little off the face: a wall uneven by a few
     // centimetres would otherwise throw torn patches of shade on itself.

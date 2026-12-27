@@ -34,6 +34,7 @@ pub mod shrine;
 pub mod shrines;
 mod smoke;
 mod snow;
+mod square;
 mod tools;
 mod wall;
 mod wear;
@@ -66,7 +67,7 @@ use self::smoke::Smoking;
 use self::tools::Garden;
 use self::wear::Aging;
 use crate::bridge::{Phase, Timeline, day_passed, hour_passed};
-use crate::moving::{ArriveSet, Leave, OfLand, on_arrival};
+use crate::moving::{ArriveSet, Leave, OfLand, Visited, on_arrival};
 use crate::scans::{Built, Scans};
 use crate::space;
 use crate::worn::Worn;
@@ -197,6 +198,10 @@ struct WorkshopChimney {
 /// The grain that shows the common store.
 #[derive(Component)]
 struct StoreColumn;
+
+/// Something that stands on the square, see [`square`].
+#[derive(Component)]
+struct OnSquare;
 
 #[derive(Component)]
 struct LampHead;
@@ -462,6 +467,8 @@ fn follow_homes(
     mut images: ResMut<Assets<Image>>,
     village: Res<Village>,
     sanctuaries: Option<Res<Sanctuaries>>,
+    on_square: Query<Entity, With<OnSquare>>,
+    mut furnished: Local<Visited<Option<(usize, Green, square::Fittings)>>>,
 ) {
     let (world, valley) = (timeline.world(), timeline.valley());
     let look = |plot: usize, household| {
@@ -477,6 +484,16 @@ fn follow_homes(
     }
 
     let marks = marks(world, valley, &village.works, sanctuaries.as_deref());
+    let fittings = square::Fittings::of(world, marks.green);
+    let now = (built, marks.green, fittings);
+    if furnished.of(&timeline).replace(now) != Some(now) {
+        for old in &on_square {
+            commands.entity(old).despawn();
+        }
+        let over = marks.over_square(valley, built);
+        let sets = square::layout(valley, marks.green, &over, fittings, kit.ways.paved);
+        fit_out(&mut commands, &mut kit, &mut meshes, &timeline, &sets);
+    }
     worn.set_works(marks);
     worn.follow(valley, built, &mut images);
 
@@ -621,6 +638,33 @@ fn furnish(
         thing.id()
     };
     things.into_iter().map(stand).collect()
+}
+
+/// Stand the square's own things on it.
+fn fit_out(
+    commands: &mut Commands,
+    kit: &mut Kit,
+    meshes: &mut Assets<Mesh>,
+    timeline: &Timeline,
+    sets: &[square::Set],
+) {
+    for set in sets {
+        let end = set.prop.end_m();
+        let at = space::ground(timeline.valley(), set.at.to_array());
+        commands.spawn((
+            OnSquare,
+            OfLand::of(timeline),
+            Mesh3d(kit.prop(meshes, set.prop)),
+            MeshMaterial3d(kit.built.clone()),
+            Transform::from_translation(at)
+                .with_rotation(Quat::from_rotation_y(square::yaw(set.front))),
+            VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: end.0..end.1,
+                use_aabb: false,
+            },
+        ));
+    }
 }
 
 fn mark(commands: &mut Commands, root: Entity, household: Option<HouseholdId>) {

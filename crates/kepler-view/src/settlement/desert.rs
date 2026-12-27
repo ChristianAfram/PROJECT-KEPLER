@@ -602,6 +602,7 @@ pub fn house(shape: Shape) -> House {
     }
     let foot = oven_foot(shape);
     far.lathe(foot, &[(0.75, 0.0), (0.55, 0.75), (0.0, 1.1)], 5, BARE_MUD);
+    near.plaster_since(0);
     House { near, far, glass }
 }
 
@@ -995,60 +996,74 @@ pub fn jars(s: &mut Shell) {
 }
 
 /// A panel of a mud yard wall along x, taller than a man.
+/// A yard wall: a little over a metre, so that the house looks over it, sagging
+/// where rain has eaten its top. Both ends are alike, so that a panel fits either
+/// way round. Cracks and mended patches are drawn on it, see `scans/built.wesl`.
 pub fn mud_wall(s: &mut Shell, broken: bool) {
-    let half = yard_panel() * 0.5 + 0.04;
-    let n = 4;
+    const ALONG: usize = 7;
+    const HIGH: f32 = 1.16;
+    let half = yard_panel() * 0.5 + 0.05;
     let top = |i: usize| {
-        let worn = 0.1 * hash(i as i32 % 4, 31);
-        if broken {
-            0.35 + 1.2 * hash(i as i32 % 4, 33) * hash(i as i32 % 4, 37)
-        } else {
-            1.75 + worn
+        let inner = i > 0 && i < ALONG;
+        let roll = hash(i as i32, 31);
+        match (broken, inner) {
+            (true, true) => 0.25 + 0.9 * roll * hash(i as i32, 37),
+            (true, false) => 0.55,
+            (false, true) => HIGH - 0.24 * roll * roll + 0.05 * hash(i as i32, 33),
+            (false, false) => HIGH - 0.04,
         }
     };
+    // From the foot of one face over the top to the foot of the other; heights as
+    // shares of the wall's.
+    let across = [
+        (-0.24, -0.3),
+        (-0.19, 0.12),
+        (-0.15, 0.62),
+        (-0.115, 0.93),
+        (0.0, 1.02),
+        (0.115, 0.93),
+        (0.15, 0.62),
+        (0.19, 0.12),
+        (0.24, -0.3),
+    ];
     let surf = if broken {
         BARE_MUD.shade(0.9)
     } else {
         Surf::new(Scan::Clay, 1.8, EARTHS[0])
     };
-    for i in 0..n {
-        let (x0, x1) = (
-            -half + 2.0 * half * i as f32 / n as f32,
-            -half + 2.0 * half * (i + 1) as f32 / n as f32,
-        );
-        let (t0, t1) = (top(i), top(i + 1));
-        let dusty = Vec3::new(1.3, 1.3, 1.25);
-        for z in [1.0, -1.0] {
-            let (a, b) = if z > 0.0 {
-                ((x0, t0), (x1, t1))
-            } else {
-                ((x1, t1), (x0, t0))
-            };
-            s.poly([
-                (Vec3::new(a.0, -0.3, 0.2 * z), surf.mul(dusty)),
-                (Vec3::new(b.0, -0.3, 0.2 * z), surf.mul(dusty)),
-                (
-                    Vec3::new(b.0, b.1, 0.12 * z),
-                    surf.shade(1.0 + 0.1 * hash(i as i32, 39)),
-                ),
-                (Vec3::new(a.0, a.1, 0.12 * z), surf),
-            ]);
-        }
+    let first = s.vertices();
+    s.sheet(
+        (ALONG, across.len() - 1),
+        surf,
+        |i, j| {
+            let x = half - 2.0 * half * i as f32 / ALONG as f32;
+            let (z, share) = across[j];
+            let y = if share < 0.0 { share } else { share * top(i) };
+            let uneven = if i == 0 || i == ALONG { 0.0 } else { 1.0 };
+            let n = noise(x * 2.3 + 3.0, y * 2.7 + z * 9.0) * uneven;
+            // Dust and splashed earth at the foot, washed pale on top.
+            let foot = 1.0 - (y / 0.35).clamp(0.0, 1.0);
+            let crest = ((share - 0.62) / 0.4).clamp(0.0, 1.0);
+            let tint = Vec3::new(1.0, 0.99, 0.97) * (1.0 + 0.14 * crest + 0.08 * n)
+                - Vec3::new(0.10, 0.13, 0.15) * foot;
+            (Vec3::new(x, y, z + 0.035 * n), tint)
+        },
+        |_, _| false,
+    );
+    s.plaster_since(first);
+    // The ends are only seen beside a gate.
+    for way in [-1.0f32, 1.0] {
+        let t = top(0);
+        let p = |y: f32, z: f32| Vec3::new(half * way, y, z * way);
         s.face(
             [
-                Vec3::new(x0, t0, 0.12),
-                Vec3::new(x1, t1, 0.12),
-                Vec3::new(x1, t1, -0.12),
-                Vec3::new(x0, t0, -0.12),
+                p(-0.3, 0.24),
+                p(-0.3, -0.24),
+                p(t * 0.93, -0.115),
+                p(t * 1.02, 0.0),
+                p(t * 0.93, 0.115),
             ],
-            surf.shade(1.18),
-        );
-    }
-    for (x, t, way) in [(-half, top(0), -1.0f32), (half, top(n), 1.0)] {
-        let p = |y: f32, z: f32| Vec3::new(x, y, z * way);
-        s.face(
-            [p(-0.3, 0.2), p(-0.3, -0.2), p(t, -0.12), p(t, 0.12)],
-            surf.shade(0.85),
+            surf.shade(0.9),
         );
     }
 }
