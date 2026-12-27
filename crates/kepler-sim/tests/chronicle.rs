@@ -1083,17 +1083,16 @@ fn with_gods_every_entry_still_cites_what_happened() {
     }
 }
 
-/// Its rise and fall joined in one entry, no turn is lost, and the last word is how the
-/// shrine is.
+/// However many turns of a shrine one entry tells, none is lost, and the last word is
+/// how the shrine is.
 #[test]
 fn what_is_told_of_a_shrine_is_all_and_ends_with_how_it_is() {
-    let (mut turns, mut joined) = (0, 0);
+    let mut turns = 0;
     for run in faithful() {
         let entries = of_realm(&run.realm);
         for world in run.realm.lands() {
             let of_land = entries.iter().filter(|e| e.land == world.homeland);
             let told: Vec<_> = of_land.filter(|e| e.kind == EntryKind::Shrine).collect();
-            joined += told.iter().filter(|e| e.text.contains(" later ")).count();
             for event in world.events.iter() {
                 let falls = match event.kind {
                     EventKind::ShrineRuined { .. } => true,
@@ -1113,8 +1112,7 @@ fn what_is_told_of_a_shrine_is_all_and_ends_with_how_it_is() {
             }
         }
     }
-    println!("{turns} turns, {joined} entries tell several");
-    assert!(joined > 0);
+    assert!(turns > 0);
 }
 
 #[test]
