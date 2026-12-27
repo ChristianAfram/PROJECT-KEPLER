@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use self::goods::Goods;
 use self::moves::Moves;
-use self::trade::{Reach, Trade};
+use self::trade::{Reach, Store, Trade};
 use crate::clock::{DAY, Tick, YEAR};
 use crate::coarse::found::{Why, Wish};
 use crate::coarse::goods::FAIR_DAYS;
@@ -163,10 +163,8 @@ impl Continent {
         let mut new = Vec::new();
         for _ in 0..months {
             let coming = std::mem::take(&mut new);
-            let seen = self
-                .villages
-                .advance_and_see(&mut crew, coming, Settlement::outlook);
-            self.send_loads(seen);
+            let seen = self.villages.advance_and_see(&mut crew, coming, Store::of);
+            self.send_loads(&mut crew, seen);
             if self.villages.rules.moves {
                 self.find_places();
             }
