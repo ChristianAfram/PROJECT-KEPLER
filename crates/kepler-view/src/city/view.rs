@@ -392,9 +392,18 @@ fn follow_books(timeline: Res<Timeline>, mut shown: ResMut<Shown>, mut is_real: 
         return;
     }
     *is_real = growth.is_some();
-    if shown.0.as_ref() != growth {
-        shown.0 = growth.cloned();
+    if shown.0.as_ref() == growth {
+        return;
     }
+    if let Some(growth) = growth {
+        info!(
+            "by its books: {} people, {} houses, {} ways out",
+            growth.heads(),
+            growth.houses(),
+            growth.arms.len()
+        );
+    }
+    shown.0 = growth.cloned();
 }
 
 /// The hour and the season, for whatever looks different by them.

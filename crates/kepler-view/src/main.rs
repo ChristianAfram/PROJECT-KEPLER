@@ -110,7 +110,8 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 900)]
     height: u32,
-    /// Fly over the first village of --many, to these heights in turn, kilometres.
+    /// Fly over a village of --many, the first or that of --place, to these heights in
+    /// turn, kilometres.
     /// With --shot a numbered picture is taken at each.
     #[arg(long, value_delimiter = ',', requires = "many", requires = "frames")]
     trip: Vec<f64>,

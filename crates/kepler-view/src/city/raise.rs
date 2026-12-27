@@ -76,11 +76,15 @@ pub(super) struct Work {
 }
 
 /// Rows cut where a batch begins, and in which part each batch is, counted from
-/// the beginning of that part.
+/// the beginning of that part. Without rows there is no part: a graphics card takes no
+/// empty buffer.
 fn cut(rows: Vec<u32>, batches: Vec<Batch>, most: usize) -> (Vec<Vec<u32>>, Vec<(usize, Batch)>) {
     let mut begins: Vec<u32> = batches.iter().map(|batch| batch.first).collect();
     begins.sort_unstable();
     begins.dedup();
+    if rows.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     let all = (rows.len() / ROW) as u32;
     let ends = begins.iter().skip(1).copied().chain([all]);
     let mut cuts = vec![0];
@@ -476,5 +480,10 @@ mod tests {
             assert_eq!(chunks[*i][of(new.first)], rows[of(old.first)]);
         }
         assert!(chunks.iter().all(|c| c.len() <= 300 * ROW));
+    }
+
+    #[test]
+    fn a_village_without_a_house_of_the_city_asks_for_no_buffer() {
+        assert!(cut(Vec::new(), Vec::new(), 300).0.is_empty());
     }
 }

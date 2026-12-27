@@ -1,7 +1,7 @@
-//! An unattended flight over one village: from height to height, down and up again as
-//! a player would go, with a picture at each. It also tells how long the frames were
-//! held up by their own work, leaving aside what drawing costs where the processor
-//! draws.
+//! An unattended flight over one village, the first or that of `--place`: from height to
+//! height, down and up again as a player would go, with a picture at each. It also
+//! tells how long the frames were held up by their own work, leaving aside what drawing
+//! costs where the processor draws.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -11,7 +11,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
 use super::super::camera::{GlobeView, Orbit, rest_tilt};
 use super::super::many::Many;
-use super::super::{Atlas, Settled};
+use super::super::{Atlas, Settled, Start};
 use super::{BLEND_KM, CLEARS_KM, Down, HANDS_KM, OPENS_KM};
 use crate::bridge::Timeline;
 use crate::camera::{LOOK_ABOVE, Rig, View, outlook};
@@ -83,14 +83,15 @@ pub(super) fn go(
     orbit: Option<ResMut<Orbit>>,
     mut rig: ResMut<Rig>,
     of_land: Query<(), With<OfLand>>,
-    (mut work, mut leg): (ResMut<Work>, Local<Leg>),
+    (start, mut work, mut leg): (Res<Start>, ResMut<Work>, Local<Leg>),
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let (Some(_), Some(many), Some(mut orbit)) = (world, many, orbit) else {
         return;
     };
-    let Some(village) = many.snapshot.villages.first() else {
+    let over = start.place.unwrap_or(0);
+    let Some(village) = many.snapshot.villages.get(over) else {
         return;
     };
     let Some(&height) = trip.heights.get(leg.at) else {
