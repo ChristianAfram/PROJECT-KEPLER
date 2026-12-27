@@ -1,7 +1,7 @@
 # Progress
 
 **Milestone:** 0 to 6 are done; 6 Blood is version 1.3.0 (PR #11, 27 December 2026). Under way at the same time: 7 World (`m7/all`, `m7/down`, then `m7/trees`, `m7/people`, `m7/yards`; draft PR #12), 8 Ages (`m8/bonds`, `m8/crafts`), 8b Cities (`m8/quarters`, `m8/city`), 9 Myth (`m9/one`, `m9/lifeview`). One release with everything at the end (B3).
-**Next action:** eleven agents run (rows 122 to 136; resumed 16:13 UTC on 27 December after a usage limit). Take `kepler/m6` into `kepler/m4` and `kepler/m7`; when `m7/all` is green with 1.3.0 and the W gates are in one table, join `m7/down`, trees, people and yards into `kepler/m7`, have milestone 7 reviewed by a fresh agent, merge PR #12.
+**Next action:** eleven agents run (rows 122 to 136; resumed 16:13 UTC on 27 December after a usage limit). 1.3.0 is on `main`. When `m7/all` is green with 1.3.0 and the W gates are in one table, join `m7/down`, trees, people and yards into `kepler/m7`, have milestone 7 reviewed by a fresh agent, merge PR #12.
 
 ## Environment
 `scripts/setup.sh` finished clean: Rust 1.100.1, nextest, cargo-deny, Xvfb, software Vulkan. 4 vCPU Xeon 2.3 GHz, 15 GB RAM.
@@ -207,7 +207,7 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 132 | Living one life: people answer by their own situation (`m9/lifeview` b49eff2) | sonnet | medium | accepted: answers without a reason 0.6 % (limit 10), reasons call the answer in 82 %, before asking 62 % (aim 75); refusals 20 to 52 %, friends 83 %, strangers 24 %. The agent's numbers. Polish round running: how minors are named, poses, stories in the list |
 | 133 | Weighted homes: diagnosis on 150 known seeds (`m8/quarters` 0f8ef4a) | opus | high | **C2w met, C1w not met** (34 of 40 lines) → B8, `approximate`; finer rows show no benefit and go out |
 | 134 | `m7/down` e766e4d: `m7/all` and `m7/light` joined, planet's light read from the new sky | opus | high | **green in all seven jobs**; base for trees, people and yards; open: planet slightly too green and blue, a rare frame of 1.7 s on the way down |
-| 135 | 1.3 after the review (`m6/both` 433ec8e, version 1.3.0): courting only between grown people, true endings of feuds, no log copy on a frame | opus | high | **green in all five jobs**; harvest explains the end of a hunger in 7 of 10 valleys (5 before); T5 time measured by me on an idle machine, two seeds in four lands: 1.3 with gods and ties takes 0.87 of 1.2 (worst world 1.20, limit 1.3) |
+| 135 | 1.3 after the review (`m6/both` 433ec8e, version 1.3.0): courting only between grown people, true endings of feuds, no log copy on a frame | opus | high | **green in all five jobs**; harvest explains the end of a hunger in 7 of 10 valleys (5 before); T5 time measured by me on an idle machine, two seeds in four lands: 1.3 with gods and ties takes 0.87 of 1.2 (worst world 1.20, limit 1.3); **merged into `main` on 27 December 2026 (PR #11)**, all five jobs green on e166644 |
 | 136 | Weighted homes for good, then C3: nobody lost, nobody changed (`m8/quarters`) | opus | high | same agent as 133, running |
 | 137 | Yards, square and wear of houses (`m7/yards` 7659288) | opus | high | **accepted, green in all seven jobs**; by the agent's count 1.08 to 1.70 M triangles for a whole near village, estimate 0.3 to 0.9 ms, frame time `needs-human` |
 | 138 | Daylight, desert walls, hedges, square of year 60; then the join `m7/look` | opus | high | same agent as 137, running |
