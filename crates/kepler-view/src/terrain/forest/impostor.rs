@@ -20,7 +20,7 @@ const SAMPLES: usize = 2;
 /// The height from which the pictures are taken, radians above the horizon.
 const ELEVATION: f32 = 0.45;
 /// Share of a card that its leaves cover when bare; in leaf it is the plant's.
-const COVER_BARE: f32 = 0.22;
+const COVER_BARE: f32 = 0.11;
 /// Coverage kept by the card on screen, as in the shader.
 const CUTOFF: f32 = 0.4;
 
