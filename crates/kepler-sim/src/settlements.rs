@@ -16,6 +16,7 @@
 //! ahead of the others within a month is in [`ahead`].
 
 pub mod ahead;
+mod keep;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use crate::annals::Annals;
 use crate::clock::{DAY, MONTH, Tick};
 use crate::coarse::belief::Creed;
 use crate::coarse::found::{Founding, Party, Wish};
@@ -219,6 +221,8 @@ pub struct Settlement {
     cited: Vec<Place>,
     /// The numbers, by where it is told.
     numbers: BTreeMap<Place, u32>,
+    /// Not in its hash but in that of the continent, which begins them.
+    pub(crate) annals: Annals,
 }
 
 /// What left a settlement for others: heads, grams and pence.
@@ -276,6 +280,7 @@ impl Settlement {
             came: BTreeMap::new(),
             cited: Vec::new(),
             numbers: BTreeMap::new(),
+            annals: Annals::default(),
         }
     }
 
@@ -298,6 +303,7 @@ impl Settlement {
         let Life::Coarse(far) = &self.life else {
             return false;
         };
+        self.annals.read(&self.life);
         self.numbered = far.counts.numbers_given();
         let found = far.as_ref().clone().look_and_find();
         let came = far.counts.incomers();
@@ -312,6 +318,7 @@ impl Settlement {
         let cited = self.cited.iter().copied();
         self.numbers = cited.zip(0..).collect();
         self.life = Life::Full(Box::new(found.sim));
+        self.told_anew(&found.events);
         true
     }
 
@@ -323,9 +330,11 @@ impl Settlement {
         if self.ahead() > 0 {
             return false;
         }
+        self.annals.read(&self.life);
         let mut far = Unwatched::leave(sim.as_ref().clone());
         far.counts.number_from(self.numbered);
         self.life = Life::Coarse(Box::new(far));
+        self.told_anew(&[]);
         true
     }
 
@@ -788,8 +797,16 @@ impl Settlements {
         &self.all
     }
 
+    pub(crate) fn all_mut(&mut self) -> &mut [Settlement] {
+        &mut self.all
+    }
+
     pub fn get(&self, id: SettlementId) -> Option<&Settlement> {
         self.all.get(id.index())
+    }
+
+    pub fn has_gods(&self) -> bool {
+        self.pot.is_some()
     }
 
     pub fn orders(&self) -> &[LoggedOrder] {

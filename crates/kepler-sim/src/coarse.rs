@@ -25,6 +25,7 @@ mod folk;
 pub mod food;
 pub mod found;
 mod homes;
+mod keep;
 pub mod log;
 pub mod look;
 mod numbers;
@@ -561,6 +562,10 @@ impl Counts {
     }
 
     // ---- reading -----------------------------------------------------------
+
+    pub(crate) fn locale(&self) -> Option<Locale> {
+        self.locale
+    }
 
     pub fn heads(&self) -> i64 {
         self.homes.iter().map(|h| h.souls.len() as i64).sum()

@@ -28,7 +28,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureFormat, TextureUsages};
 use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use kepler_sim::clock::YEAR;
+use kepler_sim::clock::{Tick, YEAR};
 use kepler_sim::planet::RADIUS_KM;
 use kepler_sim::planet::sphere::compass;
 use kepler_sim::valley::Valley;
@@ -75,6 +75,8 @@ const SUN_KM: (f64, f64) = (4.0, 16.0);
 const TONE_KM: (f64, f64) = (1.6, 7.0);
 /// And over so many seconds, if the village opens later than that.
 const SUN_S: f32 = 2.0;
+/// Seconds after which the world is told again how far somebody down there has lived.
+const LIVED_S: f32 = 2.0;
 /// Frames that the village is drawn unseen once all is there.
 const WARM: u32 = 4;
 
@@ -437,12 +439,50 @@ fn leave(world: &mut World) {
     (down.stage, down.turning) = (Stage::Above, false);
 }
 
+/// What was done in the village, and how far it has lived, told to the world it is of.
+pub(super) fn tell_on(world: &mut World) {
+    let down = world.get_resource::<Down>();
+    let is_open = |d: &Down| matches!(d.stage, Stage::Warming(_) | Stage::Standing);
+    // While its next month is on the way, this one is over for the world.
+    if !down.is_some_and(|d| is_open(d) && !d.turning) {
+        return;
+    }
+    let Some(mut timeline) = world.get_resource_mut::<Timeline>() else {
+        return;
+    };
+    let told = timeline.bypass_change_detection().told();
+    let (village, minute) = (timeline.village(), timeline.world().tick);
+    if let (Some(village), Some(many)) = (village, world.get_resource::<Many>()) {
+        for (minute, command) in told {
+            many.ask(Ask::Give(village, minute, command));
+        }
+        many.ask(Ask::Lived(village, minute));
+    }
+}
+
+/// The world of many is left altogether, and with it the village somebody is in. What
+/// is on screen of it is nobody's from now on.
+pub(super) fn come_away(world: &mut World) {
+    tell_on(world);
+    if let Some(mut timeline) = world.get_resource_mut::<Timeline>() {
+        timeline.end_walk();
+    }
+    let had = world
+        .get_resource_mut::<Down>()
+        .is_some_and(|mut down| std::mem::take(&mut *down).village.is_some());
+    if had && let Some(mut moving) = world.get_resource_mut::<Moving>() {
+        moving.again();
+    }
+}
+
 /// What was done in the village is done in the world as well, and when its month is
 /// over all others live theirs.
 fn keep_in_step(
     many: Option<Res<Many>>,
     timeline: Option<ResMut<Timeline>>,
     mut down: ResMut<Down>,
+    time: Res<Time<Real>>,
+    mut last: Local<(f32, Tick)>,
 ) {
     let (Some(many), Some(mut timeline)) = (many, timeline) else {
         return;
@@ -451,12 +491,27 @@ fn keep_in_step(
         return;
     };
     timeline.bypass_change_detection().be_there(down.here);
+    // What is done while the next month is on the way is done in that one.
+    if down.turning {
+        return;
+    }
     for (minute, command) in timeline.bypass_change_detection().told() {
         many.ask(Ask::Give(village, minute, command));
     }
-    if down.stands() && !down.turning && timeline.wants_next_month() {
+    if !down.stands() {
+        return;
+    }
+    if timeline.wants_next_month() {
         down.turning = true;
         many.ask(Ask::Turn(village));
+        return;
+    }
+    // Now and then, so that the world may be saved at any time.
+    last.0 += time.delta_secs();
+    let minute = timeline.world().tick;
+    if down.here && last.0 >= LIVED_S && last.1 != minute {
+        *last = (0.0, minute);
+        many.ask(Ask::Lived(village, minute));
     }
 }
 

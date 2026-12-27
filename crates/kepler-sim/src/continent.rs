@@ -18,6 +18,8 @@
 //! founders and those who marry hold of the gods is as much, and as unlike, as in the
 //! village they leave.
 
+pub mod keep;
+pub mod names;
 pub mod trade;
 
 use std::collections::BTreeMap;
@@ -91,7 +93,7 @@ impl Continent {
             ways.settle(&planet, site.id, 0);
         }
         let sites = first.map(|s| (s.id, s.homeland, Locale::of(&s, planet.seed)));
-        Some(Self {
+        let mut continent = Self {
             villages: Settlements::first(planet.seed, &sites, gods),
             at: first
                 .iter()
@@ -101,7 +103,9 @@ impl Continent {
             ways,
             trade: Trade::default(),
             planet,
-        })
+        };
+        continent.name_villages();
+        Some(continent)
     }
 
     pub fn planet(&self) -> &Planet {
@@ -150,12 +154,15 @@ impl Continent {
         Some((village.life.homeland(), seed))
     }
 
-    /// Hash of the complete state, history included.
+    /// Hash of the complete state, history and annals included.
     pub fn hash(&self) -> StateHash {
         let mut all = blake3::Hasher::new();
         all.update(&self.villages.hash().0);
         all.update(&self.ways.hash().0);
         all.update(&postcard::to_stdvec(&self.trade).expect("trade serialises"));
+        for village in self.villages() {
+            all.update(&postcard::to_stdvec(village.annals()).expect("annals serialise"));
+        }
         StateHash(*all.finalize().as_bytes())
     }
 
@@ -172,6 +179,8 @@ impl Continent {
             if self.tick() % YEAR == 0 {
                 self.turn_ways();
                 self.turn_of_the_year(threads);
+                self.turn_annals();
+                self.name_villages();
             }
         }
     }

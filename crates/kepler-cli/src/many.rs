@@ -105,7 +105,9 @@ pub fn world(years: i64, seed: u64, threads: u32, gods: WithGods) -> Result<Repo
     let told: usize = histories.map(|c| c.log.entries().len()).sum();
     let wrong = land.audit();
     let limit = LIMIT_S * lived as f64 / SETTLEMENT_YEARS;
-    let passed = wall <= limit && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
+    let (kept, same) = keep(&land, threads)?;
+    let passed =
+        wall <= limit && same && wrong.is_empty() && peak_kb.is_none_or(|kb| kb <= LIMIT_KB);
     let text = format!(
         "planet: seed {seed}, gods {gods}\n\
          years: {years}\n\
@@ -117,6 +119,7 @@ pub fn world(years: i64, seed: u64, threads: u32, gods: WithGods) -> Result<Repo
          founding and weddings: {between:.2} s of it\n\
          peak memory: {}\n\
          history: {told} entries\n\
+         {kept}\n\
          audit: {}\n\
          CPU: {}\n\
          state hash: {}\n\
@@ -140,6 +143,28 @@ pub fn world(years: i64, seed: u64, threads: u32, gods: WithGods) -> Result<Repo
         LIMIT_KB / 1000,
     );
     Ok(Report { text, passed })
+}
+
+/// Into a file and back, what that takes, and whether it is the same world.
+fn keep(land: &Continent, threads: usize) -> Result<(String, bool), String> {
+    let error = |e| format!("the world cannot be kept: {e}");
+    let path = std::env::temp_dir().join(format!("kepler-bench-{}.many", std::process::id()));
+    let started = Instant::now();
+    let size = land.write(&path, threads).map_err(error)?;
+    let written = started.elapsed().as_secs_f64();
+    let started = Instant::now();
+    let again = Continent::read(&path, threads);
+    let read = started.elapsed().as_secs_f64();
+    let _ = std::fs::remove_file(&path);
+    let same = again.map_err(error)?.hash() == land.hash();
+    let text = format!(
+        "file: {:.1} MB, written and checked in {written:.2} s, read in {read:.2} s with its \
+         planet, {}, peak memory with all that {}",
+        size as f64 / 1e6,
+        if same { "the same" } else { "NOT THE SAME" },
+        self::peak_kb().map_or("unknown".into(), |kb| format!("{} MB", kb / 1000)),
+    );
+    Ok((text, same))
 }
 
 /// The most memory this process ever held, where the system tells.

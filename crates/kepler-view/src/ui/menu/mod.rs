@@ -18,7 +18,8 @@ use kepler_sim::{Homeland, WithGods};
 
 use crate::bridge::worlds::{Entry, Founding, Here, Worlds, with_end};
 use crate::bridge::{Phase, Timeline};
-use crate::globe::many::Many;
+use crate::globe::many::kept::{Keeping, is_many};
+use crate::globe::many::{Many, let_go, save_now};
 use crate::keys::{Act, Acts, Keys};
 use crate::quality::Quality;
 use crate::screen::{Bare, Screen};
@@ -419,7 +420,13 @@ fn act_on(world: &mut World, what: Do) {
             }
         }
         Do::Many => {
-            world.insert_resource(Many::start(clock_seed(), 0));
+            let_go(world);
+            let seed = clock_seed();
+            let many = match world.get_resource::<Worlds>() {
+                Some(worlds) => worlds.found_many(seed, name_for(seed)),
+                None => Many::start(seed, 0),
+            };
+            world.insert_resource(many);
             world.resource_mut::<Menu>().close_all();
             world.resource_mut::<Screen>().set_if_neq(Screen::Planet);
         }
@@ -468,6 +475,11 @@ fn act_on(world: &mut World, what: Do) {
             world.resource_mut::<Screen>().set_if_neq(screen);
         }
         Do::Save if kept(world) => save_by_hand(world),
+        Do::Save if walks(world) => {
+            let before = world.get_resource::<Worlds>().map(|w| w.saves);
+            world.resource_mut::<Menu>().manual = before;
+            save_now(world);
+        }
         Do::Save => notice(world, "This world is not kept".into()),
         Do::SaveAndQuit => {
             if kept(world) {
@@ -567,6 +579,14 @@ fn act_on(world: &mut World, what: Do) {
     }
 }
 
+/// Somebody is down in a village of a world of many that is kept.
+pub(super) fn walks(world: &World) -> bool {
+    let many = world.get_resource::<Many>();
+    let walks = world.get_resource::<Timeline>();
+    walks.is_some_and(|t| t.village().is_some())
+        && many.is_some_and(|m| m.snapshot.keeping != Keeping::Not)
+}
+
 fn list_worlds(world: &mut World) {
     let list = world.get_resource::<Worlds>().map(Worlds::list);
     world.resource_mut::<Menu>().worlds = list.unwrap_or_default();
@@ -630,20 +650,13 @@ fn finish(world: &mut World) {
     }
     world.resource_mut::<Menu>().edits += 1;
     match then {
-        Then::Title => {
-            // Nobody keeps the world behind the title.
-            world.insert_resource(Here::default());
-            world.insert_resource(Screen::Title);
-            world.insert_resource(Selection::None);
-            if let Some(mut bare) = world.get_resource_mut::<Bare>() {
-                bare.0 = false;
+        Then::Open(path) if is_many(&path) => watch_many(world, &path),
+        Then::Backup(path) if is_many(&path) => {
+            if world.resource_mut::<Worlds>().restore_many(&path) {
+                watch_many(world, &path);
             }
-            let mut timeline = world.resource_mut::<Timeline>();
-            if timeline.speed() == 0 {
-                timeline.set_speed(1);
-            }
-            world.resource_mut::<Menu>().close_all();
         }
+        Then::Title => to_title(world),
         Then::Open(path) => world.resource_mut::<Worlds>().open(&path),
         Then::Backup(path) => world.resource_mut::<Worlds>().open_backup(&path),
         Then::Found(wish) => world.resource_mut::<Worlds>().found(wish),
@@ -658,6 +671,31 @@ fn finish(world: &mut World) {
             world.resource_mut::<Menu>().back(&mut screen);
         }
     }
+}
+
+/// Nobody plays the valley any more.
+fn to_title(world: &mut World) {
+    // Nobody keeps the world behind the title.
+    world.insert_resource(Here::default());
+    world.insert_resource(Screen::Title);
+    world.insert_resource(Selection::None);
+    if let Some(mut bare) = world.get_resource_mut::<Bare>() {
+        bare.0 = false;
+    }
+    let mut timeline = world.resource_mut::<Timeline>();
+    if timeline.speed() == 0 {
+        timeline.set_speed(1);
+    }
+    world.resource_mut::<Menu>().close_all();
+}
+
+/// Go on with a world of many that is on disk.
+fn watch_many(world: &mut World, path: &Path) {
+    to_title(world);
+    let_go(world);
+    let many = world.resource_mut::<Worlds>().open_many(path);
+    world.insert_resource(many);
+    world.insert_resource(Screen::Planet);
 }
 
 /// The save key while the world is played.

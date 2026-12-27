@@ -71,7 +71,7 @@ pub enum DeathReason {
     Fever,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LeaveReason {
     Hunger,
     NoWork,

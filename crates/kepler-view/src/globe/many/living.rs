@@ -1,13 +1,13 @@
-//! The world of many as its own thread keeps it: the sim, and what the viewer
-//! remembers of it from watching. What leaves here is a [`Snapshot`], and a copy of
-//! a village that is walked in ([`Guest`]); what comes in is a [`Pace`], whom to tell
-//! about, and what is done in that village.
+//! The world of many as its own thread keeps it: the sim, and what is worked out once
+//! to draw it. What leaves here is a [`Snapshot`], and a copy of a village that is
+//! walked in ([`Guest`]); what comes in is a [`Pace`], whom to tell about, and what is
+//! done in that village.
 //!
-//! `approximate`, all made up by the viewer: the names of villages (the sim has
-//! none: a village is called after the family that led its founders), where a
-//! way runs between the middles of two cells, the faint track from a mother to
-//! her daughter (the sim keeps no record of the founders' walk: this is the way
-//! it would take today), and which events are worth telling. The yearly numbers of people are those the viewer saw go by.
+//! Names, numbers and what happened are the simulation's own annals. `approximate`,
+//! made up by the viewer: where a way runs between the middles of two cells, the faint
+//! track from a mother to her daughter (the sim keeps no record of the founders' walk:
+//! this is the way it would take today), and which events are worth telling, see
+//! [`super::news`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -24,6 +24,8 @@ use kepler_sim::planet::{Planet, RADIUS_KM, SiteId};
 use kepler_sim::settlements::{Life, Order, Settlement};
 use kepler_sim::{Command, Sim};
 
+use super::kept::{Keeper, Keeping};
+use super::news;
 use crate::globe::cube::sim;
 use crate::globe::places::{Place, Places};
 
@@ -53,10 +55,6 @@ impl Pace {
 
 /// `Until` gives up after so long with nothing to tell.
 const MOST_WAIT_YEARS: u32 = 100;
-/// Feed entries kept.
-const NEWS_KEPT: usize = 40;
-/// Foundings and deaths told of one year, at most, each.
-const NEWS_A_YEAR: usize = 2;
 /// Points of the line drawn for the way between two neighbouring cells.
 pub const WAY_POINTS: usize = 5;
 
@@ -95,6 +93,8 @@ pub struct Page {
     pub village: u32,
     pub why: Option<Why>,
     pub founders: u32,
+    /// The family first among them.
+    pub leaders: Option<String>,
     /// Grams and pence they took along.
     pub food_g: i64,
     pub money: i64,
@@ -103,8 +103,16 @@ pub struct Page {
     pub causes: Vec<(Tick, String)>,
     /// Why nobody lives there any more.
     pub end: Vec<(Tick, String)>,
-    /// People at each turn of the year since it began.
+    /// People since it began, evenly spaced over the years.
     pub history: Vec<u32>,
+    /// When there were the most, and how many.
+    pub most: Option<(Tick, u32)>,
+    /// What it was called before, and until when.
+    pub once: Vec<(String, Tick)>,
+    /// The great events of its past.
+    pub great: Vec<(Tick, String)>,
+    /// Who left it for where.
+    pub left: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -126,6 +134,7 @@ pub struct Snapshot {
     pub people: u64,
     /// What `Until` stopped for, and how often it has stopped.
     pub stopped: Option<(u32, u32)>,
+    pub keeping: Keeping,
 }
 
 /// The hour at which somebody comes to a village on the first day of a month.
@@ -154,14 +163,12 @@ pub struct Living {
     pub continent: Continent,
     pub pace: Pace,
     pub watched: Option<u32>,
+    /// Who writes it to disk, if anybody does.
+    pub keeper: Option<Keeper>,
     threads: usize,
     /// Months owed by the pace and not yet lived.
     owed: f64,
-    names: Vec<Arc<str>>,
-    taken: BTreeSet<Arc<str>>,
     origins: Vec<Homeland>,
-    over: Vec<bool>,
-    history: Vec<Vec<u32>>,
     news: Arc<Vec<News>>,
     stopped: Option<(u32, u32)>,
     waited: u32,
@@ -180,13 +187,10 @@ impl Living {
             continent,
             pace: Pace::Paused,
             watched: None,
+            keeper: None,
             threads,
             owed: 0.0,
-            names: Vec::new(),
-            taken: BTreeSet::new(),
             origins: Vec::new(),
-            over: Vec::new(),
-            history: Vec::new(),
             news: Arc::default(),
             stopped: None,
             waited: 0,
@@ -195,9 +199,19 @@ impl Living {
             walks: BTreeMap::new(),
             left: BTreeSet::new(),
         };
+        // Whoever walked in a village when it was saved has left it at that minute.
+        let open = living.continent.living();
+        let open = open.filter(|v| matches!(v.life, Life::Full(_)));
+        living.left = open.map(|v| v.id.0).collect();
         living.take_note();
-        living.record();
         living
+    }
+
+    /// Write it to disk if it is kept and has changed.
+    pub fn save(&mut self) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.save(&self.continent, self.threads);
+        }
     }
 
     pub fn tick(&self) -> Tick {
@@ -219,16 +233,17 @@ impl Living {
         match self.pace {
             Pace::Paused => false,
             Pace::Until => {
-                let (known, dead) = (self.names.len(), self.dead());
+                let (known, before) = (self.continent.villages().len(), self.tick());
                 self.months(to_turn);
                 self.waited += 1;
-                let died = self.dead() > dead;
-                if self.names.len() > known || died || self.waited >= MOST_WAIT_YEARS {
-                    let what = if self.names.len() > known {
-                        Some(known as u32)
-                    } else {
-                        self.news.last().filter(|_| died).map(|n| n.village)
-                    };
+                let all = self.continent.villages();
+                let new = all.get(known);
+                let died = || {
+                    all.iter()
+                        .find(|v| v.over.is_some_and(|over| over > before))
+                };
+                let what = new.or_else(died).map(|v| v.id.0);
+                if what.is_some() || self.waited >= MOST_WAIT_YEARS {
                     let times = self.stopped.map_or(0, |s| s.1);
                     self.stopped = what.map(|v| (v, times + 1)).or(self.stopped);
                     self.set_pace(Pace::Paused);
@@ -248,10 +263,6 @@ impl Living {
         }
     }
 
-    fn dead(&self) -> usize {
-        self.over.iter().filter(|o| **o).count()
-    }
-
     /// Let exactly so many months pass.
     pub fn months(&mut self, months: u32) {
         let mut left = months;
@@ -269,7 +280,6 @@ impl Living {
             left -= step;
             if step == to_turn {
                 self.take_note();
-                self.record();
             }
         }
     }
@@ -302,11 +312,11 @@ impl Living {
         })
     }
 
-    /// Whether it lives up to `minute`, of its own clock and within the month.
-    fn walk_to(&mut self, village: u32, minute: Tick) {
-        let begun = minute.div_euclid(MONTH) * MONTH;
-        self.continent
-            .run_ahead(SettlementId(village), minute - begun);
+    /// It has lived up to `minute` of its own clock. One of a month that is over is
+    /// behind it already.
+    pub fn walk_to(&mut self, village: u32, minute: Tick) {
+        let ahead = minute - self.tick();
+        self.continent.run_ahead(SettlementId(village), ahead);
     }
 
     /// A power is used there at that minute.
@@ -329,128 +339,17 @@ impl Living {
         self.left.insert(village);
     }
 
-    /// Name the villages not seen before and tell what is worth it.
+    /// Of a year that is over.
     fn take_note(&mut self) {
-        let tick = self.continent.tick();
-        let mut died = Vec::new();
-        for (n, village) in self.continent.villages().iter().enumerate() {
-            if n < self.over.len() && village.over.is_some() && !self.over[n] {
-                self.over[n] = true;
-                died.push(n);
-            }
+        for n in self.origins.len()..self.continent.villages().len() {
+            let first = self.continent.first_mother(&self.continent.villages()[n]);
+            self.origins.push(first.life.homeland());
         }
-        let mut born = Vec::new();
-        for n in self.names.len()..self.continent.villages().len() {
-            let village = &self.continent.villages()[n];
-            let origin = match village.mother {
-                Some(mother) => self.origins[mother.index()],
-                None => self
-                    .continent
-                    .planet()
-                    .site(village.site)
-                    .map_or(Homeland::Valley, |s| s.homeland),
-            };
-            let name = self.name_for(village, origin);
-            self.taken.insert(name.clone());
-            self.names.push(name);
-            self.origins.push(origin);
-            self.over.push(village.over.is_some());
-            self.history.push(Vec::new());
-            if village.mother.is_some() {
-                born.push(n);
-            }
-        }
-        if died.is_empty() && born.is_empty() {
-            return;
-        }
-        let mut news = Vec::new();
-        for n in died.iter().take(NEWS_A_YEAR) {
-            news.push(News {
-                tick,
-                village: *n as u32,
-                words: format!("{} stands empty", self.names[*n]),
-            });
-        }
-        // Of a year's foundings the telling ones, not the first to hand.
-        let total = self.names.len();
-        born.sort_by_key(|n| {
-            let why = self.continent.villages()[*n]
-                .founded
-                .as_ref()
-                .map(|f| f.why);
-            let hard = matches!(why, Some(Why::Hunger | Why::Quarrel));
-            (!milestone(n + 1), !hard, *n)
-        });
-        for n in born.iter().take(NEWS_A_YEAR) {
-            let Some(founding) = &self.continent.villages()[*n].founded else {
-                continue;
-            };
-            // Once villages are many, only what stands out.
-            let stands_out = milestone(n + 1) || matches!(founding.why, Why::Hunger | Why::Quarrel);
-            if total > 24 && !stands_out {
-                continue;
-            }
-            let (name, mother) = (&self.names[*n], &self.names[founding.mother.index()]);
-            let words = match founding.why {
-                _ if milestone(n + 1) => format!("{name}, the {}th village", n + 1),
-                Why::Hunger => format!("Hunger drove people of {mother} to found {name}"),
-                Why::Quarrel => format!("A quarrel in {mother}: some left and founded {name}"),
-                _ => format!("{name} founded from {mother}"),
-            };
-            news.push(News {
-                tick,
-                village: *n as u32,
-                words,
-            });
-        }
-        let all = Arc::make_mut(&mut self.news);
-        all.extend(news);
-        let extra = all.len().saturating_sub(NEWS_KEPT);
-        all.drain(..extra);
+        self.news = Arc::new(news::latest(&self.continent));
     }
 
-    fn record(&mut self) {
-        for (n, village) in self.continent.villages().iter().enumerate() {
-            if village.over.is_none() {
-                self.history[n].push(village.life.residents().max(0) as u32);
-            } else if self.history[n].last().is_some_and(|p| *p > 0) {
-                self.history[n].push(0);
-            }
-        }
-    }
-
-    fn name_for(&self, village: &Settlement, origin: Homeland) -> Arc<str> {
-        let family = village
-            .founded
-            .as_ref()
-            .and_then(|f| f.homes.first()?.people.first())
-            .map(|p| p.surname.as_str());
-        let Some(family) = family else {
-            let first = match origin {
-                Homeland::Valley => "First Valley",
-                Homeland::Desert => "First Oasis",
-                Homeland::Woods => "First Wood",
-                Homeland::Snow => "First Fell",
-            };
-            return first.into();
-        };
-        let free = |name: &str| !self.taken.contains(name);
-        if free(family) {
-            return family.into();
-        }
-        let before = ["New ", "Upper ", "Nether ", "Far ", "Little ", "Old "];
-        let after = [" Water", " Field", " Wood", " Ford", " Hill", " End"];
-        let turn = self.names.len();
-        let tried = (0..before.len())
-            .map(|k| format!("{}{family}", before[(k + turn) % before.len()]))
-            .chain(
-                (0..after.len()).map(|k| format!("{family}{}", after[(k + turn) % after.len()])),
-            );
-        tried
-            .into_iter()
-            .find(|name| free(name))
-            .unwrap_or_else(|| format!("{family} {}", turn + 1))
-            .into()
+    fn name(&self, id: u32) -> &str {
+        self.continent.name(SettlementId(id))
     }
 
     fn surface_km(&self, p: DVec3) -> f64 {
@@ -458,7 +357,7 @@ impl Living {
     }
 
     pub fn snapshot(&mut self, ready: bool) -> Snapshot {
-        let mut villages = Vec::with_capacity(self.names.len());
+        let mut villages = Vec::with_capacity(self.continent.villages().len());
         let mut places = Vec::new();
         let (mut living, mut people) = (0, 0);
         for n in 0..self.continent.villages().len() {
@@ -486,6 +385,7 @@ impl Living {
                     h
                 }
             };
+            let name = self.name(n as u32).to_string();
             if over.is_none() {
                 living += 1;
                 people += u64::from(heads);
@@ -493,7 +393,7 @@ impl Living {
                     at,
                     height_km,
                     size: heads as f32,
-                    name: self.names[n].to_string(),
+                    name: name.clone(),
                     site: Some(site),
                     village: Some(n as u32),
                 });
@@ -503,7 +403,7 @@ impl Living {
                 height_km,
                 people: heads,
                 origin: self.origins[n],
-                name: self.names[n].clone(),
+                name: name.into(),
                 mother: mother.map(|m| m.0),
                 founded,
                 over,
@@ -523,6 +423,7 @@ impl Living {
             living,
             people,
             stopped: self.stopped,
+            keeping: (self.keeper.as_ref()).map_or(Keeping::Not, Keeper::keeping),
         }
     }
 
@@ -606,8 +507,7 @@ impl Living {
                 let words = if far.village.0 == watched {
                     capitalised(&words)
                 } else {
-                    let there = self.names.get(far.village.index())?;
-                    format!("In {there}, {words}")
+                    format!("In {}, {words}", self.name(far.village.0))
                 };
                 Some((tick, words))
             })
@@ -620,7 +520,7 @@ impl Living {
         let mut told = self.told(id, &causes);
         // Its own first line says only that people came to the land.
         if let (Some(_), Some(first)) = (&settlement.founded, told.first_mut()) {
-            first.1 = format!("{} was founded", self.names.get(id as usize)?);
+            first.1 = format!("{} was founded", self.name(id));
         }
         let mut end = Vec::new();
         if let Some(past) = settlement.over.and_then(|_| settlement.end()) {
@@ -639,10 +539,16 @@ impl Living {
             }
         }
         let founding = settlement.founded.as_deref();
+        let annals = settlement.annals();
+        let names = annals.names();
+        let once = names.windows(2).map(|w| (w[0].name.clone(), w[1].since));
         Some(Page {
             village: id,
             why: founding.map(|f| f.why),
             founders: founding.map_or(0, |f| f.people().count() as u32),
+            leaders: founding
+                .and_then(|f| f.homes.first()?.people.first())
+                .map(|p| p.surname.to_string()),
             food_g: founding.map_or(0, |f| f.food()),
             money: founding.map_or(0, |f| f.money()),
             daughters: self
@@ -654,17 +560,16 @@ impl Living {
                 .collect(),
             causes: told,
             end: self.told(id, &end),
-            history: self.history.get(id as usize)?.clone(),
+            history: news::curve(annals),
+            most: news::most(annals),
+            once: once.collect(),
+            great: news::remembered(&self.continent, SettlementId(id)),
+            left: news::left(annals),
         })
     }
 }
 
-/// The 10th, 25th, 50th and every hundredth village.
-fn milestone(n: usize) -> bool {
-    matches!(n, 10 | 25 | 50) || n.is_multiple_of(100)
-}
-
-fn capitalised(words: &str) -> String {
+pub(super) fn capitalised(words: &str) -> String {
     let mut letters = words.chars();
     letters
         .next()

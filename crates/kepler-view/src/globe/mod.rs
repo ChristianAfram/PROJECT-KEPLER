@@ -221,15 +221,33 @@ fn minutes(hour: &Hour, timeline: Option<&Timeline>) -> f64 {
     hour.0.unwrap_or_else(|| timeline.map_or(0.0, |t| t.now()))
 }
 
+/// Nothing is left of the planet that was shown.
+fn take_down(world: &mut World) {
+    let mut all = world.query_filtered::<Entity, With<OfGlobe>>();
+    let all: Vec<Entity> = all.iter(world).collect();
+    for entity in all {
+        // A parent may have taken it along already.
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut settled) = world.get_resource_mut::<Settled>() {
+        settled.0 = true;
+    }
+    world.remove_resource::<Scene>();
+    world.remove_resource::<Atlas>();
+    if let Some(mut watched) = world.get_resource_mut::<many::Watched>() {
+        watched.0 = None;
+    }
+}
+
 /// Put the globe up or take it down as the screen changes.
 fn open_close(
     mut commands: Commands,
     screen: Option<Res<Screen>>,
     cameras: Query<Entity, With<GlobeCamera>>,
     mut village: Query<(Entity, &mut Camera), With<MainCamera>>,
-    all: Query<Entity, With<OfGlobe>>,
     mut settled: ResMut<Settled>,
-    watched: Option<ResMut<many::Watched>>,
     down: Option<Res<down::Down>>,
 ) {
     let wanted = down::is_drawn(screen, down);
@@ -253,16 +271,8 @@ fn open_close(
     }
     settled.0 = !wanted;
     if !wanted {
-        for entity in &all {
-            commands.entity(entity).despawn();
-        }
-        commands.remove_resource::<Scene>();
-        commands.remove_resource::<Atlas>();
-        // A world of many is not kept: its thread ends with it.
-        commands.remove_resource::<many::Many>();
-        if let Some(mut watched) = watched {
-            watched.0 = None;
-        }
+        commands.queue(many::let_go);
+        commands.queue(take_down);
         return;
     }
     commands.spawn((
@@ -326,7 +336,10 @@ fn prepare(
     };
     let seed = match &many {
         // The thread says which planet its villages found room on.
-        Some(many) if many.snapshot.villages.is_empty() => return,
+        Some(many) if many.snapshot.villages.is_empty() => match many.planet {
+            Some(seed) => seed,
+            None => return,
+        },
         Some(many) => many.snapshot.seed,
         None => timeline.as_ref().map_or(7, |t| t.seed()),
     };

@@ -680,6 +680,7 @@ fn explain(error: SaveError, path: &Path) -> String {
             format!("{path} has save version {found}, but this build reads version {VERSION}")
         }
         SaveError::Corrupt => format!("{path} is damaged"),
+        SaveError::VersionOfMany { .. } | SaveError::AnotherPlanet => format!("{path}: {error}"),
         SaveError::OlderRules => format!("{path}: {error}"),
         SaveError::NoSuchBranch(name) => {
             format!("{path} has no branch named '{}'", name.escape_debug())

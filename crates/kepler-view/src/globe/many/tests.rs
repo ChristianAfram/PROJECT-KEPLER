@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use bevy::math::{DVec3, Vec2};
 use bevy::prelude::*;
 use kepler_sim::Command;
-use kepler_sim::clock::{MONTH, YEAR};
+use kepler_sim::annals::What;
+use kepler_sim::clock::{DAY, MONTH, YEAR};
 use kepler_sim::continent::Continent;
 use kepler_sim::homeland::Homeland;
 use kepler_sim::ids::SettlementId;
@@ -17,9 +18,11 @@ use kepler_sim::planet::ways::Grade;
 use kepler_sim::settlements::Life;
 
 use super::draw::{self, Lens};
+use super::kept::{self, Keeping};
 use super::living::{Living, Pace, Snapshot, Village, WAY_POINTS, Way, roomy};
 use super::runner::{Ask, Many};
 use super::{Night, Watched, before_the_eye, panels};
+use crate::bridge::worlds::{Worlds, backup_of};
 use crate::globe::camera::GlobeView;
 use crate::globe::places::{Place, Places};
 
@@ -336,19 +339,20 @@ fn from_far_off_only_the_largest_stay_circles_and_size_still_says_people() {
     assert!(few.radius(small) > far.radius(small));
 }
 
+fn wait(many: &mut Many, done: &dyn Fn(&Snapshot) -> bool) {
+    let start = Instant::now();
+    while !done(&many.snapshot) {
+        assert!(start.elapsed() < Duration::from_secs(120), "no answer");
+        std::thread::sleep(Duration::from_millis(5));
+        many.take();
+    }
+}
+
 #[test]
 fn the_thread_runs_on_its_own_and_does_as_asked() {
     let mut many = Many::start(7, 2);
     // Asked while the years still pass: not to be lost.
     many.ask(Ask::Watch(Some(1)));
-    let wait = |many: &mut Many, done: &dyn Fn(&Snapshot) -> bool| {
-        let start = Instant::now();
-        while !done(&many.snapshot) {
-            assert!(start.elapsed() < Duration::from_secs(120), "no answer");
-            std::thread::sleep(Duration::from_millis(5));
-            many.take();
-        }
-    };
     wait(&mut many, &|s| s.ready);
     assert_eq!(many.snapshot.tick, 2 * YEAR, "the years asked for");
     let page = many.snapshot.page.as_ref();
@@ -359,10 +363,115 @@ fn the_thread_runs_on_its_own_and_does_as_asked() {
     wait(&mut many, &|s| s.tick > 3 * YEAR);
     many.ask(Ask::Pace(Pace::Paused));
     wait(&mut many, &|s| s.pace == Pace::Paused);
+    assert_eq!(many.snapshot.keeping, Keeping::Not);
     let stopped = many.snapshot.tick;
     std::thread::sleep(Duration::from_millis(300));
     many.take();
     assert_eq!(many.snapshot.tick, stopped);
+}
+
+#[test]
+fn names_people_and_news_are_those_of_the_annals() {
+    let (living, snapshot) = grown();
+    let continent = &living.continent;
+    for village in continent.villages() {
+        let shown = &snapshot.villages[village.id.index()];
+        assert_eq!(&*shown.name, continent.name(village.id));
+        let page = living.page(village.id.0).expect("a page");
+        let most = village.annals().people().map(|(_, heads)| heads).max();
+        assert!(
+            page.history.iter().max() <= most.as_ref(),
+            "nobody is made up"
+        );
+        assert!(page.great.is_sorted_by_key(|g| g.0) && page.great.len() <= 6);
+        let fires = page.great.iter().filter(|g| g.1 == "A house burned down");
+        assert!(fires.count() <= 1, "{:?}", page.great);
+        let (worst, told): (Vec<_>, Vec<_>) = page
+            .great
+            .iter()
+            .partition(|g| g.1.starts_with("The worst "));
+        assert!(worst.len() <= 1);
+        for (tick, _) in told {
+            let mut great = village.annals().great().iter();
+            assert!(great.any(|g| g.tick == *tick));
+        }
+        // What is kept of one kind only is not left out for more of another.
+        let kinds = village.annals().great().iter().map(|g| match g.what {
+            What::Hunger { .. } => " hunger",
+            What::Fever { .. } => " a fever",
+            _ => "",
+        });
+        for kind in kinds {
+            assert!(page.great.iter().any(|g| g.1.contains(kind)) || page.great.len() == 6);
+        }
+        let (tick, heads) = page.most.expect("they were counted");
+        assert_eq!(Some(heads), most);
+        assert!(tick <= snapshot.tick);
+        let gone = !village.annals().left().is_empty();
+        assert_eq!(page.left.is_some(), gone, "{:?}", page.left);
+    }
+    assert!(!snapshot.news.is_empty());
+    for news in &*snapshot.news {
+        let annals = continent.villages()[news.village as usize].annals();
+        assert!(annals.great().iter().any(|g| g.tick == news.tick));
+        assert!(
+            news.words.contains(annals.name_at(news.tick)),
+            "{}",
+            news.words
+        );
+    }
+}
+
+#[test]
+fn a_world_that_was_left_comes_back_as_it_was() {
+    let folder = std::env::temp_dir().join(format!("kepler-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut worlds = Worlds::at(folder.clone());
+    let mut many = worlds.found_many(7, "Far away");
+    wait(&mut many, &|s| s.keeping == Keeping::Until(Some(0)));
+    many.ask(Ask::Pace(Pace::Decade));
+    wait(&mut many, &|s| s.tick > 3 * YEAR);
+    many.ask(Ask::Pace(Pace::Paused));
+    wait(&mut many, &|s| s.pace == Pace::Paused);
+    let was = many.snapshot.clone();
+    let path = worlds.list()[0].path.clone();
+    drop(many);
+    kept::join(Some(&path));
+    let entry = worlds.list().remove(0);
+    let card = entry.card.clone().expect("a card");
+    assert_eq!((entry.name.as_str(), card.tick), ("Far away", was.tick));
+    assert_eq!((card.villages, card.people as u64), (Some(4), was.people));
+    assert!(entry.has_backup);
+
+    let mut again = worlds.open_many(&path);
+    assert_eq!(again.planet, Some(was.seed), "before it is read");
+    assert!(again.is_being_read());
+    wait(&mut again, &|s| s.ready);
+    assert_eq!(again.snapshot.tick, was.tick);
+    assert_eq!(again.snapshot.villages, was.villages);
+    assert_eq!(again.snapshot.news, was.news);
+    assert_eq!(again.snapshot.keeping, Keeping::Until(Some(was.tick)));
+    drop(again);
+    kept::join(Some(&path));
+
+    // A damaged file is told of, and the save before the last is still there.
+    let mut bytes = std::fs::read(&path).expect("a file");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&path, bytes).expect("written");
+    drop(worlds.open_many(&path));
+    kept::join(Some(&path));
+    assert!(worlds.hear_of_many(), "it was not opened");
+    let failure = worlds.failure.clone().expect("told");
+    assert_eq!(failure.backup_of.as_deref(), Some(&*path));
+    assert!(backup_of(&path).exists() && worlds.restore_many(&path));
+    let mut before = worlds.open_many(&path);
+    wait(&mut before, &|s| s.ready);
+    assert_eq!(before.snapshot.tick, 0);
+    drop(before);
+    worlds.remove(&entry).expect("put aside");
+    assert!(worlds.list().is_empty(), "and it stays away");
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -396,4 +505,105 @@ fn world_what_is_done_in_a_village_is_done_in_the_world_and_nowhere_else() {
     for n in [0, 2, 3] {
         assert_eq!(theirs(&living, n), theirs(&unseen, n), "village {n}");
     }
+}
+
+/// Down in a village somebody lives by minutes: what is written is that village at its
+/// own minute, ahead of the others, and the world goes on as if it had not been away.
+#[test]
+fn world_a_village_somebody_is_in_is_saved_at_its_own_minute() {
+    let folder = std::env::temp_dir().join(format!("kepler-walked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let worlds = Worlds::at(folder.clone());
+    let mut many = worlds.found_many(7, "Walked in");
+    wait(&mut many, &|s| s.ready);
+    let path = many_file(&worlds);
+    many.ask(Ask::Open(1));
+    let guest = |many: &Many| {
+        let since = Instant::now();
+        loop {
+            if let Some(guest) = many.guest() {
+                return guest;
+            }
+            assert!(since.elapsed() < Duration::from_secs(120), "nobody came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut there = guest(&many);
+    let power = Command::GiftGrain { tons: 5 };
+    there.sim.advance(3 * DAY + 77);
+    many.ask(Ask::Give(1, there.sim.world().tick, power));
+    there.sim.apply(power);
+    there.sim.advance(700);
+    let minute = there.sim.world().tick;
+    many.ask(Ask::Lived(1, minute));
+    // Nobody leaves the village first.
+    drop(many);
+    kept::join(Some(&path));
+
+    let read = Continent::read(&path, 2).expect("what was written");
+    let village = &read.villages()[1];
+    assert_eq!((read.tick(), village.ahead()), (0, minute));
+    let Life::Full(sim) = &village.life else {
+        panic!("it was open");
+    };
+    assert_eq!(sim.hash(), there.sim.hash(), "that minute");
+
+    // Opening it changes nothing, and coming back finds that very minute.
+    let mut again = Living::new(7, read.clone(), 2);
+    assert_eq!(again.continent.hash(), read.hash());
+    let (seed, continent) = begun();
+    let mut never = Living::new(seed, continent, 2);
+    never.open(1).expect("somebody lives there");
+    never.give(1, minute - 700, power);
+    never.leave(1, minute);
+    assert_eq!(again.continent.hash(), never.continent.hash());
+    let back = again.open(1).expect("still there");
+    assert_eq!(back.sim.hash(), there.sim.hash());
+    again.leave(1, minute);
+    never.open(1);
+    never.leave(1, minute);
+    again.months(3);
+    never.months(3);
+    assert_eq!(again.continent.hash(), never.continent.hash());
+    assert!(matches!(
+        again.continent.villages()[1].life,
+        Life::Coarse(_)
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn many_file(worlds: &Worlds) -> std::path::PathBuf {
+    let since = Instant::now();
+    loop {
+        if let Some(entry) = worlds.list().first() {
+            return entry.path.clone();
+        }
+        assert!(since.elapsed() < Duration::from_secs(120), "no file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_page_tells_of_the_years_that_cost_the_most() {
+    let (living, _) = grown();
+    let mut told = 0;
+    for village in living.continent.villages() {
+        let page = living.page(village.id.0).expect("a page");
+        let Some((tick, words)) = page.great.iter().find(|g| g.1.starts_with("The worst ")) else {
+            continue;
+        };
+        told += 1;
+        let number = |w: &str| w.trim_matches(',').parse::<u32>().ok();
+        let numbers: Vec<u32> = words.split(' ').filter_map(number).collect();
+        let (lost, before) = (numbers[numbers.len() - 2], numbers[numbers.len() - 1]);
+        let counts: Vec<(i64, u32)> = village.annals().people().collect();
+        let at = counts.iter().position(|c| c.0 * YEAR - 1 == *tick);
+        let at = at.expect("a year that was counted");
+        assert_eq!(counts[at - 1].1, before, "{words}");
+        assert!(
+            before - counts[at].1 >= lost && lost * 10 >= before,
+            "{words}"
+        );
+    }
+    assert!(told > 0, "nobody had a bad year in 150");
 }

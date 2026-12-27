@@ -454,6 +454,19 @@ pub struct Belief {
 }
 
 impl Belief {
+    /// Every entry of the log that it cites.
+    pub(super) fn reasons(&self) -> impl Iterator<Item = EventId> {
+        let moods = self.gods.iter().flat_map(|g| [g.trust, g.fear]);
+        let shrines = self.shrines.iter();
+        moods
+            .flat_map(|m| [m.raised, m.lowered])
+            .chain(shrines.flat_map(|s| {
+                [Some(s.begun_by), Some(s.event), s.parted]
+                    .into_iter()
+                    .flatten()
+            }))
+    }
+
     pub fn of(&self, god: God) -> &OfGod {
         &self.gods[god as usize]
     }

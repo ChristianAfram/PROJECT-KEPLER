@@ -3,8 +3,8 @@
 //! live on to the end of the month. What is done in it is told to the thread, and the
 //! next month comes from there, with all that came from other villages.
 //!
-//! Such a copy is not a world of its own: it is not saved, and there is no going back
-//! in it.
+//! Such a copy is not a world of its own: it is saved with the world it belongs to, by
+//! that thread, and there is no going back in it.
 
 use bevy::prelude::*;
 use kepler_sim::clock::Tick;
@@ -73,16 +73,26 @@ impl Timeline {
     }
 
     /// Its next month, or itself again for somebody who comes back.
-    pub(crate) fn go_on(&mut self, guest: Guest) {
+    pub(crate) fn go_on(&mut self, mut guest: Guest) {
         let Some(walk) = self.walk.as_mut().filter(|w| w.village == guest.village) else {
             return;
         };
+        // Done while this month was on the way: the first thing that happens in it.
+        for (minute, command) in &mut walk.told {
+            *minute = guest.sim.world().tick;
+            guest.sim.apply(*command);
+        }
         walk.until = guest.until;
         let more = walk.wanted - guest.sim.world().tick;
         self.held = Held::Land(Box::new(guest.sim));
         if more > 0 {
             self.skip(more);
         }
+    }
+
+    /// It belongs to no other world any more.
+    pub(crate) fn end_walk(&mut self) {
+        self.walk = None;
     }
 
     pub(super) fn is_walk(&self) -> bool {
@@ -120,6 +130,6 @@ pub(crate) fn walk_in(world: &mut World, guest: Guest, valley: Valley) {
         walk: Some(walk),
     };
     world.insert_resource(timeline);
-    // Nobody keeps it: the world of many has no file yet.
+    // Its own thread keeps the world of many, not the menu's saves.
     world.insert_resource(Here::default());
 }

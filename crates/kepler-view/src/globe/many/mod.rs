@@ -18,9 +18,12 @@ use super::camera::{GlobeView, Orbit};
 use super::noise::smooth;
 use super::{Atlas, GlobeCamera, Hour, LAYER, OfGlobe, Start, lod};
 use crate::bridge::Phase;
+use crate::settings::Settings;
 
 pub mod draw;
+pub mod kept;
 pub mod living;
+mod news;
 mod panels;
 pub mod runner;
 
@@ -28,7 +31,7 @@ pub mod runner;
 mod tests;
 
 pub use living::{Guest, Pace, Snapshot};
-pub use panels::inside_panels;
+pub use panels::{inside_panels, kept_words};
 pub use runner::{Ask, Many};
 
 /// The day of the year and the hours of the viewer's sun.
@@ -139,6 +142,39 @@ fn adopt(
         if let (Some(orbit), Some(v)) = (orbit.as_mut(), snapshot.villages.get(village as usize)) {
             visit(orbit, v.at);
         }
+    }
+}
+
+/// Tell the thread how often the player wants worlds saved.
+fn save_every(many: Option<Res<Many>>, settings: Option<Res<Settings>>) {
+    if let (Some(many), Some(settings)) = (many, settings)
+        && (many.is_added() || settings.is_changed())
+    {
+        many.ask(Ask::SaveEvery(settings.autosave_min));
+    }
+}
+
+/// The world of many is left: whoever is down in one of its villages leaves it at that
+/// minute, the planet is taken down, and the world's thread writes it and ends.
+pub fn let_go(world: &mut World) {
+    if world.contains_resource::<Many>() {
+        super::down::come_away(world);
+        super::take_down(world);
+        world.remove_resource::<Many>();
+    }
+}
+
+fn at_the_end(mut commands: Commands, mut ends: MessageReader<AppExit>) {
+    if ends.read().next().is_some() {
+        commands.queue(let_go);
+    }
+}
+
+/// Have the world of many written now, as it is.
+pub fn save_now(world: &mut World) {
+    super::down::tell_on(world);
+    if let Some(many) = world.get_resource::<Many>() {
+        many.ask(Ask::Save);
     }
 }
 
@@ -280,7 +316,8 @@ impl Plugin for ManyPlugin {
                 )
                     .after(Phase::Show),
             )
-            .add_systems(Update, watch.after(Phase::Show))
+            .add_systems(Update, (watch.after(Phase::Show), save_every))
+            .add_systems(Last, at_the_end)
             .add_plugins(panels::PanelsPlugin);
     }
 }

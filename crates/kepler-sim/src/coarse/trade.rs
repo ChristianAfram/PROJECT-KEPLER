@@ -5,6 +5,8 @@
 //!
 //! `approximate`: the drivers are paid, but do their work at home as well.
 
+use serde::{Deserialize, Serialize};
+
 use super::Counts;
 use super::log::Told;
 use crate::commands::Recent;
@@ -18,7 +20,7 @@ use crate::systems::economy;
 use crate::world::{StoreBand, World};
 
 /// Loads to and from other villages since the counting began.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loads {
     /// Grams and pence.
     pub out_g: i64,

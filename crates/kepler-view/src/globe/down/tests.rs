@@ -5,12 +5,16 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use kepler_sim::continent::Continent;
 use kepler_sim::planet::Planet;
+use kepler_sim::settlements::Life;
 
 use super::*;
 use crate::bridge::Timeline;
+use crate::bridge::worlds::Worlds;
 use crate::globe::Hour;
 use crate::globe::camera::FARTHEST_KM;
+use crate::globe::many::{kept, let_go};
 use crate::globe::places::Places;
 use crate::moving::{ArriveSet, MovingPlugin, OfLand, on_arrival};
 
@@ -95,9 +99,12 @@ fn house(timeline: Res<Timeline>, mut commands: Commands) {
 
 /// The game without its pictures, high above the planet of seed 7.
 fn app() -> App {
+    app_of(Many::start(7, 0))
+}
+
+fn app_of(mut many: Many) -> App {
     let mut app = App::new();
     let sim = kepler_sim::Sim::new(3);
-    let mut many = Many::start(7, 0);
     many.wait();
     let terrain = terrain();
     assert_eq!(many.snapshot.seed, 7);
@@ -220,4 +227,55 @@ fn world_the_interfaces_change_where_neither_is_seen() {
     }
     assert_eq!(solid(2.5), [1.0, 0.0]);
     assert_eq!(solid(0.03), [0.0, 1.0]);
+}
+
+/// Another world is opened by somebody who is down in a village: that village is
+/// written at its minute with what was done there, and the other world hears nothing.
+#[test]
+fn world_another_world_opened_from_a_village_closes_that_village() {
+    let folder = std::env::temp_dir().join(format!("kepler-down-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let worlds = Worlds::at(folder.clone());
+    let mut app = app_of(worlds.found_many(7, "First"));
+    let file = |name: &str| {
+        let all = Worlds::at(folder.clone()).list();
+        let found = all.into_iter().find(|e| e.name == name);
+        found.expect("it is on disk").path
+    };
+    let first = file("First");
+    until(&mut app, "begun", |w| standing(w) == 1);
+    head_for(&mut app, 2, NEAREST_KM);
+    until(&mut app, "down", is_down);
+    let mut timeline = app.world_mut().resource_mut::<Timeline>();
+    timeline.skip(500);
+    timeline.command(kepler_sim::Command::GiftGrain { tons: 5 });
+    timeline.skip(300);
+    let then = timeline.world().hash();
+
+    let world = app.world_mut();
+    let_go(world);
+    assert!(!world.contains_resource::<Many>() && !world.contains_resource::<Atlas>());
+    assert_eq!(world.resource::<Timeline>().village(), None);
+    assert_eq!(world.resource::<Down>().village(), None);
+    assert!(!is_down(world));
+    let mut second = worlds.found_many(7, "Second");
+    second.wait();
+    world.insert_resource(second);
+    world.insert_resource(Screen::Planet);
+    for _ in 0..20 {
+        app.update();
+    }
+    kept::join(Some(&first));
+    let life = |name: &str, n: usize| {
+        let read = Continent::read(&file(name), 2).expect("a whole file");
+        match &read.villages()[n].life {
+            Life::Full(sim) => Some(sim.world().hash()),
+            Life::Coarse(_) => None,
+        }
+    };
+    assert_eq!(life("First", 2), Some(then), "as it was left");
+    let_go(app.world_mut());
+    kept::join(Some(&file("Second")));
+    assert!((0..4).all(|n| life("Second", n).is_none()));
+    let _ = std::fs::remove_dir_all(&folder);
 }

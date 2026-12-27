@@ -9,21 +9,35 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use kepler_sim::Command;
 use kepler_sim::clock::{Tick, YEAR};
+use kepler_sim::continent::keep::Card;
 
+use super::kept::{self, Keeper};
 use super::living::{Guest, Living, Pace, Snapshot, roomy};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     Pace(Pace),
     Watch(Option<u32>),
+    /// Minutes between two saves of a world that is kept.
+    SaveEvery(u8),
+    /// Save it now.
+    Save,
     /// Somebody comes to a village; the answer is [`Many::guest`].
     Open(u32),
     /// A power used there, at a minute of its clock.
     Give(u32, Tick, Command),
+    /// How far whoever is there has lived, so that it can be saved as it is.
+    Lived(u32, Tick),
     /// The month is over there. The answer is the next one.
     Turn(u32),
     /// Whoever walked there leaves, at that minute.
     Leave(u32, Tick),
+}
+
+/// Where a world of many comes from.
+enum Begin {
+    New { seed: u64, years: u32 },
+    File,
 }
 
 /// How often a running world shows itself.
@@ -41,21 +55,45 @@ pub struct Many {
     pub snapshot: Arc<Snapshot>,
     /// Counts the snapshots taken, to tell when one is new.
     pub taken: u64,
+    /// The seed of its planet if a file says so before the world is there: the globe
+    /// need not wait for the villages.
+    pub planet: Option<u64>,
 }
 
 impl Many {
-    /// A new world, `years` after its first four villages.
+    /// A new world, `years` after its first four villages. Nobody keeps it.
     pub fn start(seed: u64, years: u32) -> Self {
+        Self::living(Begin::New { seed, years }, None)
+    }
+
+    /// A new world that is kept.
+    pub fn found(seed: u64, keeper: Keeper) -> Self {
+        Self::living(Begin::New { seed, years: 0 }, Some(keeper))
+    }
+
+    /// That in the keeper's file.
+    pub fn open(keeper: Keeper) -> Self {
+        let card = Card::read(&keeper.path).ok();
+        let planet = card.filter(|c| c.can_be_opened().is_ok()).map(|c| c.seed);
+        Self {
+            planet,
+            ..Self::living(Begin::File, Some(keeper))
+        }
+    }
+
+    fn living(begin: Begin, keeper: Option<Keeper>) -> Self {
         let (asks, asked) = channel();
         let slot = Slot::default();
         let left = slot.clone();
         let visit = Visit::default();
         let guest = visit.clone();
+        let path = keeper.as_ref().map(|k| k.path.clone());
         let spawned = thread::Builder::new()
             .name("world of many".into())
-            .spawn(move || run(seed, years, &asked, &left, &guest));
-        if let Err(why) = spawned {
-            error!("the world of many has no thread: {why}");
+            .spawn(move || run(&begin, keeper, &asked, &left, &guest));
+        match spawned {
+            Ok(thread) => kept::enlist(path, thread),
+            Err(why) => error!("the world of many has no thread: {why}"),
         }
         Self {
             asks,
@@ -63,6 +101,7 @@ impl Many {
             visit,
             snapshot: Arc::default(),
             taken: 0,
+            planet: None,
         }
     }
 
@@ -74,6 +113,7 @@ impl Many {
             visit: Visit::default(),
             snapshot: Arc::new(snapshot),
             taken: 1,
+            planet: None,
         }
     }
 
@@ -96,6 +136,11 @@ impl Many {
         self.snapshot = Arc::new(snapshot);
         self.taken += 1;
         true
+    }
+
+    /// Whether it is still on its way out of its file.
+    pub fn is_being_read(&self) -> bool {
+        self.planet.is_some() && self.taken == 0
     }
 
     /// The village that was opened, or its next month, once it is here.
@@ -137,8 +182,15 @@ fn heed(living: &mut Living, ask: Ask, visit: &Visit) {
         }
     };
     match ask {
+        Ask::SaveEvery(minutes) => {
+            if let Some(keeper) = &mut living.keeper {
+                keeper.every = Duration::from_secs(60 * u64::from(minutes));
+            }
+        }
         Ask::Open(village) => bring(living.open(village)),
         Ask::Give(village, minute, command) => living.give(village, minute, command),
+        Ask::Lived(village, minute) => living.walk_to(village, minute),
+        Ask::Save => living.save(),
         Ask::Turn(village) => bring(living.turn(village)),
         Ask::Leave(village, minute) => living.leave(village, minute),
         Ask::Pace(pace) => living.set_pace(pace),
@@ -146,11 +198,35 @@ fn heed(living: &mut Living, ask: Ask, visit: &Visit) {
     }
 }
 
-fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit) {
+fn run(
+    begin: &Begin,
+    mut keeper: Option<Keeper>,
+    asked: &Receiver<Ask>,
+    slot: &Slot,
+    visit: &Visit,
+) {
     // One is left to the picture.
     let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
-    let (seed, continent) = roomy(seed);
+    let (seed, continent, years) = match *begin {
+        Begin::New { seed, years } => {
+            let (seed, continent) = roomy(seed);
+            (seed, continent, years)
+        }
+        Begin::File => match keeper.as_mut().and_then(|k| k.open(threads)) {
+            Some(continent) => (continent.planet().seed, continent, 0),
+            None => return,
+        },
+    };
     let mut living = Living::new(seed, continent, threads);
+    living.keeper = keeper;
+    // A new world is kept as soon as it stands.
+    living.save();
+    live(&mut living, years, asked, slot, visit);
+    living.save();
+}
+
+/// Until nobody watches it any more.
+fn live(living: &mut Living, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit) {
     let mut shown = Instant::now();
     show(slot, living.snapshot(years == 0));
     for year in 1..=years {
@@ -161,7 +237,7 @@ fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit)
         // What is asked meanwhile is kept; nobody left to tell ends it.
         loop {
             match asked.try_recv() {
-                Ok(ask) => heed(&mut living, ask, visit),
+                Ok(ask) => heed(living, ask, visit),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -178,8 +254,13 @@ fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit)
     let mut then = Instant::now();
     let mut unshown = false;
     loop {
+        if living.keeper.as_ref().is_some_and(Keeper::is_due) {
+            living.save();
+            unshown = true;
+        }
         let wait = match living.pace {
-            Pace::Paused => Duration::from_secs(3600),
+            // Also to look whether it is to be saved.
+            Pace::Paused => Duration::from_secs(20),
             Pace::Until => Duration::ZERO,
             _ => Duration::from_millis(15),
         };
@@ -191,7 +272,7 @@ fn run(seed: u64, years: u32, asked: &Receiver<Ask>, slot: &Slot, visit: &Visit)
         let asked_something = ask.is_some();
         let rested = living.pace == Pace::Paused;
         while let Some(this) = ask {
-            heed(&mut living, this, visit);
+            heed(living, this, visit);
             ask = asked.try_recv().ok();
         }
         let now = Instant::now();

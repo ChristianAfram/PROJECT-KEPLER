@@ -71,6 +71,12 @@ pub enum SaveError {
     },
     /// Damaged bytes, or a history that contradicts itself.
     Corrupt,
+    /// A world of many: see [`crate::continent::keep`].
+    VersionOfMany {
+        found: u32,
+    },
+    /// Its planet was made by other rules: this program would make another one.
+    AnotherPlanet,
     /// Lived again from its founding the world came out differently: it was begun
     /// under the rules of an older version. It can only be continued.
     OlderRules,
@@ -92,6 +98,17 @@ impl std::fmt::Display for SaveError {
             Self::Version { found } => write!(
                 f,
                 "this save has format version {found}, but this program only reads version {VERSION}"
+            ),
+            Self::VersionOfMany { found } => write!(
+                f,
+                "this world of many villages has format version {found}, but this program \
+                 only reads up to version {}",
+                crate::continent::keep::VERSION
+            ),
+            Self::AnotherPlanet => write!(
+                f,
+                "this world lies on a planet that this version of KEPLER would make \
+                 differently, so it cannot be opened"
             ),
             Self::Corrupt => write!(
                 f,
@@ -469,25 +486,9 @@ impl<W: Timeline> Archives<W> {
     /// Write atomically: a crash leaves the old file or the new one. What could
     /// not be read again never replaces a file that can.
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-        let mut temp_name = std::ffi::OsString::from(".");
-        temp_name.push(name);
-        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
-        // Same directory, because a rename is only atomic within a filesystem.
-        let temp = path.with_file_name(temp_name);
-
         let bytes = self.to_bytes();
         Self::from_bytes(&bytes)?;
-        let written = write_synced(&temp, &bytes).and_then(|()| fs::rename(&temp, path));
-        if written.is_err() {
-            // The first error is the one worth reporting.
-            let _ = fs::remove_file(&temp);
-        }
-        Ok(written?)
+        replace(path, &bytes)
     }
 
     pub fn read(path: &Path) -> Result<Self, SaveError> {
@@ -938,6 +939,42 @@ fn memories_are_possible(world: &World) -> bool {
     lists.into_iter().flatten().all(|r: &Recent| {
         r.event.index() < world.events.len() && (0..=world.tick).contains(&r.tick)
     })
+}
+
+/// Write beside the old file, then put the new one in its place.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
+    // Same directory, because a rename is only atomic within a filesystem.
+    let temp = path.with_file_name(temp_name);
+    let written = write_synced(&temp, bytes).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        // The first error is the one worth reporting.
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(written?)
+}
+
+/// A world that stands in a file of many, written by that version of this module.
+/// Whoever raises [`VERSION`] reads the older ones here as [`Archives::from_bytes`]
+/// does. The first file of many had worlds of version 8.
+pub(crate) fn read_world(bytes: &[u8], version: u32) -> Result<World, SaveError> {
+    let mut world: World = match version {
+        VERSION => crate::parts::read(bytes)?,
+        found => return Err(SaveError::Version { found }),
+    };
+    // This must come first: rebuilding the index trusts person ids.
+    if !world.is_sound() {
+        return Err(SaveError::Corrupt);
+    }
+    world.wake();
+    Ok(world)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
