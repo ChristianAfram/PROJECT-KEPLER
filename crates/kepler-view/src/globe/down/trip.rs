@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use kepler_sim::clock::Date;
+use kepler_sim::clock::{DAY, Date, HOUR, Tick};
 
 use super::super::camera::{GlobeView, Orbit, rest_tilt};
 use super::super::many::{Ask, Many};
@@ -31,6 +31,8 @@ pub struct Trip {
     pub heights: Vec<f64>,
     /// The month the world must have come to before the flight begins, 1 to 12.
     pub month: Option<u8>,
+    /// What the clock of the village must show at each height, the last for the rest.
+    pub hours: Vec<u8>,
     /// Pictures go beside this path, numbered.
     pub shot: Option<PathBuf>,
 }
@@ -41,6 +43,8 @@ pub(super) struct Leg {
     rested: u32,
     since: Option<Instant>,
     in_month: bool,
+    /// The height at which the village has lived on to its hour.
+    in_hour: Option<usize>,
     asked: bool,
 }
 
@@ -223,6 +227,14 @@ pub(super) fn go(
     };
     let off = (orbit.shown.height_km / aim).ln().abs();
     if !(is_side && is_ready && settled.0 && off < THERE) {
+        leg.rested = 0;
+        return;
+    }
+    let hour = trip.hours.get(leg.at).or(trip.hours.last());
+    if let Some(hour) = hour.filter(|_| down.here && leg.in_hour != Some(leg.at)) {
+        leg.in_hour = Some(leg.at);
+        let of_day = timeline.world().tick.rem_euclid(DAY);
+        timeline.skip((Tick::from(*hour) * HOUR - of_day).rem_euclid(DAY));
         leg.rested = 0;
         return;
     }

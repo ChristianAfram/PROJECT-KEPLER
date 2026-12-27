@@ -118,6 +118,10 @@ struct Args {
     /// The month the flight begins in: the world goes on until then.
     #[arg(long, requires = "trip", value_parser = clap::value_parser!(u8).range(1..=12))]
     trip_month: Option<u8>,
+    /// The hours at which the village lies at each of those heights, the last for all
+    /// that follow: it lives on until then.
+    #[arg(long, value_delimiter = ',', requires = "trip", value_parser = clap::value_parser!(u8).range(0..=23))]
+    trip_hours: Vec<u8>,
     /// Quit after this many frames and report frame times. Turns vsync off.
     #[arg(long)]
     frames: Option<u32>,
@@ -313,6 +317,7 @@ fn main() -> AppExit {
     app.insert_resource(Trip {
         heights: args.trip,
         month: args.trip_month,
+        hours: args.trip_hours,
         shot: args.shot,
     });
     let end = app
