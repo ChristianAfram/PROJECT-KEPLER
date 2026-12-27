@@ -3,7 +3,7 @@
 //! outwards, the old of a square going as the new comes. So a megacity can be drawn
 //! anew without a frame that takes long, and without a gap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -59,7 +59,8 @@ struct Square {
 pub(super) struct Work {
     settlement: Settlement,
     visit: u32,
-    chunks: Vec<Vec<u32>>,
+    /// Rows as the graphics card reads them; writing them down takes milliseconds.
+    chunks: VecDeque<ShaderBuffer>,
     looks: Vec<[f32; 4]>,
     squares: BTreeMap<Tile, Square>,
     parts: Vec<Arc<Drawn>>,
@@ -164,9 +165,10 @@ fn work(
         .as_ref()
         .and_then(|site| lights::haze(&picture.parts, site));
     let farmed = woods::farmed(growth);
+    let written = |rows: Vec<u32>| ShaderBuffer::new(rows, RenderAssetUsages::RENDER_WORLD);
     Work {
         visit,
-        chunks,
+        chunks: chunks.into_iter().map(written).collect(),
         looks: picture.looks,
         squares,
         parts: picture.parts,
@@ -296,10 +298,8 @@ pub(super) fn raise(
     now.frames += 1;
     let of = OfLand::of(&timeline);
     loop {
-        if now.houses.len() < now.work.chunks.len() {
-            let rows = std::mem::take(&mut now.work.chunks[now.houses.len()]);
+        if let Some(rows) = now.work.chunks.pop_front() {
             let mut material = houses.get(&stock.houses).cloned().unwrap_or_default();
-            let rows = ShaderBuffer::new(rows, RenderAssetUsages::RENDER_WORLD);
             material.extension.rows = buffers.add(rows);
             now.houses.push(houses.add(material));
         } else if let Some(map) = now.work.worn.take() {
