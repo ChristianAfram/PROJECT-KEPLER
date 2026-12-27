@@ -200,6 +200,8 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 125 | M8b weighted homes (`m8/quarters` 949a614) | opus | high | C2w **met** (10 million people 15 times a village, 0.68 MB; the agent's numbers). C1w **not met**: 12 of 12 lines over 100 years, valley hunger in the last century after 1,000 years +18.4 % (15). Cause: deaths in lumps teach the custom of sharing less often. Next: finer rows for homes in need by a rule fixed beforehand; that line judged on 150 seeds instead of 40; seeds 151 to 300 untouched |
 | 126 | Trees, second round (`m7/trees` 6cf6f5b) | sonnet | medium | much better (willow, hedges accepted), oak and poplar not: leaves too large, crowns small and thin; 431,000 triangles, +1.2 MB. Two rounds done, so one tier up |
 | 127 | Trees, third round: leaf sizes, tall crowns, winter twigs, the other lands | opus | high | running |
+| 128 | W3 on `m7/pace` 0223f26, measured by the orchestrator on the idle machine, 27 December 11:08 UTC, twice | - | - | **PASS: 91.4 and 88.1 s** (limit 113.2; base 127.7), CPU 302 and 291 s, 430 MB, hash 3a4edadcbf1acfbe, audit clean. E1 still open, runs on GitHub |
+| 129 | 27 December 11:10 UTC: second usage limit (09:20 to 10:50), all twelve agents resumed with their state; uncommitted work scanned, nothing suspicious; courting mend of 1.3 read: courtship apart from friendship, only between two free adults | - | - | next check-in 16:05 UTC |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
