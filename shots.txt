@@ -1,0 +1,2 @@
+y3b_noon --years 19 --month 6 --hour 12 --at -62,76 --turn 70 --distance 16 --pitch 7 --gods off --quality high
+y3b_sq60near --years 59 --month 6 --hour 12 --distance 26 --pitch 12 --gods off --quality high
