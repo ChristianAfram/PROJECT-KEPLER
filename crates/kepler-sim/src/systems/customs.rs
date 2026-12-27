@@ -23,7 +23,12 @@
 //!   cites their arrival. So it takes many families, or lessons that point there
 //!   already.
 //!
-//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too.
+//! - Gods. A year in which all thanked a god, or all blamed one, is a lesson too, if it
+//!   is the god they hold with most: a village that trusts its own god above all
+//!   feasts, though it dreads the other. And people listen to who shares their faith:
+//!   what newcomers show counts twice if they hold with a god that most of the
+//!   village holds with, and the change cites how the village came to stand to that
+//!   god.
 //!
 //! No rule asks for the homeland. Peoples differ because different things happen
 //! to them, and no dice are thrown.
@@ -33,7 +38,7 @@ use std::cmp::Reverse;
 use crate::clock::{MONTH, Tick, YEAR};
 use crate::customs::{Custom, CustomKind, Form, Lesson, Memory, Tradition};
 use crate::events::{DeathReason, Event, EventKind, LeaveReason, StockBand};
-use crate::gods::Verdict;
+use crate::gods::{God, Verdict};
 use crate::homeland::Way;
 use crate::ids::EventId;
 use crate::systems::{System, weather};
@@ -113,16 +118,17 @@ fn rule(kind: CustomKind) -> Rule {
         },
         CustomKind::Rest => Rule::Choice {
             forms: &[
-                // Who dreads a god keeps its day, and who has much to thank for feasts.
+                // Who dreads a god keeps its day, and who has much to thank for feasts,
+                // but one god's gifts do not outweigh what the land asks every year.
                 (
                     Form::WeeklyDay,
-                    &[(L::HungerKilled, 1), (L::StoreEmpty, 1), (L::Dreaded, 3)],
+                    &[(L::HungerKilled, 2), (L::StoreEmpty, 2), (L::Dreaded, 2)],
                 ),
-                (Form::MiddayRest, &[(L::Heat, 1)]),
-                (Form::Fireside, &[(L::Frost, 1)]),
-                (Form::Feast, &[(L::Refilled, 1), (L::Blessed, 2)]),
+                (Form::MiddayRest, &[(L::Heat, 2)]),
+                (Form::Fireside, &[(L::Frost, 2)]),
+                (Form::Feast, &[(L::Refilled, 2), (L::Blessed, 1)]),
             ],
-            needs: 4,
+            needs: 8,
         },
         CustomKind::Sparing => Rule::Graded {
             forms: &[Form::TakesFreely, Form::SparesSome, Form::SparesMuch],
@@ -235,16 +241,31 @@ fn teach(world: &World, event: &Event, learn: &mut dyn FnMut(Lesson, Option<Even
             ..
         } => learn(Lesson::StockScarce, None),
         EventKind::WayShown { .. } => learn(Lesson::Shown, event.causes.first().copied()),
-        // What one house alone holds a god to is no lesson for the others.
-        EventKind::Credited { verdict, .. } if event.people.is_empty() => learn(
-            match verdict {
-                Verdict::Thanks => Lesson::Blessed,
-                Verdict::Blame => Lesson::Dreaded,
-            },
-            None,
-        ),
+        // What one house alone holds a god to is no lesson for the others, and of two
+        // gods only the one they hold with most tells them how to live.
+        EventKind::Credited { god, verdict, .. }
+            if event.people.is_empty() && foremost(world) == Some(god) =>
+        {
+            learn(
+                match verdict {
+                    Verdict::Thanks => Lesson::Blessed,
+                    Verdict::Blame => Lesson::Dreaded,
+                },
+                None,
+            )
+        }
         _ => {}
     }
+}
+
+/// The god whom the village trusts or fears most.
+fn foremost(world: &World) -> Option<God> {
+    let gods = world.gods.as_ref()?;
+    let held = |god: &God| {
+        let (trust, fear) = gods.mean(*god);
+        trust.max(fear)
+    };
+    God::ALL.into_iter().max_by_key(held)
 }
 
 fn is_arrival(world: &World, id: EventId) -> bool {
@@ -272,7 +293,7 @@ fn plentiful_stock(world: &World) -> Option<EventId> {
 
 /// Heat and frost of the month that ended.
 fn feel_the_season(world: &mut World) {
-    let climate = &world.homeland.profile().climate;
+    let climate = &world.climate();
     let now = &world.weather;
     let off_season_c = weather::warmth(climate, now.regime);
     let felt = if now.mean_c >= HEAT_C {
@@ -319,11 +340,21 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         .memories
         .iter()
         .filter(|m| m.tick > held.since)
+        .filter(|m| m.lesson != Lesson::Blessed || !refilled(world, m.tick))
         .collect();
+    // In the choice between unlike forms a year counts two, so that thanks can count one.
+    let year = match rule(kind) {
+        Rule::Graded { .. } => 1,
+        Rule::Choice { .. } => 2,
+    };
     // What each memory counts for a step that leads to any of the forms `towards`.
     let speaks = |m: &Memory, because: Reasons, towards: &[Form]| {
         let example = shown(world, m).is_some_and(|f| towards.contains(&f));
-        weight_of(m.lesson, because) + i64::from(example)
+        let example = match example {
+            true => 1 + i64::from(shared_faith(world, m).is_some()),
+            false => 0,
+        };
+        weight_of(m.lesson, because) + example * year
     };
     let mut best: Option<(i64, Form, Vec<Weighed>)> = None;
     let mut consider = |to: Form, towards: &[Form], because, against: Reasons, needs: i64| {
@@ -360,7 +391,33 @@ fn drawn_to(world: &World, kind: CustomKind) -> Option<Turn> {
         }
     }
     let (_, to, counted) = best?;
-    Some(turn(to, counted))
+    let shown = counted.iter().map(|(_, m)| *m);
+    let faith = shown.rev().find_map(|m| shared_faith(world, m));
+    let mut turn = turn(to, counted);
+    turn.causes.extend(faith);
+    Some(turn)
+}
+
+/// If newcomers who showed a way hold with a god that at least half of those who live
+/// here hold with: how the village was last told to stand to it.
+fn shared_faith(world: &World, memory: &Memory) -> Option<EventId> {
+    shown(world, memory)?;
+    let gods = world.gods.as_ref()?;
+    let came = world.events.get(memory.with?)?;
+    let ours = |god: &God| gods.believers(*god) * 2 >= world.residents.len();
+    let shared = God::ALL.into_iter().filter(ours).find(|god| {
+        let mut held = came.people.iter().filter_map(|p| gods.faith(*p, *god));
+        held.any(|faith| faith.believes())
+    });
+    shared.map(|god| gods.of(god).told.2)
+}
+
+/// Whether the store was filled again in the year of `tick`. Thanks for the gift that
+/// did it are the same good year, not another one.
+fn refilled(world: &World, tick: Tick) -> bool {
+    let year = |t: Tick| t.div_euclid(YEAR);
+    let mut all = world.customs.memories.iter();
+    all.any(|m| m.lesson == Lesson::Refilled && year(m.tick) == year(tick))
 }
 
 fn weight_of(lesson: Lesson, reasons: Reasons) -> i64 {
@@ -421,9 +478,11 @@ fn change(world: &mut World, kind: CustomKind, turn: &Turn) {
 mod tests {
     use super::*;
     use crate::clock::{DAY, Date, HOUR};
+    use crate::gods::{Feeling, WithGods};
     use crate::homeland::Homeland;
+    use crate::ids::HouseholdId;
     use crate::ledger::Food;
-    use crate::people::Activity;
+    use crate::people::{Activity, MAX};
     use crate::sim::Sim;
 
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
@@ -594,5 +653,127 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "too little effect: {failed:?}");
+    }
+
+    /// Three years in which a family of the village's own faith, or not, kept to deeper
+    /// stores for all to see.
+    fn after_three_families(shares: bool) -> (Option<Turn>, EventId) {
+        let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
+        let mut w = sim.into_world();
+        let holds = |w: &mut World, p, trust| {
+            for (feeling, by) in [(Feeling::Fear, -MAX), (Feeling::Trust, -MAX)] {
+                w.sway(p, God::You, feeling, by, FOUNDING);
+                w.sway(p, God::Rival, feeling, by, FOUNDING);
+            }
+            w.sway(p, God::You, Feeling::Trust, trust, FOUNDING);
+        };
+        for p in w.residents.clone() {
+            holds(&mut w, p, MAX);
+        }
+        w.customs.memories.clear();
+        for year in 1..=3 {
+            w.tick = year * YEAR;
+            let home = HouseholdId(year as u32);
+            let came = w.emit_household(EventKind::HouseholdFed, &[FOUNDING], home);
+            for p in w.household(home).members.clone() {
+                holds(&mut w, p, if shares { MAX } else { 0 });
+            }
+            let custom = Custom {
+                form: Form::DeepStores,
+                since: 0,
+                event: FOUNDING,
+            };
+            w.show_custom(Homeland::Snow, &custom, came);
+            let way = w.events.len() as u32 - 1;
+            remember(
+                &mut w,
+                Memory {
+                    lesson: Lesson::Shown,
+                    tick: year * YEAR,
+                    event: EventId(way),
+                    with: Some(came),
+                },
+            );
+        }
+        let told = w.gods.as_ref().expect("gods").of(God::You).told.2;
+        (drawn_to(&w, CustomKind::Stores), told)
+    }
+
+    /// A valley world after so many years, in each of which most of the village thanked
+    /// the player and blamed the rival, and which taught one thing more. They trust the
+    /// one so much and fear the other so much.
+    fn rest_after(years: i64, trust: i32, fear: i32, more: Option<Lesson>) -> Option<Form> {
+        let sim = Sim::found_among(Homeland::Valley, 1, Tradition::Living, WithGods::On);
+        let mut w = sim.into_world();
+        w.customs.memories.clear();
+        let rest = &mut w.customs.held[CustomKind::Rest as usize];
+        (rest.form, rest.since) = (Form::Fireside, 0);
+        for p in w.residents.clone() {
+            for (god, feeling) in God::ALL.iter().flat_map(|g| Feeling::ALL.map(|f| (*g, f))) {
+                w.sway(p, god, feeling, -MAX, FOUNDING);
+            }
+            w.sway(p, God::You, Feeling::Trust, trust, FOUNDING);
+            w.sway(p, God::Rival, Feeling::Fear, fear, FOUNDING);
+        }
+        for year in 1..=years {
+            w.tick = year * YEAR;
+            for (god, verdict) in [
+                (God::You, Verdict::Thanks),
+                (God::Rival, Verdict::Blame),
+                // Told twice, it is still one lesson.
+                (God::You, Verdict::Thanks),
+            ] {
+                let kind = EventKind::Credited {
+                    what: FOUNDING,
+                    god,
+                    verdict,
+                    right: true,
+                };
+                w.emit(kind, &[FOUNDING]);
+            }
+            if let Some(lesson) = more {
+                let tick = w.tick;
+                let event = w.emit(EventKind::WorkReturned, &[FOUNDING]);
+                let with = Some(FOUNDING);
+                remember(
+                    &mut w,
+                    Memory {
+                        lesson,
+                        tick,
+                        event,
+                        with,
+                    },
+                );
+            }
+            hear(&mut w);
+        }
+        drawn_to(&w, CustomKind::Rest).map(|t| t.to)
+    }
+
+    #[test]
+    fn they_rest_as_the_god_they_hold_with_most_has_taught_them() {
+        // The same is said of both gods, and only whom they hold with is not the same.
+        assert_eq!(rest_after(8, 700, 500, None), Some(Form::Feast));
+        assert_eq!(rest_after(8, 500, 700, None), Some(Form::WeeklyDay));
+    }
+
+    #[test]
+    fn thanks_do_not_outweigh_the_land_and_a_good_year_counts_once() {
+        assert_eq!(rest_after(7, 700, 0, None), None);
+        let hot = rest_after(8, 700, 0, Some(Lesson::Heat));
+        assert_eq!(hot, Some(Form::MiddayRest));
+        // The gift that filled the store is one good thing, not two.
+        let filled = Some(Lesson::Refilled);
+        assert_eq!(rest_after(3, 700, 0, filled), None);
+        assert_eq!(rest_after(4, 700, 0, filled), Some(Form::Feast));
+    }
+
+    #[test]
+    fn who_shares_the_faith_of_the_village_is_listened_to() {
+        let (turn, told) = after_three_families(true);
+        let turn = turn.expect("three times two are more than five");
+        assert_eq!((turn.to, turn.lesson), (Form::DeepStores, Lesson::Shown));
+        assert!(turn.causes.contains(&told));
+        assert!(after_three_families(false).0.is_none());
     }
 }

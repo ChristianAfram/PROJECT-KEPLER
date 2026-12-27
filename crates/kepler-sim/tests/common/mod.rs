@@ -41,7 +41,7 @@ impl Gated for Realm {
     }
 }
 
-fn bonds() -> Bonds {
+pub fn bonds() -> Bonds {
     asked("KEPLER_TIES")
 }
 

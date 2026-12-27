@@ -37,6 +37,7 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{
     Atmosphere, CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, SunDisk,
 };
+use bevy::post_process::auto_exposure::AutoExposure;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use kepler_sim::valley::Valley;
@@ -106,6 +107,68 @@ const FALL_WRAP: f32 = 64.0;
 const SHEET: (f32, f32) = (0.68, 0.95);
 /// How much of the light a cloud's shadow takes on a clear day.
 const CLOUD_SHADOW: f32 = 0.42;
+
+/// The light, the air and the eye of the village's picture, for whoever draws the same
+/// land in another way: the planet's ground close by (`globe/tone.wesl`). Nothing here
+/// is set, it is read from what the lights, the camera and [`Air`] were given.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// What a white level face sends to the eye for a sun straight above it.
+    pub sun: Vec3,
+    /// And what it sends from the whole sky.
+    pub sky: Vec3,
+    pub saturation: f32,
+    /// Power, gain and lift by which the light is graded before the tone curve.
+    pub curve: Vec3,
+    /// Colour of the haze, and how much of it a metre at the square adds.
+    pub haze: Vec4,
+    /// Metres over which it thins to a third.
+    pub haze_height: f32,
+}
+
+/// Optical depth of the air from the top down, by colour: `approximate`, after the
+/// Earth's.
+const DEPTH: Vec3 = Vec3::new(0.055, 0.105, 0.235);
+/// What open land sends back of its light, by which the eye adapts.
+const LAND: Vec3 = Vec3::new(0.13, 0.12, 0.07);
+/// What the rest of the way to the screen does to the ground, small shades and the air's
+/// own blue among it: the share of the light, and of the haze. Measured in two pictures
+/// of one land, `approximate`.
+const SHADED: Vec3 = Vec3::new(0.82, 0.87, 0.89);
+const AERIAL: f32 = 2.1;
+
+fn tell(
+    sun: Single<(&DirectionalLight, &Transform), With<Sun>>,
+    (daylight, low): (Res<Daylight>, Res<Horizon>),
+    camera: Single<(&Exposure, &ColorGrading, &Air, Has<AutoExposure>), With<MainCamera>>,
+    mut seen: ResMut<Seen>,
+) {
+    let ((sun, at), (exposure, grading, air, adapts)) = (sun.into_inner(), camera.into_inner());
+    let high = at.back().y;
+    let rgb = |c: Color| {
+        let c = c.to_linear();
+        Vec3::new(c.red, c.green, c.blue)
+    };
+    let set = exposure.exposure() * grading.global.exposure.exp2();
+    let through = (-DEPTH / high.max(0.04)).map(f32::exp);
+    let direct =
+        rgb(sun.color) * sun.illuminance / PI * SHADED * through * smooth(-0.02, 0.05, high);
+    let opens = if adapts {
+        grade::adapted(&daylight, LAND * (direct * high.max(0.0) + low.level), set)
+    } else {
+        1.0
+    };
+    let to_eye = set * opens;
+    let graded = grading.midtones;
+    seen.set_if_neq(Seen {
+        sun: direct * to_eye,
+        sky: low.level * to_eye,
+        saturation: grading.global.post_saturation,
+        curve: Vec3::new(1.0 / graded.gamma, graded.gain, graded.lift),
+        haze: (air.haze.truncate() * opens).extend(AERIAL * air.haze.w),
+        haze_height: air.mist.w,
+    });
+}
 
 /// The weather as shown: the sim's, eased.
 #[derive(Resource, Default)]
@@ -514,13 +577,19 @@ impl Plugin for SkyPlugin {
         lightning::register(app);
         app.add_plugins(air::AirPlugin)
             .init_resource::<Mood>()
+            .init_resource::<Seen>()
             .add_systems(Leave, forget::<Mood>)
             .add_systems(Startup, spawn_lights)
             .add_systems(PostStartup, dress_camera)
             .add_systems(
                 Update,
-                (ease, light, shadows, air).chain().in_set(Phase::Show),
+                (ease, light, shadows, air, tell)
+                    .chain()
+                    .in_set(Phase::Show),
             )
+            // `light` sets the sun, `Relight` finds the sky it makes, `air` takes its haze
+            // from that sky, and `tell` reports all three: last, so that the planet's
+            // ground is lit by the sky of this very frame and not of the one before.
             .configure_sets(Update, Relight.after(light).before(air));
     }
 }

@@ -625,7 +625,10 @@ mod tests {
         let mut sim = Sim::found_among(Homeland::Valley, 7, Tradition::Living, WithGods::On);
         let valley = Valley::generate_in(Homeland::Valley, 7);
         let mut seen = 0;
-        for _ in 0..8 * 360 {
+        for _ in 0..15 * 360 {
+            if seen >= 5 {
+                break;
+            }
             sim.advance(DAY);
             if sim.world().gods.as_ref().expect("gods").shrines.is_empty() {
                 continue;
@@ -644,7 +647,7 @@ mod tests {
             assert!(there.iter().all(|id| at.contains_key(id)));
             seen = seen.max(there.len());
         }
-        assert!(seen >= 5, "{seen} at prayer in eight years");
+        assert!(seen >= 5, "{seen} at prayer in fifteen years");
     }
 
     #[test]

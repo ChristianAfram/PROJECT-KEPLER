@@ -77,6 +77,13 @@ pub fn correction(mean: f32, night: bool) -> f32 {
     (GOES * (wanted - mean)).clamp(-CLOSES, OPENS)
 }
 
+/// The same as a factor on the light, for whoever draws open ground that sends `ground`
+/// cd/m2 to a camera of this exposure: `approximate`, as the picture has more in it.
+pub fn adapted(daylight: &Daylight, ground: Vec3, exposure: f32) -> f32 {
+    let seen = (ground * exposure).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    correction(seen.max(1e-4).log2(), daylight.strength() < DARK_CD).exp2()
+}
+
 /// The same for Bevy, which adds the measured mean itself.
 fn curve(night: bool) -> LinearSpline<Vec2> {
     let wanted = if night { NIGHT_MEAN } else { DAY_MEAN };

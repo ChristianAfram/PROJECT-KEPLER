@@ -163,7 +163,9 @@ accounts! {
         Powers: Sink,
         /// To be spent.
         Held: Stock,
-    }
+        /// The other villages that a god knows: what they lent, less what they were lent.
+        Elsewhere: External,
+    } later 1
 }
 
 accounts! {

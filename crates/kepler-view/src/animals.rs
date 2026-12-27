@@ -25,9 +25,11 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use kepler_sim::homeland::Homeland;
+use kepler_sim::valley::Valley;
 
 use crate::bridge::{Phase, Timeline, day_passed};
 use crate::camera::MainCamera;
+use crate::made::Made;
 use crate::moving::{ArriveSet, Leave, OfLand, forget, on_arrival};
 use crate::quality::{Quality, Setting};
 use crate::space;
@@ -285,30 +287,50 @@ fn spawn(commands: &mut Commands, menagerie: &Menagerie, timeline: &Timeline, cr
     ));
 }
 
+/// The animals of a land as they are laid out, before anything is on screen.
+pub(crate) struct Herds {
+    plan: Plan,
+    growth: Arc<Growth>,
+    bodies: Vec<(Species, [[Mesh; 2]; VARIANTS])>,
+}
+
+impl Herds {
+    pub fn of(valley: &Valley, world: &kepler_sim::World) -> Self {
+        let growth = Arc::new(Growth::of(valley));
+        let mut ground = Ground::on(valley, growth.clone());
+        if world.gods.is_some() {
+            ground = ground.keeping_shrines();
+        }
+        let plan = herd::lay_out(&ground);
+        let shapes = |s| std::array::from_fn(|v| [false, true].map(|far| model::build(s, v, far)));
+        let species = species_of(valley.homeland, &plan).into_iter();
+        Self {
+            bodies: species.map(|s| (s, shapes(s))).collect(),
+            plan,
+            growth,
+        }
+    }
+}
+
 fn arrive(
     mut commands: Commands,
     timeline: Res<Timeline>,
+    made: Option<ResMut<Made>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Coat>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let valley = timeline.valley();
-    let growth = Arc::new(Growth::of(valley));
-    let mut ground = Ground::on(valley, growth.clone());
-    if timeline.world().gods.is_some() {
-        ground = ground.keeping_shrines();
-    }
-    let plan = herd::lay_out(&ground);
+    let made = made.and_then(|mut m| m.herds.take());
+    let herds = made.unwrap_or_else(|| Herds::of(timeline.valley(), timeline.world()));
     let rows = buffers.add(ShaderBuffer::new(
         vec![Row::default(); ROWS],
         RenderAssetUsages::default(),
     ));
-    let kinds = species_of(valley.homeland, &plan)
+    let kinds = herds
+        .bodies
         .into_iter()
-        .map(|species| {
-            let shapes = std::array::from_fn(|v| {
-                [false, true].map(|far| meshes.add(model::build(species, v, far)))
-            });
+        .map(|(species, bodies)| {
+            let shapes = bodies.map(|of| of.map(|mesh| meshes.add(mesh)));
             let material = materials.add(Coat {
                 base: StandardMaterial {
                     // Leaves and ears are thin.
@@ -329,8 +351,8 @@ fn arrive(
         })
         .collect();
     let menagerie = Menagerie {
-        plan,
-        growth,
+        plan: herds.plan,
+        growth: herds.growth,
         kinds,
         rows,
         sent: Vec::new(),
