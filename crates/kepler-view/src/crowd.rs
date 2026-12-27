@@ -1,9 +1,11 @@
 //! Crowd: every resident as a person who follows the sim's routine.
 //!
 //! One entity per resident, marked [`PersonMark`], spawned and removed as
-//! `world.residents` changes. Sex, age and occupation choose the body, clothes
-//! and tool from [`crate::figures`]; the id chooses build, dyes and hair, so
-//! that somebody always looks the same. The hungry are pale and thin, the weak
+//! `world.residents` changes. Sex and age choose the body from
+//! [`crate::figures`], the number of somebody and of their parents the face,
+//! hair and dyes, so that everybody always looks the same and children take
+//! after their parents. Clothes follow the weather, the house's income and the
+//! work, and are changed indoors. The hungry are pale and thin, the weak
 //! walk stooped or sit. Where somebody stands
 //! follows from `place`, `activity`, their id and the hour, never from chance.
 //! A change of target is a walk in sim time of at most half a sim hour, over
@@ -22,6 +24,7 @@
 
 mod company;
 mod devotion;
+mod mind;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,12 +44,16 @@ use kepler_sim::{PersonId, World};
 
 use crate::bridge::{Phase, Timeline, hour_passed};
 use crate::camera::Rig;
-use crate::figures::{Body, Clip, Dress, Figures, Moment, Row, row};
+use crate::figures::{
+    BLINK, BROWS, Body, Build, Clip, Dress, Figures, GRIP, Life, Manner, Moment, Need, Row, SMILE,
+    SPEAK, SQUINT, chance, row, solve, stance,
+};
 use crate::moving::{ArriveSet, Leave, OfLand, Visited, forget, on_arrival};
 use crate::settlement::projects::{self, ReadVillage, Task, Village, Yard};
 use crate::settlement::shrines::{self, Sanctuaries, Station};
 use crate::space;
 pub(crate) use devotion::Posture;
+use mind::{Mind, Talkers};
 
 /// Metres walked per sim minute when there is time to spare.
 const WALK_PACE: f32 = 8.0;
@@ -68,7 +75,7 @@ const LARGEST_SCALE: f32 = 1.5;
 /// Nobody can be made out beyond this distance, metres.
 const SEEN_UP_TO: f32 = 1_800.0;
 /// Height above the ground, so that ridges and paving do not cut feet.
-const LIFT: f32 = 0.02;
+const LIFT: f32 = 0.01;
 
 /// Fastest legs, rounds per second. Beyond it feet slide rather than whirl.
 const CADENCE: f32 = 1.9;
@@ -81,8 +88,10 @@ const TALLER: f32 = 0.055;
 const STOUTER: f32 = 0.07;
 /// Age at which the script's boy and girl have their size.
 const PORTRAIT_AGE: f32 = 10.0;
-/// Hair turns grey from about here.
-const MIDDLE_AGED: i32 = 45;
+/// Somebody is grown at this age; from 14 they have a grown body, but smaller.
+const GROWN: f32 = 18.0;
+/// Up to this distance soles follow the slope and eyes are worth moving, metres.
+const CLOSE_M: f32 = 90.0;
 /// Children at play run round a circle of this radius, metres, at this many
 /// radians per second.
 const GAME: (f32, f32) = (2.0, 1.3);
@@ -434,6 +443,18 @@ pub(crate) struct Motion {
     at: Option<[f32; 2]>,
     /// Where on their circle somebody at play is, radians.
     round: f32,
+    /// One's own seconds, for all that does not come round with the motion.
+    clock: f32,
+    /// How brisk somebody works, about 1.
+    pace: f32,
+    mind: Mind,
+    /// Where head and eyes are turned, aside and up, and how much they are.
+    gaze: Vec2,
+    eyes: Vec2,
+    heed: f32,
+    /// Where hems are and how fast they go, aside and back.
+    hem: [Vec2; 2],
+    life: Life,
 }
 
 impl Motion {
@@ -444,6 +465,14 @@ impl Motion {
             shown: moment,
             at: None,
             round: jitter(id.0, 0, 12) * TAU,
+            clock: jitter(id.0, 0, 13) * 600.0,
+            pace: 0.88 + 0.24 * jitter(id.0, 0, 14),
+            mind: Mind::default(),
+            gaze: Vec2::ZERO,
+            eyes: Vec2::ZERO,
+            heed: 0.0,
+            hem: [Vec2::ZERO; 2],
+            life: Life::default(),
         }
     }
 
@@ -451,6 +480,7 @@ impl Motion {
     /// a figure of true size.
     fn step(&mut self, clip: Clip, metres: f32, dt: f32) {
         self.shown = self.moment;
+        self.clock += dt;
         let m = &mut self.moment;
         if m.clip != clip && dt == 0.0 {
             // Time was skipped, or somebody just appeared: nothing to blend.
@@ -467,14 +497,43 @@ impl Motion {
         m.mix = (m.mix + dt / CROSSFADE_S).min(1.0);
         let rounds = match clip.stride() {
             Some(stride) => (metres / stride).min(CADENCE * dt),
-            None => dt / clip.seconds(),
+            None => dt * self.pace / clip.seconds(),
         };
         m.phase = (m.phase + rounds).fract();
         if clip == Clip::Play {
             self.round = (self.round + GAME.1 * dt) % TAU;
         }
     }
+
+    /// Hems hang behind a body that moves by `gone` metres, aside and back, and
+    /// swing out when it stops.
+    fn sway(&mut self, gone: Vec2, dt: f32) {
+        self.life.swung = self.life.swing;
+        if dt <= 0.0 {
+            return;
+        }
+        // Faster than people walk only when time is; cloth stays as at a walk.
+        let speed = (gone / dt).clamp_length_max(1.6);
+        let stride = (self.moment.phase * TAU).sin() * speed.length();
+        let rest = -speed * HEM_LAG + Vec2::new(0.022 * stride, 0.0);
+        let [mut at, mut fast] = self.hem;
+        // In steps small enough for the spring.
+        for _ in 0..2 {
+            let h = dt.min(0.05) / 2.0;
+            fast += ((rest - at) * HEM_SPRING - fast * HEM_DRAG) * h;
+            at = (at + fast * h).clamp_length_max(HEM_FARTHEST);
+        }
+        self.hem = [at, fast];
+        self.life.swing = at;
+    }
 }
+
+/// How cloth swings: metres behind for each metre a second, stiffness, drag, and
+/// the farthest it goes.
+const HEM_LAG: f32 = 0.030;
+const HEM_SPRING: f32 = 46.0;
+const HEM_DRAG: f32 = 5.0;
+const HEM_FARTHEST: f32 = 0.12;
 
 /// A figure walking out of the valley; no longer a resident.
 #[derive(Component)]
@@ -502,201 +561,66 @@ pub(crate) struct Rows(pub Vec<Row>);
 pub(crate) struct Guests;
 
 /// Which body, by who somebody is.
-fn body(person: &Person, age: i32) -> Body {
+fn body(person: &Person) -> Body {
     let man = person.sex == Sex::Male;
     match person.occupation {
         Occupation::Child if man => Body::Boy,
         Occupation::Child => Body::Girl,
         Occupation::Elder if man => Body::Grandfather,
         Occupation::Elder => Body::Grandmother,
-        // Who lives off herds and nets wears what farmers wear, hunters what
-        // woodcutters do.
-        Occupation::Farmer | Occupation::Herder | Occupation::Fisher if man => Body::Farmer,
-        Occupation::Woodcutter | Occupation::Hunter if man => Body::Woodcutter,
-        Occupation::Crafter if man => Body::Crafter,
-        Occupation::Crafter => Body::Weaver,
-        _ if age < 28 => Body::Maid,
-        _ => Body::Farmwife,
+        _ if man => Body::Man,
+        _ => Body::Woman,
     }
 }
 
-type Dyes = &'static [[f32; 3]];
-
-/// What a people can dye and how their hair grows: coats, skirts and breeches,
-/// hats with bands and head cloths, hair.
-fn dyes(homeland: Homeland) -> [Dyes; 4] {
-    const FAIR: Dyes = &[
-        [0.17, 0.12, 0.09],
-        [0.28, 0.20, 0.13],
-        [0.40, 0.29, 0.18],
-        [0.50, 0.40, 0.26],
-        [0.33, 0.18, 0.10],
-    ];
-    match homeland {
-        // Walnut, madder, woad, weld, and the grey and brown of undyed wool.
-        Homeland::Valley => {
-            const COATS: Dyes = &[
-                [0.36, 0.27, 0.19],
-                [0.27, 0.23, 0.20],
-                [0.44, 0.38, 0.30],
-                [0.36, 0.22, 0.18],
-                [0.25, 0.28, 0.31],
-                [0.34, 0.32, 0.23],
-                [0.45, 0.43, 0.39],
-                [0.21, 0.19, 0.18],
-            ];
-            const LOWERS: Dyes = &[
-                [0.29, 0.25, 0.21],
-                [0.26, 0.29, 0.33],
-                [0.42, 0.37, 0.30],
-                [0.33, 0.21, 0.18],
-                [0.33, 0.33, 0.31],
-                [0.22, 0.20, 0.18],
-            ];
-            [COATS, LOWERS, COATS, FAIR]
-        }
-        // Bleached and sand-coloured robes, some in indigo or ochre.
-        Homeland::Desert => [
-            &[
-                [0.68, 0.64, 0.56],
-                [0.60, 0.53, 0.43],
-                [0.17, 0.22, 0.36],
-                [0.52, 0.42, 0.29],
-                [0.64, 0.60, 0.53],
-                [0.23, 0.29, 0.40],
-                [0.47, 0.31, 0.20],
-            ],
-            &[
-                [0.35, 0.24, 0.18],
-                [0.20, 0.24, 0.34],
-                [0.48, 0.36, 0.22],
-                [0.28, 0.23, 0.20],
-            ],
-            &[
-                [0.70, 0.67, 0.60],
-                [0.13, 0.17, 0.32],
-                [0.56, 0.37, 0.17],
-                [0.62, 0.56, 0.46],
-                [0.42, 0.17, 0.13],
-                [0.20, 0.27, 0.42],
-            ],
-            &[[0.09, 0.07, 0.06], [0.12, 0.09, 0.07], [0.17, 0.12, 0.09]],
-        ],
-        // Dark wool over white linen, with bands of madder red.
-        Homeland::Woods => [
-            &[
-                [0.18, 0.22, 0.17],
-                [0.22, 0.18, 0.15],
-                [0.17, 0.20, 0.27],
-                [0.38, 0.15, 0.12],
-                [0.28, 0.25, 0.20],
-            ],
-            &[
-                [0.26, 0.22, 0.18],
-                [0.33, 0.31, 0.27],
-                [0.20, 0.23, 0.20],
-                [0.24, 0.20, 0.18],
-            ],
-            &[
-                [0.52, 0.12, 0.10],
-                [0.46, 0.15, 0.10],
-                [0.56, 0.17, 0.11],
-                [0.60, 0.55, 0.45],
-                [0.42, 0.11, 0.12],
-            ],
-            &[
-                [0.40, 0.29, 0.18],
-                [0.55, 0.45, 0.30],
-                [0.60, 0.51, 0.36],
-                [0.30, 0.21, 0.14],
-                [0.42, 0.22, 0.12],
-            ],
-        ],
-        // Heavy blue and brown wool, with bands of red and yellow.
-        Homeland::Snow => [
-            &[
-                [0.13, 0.19, 0.34],
-                [0.16, 0.22, 0.36],
-                [0.24, 0.20, 0.17],
-                [0.11, 0.15, 0.26],
-                [0.33, 0.30, 0.26],
-                [0.38, 0.14, 0.12],
-            ],
-            &[
-                [0.22, 0.19, 0.17],
-                [0.14, 0.17, 0.26],
-                [0.36, 0.33, 0.29],
-                [0.36, 0.15, 0.12],
-            ],
-            &[
-                [0.60, 0.12, 0.09],
-                [0.65, 0.45, 0.12],
-                [0.55, 0.13, 0.10],
-                [0.62, 0.36, 0.11],
-            ],
-            &[
-                [0.12, 0.09, 0.07],
-                [0.20, 0.14, 0.10],
-                [0.34, 0.25, 0.16],
-                [0.50, 0.40, 0.27],
-            ],
-        ],
+/// What people of this trade ask of their clothes, for whatever weather.
+fn need(person: &Person) -> Need {
+    Need {
+        outdoors: !matches!(person.occupation, Occupation::Crafter | Occupation::Elder),
+        apron: matches!(person.occupation, Occupation::Crafter)
+            || person.occupation == Occupation::Woodcutter && jitter(person.id.0, 0, 33) < 0.4,
+        ..default()
     }
 }
 
 /// Somebody who walks with a caravan. The sim counts no drivers one by one, so
 /// their looks follow from the journey.
 pub(crate) fn driver(seed: u32, homeland: Homeland) -> (Dress, Vec2) {
-    const BODIES: [Body; 6] = [
-        Body::Farmer,
-        Body::Woodcutter,
-        Body::Farmer,
-        Body::Crafter,
-        Body::Farmwife,
-        Body::Woodcutter,
-    ];
-    let [coats, lowers, hats, hairs] = dyes(homeland);
-    let pick = |colours: Dyes, salt| {
-        let at = (jitter(seed, 1, salt) * colours.len() as f32) as usize;
-        let [r, g, b] = colours[at.min(colours.len() - 1)];
-        Color::srgb(r, g, b)
+    let body = if jitter(seed, 1, 40) < 0.8 {
+        Body::Man
+    } else {
+        Body::Woman
     };
-    let dress = Dress {
-        body: BODIES[(jitter(seed, 1, 40) * BODIES.len() as f32) as usize % BODIES.len()],
-        coat: pick(coats, 20),
-        lower: pick(lowers, 22),
-        hat: pick(hats, 28),
-        hair: pick(hairs, 24),
-        pale: 0.0,
-    };
+    let age = 20.0 + 30.0 * jitter(seed, 1, 41);
+    // Never the twin of a resident who has the same number.
+    let who = seed ^ 0x8000_0000;
+    let dress = Dress::of(homeland, body, who, [None; 2], age, &Need::default());
     let height = 1.0 + TALLER * (jitter(seed, 1, 30) * 2.0 - 1.0);
     (dress, Vec2::new(height, height))
 }
 
-/// The same person always wears the same. `who` is their number in the land they
+/// The same person always looks the same. `who` is their number in the land they
 /// are from, which they keep wherever they move.
 pub(crate) fn dress(person: &Person, who: u32, age: i32, homeland: Homeland) -> Dress {
-    let [coats, lowers, hats, hairs] = dyes(homeland);
-    let id = who;
-    let pick = |colours: Dyes, salt| {
-        let at = (jitter(id, 0, salt) * colours.len() as f32) as usize;
-        let [r, g, b] = colours[at.min(colours.len() - 1)];
-        // No two vats of dye come out alike.
-        let vat = 0.85 + 0.3 * jitter(id, 0, salt + 1);
-        Color::srgb(r * vat, g * vat, b * vat)
-    };
-    let grey = ((age - MIDDLE_AGED) as f32 / 25.0 + jitter(id, 0, 26) * 0.4 - 0.2).clamp(0.0, 1.0);
+    let parents = [person.mother, person.father].map(|p| p.map(|p| p.0));
+    dress_for(person, who, parents, age, homeland, &need(person))
+}
+
+fn dress_for(
+    person: &Person,
+    who: u32,
+    parents: [Option<u32>; 2],
+    age: i32,
+    homeland: Homeland,
+    need: &Need,
+) -> Dress {
     Dress {
-        body: body(person, age),
-        coat: pick(coats, 20),
-        lower: pick(lowers, 22),
-        hat: pick(hats, 28),
-        hair: pick(hairs, 24).mix(&Color::srgb(0.66, 0.65, 0.62), grey),
         pale: match (person.hungry.is_some(), person.weak.is_some()) {
             (_, true) => 1.0,
             (true, false) => 0.6,
             _ => 0.0,
         },
+        ..Dress::of(homeland, body(person), who, parents, age as f32, need)
     }
 }
 
@@ -707,20 +631,47 @@ pub(crate) fn build(person: &Person, who: u32, age: i32) -> Vec2 {
     if person.occupation == Occupation::Child {
         // From a metre short of the portrait's size to a little above it.
         height *= (0.50 + 0.50 * age as f32 / PORTRAIT_AGE).clamp(0.55, 1.15);
+    } else {
+        height *= 1.0 - 0.025 * (GROWN - age as f32).clamp(0.0, 4.0);
     }
     let thin = if person.hungry.is_some() { 0.90 } else { 1.0 };
     Vec2::new(height * thin * (1.0 + STOUTER * vary(31)), height)
 }
 
-/// What the motion shows of what somebody does.
-fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
+/// Income of a house, pence a day, that is neither poor nor rich.
+const MIDDLING_PENCE: f32 = 160.0;
+
+/// The weather and the house of this person, as clothes go by them.
+fn need_of(world: &World, person: &Person) -> Need {
+    let house = world.household(person.household);
+    let income = house.income.max(0) as f32;
+    let short = house.short_days.clamp(0, 10) as f32 / 10.0;
+    let weather = &world.weather;
+    Need {
+        // What the season is like, unless today is much colder.
+        temperature_c: weather.mean_c.min(weather.temperature_c + 6.0) as f32,
+        rain: weather.rain_um_h > 0,
+        wealth: (income / (income + MIDDLING_PENCE) - 0.4 * short).clamp(0.0, 1.0),
+        ..need(person)
+    }
+}
+
+/// What the motion shows of what somebody does. `word` says whether they have
+/// it, where they stand with others.
+fn clip(figure: &Figure, walking: bool, id: PersonId, month: u8, word: Option<bool>) -> Clip {
     let child = figure.occupation == Occupation::Child;
+    let own = |salt| jitter(id.0, 0, salt);
     if walking {
         return match (figure.weak, child) {
             (true, _) => Clip::Weak,
             (false, true) => Clip::Run,
             (false, false) => Clip::Walk,
         };
+    }
+    match figure.posture {
+        Posture::Kneeling => return Clip::Kneel,
+        Posture::Bowed => return Clip::Bow,
+        Posture::Upright => {}
     }
     if let Some(work) = figure.goal.work
         && figure.activity == Activity::Working
@@ -729,21 +680,34 @@ fn clip(figure: &Figure, walking: bool, id: PersonId) -> Clip {
     {
         return work;
     }
+    let idle = match word {
+        Some(true) => Clip::Talk,
+        Some(false) => Clip::Listen,
+        None => Clip::Stand,
+    };
     match (figure.activity, figure.occupation) {
-        (Activity::Working, Occupation::Farmer) => Clip::Hoe,
-        (Activity::Working, Occupation::Woodcutter) => Clip::Chop,
-        (Activity::Working, Occupation::Crafter) => Clip::Hammer,
-        (Activity::Playing, _) if !figure.weak => Clip::Play,
-        // Prayer is said on one's feet.
-        (Activity::Praying, _) if !figure.weak => Clip::Stand,
-        // Whoever is weak sits down wherever others would stand about.
-        (Activity::Socialising | Activity::Working, _) if !figure.weak => {
-            if jitter(id.0, 0, 32) < 0.6 {
-                Clip::Talk
+        (Activity::Playing, _) if !figure.weak => {
+            if own(34) < 0.7 {
+                Clip::Play
             } else {
-                Clip::Stand
+                Clip::Crouch
             }
         }
+        // Prayer is said on one's feet.
+        (Activity::Praying, _) if !figure.weak => Clip::Stand,
+        (Activity::Working, trade) if !figure.weak => match trade {
+            // Sown in spring and autumn, hoed in between.
+            Occupation::Farmer if matches!(month, 3 | 4 | 9 | 10) && own(35) < 0.4 => Clip::Sow,
+            Occupation::Farmer => Clip::Hoe,
+            Occupation::Woodcutter => Clip::Chop,
+            Occupation::Crafter => Clip::Hammer,
+            Occupation::Fisher => Clip::Fish,
+            Occupation::Herder | Occupation::Hunter => Clip::Lean,
+            _ => idle,
+        },
+        (Activity::Socialising, _) if !figure.weak => idle,
+        // Whoever is weak sits down wherever others would stand about.
+        _ if child || own(36) < 0.25 => Clip::Settle,
         _ => Clip::Sit,
     }
 }
@@ -814,15 +778,21 @@ fn follow(
         let person = world.person(id);
         let goal = goals[&id];
         let age = person.age(tick);
-        let who = timeline.identity(id).id.0;
-        let (dress, size) = (
-            dress(person, who, age, world.homeland),
-            build(person, who, age),
-        );
+        let number = |id| timeline.identity(id).id.0;
+        let who = number(id);
+        let parents = [person.mother, person.father].map(|p| p.map(number));
+        let need = need_of(world, person);
+        let mut dress = dress_for(person, who, parents, age, world.homeland, &need);
+        let size = build(person, who, age);
         let activity = person.activity;
         let posture = postures.get(&id).copied().unwrap_or_default();
         let entity = shown.0[id.index()];
         if let Some(Ok(mut figure)) = entity.map(|e| people.get_mut(e)) {
+            // Clothes are changed at home, not in the street.
+            let at_home = figure.goal.indoors && figure.walk.arrived(start);
+            if !at_home && figure.dress.body == dress.body {
+                dress.worn = figure.dress.worn;
+            }
             if goal.at != figure.goal.at {
                 let (from, _) = figure.walk.at(start);
                 figure.walk = Walk::new(&river, from, goal.at, start);
@@ -985,33 +955,52 @@ impl Scene<'_> {
             Mut<MeshTag>,
         ),
     ) -> MeshTag {
-        let feet = space::ground(self.timeline.valley(), pose.at) + Vec3::Y * LIFT;
+        let motion = &mut *motion;
+        let valley = self.timeline.valley();
+        let feet = space::ground(valley, pose.at) + Vec3::Y * LIFT;
         let away = self.eye.map_or(self.distance, |eye| eye.distance(feet));
-        let scale = scale_at(away);
-        let metres = motion.at.map_or(0.0, |last| distance(last, pose.at));
+        let scale = scale_at(away).max(1.0);
+        let gone = motion.at.map_or([0.0; 2], |last| toward(last, pose.at));
         let fresh = motion.at.is_none();
-        // A pause freezes everybody, even while the camera moves.
-        if self.dt > 0.0 || fresh || motion.moment.clip != pose.clip {
-            let dt = if fresh { 0.0 } else { self.dt };
-            motion.step(pose.clip, metres / (scale.max(1.0) * pose.size.y), dt);
-            motion.at = Some(pose.at);
-        } else if motion.shown != motion.moment {
-            motion.shown = motion.moment;
-        }
-        let (low, lean) = pose.posture.low_and_lean();
-        let wanted = Quat::from_rotation_y(pose.heading) * Quat::from_rotation_x(-lean);
+        let clip = match pose.posture {
+            Posture::Upright => pose.clip,
+            Posture::Kneeling => Clip::Kneel,
+            Posture::Bowed => Clip::Bow,
+        };
+        let wanted = Quat::from_rotation_y(pose.heading);
         let rotation = if fresh || self.dt == 0.0 {
             wanted
         } else {
             let turn = 1.0 - (-TURNING * self.dt).exp();
             transform.rotation.slerp(wanted, turn)
         };
-        transform.set_if_neq(Transform {
-            translation: feet - Vec3::Y * low * scale.max(1.0),
+        // Within the figure all is as if it had its own true size.
+        let whole = pose.size.y * scale;
+        let shown = Transform {
+            translation: feet,
             rotation,
-            scale: Vec3::new(pose.size.x, pose.size.y, pose.size.x) * scale.max(1.0),
-        });
-        visibility.set_if_neq(if pose.seen && scale > 0.0 {
+            scale: Vec3::splat(whole),
+        };
+        // A pause freezes everybody, even while the camera moves.
+        let runs = self.dt > 0.0 || fresh || motion.moment.clip != clip;
+        if runs {
+            let dt = if fresh { 0.0 } else { self.dt };
+            let metres = gone[0].hypot(gone[1]);
+            motion.step(clip, metres / whole, dt);
+            motion.at = Some(pose.at);
+            let ahead = rotation.inverse() * Vec3::new(gone[0], 0.0, -gone[1]);
+            motion.sway(ahead.xz(), dt);
+            motion.live(self, pose, &shown, away, dt);
+        } else if motion.shown != motion.moment {
+            motion.shown = motion.moment;
+            motion.life.before = motion.life.now;
+            motion.life.swung = motion.life.swing;
+        }
+        if fresh {
+            motion.life.before = motion.life.now;
+        }
+        transform.set_if_neq(shown);
+        visibility.set_if_neq(if pose.seen && scale_at(away) > 0.0 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1019,8 +1008,7 @@ impl Scene<'_> {
         mesh.set_if_neq(Mesh3d(self.figures.mesh(pose.dress.body, away).clone()));
         let number = MeshTag::new(self.rows.len() as u32);
         tag.set_if_neq(number.clone());
-        self.rows
-            .push(row(pose.dress, &motion.moment, &motion.shown));
+        self.rows.push(row(pose.dress, &motion.life));
         number
     }
 }
@@ -1036,6 +1024,7 @@ fn animate(
     mut leavers: Query<(Entity, &Leaving, Shape), (Without<Figure>, Without<Tool>)>,
     mut tools: Query<(&mut Mesh3d, &mut Visibility, &mut MeshTag), With<Tool>>,
     mut rows: ResMut<Rows>,
+    mut talkers: Local<Talkers>,
 ) {
     let now = timeline.now();
     // Gestures run in real time, and stop with the world.
@@ -1054,10 +1043,29 @@ fn animate(
         rows: &mut rows.0,
     };
 
-    for (mark, figure, shape) in &mut people {
+    let world = timeline.world();
+    let month = kepler_sim::clock::Date::at(world.tick).month;
+    let weather = mind::Sky::of(world);
+    talkers.listen(
+        dt,
+        people.iter().filter_map(|(mark, figure, _)| {
+            let there = figure.walk.arrived(now) && !figure.goal.indoors;
+            let idle = matches!(figure.activity, Activity::Socialising | Activity::Resting);
+            (there && idle).then_some((mark.0, figure.goal.at, figure.size.y))
+        }),
+    );
+
+    for (mark, figure, mut shape) in &mut people {
         let (mut at, step) = figure.walk.at(now);
         let walking = !figure.walk.arrived(now);
-        let clip = clip(figure, walking, mark.0);
+        let word = if walking { None } else { talkers.word(mark.0) };
+        let clip = clip(figure, walking, mark.0, month, word.map(|w| w.speaks));
+        shape.0.mind = Mind {
+            look: word.map(|w| space::ground(timeline.valley(), w.at) + Vec3::Y * w.high),
+            speaks: word.is_some_and(|w| w.speaks),
+            glad: mind::gladness(figure.activity, figure.dress.pale),
+            sky: weather,
+        };
         let mut heading = yaw(if walking { step } else { figure.goal.facing });
         if clip == Clip::Play {
             let turn = shape.0.round;
@@ -1152,7 +1160,7 @@ pub(crate) fn bare_figures(
     mut materials: ResMut<Assets<crate::figures::Skin>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) -> Result {
-    let images = [Handle::default(), Handle::default()];
+    let images = std::array::from_fn(|_| Handle::default());
     commands.insert_resource(Figures::new(
         Homeland::Valley,
         &mut meshes,
@@ -1282,19 +1290,13 @@ mod tests {
 
     #[test]
     fn nobody_wears_the_body_of_another_sex() {
-        let women = [
-            Body::Farmwife,
-            Body::Maid,
-            Body::Weaver,
-            Body::Grandmother,
-            Body::Girl,
-        ];
+        let women = [Body::Woman, Body::Grandmother, Body::Girl];
         for homeland in Homeland::ALL {
             let sim = world_in(homeland, 7, moment([5, 1]));
             let world = sim.world();
             for &id in &world.residents {
                 let person = world.person(id);
-                let body = body(person, person.age(world.tick));
+                let body = body(person);
                 assert_eq!(
                     women.contains(&body),
                     person.sex == Sex::Female,
@@ -1363,7 +1365,7 @@ mod tests {
     fn who_somebody_is_shows_in_body_clothes_and_motion() {
         let t = timeline(10);
         let world = t.world();
-        let mut hats = std::collections::BTreeSet::new();
+        let (mut bodies, mut looks) = (BTreeSet::new(), BTreeSet::new());
         for &id in &world.residents {
             let person = world.person(id);
             let age = person.age(world.tick);
@@ -1373,7 +1375,8 @@ mod tests {
                 dress(person, id.0, age, Homeland::Valley),
                 "{id} looks different every time"
             );
-            hats.insert(first.body as u8);
+            bodies.insert(first.body as u8);
+            looks.insert((first.worn, first.coat, first.lower));
             let child = matches!(first.body, Body::Boy | Body::Girl);
             assert_eq!(child, person.occupation == Occupation::Child);
 
@@ -1386,7 +1389,9 @@ mod tests {
             );
             assert!(build(&worse, id.0, age).x <= build(person, id.0, age).x);
         }
-        assert_eq!(hats.len(), 10, "every body is in use: {hats:?}");
+        assert_eq!(bodies.len(), 6, "every body is in use: {bodies:?}");
+        let n = world.residents.len();
+        assert!(looks.len() * 10 > n * 9, "{} outfits on {n}", looks.len());
     }
 
     #[test]
@@ -1403,6 +1408,49 @@ mod tests {
         assert_eq!(motion.shown, before);
         let gone = (motion.moment.phase - before.phase).rem_euclid(1.0);
         assert!(gone <= CADENCE * 0.1 + 1e-4, "{gone}");
+    }
+
+    #[test]
+    fn no_two_start_a_motion_at_the_same_time() {
+        let mut people: Vec<_> = (0..40).map(|n| Motion::new(PersonId(n))).collect();
+        for motion in &mut people {
+            motion.step(Clip::Hoe, 0.0, 0.0);
+        }
+        for _ in 0..200 {
+            for motion in &mut people {
+                motion.step(Clip::Hoe, 0.0, 0.05);
+            }
+        }
+        // After ten seconds nobody's strokes fall together with a neighbour's.
+        for pair in people.windows(2) {
+            let apart = (pair[0].moment.phase - pair[1].moment.phase).rem_euclid(1.0);
+            assert!(apart > 0.002 && apart < 0.998, "{apart}");
+            assert_ne!(pair[0].clock, pair[1].clock);
+        }
+        let mut quarters = [0; 4];
+        for motion in &people {
+            quarters[(motion.moment.phase * 4.0) as usize % 4] += 1;
+        }
+        assert!(quarters.iter().all(|&n| n >= 3), "{quarters:?}");
+    }
+
+    #[test]
+    fn hems_trail_a_walk_and_hang_still_after_it() {
+        let mut motion = Motion::new(PersonId(5));
+        for _ in 0..60 {
+            motion.step(Clip::Walk, 0.02, 0.016);
+            motion.sway(Vec2::new(0.0, -0.02), 0.016);
+        }
+        assert!(motion.life.swing.y > 0.01, "{:?}", motion.life.swing);
+        for _ in 0..400 {
+            motion.sway(Vec2::ZERO, 0.016);
+        }
+        assert!(motion.life.swing.length() < 0.003);
+        // However uneven the frames, cloth never flies off.
+        for n in 0..200 {
+            motion.sway(Vec2::new(0.0, -5.0), 0.001 + 0.4 * (n % 3) as f32);
+            assert!(motion.life.swing.length() <= HEM_FARTHEST + 1e-4);
+        }
     }
 
     fn app(speed: u32) -> App {

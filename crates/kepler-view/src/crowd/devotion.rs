@@ -2,10 +2,6 @@
 //! or on the square. How they hold themselves follows the feeling they pray
 //! out of. Whoever trusts stands or kneels upright among the others; whoever
 //! fears keeps low and apart.
-//!
-//! The postures are approximate: there is no motion for kneeling, so the
-//! standing figure is set down into the ground to the knees, and tipped
-//! forward to bow.
 
 use kepler_sim::World;
 use kepler_sim::gods::{Feeling, God};
@@ -28,18 +24,6 @@ pub(crate) enum Posture {
     Upright,
     Kneeling,
     Bowed,
-}
-
-impl Posture {
-    /// How far down the figure is set, metres for one of true size, and how far
-    /// it leans forward, radians.
-    pub(crate) fn low_and_lean(self) -> (f32, f32) {
-        match self {
-            Self::Upright => (0.0, 0.0),
-            Self::Kneeling => (0.45, 0.0),
-            Self::Bowed => (0.5, 0.8),
-        }
-    }
 }
 
 /// The feeling somebody prays out of: that for the god whose shrine they are at,
