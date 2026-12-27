@@ -36,3 +36,10 @@ seeds, 8 needed, looked at for customs only. Three ways of keeping a founder's t
 the tale is young, and a famine shall be stronger than a story. In one valley nobody can found a place, which is the lasting thing
 the gate names first. Judged again with all four kinds when a life can be lived on the planet. The gate stays as written.
 Needed from the human: nothing.
+
+**B8, open since 27 December 2026: gate C1w is not met** (a town of joined homes lives like one counted home by home). On 150 known
+seeds a land 34 of 40 lines hold: all 20 at 8 villages' size, 14 of 20 at 32. There hunger deaths of the last century are 28 % too high
+in the valley and 22 % in the desert (limit 15); residents are within 2.3 %. Three changes were tried; the last, finer rows for homes in
+need, showed no benefit and goes out again. The gap shrinks with more rows (valley +19 % at 400, +5 % at 1,200, 20 seeds), which C2w's limits
+of time and memory do not allow. Seeds 151 to 300 were never looked at and stay for a later judgement. Places up to 400 homes are not
+joined and not touched by this. So building goes on with C3, and big cities are `approximate`. Needed from the human: nothing.

@@ -201,6 +201,7 @@ before the 150 that judge them.
 First judgement, 26 December (3f4f207, seeds 1 to 150): **both failed**. C1w 23 of 24 lines, valley hunger deaths at 32 villages +14.4 %
 (limit 10); C2w ten times the people up to 1.29 times the time. Judged anew on seeds 151 to 300 once rules that ask "did anybody" are asked by
 ward, with a line more: hunger deaths of the last century after 1,000 years within 15 %, 150 seeds a land (40 until 27 December: two equal models would then miss it in up to 46 % of runs; changed before any judgement).
+27 December, seeds 1 to 150 (0f8ef4a): **C2w met** (16.1 villages, 0.93 to 1.04 times, 0.67 MB); **C1w not met**, 34 of 40 lines, see `BLOCKERS.md` B8. Seeds 151 to 300 unused.
 
 | Gate | Passes when | Command | Cheat or luck, closed by |
 |---|---|---|---|

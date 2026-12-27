@@ -205,9 +205,10 @@ The human lifted the never-build list on 24 December 2026. This is milestone 2, 
 | 130 | Pace of the planet (`m7/pace` 0223f26, all green) | opus | high | **done.** E1 passes too by the agent's numbers: 1,000 settlements, 1,000 years in 443 s on GitHub's newer and 574 s on its older machine (600), 1,031 MB (2,000). W3 on the older machine 111 to 114 s: little reserve, bonds will add about 7 s |
 | 131 | M8 package 1, crafts born of need (`m8/crafts`, save version 12) | opus | high | running |
 | 132 | Living one life: people answer by their own situation (`m9/lifeview` b49eff2) | sonnet | medium | accepted: answers without a reason 0.6 % (limit 10), reasons call the answer in 82 %, before asking 62 % (aim 75); refusals 20 to 52 %, friends 83 %, strangers 24 %. The agent's numbers. Polish round running: how minors are named, poses, stories in the list |
-| 133 | Weighted homes: fine rows for homes in need, by a rule fixed beforehand (`m8/quarters` 0f8ef4a) | opus | high | rows in need stand for 7.2 homes, not the 4 to 7 expected; C2w still met; diagnosis on 150 known seeds running, 10 of 24 parts |
+| 133 | Weighted homes: diagnosis on 150 known seeds (`m8/quarters` 0f8ef4a) | opus | high | **C2w met, C1w not met** (34 of 40 lines) → B8, `approximate`; finer rows show no benefit and go out |
 | 134 | `m7/down` e766e4d: `m7/all` and `m7/light` joined, planet's light read from the new sky | opus | high | **green in all seven jobs**; base for trees, people and yards; open: planet slightly too green and blue, a rare frame of 1.7 s on the way down |
 | 135 | 1.3 after the review (`m6/both` 3e9d182): courting mend pushed, six more mends open | opus | high | red: `chronicle.rs` (one hunger's ending) and two viewer tests; counts before and after asked for, so that no test hides a loss; then 1.3.0 into `main` |
+| 136 | Weighted homes for good, then C3: nobody lost, nobody changed (`m8/quarters`) | opus | high | same agent as 133, running |
 
 On 26 December 2026 the human asked for more subagents, so the limit of five at once in `docs/SWARM.md` no longer binds; the
 machine does (4 cores): at most five that build and test, the rest read and design.
