@@ -54,6 +54,8 @@ const EVERGREEN: f32 = 2.0;
 const PICTURE: f32 = 3.0;
 const PICTURE_EVERGREEN: f32 = 4.0;
 const FRUIT: f32 = 5.0;
+const LITTER: f32 = 6.0;
+const CLUMP: f32 = 11.0;
 
 const LUMA: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 // Summer leaves, linear, in the order of `Species` in tree.rs: oak, beech, ash,
@@ -74,6 +76,9 @@ const PALE_BARK: vec3<f32> = vec3(0.30, 0.29, 0.26);
 const AUTUMN = array<vec3<f32>, 4>(
     vec3(0.36, 0.23, 0.020), vec3(0.30, 0.11, 0.014),
     vec3(0.17, 0.060, 0.016), vec3(0.14, 0.135, 0.026));
+// The way of a turning leaf: yellow first, brown at the last.
+const YELLOW: vec3<f32> = vec3(0.33, 0.27, 0.028);
+const BROWNED: vec3<f32> = vec3(0.13, 0.066, 0.020);
 const TWIG_COLOUR: vec3<f32> = vec3(0.085, 0.066, 0.052);
 const DEAD_LEAF: vec3<f32> = vec3(0.21, 0.10, 0.030);
 const BARK_FAR: vec3<f32> = vec3(0.070, 0.055, 0.042);
@@ -131,6 +136,17 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
         out.colour = vec4(colour.rgb, -1.0);
         return out;
     }
+    if kind == LITTER {
+        // Leaves on the ground, from autumn to spring; folded away otherwise.
+        let fallen = smoothstep(0.35, 0.9, season.autumn);
+        let lies = random < fallen * (0.55 + 0.45 * h.x);
+        out.world = select(origin, (model * vec4(local, 1.0)).xyz, lies);
+        out.data = vec2(CLUMP + LAYERS * kind, 0.8);
+        let shade = mix(YELLOW, BROWNED, clamp(random * 1.4 - 0.2 + season.bare * 0.5, 0.0, 1.0));
+        // The scan is multiplied by this over the lightness of a summer leaf.
+        out.colour = vec4(shade * (0.8 + 0.5 * h.y) / dot(SUMMER[0], LUMA), 1.0);
+        return out;
+    }
 
     let species = u32(colour.g + 0.5);
     let base = SUMMER[species];
@@ -149,15 +165,24 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
             let south = normalize((model * vec4(local, 1.0)).xz - origin.xz + vec2(0.001)).y;
             ahead = 0.8 * (branch(local) - 0.5) + 0.2 * south;
         }
-        let turned = clamp(season.autumn * 1.9 - h.z * 0.9 + (random - 0.5) * 0.5 + ahead, 0.0, 1.0)
+        // How far this leaf is on its way, so that one crown holds green,
+        // yellow and brown at once.
+        let stage = clamp(season.autumn * 1.25 - h.z * 0.7 + (random - 0.5) * 0.7 + ahead, 0.0, 1.0)
             * step(0.001, season.autumn);
         var pick = u32(fract(h.x * 13.7) * 3.999);
+        var yellow = YELLOW;
+        var last = BROWNED;
         // Northern leaves have their own colours: yellow birches, red scrub.
         if species >= BIRCH {
             pick = select(0u, 1u, species == DWARF_BIRCH || species == BILBERRY);
+            yellow = mix(YELLOW, AUTUMN[pick], 0.5);
+            last = AUTUMN[pick];
         }
-        target_colour = mix(target_colour, AUTUMN[pick] * (0.75 + 0.5 * h.y), turned);
-        strength = mix(0.7, 0.95, turned);
+        let shade = 0.75 + 0.5 * h.y;
+        target_colour = mix(target_colour, yellow * shade, smoothstep(0.08, 0.45, stage));
+        target_colour = mix(target_colour, AUTUMN[pick] * shade, smoothstep(0.45, 0.7, stage));
+        target_colour = mix(target_colour, last * shade, smoothstep(0.75, 1.0, stage));
+        strength = mix(0.7, 0.95, smoothstep(0.0, 0.35, stage));
         let own = (h.z - 0.5) * 0.5 * step(0.001, season.bare) * step(season.bare, 0.999);
         let dropped = season.bare + own;
         if pictured {
@@ -195,6 +220,10 @@ fn plant(local: vec3<f32>, model: mat4x4<f32>, uv: vec2<f32>, uv_b: vec2<f32>,
     if shed {
         layer = select(TWIGS, BROWN, brown);
         recolour.a = 0.0;
+        // Every other bare spray is folded away: a winter crown is open.
+        if !brown && fract(random * 7.7) < 0.5 {
+            out.world = origin;
+        }
     } else if kind == FRUIT && fract(random * 17.3) < season.blossom {
         layer = BLOSSOM;
         recolour.a = 0.0;
@@ -337,7 +366,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         light = found.colour.r;
         // The baked shade of each bough, turned further where it is high.
         let own = in.color.rgb * (0.76 + 0.48 * found.colour.b);
-        let warm = own * mix(vec3(0.82, 1.08, 1.0), vec3(1.3, 0.88, 0.7), found.colour.b);
+        let warm = own * mix(vec3(0.68, 1.2, 1.1), vec3(1.25, 0.74, 0.6),
+            smoothstep(0.25, 0.75, found.colour.b));
         colour = mix(select(BARK_FAR, PALE_BARK, in.color.a > 0.5),
                      mix(own, warm, season.autumn), leafy);
     } else if in.color.a < 0.0 {

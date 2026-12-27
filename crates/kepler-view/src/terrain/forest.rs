@@ -48,12 +48,14 @@ const SPACING_M: f32 = 17.0;
 /// No trees are planted beyond this from the village, metres.
 const REACH_M: f32 = 5_500.0;
 /// Length of one piece of hedge.
-const HEDGE_M: f32 = 7.2;
+const HEDGE_M: f32 = 6.2;
 /// Old stumps lie this close to where woodcutters work.
 const FELLING_M: f32 = 260.0;
 /// Where one level of detail gives way to the next, metres from the eye, with
 /// the width of the dithered change on either side.
 const CHANGES_M: [(f32, f32); LODS] = [(60.0, 4.0), (250.0, 9.0), (900.0, 25.0)];
+/// How far a length of hedge lies askew of the line, radians.
+const HEDGE_TURN: f32 = 0.2;
 /// How far a hedge strays from a straight line, and how far from the water the
 /// thickets of the bank reach beyond the first of them, metres.
 const HEDGE_WANDER_M: f32 = 1.4;
@@ -399,12 +401,22 @@ fn hedges(valley: &Valley, river: &[[f32; 2]], lanes: &Lanes) -> Vec<Tree> {
                     continue;
                 }
                 let kind = hash(cell.0, cell.1, 73);
+                // Mostly thorn, with a hazel or a young thorn grown out of the
+                // line here and there, so it never reads as one clipped wall.
                 let mut piece = tree(p, cell, pick(&[V::HedgeA, V::HedgeB], kind), 1.0);
                 // Thick and tall in one reach, laid low in the next.
                 piece.size =
-                    0.9 + 0.45 * noise(p, 31.0, 88) + 0.25 * (hash(cell.0, cell.1, 78) - 0.5);
-                piece.turn = field.angle + FRAC_PI_2 * side as f32;
+                    1.0 + 0.45 * noise(p, 31.0, 88) + 0.2 * (hash(cell.0, cell.1, 78) - 0.5);
+                piece.turn = field.angle
+                    + FRAC_PI_2 * side as f32
+                    + HEDGE_TURN * (hash(cell.0, cell.1, 77) - 0.5);
                 out.push(piece);
+                // A hazel or a young thorn grown up out of the line.
+                let grown = hash(cell.0, cell.1, 76);
+                if grown > 0.88 {
+                    let sort = pick(&[V::Hazel, V::Hawthorn], hash(cell.0, cell.1, 75));
+                    out.push(tree(p, cell, sort, 0.6 + 0.4 * hash(cell.0, cell.1, 80)));
+                }
                 if kind > 0.87 && lanes.clear(p, 5.0) {
                     let kinds = [V::OakA, V::Ash, V::OakC, V::OakB, V::PoplarB];
                     let standard = pick(&kinds, hash(cell.0, cell.1, 79));

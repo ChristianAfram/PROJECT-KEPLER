@@ -1,0 +1,14 @@
+tree_v2_oak5 --years 5 --month 6 --hour 12 --distance 9 --pitch 3 --at 159,-63 --quality high
+tree_v2_willow5 --years 5 --month 6 --hour 12 --distance 9 --pitch 3 --at 807,309 --quality high
+tree_v2_birch5 --years 5 --month 6 --hour 12 --distance 9 --pitch 3 --at 1232,224 --quality high
+tree_v2_poplar5 --years 5 --month 6 --hour 12 --distance 9 --pitch 3 --at 304,546 --quality high
+tree_v2_birch45 --years 5 --month 6 --hour 12 --distance 45 --pitch 8 --at 1232,224 --quality high
+tree_v2_birchoct --years 5 --month 10 --hour 15 --distance 35 --pitch 7 --at 1232,224 --quality high
+tree_v2_poplar45 --years 5 --month 6 --hour 12 --distance 45 --pitch 8 --at 304,546 --quality high
+tree_v2_poplaroct --years 5 --month 10 --hour 15 --distance 35 --pitch 7 --at 304,546 --quality high
+tree_v2_oak45 --years 5 --month 6 --hour 12 --distance 45 --pitch 8 --at 159,-63 --quality high
+tree_v2_oakoct --years 5 --month 10 --hour 15 --distance 35 --pitch 7 --at 159,-63 --quality high
+tree_v2_oakjan --years 5 --month 1 --hour 12 --distance 55 --pitch 7 --at 159,-63 --quality high
+tree_v2_woodjun --years 3 --month 6 --hour 10 --land woods --distance 40 --pitch 5 --at 120,160 --quality high
+tree_v2_snow --years 3 --month 6 --hour 10 --land snow --distance 60 --pitch 8 --at 150,150 --quality high
+tree_v2_desert --years 3 --month 6 --hour 10 --land desert --distance 60 --pitch 8 --at 150,150 --quality high

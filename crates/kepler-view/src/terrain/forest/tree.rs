@@ -33,6 +33,10 @@ pub const WOOD: f32 = 0.0;
 pub const BROADLEAF: f32 = 1.0;
 pub const EVERGREEN: f32 = 2.0;
 pub const FRUIT: f32 = 5.0;
+/// Fallen leaves under a broadleaf, shown in autumn and winter.
+pub const LITTER: f32 = 6.0;
+/// Patches of fallen leaves under one tree.
+const LITTER_PATCHES: usize = 16;
 
 /// Species, for the colour of the leaves (the palette is in `leaves.wesl`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +241,8 @@ pub struct Skeleton {
     pub far: Option<[(usize, f32); 2]>,
     /// Share of a card that its leaves cover, for the far picture.
     pub cover: f32,
+    /// Radius of the ground its leaves fall on, metres; 0 drops none.
+    pub litter: f32,
 }
 
 impl Skeleton {
@@ -338,50 +344,95 @@ fn lobes(rng: &mut Rng, c: &Crown) -> Vec<(Vec3, f32)> {
 }
 
 pub(super) fn crowned(rng: &mut Rng, c: &Crown, mut tree: Skeleton) -> Skeleton {
-    let lean = Vec3::new(rng.within(-0.5, 0.5), 0.0, rng.within(-0.5, 0.5));
+    // A birch or a poplar stands straighter than the rest.
+    let slant = match tree.species {
+        Species::Birch | Species::Aspen => 0.35,
+        _ => 1.0,
+    };
+    let lean = Vec3::new(rng.within(-1.0, 1.0), 0.0, rng.within(-1.0, 1.0)) * slant;
     let fork = Vec3::Y * c.height * c.base * 0.9 + lean;
     let foot = Vec3::Y * -0.4;
-    let trunk = curve(rng, foot, fork, lean * 0.3, 0.12, 6);
+    // An oak grows crooked, a poplar or a birch straight.
+    let crooked = if tree.species == Species::Oak {
+        2.2
+    } else {
+        1.0
+    };
+    let trunk = curve(rng, foot, fork, lean * 0.3, 0.12 * crooked, 6);
     tree.limbs.push(tapered(trunk, c.trunk, c.trunk * 0.72, 0));
     let lobes = lobes(rng, c);
     let middle = Vec3::Y * c.height * (c.base + (1.0 - c.base) * 0.45);
+    // Where each limb ends in twigs: the leaves grow there.
+    let mut tips: Vec<Vec<Vec3>> = Vec::new();
     for (n, &(centre, radius)) in lobes.iter().enumerate() {
         let start = fork - Vec3::Y * rng.within(0.0, c.height * 0.07);
         let lift = Vec3::Y * (centre - start).length() * rng.within(0.05, 0.22);
-        let limb = curve(rng, start, centre, lift, radius * 0.16, 5);
+        let limb = curve(rng, start, centre, lift, radius * 0.16 * crooked, 5);
         let thick = c.trunk * if n == 0 { 0.66 } else { rng.within(0.34, 0.5) };
+        let mut ends = Vec::new();
         for _ in 0..5 {
             let from = limb[1 + (rng.next() * 3.9) as usize];
-            let to = centre + rng.direction() * radius * rng.within(0.6, 0.95);
+            let to = centre + rng.direction() * radius * rng.within(0.7, 1.05);
             let lift = Vec3::Y * radius * 0.2;
-            let branch = curve(rng, from, to, lift, radius * 0.1, 3);
+            let branch = curve(rng, from, to, lift, radius * 0.1 * crooked, 3);
+            ends.push(to);
             for _ in 0..3 {
                 let from = branch[1 + (rng.next() * 2.9) as usize];
-                let to = from + (rng.direction() + Vec3::Y * 0.3) * radius * 0.4;
+                let to = from + (rng.direction() + Vec3::Y * 0.3) * radius * 0.45;
                 let twig = curve(rng, from, to, Vec3::ZERO, 0.06, 2);
                 tree.limbs.push(tapered(twig, thick * 0.1, 0.012, 3));
+                ends.push(to);
             }
             tree.limbs.push(tapered(branch, thick * 0.34, 0.025, 2));
         }
         tree.limbs.push(tapered(limb, thick, 0.04, 1));
+        tips.push(ends);
     }
     let weight: f32 = lobes.iter().map(|l| l.1 * l.1).sum();
-    for &(centre, radius) in &lobes {
+    for (&(centre, radius), ends) in lobes.iter().zip(&tips) {
         let share = (c.cards as f32 * radius * radius / weight) as usize;
         for _ in 0..share {
             let dir = rng.direction();
-            // Mostly near the surface of the lobe, some deep inside.
-            let deep = 1.0 - rng.next().powi(2) * 0.6;
-            let at = centre + dir * Vec3::new(1.0, c.flat, 1.0) * radius * deep * 0.95;
-            let from_middle = ((at - middle).length() / c.spread).min(1.0);
+            // Mostly in flat sprays round the ends of the twigs, with sky
+            // between one spray and the next; a few loose ones inside.
+            let at = if rng.next() < 0.8 {
+                let end = ends[((rng.next() * ends.len() as f32) as usize).min(ends.len() - 1)];
+                let near = dir * Vec3::new(1.0, 0.45 * c.flat, 1.0);
+                end + near * radius * 0.3 * rng.next()
+            } else {
+                centre + dir * Vec3::new(1.0, c.flat, 1.0) * radius * rng.within(0.2, 0.8)
+            };
+            // Bright where it stands out of the crown, dark within.
+            let outer = ((at - middle).length() / c.spread).min(1.0);
             let low = 0.5 + 0.5 * ((at.y - c.height * c.base) / (c.height * 0.4)).clamp(0.0, 1.0);
-            let light = (0.25 + 0.5 * from_middle * deep + 0.3 * dir.y.max(0.0)) * low + 0.22;
-            let size = c.leaf * rng.within(0.75, 1.2);
+            let light = (0.08 + 0.75 * outer * outer + 0.3 * dir.y.max(0.0)) * low + 0.2;
+            // Many small cards and a few large ones.
+            let size = c.leaf * (0.55 + 0.95 * rng.next().powi(2));
             let core = centre.lerp(middle, 0.35);
-            tree.cards.push(card(rng, at, core, size, light.min(1.05)));
+            tree.cards.push(card(rng, at, core, size, light.min(1.1)));
         }
     }
+    if tree.kind == BROADLEAF && c.cards > 0 {
+        tree.litter = c.spread;
+    }
     tree
+}
+
+/// Turn a share of the cards into short curtains that hang from their place.
+pub(super) fn hanging(rng: &mut Rng, tree: &mut Skeleton, share: f32, long: (f32, f32), half: f32) {
+    for card in &mut tree.cards {
+        if rng.next() >= share {
+            continue;
+        }
+        let at = card.foot + card.along * 0.5;
+        let out = Vec3::new(at.x, 0.0, at.z).normalize_or(Vec3::X);
+        let length = rng.within(long.0, long.1).min(at.y * 0.9);
+        card.foot = at + Vec3::Y * 0.3;
+        card.along = (out * 0.22 - Vec3::Y).normalize() * length;
+        let turned = Quat::from_rotation_y(rng.within(-0.8, 0.8)) * out.cross(Vec3::Y);
+        card.across = turned * half;
+        card.cup = out * 0.12;
+    }
 }
 
 /// A spruce or fir: one straight stem and whorls of drooping boughs.
@@ -470,7 +521,7 @@ pub(super) fn shrub(
     cards: usize,
     mut tree: Skeleton,
 ) -> Skeleton {
-    let clumps = if long > 0.0 { 11 } else { 6 };
+    let clumps = if long > 0.0 { 16 } else { 6 };
     for n in 0..clumps {
         let t = (n as f32 + rng.within(0.1, 0.9)) / clumps as f32;
         let a = n as f32 * 2.4;
@@ -479,7 +530,8 @@ pub(super) fn shrub(
             0.0,
             a.sin() * spread * if long > 0.0 { 0.25 } else { 0.55 },
         );
-        let tall = height * rng.within(0.55, 1.0);
+        let low = if long > 0.0 { 0.75 } else { 0.55 };
+        let tall = height * rng.within(low, 1.0);
         let centre = off + Vec3::Y * tall * 0.56;
         let radius = spread * rng.within(0.5, 0.68);
         let foot = Vec3::new(off.x * 0.6, -0.2, off.z * 0.4);
@@ -529,6 +581,7 @@ pub(super) fn bare(
         trunk_bark: layer::BARK,
         far: None,
         cover: 0.62,
+        litter: 0.0,
     }
 }
 
@@ -655,8 +708,8 @@ fn poplar(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
         base: 0.1,
         trunk: height * 0.022,
         lobes: 17,
-        cards: 1_100,
-        leaf: 0.95,
+        cards: 1_750,
+        leaf: 1.0,
         flat: 2.1,
     };
     let bark = Vec3::new(1.0, 0.98, 0.9);
@@ -694,17 +747,7 @@ fn willow(rng: &mut Rng, height: f32, spread: f32) -> Skeleton {
     let bark = Vec3::new(0.85, 0.8, 0.68);
     let tree = bare(Species::Willow, BROADLEAF, [layer::ASH; 2], bark, 0.0);
     let mut tree = crowned(rng, &c, tree);
-    for card in &mut tree.cards {
-        let at = card.foot + card.along * 0.5;
-        let out = Vec3::new(at.x, 0.0, at.z).normalize_or(Vec3::X);
-        let long = rng.within(1.1, 2.6).min(at.y * 0.9);
-        card.foot = at + Vec3::Y * 0.3;
-        card.along = (out * 0.22 - Vec3::Y).normalize() * long;
-        let side = out.cross(Vec3::Y);
-        let turned = Quat::from_rotation_y(rng.within(-0.8, 0.8)) * side;
-        card.across = turned * 0.36;
-        card.cup = out * 0.12;
-    }
+    hanging(rng, &mut tree, 1.0, (1.1, 2.6), 0.36);
     tree
 }
 
@@ -713,7 +756,9 @@ fn silver_birch(rng: &mut Rng, c: &Crown) -> Skeleton {
     let pale = Vec3::new(3.4, 3.6, 3.5);
     let mut tree = bare(Species::Birch, BROADLEAF, [layer::BEECH[1]; 2], pale, 0.02);
     tree.cover = 0.45;
-    crowned(rng, c, tree)
+    let mut tree = crowned(rng, c, tree);
+    hanging(rng, &mut tree, 0.6, (0.7, 1.6), 0.24);
+    tree
 }
 
 pub(super) fn conifer(species: Species, leaves: u8, bark: f32) -> Skeleton {
@@ -854,6 +899,37 @@ impl Wood {
         self.grid(first, columns, rows);
     }
 
+    /// Leaves lying about the foot of a tree, flat on the ground.
+    fn litter(&mut self, radius: f32) {
+        let mut rng = Rng::new(17);
+        for _ in 0..LITTER_PATCHES {
+            let first = self.positions.len() as u32;
+            let a = rng.within(0.0, TAU);
+            let out = radius * rng.next().sqrt() * 1.15;
+            let at = Vec3::new(a.cos() * out, rng.within(0.07, 0.12), a.sin() * out);
+            let half = rng.within(0.6, 1.3);
+            let turn = rng.within(0.0, TAU);
+            let x = Vec3::new(turn.cos(), 0.0, turn.sin()) * half;
+            let z = Vec3::new(-turn.sin(), 0.0, turn.cos()) * half;
+            let random = rng.next();
+            for (corner, uv) in [
+                (-x - z, [0.0, 0.0]),
+                (x - z, [1.0, 0.0]),
+                (-x + z, [0.0, 1.0]),
+                (x + z, [1.0, 1.0]),
+            ] {
+                self.vertex(
+                    at + corner,
+                    Vec3::Y,
+                    uv,
+                    [f32::from(layer::CLUMP_BROAD), LITTER + 0.9 * random],
+                    Vec4::new(1.0, 0.0, 0.0, 0.0),
+                );
+            }
+            self.grid(first, 2, 2);
+        }
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
@@ -971,6 +1047,9 @@ pub fn mesh(tree: &Skeleton, lod: usize) -> Wood {
             tree.clump()
         };
         out.card(tree, card, grow, layer, lod, card.droop > 0.0);
+    }
+    if near && tree.litter > 0.0 {
+        out.litter(tree.litter);
     }
     out
 }
