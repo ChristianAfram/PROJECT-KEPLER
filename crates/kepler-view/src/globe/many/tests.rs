@@ -165,9 +165,11 @@ fn the_page_tells_what_the_sim_holds() {
                     let rest: String = words.chars().skip(1).collect();
                     assert!(told.1.contains(&rest), "{} / {words}", told.1);
                 }
-                // One year after another since it began.
-                let years = (snapshot.tick - founding.tick) / YEAR + 1;
-                assert!(page.history.len() as i64 >= years - 1);
+                // One year after another since it began, until nobody was left.
+                let until = settlement.over.unwrap_or(snapshot.tick);
+                let years = (until - founding.tick) / YEAR + 1;
+                let told = page.history.len() as i64;
+                assert!(told >= years - 1, "{told} of {years} years of {id}");
             }
             None => assert!(page.why.is_none() && page.daughters.len() < 100),
         }
