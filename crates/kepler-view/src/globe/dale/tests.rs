@@ -141,6 +141,13 @@ fn world_the_river_meets_the_valleys_within_a_metre() {
                     site.id,
                     join.onward
                 );
+                let wide = rivers.iter().filter(|r| far(to, r) < 0.001);
+                let wide: Vec<f64> = wide.map(River::width_km).collect();
+                let (least, most) = wide
+                    .iter()
+                    .fold((f64::MAX, 0.0f64), |(l, m), w| (l.min(*w), m.max(*w)));
+                let leap = (most - least) * 1_000.0;
+                assert!(leap < 12.0, "{:?}: {leap} m wider at {to}", site.id);
             }
         }
     }
