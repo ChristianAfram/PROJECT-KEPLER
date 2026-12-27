@@ -10,9 +10,9 @@ use crate::tales::{
 };
 use crate::world::World;
 
-/// A story as it is told here, one sentence without a full stop: "In year 34 many of us
-/// went hungry; Ada Holm died of it; the rival god sent it; a village does well that
-/// shares its store by head".
+/// A story as it is told here, one sentence without a full stop: "Many of us went hungry
+/// in the village; Ada Holm died of it; it was the doing of the rival god; a village does
+/// well that shares its store by head; this was in year 34".
 pub fn told(world: &World, tale: &Tale) -> String {
     let Some(facts) = world.tales.as_ref().and_then(|t| t.facts(tale)) else {
         return "a story nobody remembers".into();
@@ -23,10 +23,9 @@ pub fn told(world: &World, tale: &Tale) -> String {
 /// The same of a telling by itself, as somebody knows it who was told no more.
 pub fn telling(world: &World, about: About, told: &Telling) -> String {
     let mut words = format!(
-        "{} {}, {}",
-        capitalise(when(told.when)),
-        scene(world, about, told.place),
-        what(about, told.number)
+        "{} {}",
+        capitalise(what(about, told.number)),
+        scene(world, about, told.place)
     );
     if let Some(hero) = told.hero {
         words += &format!("; {}", deed(about, &called(world, hero)));
@@ -38,6 +37,7 @@ pub fn telling(world: &World, about: About, told: &Telling) -> String {
         Moral::Nothing => {}
         lesson => words += &format!("; {}", moral(lesson)),
     }
+    words += &format!("; this was {}", when(told.when));
     words
 }
 

@@ -99,7 +99,9 @@ fn busiest(world: &World, me: PersonId, group: Option<Group>) -> Option<PersonId
         let told = |o: &&&Open| group.is_none() || Group::of(o.choice) == group;
         open.iter().filter(told).count()
     };
-    let others = evening.beside.iter().map(|m| m.id);
+    let others = super::words::those_shown(&evening)
+        .into_iter()
+        .map(|m| m.id);
     others.rev().max_by_key(count)
 }
 

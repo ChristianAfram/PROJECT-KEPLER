@@ -17,7 +17,7 @@ mod leaks;
 
 pub use became::{Became, Lasting, became, choices, reached};
 pub use known::{
-    Evening, Known, Larder, Met, Moment, Open, Relation, Remembered, Story, evening, known,
+    Evening, Known, Larder, Lately, Met, Moment, Open, Relation, Remembered, Story, evening, known,
     next_evening,
 };
 pub(crate) use known::{beside, free_at, tonight};

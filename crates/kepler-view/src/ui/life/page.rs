@@ -78,7 +78,7 @@ pub(super) fn roster(world: &World, who: PersonId) -> Vec<PersonId> {
     match life::evening(world) {
         Some(evening) => [who]
             .into_iter()
-            .chain(evening.beside.iter().map(|m| m.id))
+            .chain(words::those_shown(&evening).iter().map(|m| m.id))
             .collect(),
         None => Vec::new(),
     }
@@ -165,7 +165,7 @@ fn panel(world: &World, who: PersonId, life: &Life) -> Option<Panel> {
     let (name, about) = if open == who {
         ("You".into(), "What concerns nobody here".into())
     } else {
-        (met.name.clone(), words::about(met))
+        (met.name.clone(), words::about(world, met))
     };
     let mut panel = Panel {
         name,
@@ -278,13 +278,22 @@ pub(super) fn page(life: &Life, world: &World) -> Page {
         }
         Stage::Evening => {
             page.strip = Some(strip(world, who, true));
-            page.people = roster(world, who)
-                .into_iter()
-                .map(|p| {
+            let all = roster(world, who);
+            // Two of one name are told apart by their house.
+            let given = |p: PersonId| &world.person(p).given;
+            let shared = |p: PersonId| {
+                let same = |o: &PersonId| *o != p && *o != who && given(*o) == given(p);
+                all.iter().any(same)
+            };
+            page.people = all
+                .iter()
+                .map(|&p| {
                     let name = if p == who {
                         "You".into()
+                    } else if shared(p) {
+                        world.person(p).name()
                     } else {
-                        world.person(p).given.clone()
+                        given(p).clone()
                     };
                     (p, name)
                 })

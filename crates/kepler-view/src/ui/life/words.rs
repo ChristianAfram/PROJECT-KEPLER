@@ -5,7 +5,9 @@
 
 use kepler_sim::clock::{Date, HOUR, Season, Tick};
 use kepler_sim::events::{DeathReason, EventKind, Reason};
-use kepler_sim::life::{self, Choice, Evening, HeirBy, LIVED_FROM, Larder, Met, Open, Relation};
+use kepler_sim::life::{
+    self, Choice, Evening, HeirBy, LIVED_FROM, Larder, Lately, Met, Open, Relation,
+};
 use kepler_sim::narrate;
 use kepler_sim::people::{Occupation, Sex, Status};
 use kepler_sim::tales::{Slot, TaleId};
@@ -107,10 +109,26 @@ impl Names<'_> {
             Sex::Female => "her",
             Sex::Male => "him",
         };
+        let hers = if person.sex == Sex::Female {
+            "hers"
+        } else {
+            "his"
+        };
         match reason {
             Reason::Unmoved => {
-                format!("Nothing about the two of you tipped it: {herself} simply chose so.")
+                format!("Nothing about the two of you spoke for it: {herself} simply chose so.")
             }
+            Reason::Stranger => format!("{she} hardly knows you."),
+            Reason::LarderLow => format!("{} larder is low.", capital(her)),
+            Reason::LarderFull => format!("{she} has plenty, and so has the store."),
+            Reason::Gain => format!("It would do {them} good."),
+            Reason::TakesWork => format!("{} house has too little work as it is.", capital(her)),
+            Reason::Grief => format!("There has been a death in {her} house."),
+            Reason::Newborn => format!("There is a new child in {her} house."),
+            Reason::Helped => format!("Your house fed {hers} when it went short."),
+            Reason::TurnedThemAway => format!("Your house turned {hers} away."),
+            Reason::Old => format!("{she} is old, and set in {her} ways."),
+            Reason::Young => format!("{she} is young, and ready for something new."),
             Reason::Feud => format!("Your house and {her} house are at feud."),
             Reason::Likes => format!("{she} is fond of you."),
             Reason::Dislikes => format!("{she} does not care for you."),
@@ -279,7 +297,59 @@ pub fn age_and_trade(age: i32, occupation: Occupation) -> String {
 }
 
 /// What somebody is to the one who looks at them.
-pub fn about(met: &Met) -> String {
+/// Most that are shown beside whoever is lived in.
+pub const BESIDE: usize = 8;
+
+/// Those beside who matter most, in the order in which they stand: whom a word can
+/// be said to, then by what they are to whoever is lived in.
+pub(super) fn those_shown(evening: &Evening) -> Vec<&Met> {
+    let listens = |m: &Met| {
+        evening
+            .open
+            .iter()
+            .any(|o| o.to == Some(m.id) && Group::of(o.choice).is_some())
+    };
+    let rank = |m: &Met| match m.is {
+        Relation::Partner => 0,
+        Relation::Parent | Relation::Child | Relation::Sibling => 1,
+        Relation::Love => 2,
+        Relation::Friend => 3,
+        Relation::Grudge => 4,
+        Relation::Kin => 5,
+        Relation::Liked => 6,
+        Relation::Disliked => 7,
+        Relation::Known => 8,
+        Relation::Stranger => 9,
+    };
+    let mut most: Vec<(bool, u8, usize)> = evening
+        .beside
+        .iter()
+        .enumerate()
+        .map(|(at, m)| (!listens(m), rank(m), at))
+        .collect();
+    most.sort_unstable();
+    most.truncate(BESIDE);
+    most.sort_unstable_by_key(|m| m.2);
+    most.into_iter().map(|m| &evening.beside[m.2]).collect()
+}
+
+/// What is known of how somebody's house is placed, in one short line.
+fn lately(sex: Sex, lately: Lately) -> String {
+    let her = match sex {
+        Sex::Female => "her",
+        Sex::Male => "his",
+    };
+    let year = |t: Tick| Date::at(t).year;
+    match lately {
+        Lately::Fed(t) => format!("You fed {her} house in year {}", year(t)),
+        Lately::TurnedAway(t) => format!("You turned {her} house away in year {}", year(t)),
+        Lately::Mourning => format!("There has been a death in {her} house"),
+        Lately::Newborn => format!("There is a new child in {her} house"),
+        Lately::LarderLow => format!("{} larder is low", capital(her)),
+    }
+}
+
+pub fn about(world: &World, met: &Met) -> String {
     let is = match met.is {
         Relation::Partner => "married to you",
         Relation::Parent => "your parent",
@@ -303,6 +373,10 @@ pub fn about(met: &Met) -> String {
     }
     if met.in_need {
         line += ". Their house goes short";
+    }
+    if let Some(known) = met.lately {
+        line += "\n";
+        line += &lately(world.person(met.id).sex, known);
     }
     line
 }

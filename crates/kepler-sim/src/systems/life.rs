@@ -29,15 +29,18 @@
 
 use crate::clock::{DAY, HOUR, MONTH, Tick, YEAR};
 use crate::commands::Command;
+use crate::customs::Form;
 use crate::customs::Tradition;
-use crate::events::{EventKind, Reason, Refusal};
+use crate::events::{DeathReason, EventKind, Reason, Refusal};
 use crate::gods::God;
-use crate::ids::{EventId, PersonId};
+use crate::ids::{EventId, HouseholdId, PersonId};
+use crate::ledger::{Food, Money};
 use crate::life::{self, Choice, LIVED_FROM, Lives, Passing, Will};
-use crate::people::{Occupation, Person};
+use crate::people::{Occupation, Person, Status};
 use crate::systems::{System, customs, demography, migration, tales, works};
 use crate::ties::{TieKind, Trait};
-use crate::world::World;
+use crate::works::WorkKind;
+use crate::world::{StoreBand, World};
 
 /// How long somebody holds to what they decided before they ask themselves again.
 const AGAIN_AFTER: Tick = YEAR;
@@ -47,11 +50,15 @@ const ASKED_ALONG: usize = 4;
 const COMPANY_APART: Tick = MONTH;
 
 // How readily people agree with a stranger, permille.
-const TO_COURT: i32 = 300;
-const TO_TEACH: i32 = 400;
-const TO_PEACE: i32 = 350;
-const TO_A_WORD: i32 = 350;
-const TO_LEAVE: i32 = 200;
+const TO_COURT: i32 = 430;
+const TO_TEACH: i32 = 530;
+const TO_PEACE: i32 = 460;
+const TO_A_WORD: i32 = 500;
+const TO_LEAVE: i32 = 470;
+/// The odds are even where all that is weighed comes to this, and each point away
+/// from it counts so many times: luck decides only what is close.
+const EVEN: i32 = 500;
+const DECIDED: i32 = 3;
 /// What wholly loving or hating who asks adds or takes, and the least and most that all
 /// of it can come to.
 const FOR_TIES: i32 = 700;
@@ -72,6 +79,26 @@ const LOOKED_UP_TO: i32 = 200;
 const ASKED_AGAIN: i32 = -130;
 const LEAST_PATIENCE: i32 = -520;
 const REMEMBERS_ASKING: Tick = 3 * YEAR;
+
+// What somebody's own situation adds or takes, see `situation`.
+const STRANGER: i32 = -150;
+/// Days of food, the silver counted as what it would buy, under which a house is
+/// careful, and from which it has plenty.
+pub(crate) const LOW_DAYS: i64 = 60;
+const PLENTY_DAYS: i64 = 180;
+const LARDER_LOW: i32 = -250;
+const LARDER_FULL: i32 = 120;
+const GAIN: i32 = 220;
+const TAKES_WORK: i32 = -220;
+const GRIEF: i32 = -250;
+const NEWBORN: i32 = -180;
+const OWED: i32 = 320;
+const OLD_FROM: i32 = 55;
+const YOUNG_UNDER: i32 = 30;
+const OF_AGE: i32 = 160;
+/// How long a death weighs, and how long help and need are remembered.
+const MOURNING: Tick = YEAR;
+const REMEMBERED: Tick = 12 * YEAR;
 
 pub struct Life;
 
@@ -601,9 +628,38 @@ impl Weighed {
     }
 }
 
+/// All that they weigh when this one asks it.
+fn weighed_up(
+    world: &World,
+    asked: PersonId,
+    me: PersonId,
+    choice: Choice,
+) -> Result<Weighed, (Reason, Option<EventId>)> {
+    let mut w = weigh(world, asked, me, choice)?;
+    let (times, last) = asked_before(world, asked, me);
+    let patience = (times * ASKED_AGAIN).max(LEAST_PATIENCE);
+    w.when(true, Reason::AskedAgain, patience, last);
+    let tie = world.ties.as_ref().and_then(|t| t.get(asked, me));
+    let felt = tie.map_or(0, |t| t.warmth) * FOR_TIES / 1000;
+    let toward = if felt > 0 {
+        Reason::Likes
+    } else {
+        Reason::Dislikes
+    };
+    w.when(true, toward, felt, tie.map(|t| t.why));
+    w.when(tie.is_none(), Reason::Stranger, STRANGER, None);
+    situation(world, asked, me, choice, &mut w);
+    Ok(w)
+}
+
+/// The odds of a yes, permille.
+fn odds(leans: i32) -> i32 {
+    (EVEN + (leans - EVEN) * DECIDED).clamp(LEAST, MOST)
+}
+
 /// What somebody says to it, and why.
 fn answer(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Said {
-    let mut weighed = match weigh(world, asked, me, choice) {
+    let weighed = match weighed_up(world, asked, me, choice) {
         Ok(weighed) => weighed,
         Err((reason, cause)) => {
             return Said {
@@ -614,21 +670,11 @@ fn answer(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Said 
             };
         }
     };
-    let (times, last) = asked_before(world, asked, me);
-    let patience = (times * ASKED_AGAIN).max(LEAST_PATIENCE);
-    weighed.when(true, Reason::AskedAgain, patience, last);
     let tie = world.ties.as_ref().and_then(|t| t.get(asked, me));
     let felt = tie.map_or(0, |t| t.warmth) * FOR_TIES / 1000;
-    let toward = if felt > 0 {
-        Reason::Likes
-    } else {
-        Reason::Dislikes
-    };
-    weighed.when(true, toward, felt, tie.map(|t| t.why));
-
     let mut dice = world.dice(&format!("answer {asked} {choice}"));
     let luck = dice.below(1000) as i32;
-    let yes = |leans: i32| luck < leans.clamp(LEAST, MOST);
+    let yes = |leans: i32| luck < odds(leans);
     let says = yes(weighed.leans());
     let because = tie.filter(|_| says != yes(weighed.leans() - felt));
     let tipped = heaviest(&weighed, says, yes);
@@ -640,22 +686,202 @@ fn answer(world: &World, asked: PersonId, me: PersonId, choice: Choice) -> Said 
     }
 }
 
-/// What tipped it. Of the things that spoke for the answer that was given: the
-/// heaviest of those without which it would have been the other, or the heaviest
-/// of all where only several together did it. None where it would have been the
-/// same without any of them.
+/// What weighed most. Of the things that spoke for the answer that was given: the
+/// heaviest of those without which it would have been the other, or else the heaviest
+/// of all. None where nothing spoke for it.
 fn heaviest(weighed: &Weighed, says: bool, yes: impl Fn(i32) -> bool) -> Option<Term> {
     let spoke = |t: &&Term| (t.weight > 0) == says;
     let for_it = weighed.terms.iter().filter(spoke);
-    let together: i32 = for_it.clone().map(|t| t.weight).sum();
-    if yes(weighed.leans() - together) == says {
-        return None;
-    }
     let alone = for_it
         .clone()
         .filter(|t| yes(weighed.leans() - t.weight) != says);
     let pick = |t: &&Term| t.weight.abs();
     alone.max_by_key(pick).or(for_it.max_by_key(pick)).copied()
+}
+
+// ---- their own situation ---------------------------------------------------
+
+/// Days of food that a house has: what is in its pantry and what its silver would buy.
+pub(crate) fn days_of_food(world: &World, home: HouseholdId) -> i64 {
+    let need = world.household_need(home).max(1);
+    let silver = world.money.balance(Money::Purse(home));
+    let bought = silver * 1000 / world.economy.price.max(1);
+    (world.food.balance(Food::Pantry(home)) + bought) / need
+}
+
+/// The last death in this house within a year, and when.
+pub(crate) fn mourns(world: &World, home: HouseholdId) -> Option<(EventId, Tick)> {
+    let dead = world.people.iter().filter_map(|p| match p.status {
+        Status::Dead { at } if p.household == home && world.tick - at < MOURNING => {
+            Some((at, p.id))
+        }
+        _ => None,
+    });
+    let (at, who) = dead.max()?;
+    let mut log = world.events.history(who).iter().rev();
+    let died = log.find(|e| {
+        let kind = world.events.get(**e).map(|e| &e.kind);
+        matches!(kind, Some(EventKind::Died { .. }))
+    });
+    Some((*died?, at))
+}
+
+/// The youngest child under one in this house, by the event of their birth.
+pub(crate) fn newborn(world: &World, home: HouseholdId) -> Option<(EventId, Tick)> {
+    let members = world.household(home).members.iter();
+    let babies = members.map(|p| world.person(*p));
+    let babies = babies.filter(|p| p.age(world.tick) == 0);
+    let youngest = babies.max_by_key(|p| (p.born, p.id))?;
+    Some((youngest.origin, youngest.born))
+}
+
+/// The last time within twelve years that the house of `me` fed that of `other`, or
+/// turned it away: whether it fed, the event, and when.
+pub(crate) fn owed(world: &World, me: PersonId, other: PersonId) -> Option<(bool, EventId, Tick)> {
+    let (mine, theirs) = (world.person(me).household, world.person(other).household);
+    if mine == theirs {
+        return None;
+    }
+    let members = world.household(theirs).members.iter();
+    let last = members.filter_map(|p| {
+        let log = world.events.history(*p).iter().rev();
+        let log = log.filter_map(|e| world.events.get(*e));
+        let mut lately = log.take_while(|e| world.tick - e.tick < REMEMBERED);
+        lately.find_map(|e| {
+            let fed = match e.kind {
+                EventKind::FoodShared { .. } => true,
+                EventKind::FoodRefused => false,
+                _ => return None,
+            };
+            let by_us = e
+                .people
+                .first()
+                .is_some_and(|p| world.person(*p).household == mine);
+            (by_us && e.household == Some(theirs)).then_some((e.id, fed, e.tick))
+        })
+    });
+    let (event, fed, at) = last.max_by_key(|l| l.0)?;
+    Some((fed, event, at))
+}
+
+/// The last time within twelve years that this house went short.
+fn went_short(world: &World, who: PersonId) -> Option<EventId> {
+    let home = world.person(who).household;
+    let log = world.events.history(who).iter().rev();
+    let log = log.filter_map(|e| world.events.get(*e));
+    let mut lately = log.take_while(|e| world.tick - e.tick < REMEMBERED);
+    let short = lately
+        .find(|e| e.household == Some(home) && matches!(e.kind, EventKind::HouseholdShort { .. }));
+    short.map(|e| e.id)
+}
+
+/// A death of a child, or of anybody by fever, in this house within twelve years.
+fn lost_to_sickness(world: &World, home: HouseholdId) -> Option<EventId> {
+    let dead = world.people.iter().filter(|p| {
+        p.household == home
+            && matches!(p.status, Status::Dead { at } if world.tick - at < REMEMBERED)
+    });
+    let deaths = dead.filter_map(|p| {
+        let log = world.events.history(p.id).iter().rev();
+        let mut log = log.filter_map(|e| world.events.get(*e));
+        log.find_map(|e| match e.kind {
+            EventKind::Died { reason, age } => {
+                (age < LIVED_FROM || reason == DeathReason::Fever).then_some(e.id)
+            }
+            _ => None,
+        })
+    });
+    deaths.max()
+}
+
+/// Why a work would be to their good, if it would: it helps their trade where the
+/// village has lived through what the work is for, or their house has.
+fn gains_by(world: &World, asked: PersonId, work: WorkKind) -> Option<EventId> {
+    use Occupation as O;
+    let person = world.person(asked);
+    match work {
+        WorkKind::Healer => return lost_to_sickness(world, person.household),
+        WorkKind::Storehouse => return went_short(world, asked),
+        _ => {}
+    }
+    let helps = match work {
+        WorkKind::Channel | WorkKind::Mill => person.occupation == O::Farmer,
+        WorkKind::Smithy | WorkKind::Hall => person.occupation == O::Crafter,
+        WorkKind::Barn => matches!(person.occupation, O::Herder | O::Farmer),
+        WorkKind::Clearing => matches!(person.occupation, O::Farmer | O::Woodcutter),
+        WorkKind::Healer | WorkKind::Storehouse => false,
+    };
+    helps.then(|| works::lived_for(world, work)).flatten()
+}
+
+/// What their own house and life say to it, each from what is in the state.
+fn situation(world: &World, asked: PersonId, me: PersonId, choice: Choice, w: &mut Weighed) {
+    let person = world.person(asked);
+    let home = world.household(person.household);
+    let born = Some(person.origin);
+
+    // What costs food, silver or days, and what is a help to give.
+    let costs = matches!(
+        choice,
+        Choice::Court(_)
+            | Choice::Trade(_)
+            | Choice::SpeakForWork(_)
+            | Choice::SpeakForCustom(_)
+            | Choice::LeadOut
+    );
+    let helps = matches!(
+        choice,
+        Choice::Trade(_) | Choice::SpeakForWork(_) | Choice::SpeakForCustom(_)
+    );
+    let days = days_of_food(world, home.id);
+    let want = home.short.or(home.workless);
+    let why = want.or(Some(world.economy.price_event));
+    w.when(costs && days < LOW_DAYS, Reason::LarderLow, LARDER_LOW, why);
+    let plenty = days >= PLENTY_DAYS && world.economy.store_band == StoreBand::Ample;
+    let store = Some(world.economy.store_event);
+    w.when(helps && plenty, Reason::LarderFull, LARDER_FULL, store);
+
+    let gain = match choice {
+        Choice::SpeakForWork(work) => gains_by(world, asked, work),
+        Choice::SpeakForCustom(Form::PoorHelped | Form::ByHead) => went_short(world, asked),
+        Choice::Trade(trade) => {
+            demography::short_handed(world).and_then(|(t, why)| (t == trade).then_some(why))
+        }
+        _ => None,
+    };
+    w.when(gain.is_some(), Reason::Gain, GAIN, gain);
+    if let Choice::Trade(_) = choice {
+        let workless = home.workless;
+        w.when(workless.is_some(), Reason::TakesWork, TAKES_WORK, workless);
+    }
+
+    // Whatever takes evenings or days.
+    if costs {
+        let grief = mourns(world, home.id);
+        w.when(grief.is_some(), Reason::Grief, GRIEF, grief.map(|g| g.0));
+        let child = newborn(world, home.id);
+        w.when(
+            child.is_some(),
+            Reason::Newborn,
+            NEWBORN,
+            child.map(|c| c.0),
+        );
+    }
+
+    if let Some((fed, event, _)) = owed(world, me, asked) {
+        let (reason, weight) = if fed {
+            (Reason::Helped, OWED)
+        } else {
+            (Reason::TurnedThemAway, -OWED)
+        };
+        w.when(true, reason, weight, Some(event));
+    }
+
+    if matches!(choice, Choice::SpeakForCustom(_) | Choice::LeadOut) {
+        let age = person.age(world.tick);
+        w.when(age >= OLD_FROM, Reason::Old, -OF_AGE, born);
+        w.when(age < YOUNG_UNDER, Reason::Young, OF_AGE, born);
+    }
 }
 
 /// How often this was asked of them by this person lately, and the last time.
@@ -866,6 +1092,12 @@ mod tests {
             let mut world = village(years);
             let (me, _) = alone_with_a_story(&mut world);
             let beside = life::beside(&world, me, world.tick);
+            // A stranger hardly ever takes another's telling: let them be friends.
+            let now = world.tick;
+            let ties = world.ties.as_mut().expect("ties");
+            for other in &beside {
+                ties.add(*other, me, 500, EventId(0), now);
+            }
             let open = questions(&world, me, &beside).into_iter();
             let mut open = open.map(|q| q.choice);
             let Some(choice) = open.find(|c| {
@@ -951,16 +1183,18 @@ mod tests {
         // The heavier term spoke for yes and is not why it was no.
         let mixed = w(&[(Reason::Likes, 300), (Reason::AskedAgain, -260)]);
         assert_eq!(said(&mixed, 500), (false, Some(Reason::AskedAgain)));
-        // It would have been no anyway.
-        assert_eq!(said(&both, 900), (false, None));
+        // It would have been no anyway: the largest of what spoke for no.
+        assert_eq!(said(&both, 900), (false, Some(Reason::Feud)));
         // Only together: the heavier of the two.
         let each = w(&[(Reason::Proud, -100), (Reason::Dislikes, -120)]);
         assert_eq!(said(&each, 200), (false, Some(Reason::Dislikes)));
         assert_eq!(said(&each, 340), (false, Some(Reason::Dislikes)));
-        // Of yes: what carried it over, or nothing where it carried itself.
+        // Of yes the same: what carried it over, or else the largest.
         let warm = w(&[(Reason::Likes, 200)]);
         assert_eq!(said(&warm, 400), (true, Some(Reason::Likes)));
-        assert_eq!(said(&warm, 100), (true, None));
+        assert_eq!(said(&warm, 100), (true, Some(Reason::Likes)));
+        // Nothing where nothing spoke for it.
+        assert_eq!(said(&w(&[(Reason::Proud, -100)]), 100), (true, None));
     }
 
     #[test]
@@ -988,5 +1222,74 @@ mod tests {
             }
         }
         assert!(heard.len() > 2, "{heard:?}");
+    }
+
+    #[test]
+    fn over_two_hundred_asked_the_reason_named_is_the_one_that_counted() {
+        let sim = Sim::found_among(Homeland::Woods, 3, Tradition::Living, WithGods::On);
+        let mut sim = sim.with_ties(Bonds::On).with_myths(WithMyths::On);
+        sim.advance_years(10);
+        let world = sim.into_world();
+        let grown: Vec<PersonId> = world
+            .residents
+            .iter()
+            .copied()
+            .filter(|p| world.person(*p).age(world.tick) >= LIVED_FROM)
+            .collect();
+        let choices = [
+            Choice::Trade(Occupation::Crafter),
+            Choice::Forgive(grown[0]),
+            Choice::SpeakForWork(WorkKind::Mill),
+            Choice::SpeakForCustom(Form::Feast),
+            Choice::LeadOut,
+        ];
+        let (mut asked_of, mut unmoved, mut guessed) = (0, 0, 0);
+        for (n, me) in grown.iter().enumerate() {
+            for (m, asked) in grown.iter().enumerate().skip(n % 7).step_by(7) {
+                let choice = choices[(n + m) % choices.len()];
+                if world.person(*asked).household == world.person(*me).household {
+                    continue;
+                }
+                let Ok(weighed) = weighed_up(&world, *asked, *me, choice) else {
+                    continue;
+                };
+                let said = answer(&world, *asked, *me, choice);
+                let luck = world.dice(&format!("answer {asked} {choice}")).below(1000) as i32;
+                let yes = |leans: i32| luck < odds(leans);
+                assert_eq!(said.yes, yes(weighed.leans()));
+                let spoke: Vec<&Term> = weighed
+                    .terms
+                    .iter()
+                    .filter(|t| (t.weight > 0) == said.yes)
+                    .collect();
+                let flips: Vec<&&Term> = spoke
+                    .iter()
+                    .filter(|t| yes(weighed.leans() - t.weight) != said.yes)
+                    .collect();
+                let most = |of: &mut dyn Iterator<Item = &&Term>| of.map(|t| t.weight.abs()).max();
+                let named = spoke.iter().find(|t| t.reason == said.reason);
+                match named {
+                    None => {
+                        assert!(spoke.is_empty(), "{:?}", weighed.terms);
+                        assert_eq!(said.reason, Reason::Unmoved);
+                        unmoved += 1;
+                    }
+                    Some(named) => {
+                        let weight = Some(named.weight.abs());
+                        if flips.is_empty() {
+                            assert_eq!(weight, most(&mut spoke.iter()));
+                        } else {
+                            assert_eq!(weight, most(&mut flips.iter().copied()));
+                        }
+                    }
+                }
+                asked_of += 1;
+                guessed += usize::from(said.yes == (weighed.leans() >= EVEN));
+            }
+        }
+        println!("{asked_of} asked, {unmoved} unmoved, {guessed} guessed");
+        assert!(asked_of >= 200, "{asked_of}");
+        assert!(unmoved * 10 <= asked_of, "{unmoved} of {asked_of}");
+        assert!(guessed * 100 >= asked_of * 72, "{guessed} of {asked_of}");
     }
 }

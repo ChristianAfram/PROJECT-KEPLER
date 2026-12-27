@@ -13,6 +13,7 @@ use crate::ledger::{Food, Money};
 use crate::narrate::tests::every_kind;
 use crate::sim::Sim;
 use crate::systems::demography::kinship;
+use crate::systems::life::{LOW_DAYS, days_of_food};
 use crate::tales::{Crowd, Root, WithMyths};
 use crate::ties::{Bonds, Nature};
 
@@ -109,18 +110,29 @@ const HIDDEN: [Hidden; 15] = [
         ties.natures.iter_mut().for_each(|n| *n = Nature::default());
         true
     }),
+    // That a neighbour's larder is low is known; what is in it is not.
     ("the pantries and purses of others", |world, me| {
+        let mut changed = false;
         for home in elsewhere(world, me) {
+            let low = |world: &World| days_of_food(world, home) < LOW_DAYS;
+            let was = low(world);
             let grams = world.food.balance(Food::Pantry(home));
-            world
-                .food
-                .transfer(Food::Pantry(home), Food::Granary, grams / 2);
             let pence = world.money.balance(Money::Purse(home));
+            let (food, silver) = (grams / 10, pence / 10);
+            world.food.transfer(Food::Pantry(home), Food::Granary, food);
             world
                 .money
-                .transfer(Money::Purse(home), Money::Hinterland, pence / 2);
+                .transfer(Money::Purse(home), Money::Hinterland, silver);
+            if low(world) != was {
+                world.food.transfer(Food::Granary, Food::Pantry(home), food);
+                world
+                    .money
+                    .transfer(Money::Hinterland, Money::Purse(home), silver);
+            } else {
+                changed |= food + silver > 0;
+            }
         }
-        true
+        changed
     }),
     ("how hungry and how well others are", |world, me| {
         for p in world.people.iter_mut().filter(|p| p.id != me) {

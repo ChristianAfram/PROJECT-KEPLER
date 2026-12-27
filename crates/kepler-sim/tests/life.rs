@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use kepler_sim::clock::{DAY, HOUR, Tick, YEAR};
 use kepler_sim::customs::Form;
-use kepler_sim::events::{LeaveReason, Refusal};
+use kepler_sim::events::{LeaveReason, Reason, Refusal};
 use kepler_sim::gods::God;
 use kepler_sim::life::{self, Choice, Evening, Known, LIVED_FROM, Standing};
 use kepler_sim::save::{RealmArchive, TRUNK};
@@ -722,6 +722,8 @@ struct Line {
     tellers: i64,
     /// Asked and refused, by whether it was a friend, a stranger or anybody else.
     asked: [[usize; 2]; 3],
+    /// Of those answers, how many nothing spoke for.
+    unmoved: usize,
     lives: usize,
     ended: bool,
     wrong: Vec<String>,
@@ -761,7 +763,8 @@ fn line(mut sim: Sim, first: PersonId, way: Way) -> Line {
         evening_of(&mut sim, way, None);
         let world = sim.world();
         for e in after(world, before) {
-            if let EventKind::Answered { yes, .. } = e.kind {
+            if let EventKind::Answered { yes, reason, .. } = e.kind {
+                told.unmoved += usize::from(reason == Reason::Unmoved);
                 let [asked, me] = e.people[..] else {
                     panic!("two people");
                 };
@@ -844,6 +847,7 @@ fn s3_a_life_is_a_game() {
     let mut means = Vec::new();
     let mut asked = [[0; 2]; 3];
     let mut wrong = Vec::new();
+    let mut unmoved = 0;
     for (name, way) in WAYS {
         let lines = each((0..S3_LIVES).collect(), |n| {
             let sim = bases[n % bases.len()].clone();
@@ -878,6 +882,7 @@ fn s3_a_life_is_a_game() {
         let all: usize = here.iter().flatten().sum();
         println!("S3 {name}: {} of {all} refused", no);
         means.push((name, three, no, all, third));
+        unmoved += lines.iter().map(|l| l.unmoved).sum::<usize>();
         wrong.extend(lines.into_iter().flat_map(|l| l.wrong));
     }
     let agree = |of: [usize; 2]| of[0] as f64 / (of[0] + of[1]).max(1) as f64;
@@ -897,6 +902,9 @@ fn s3_a_life_is_a_game() {
         assert!(*third >= 8, "{name}: {third} lines reach a third life");
     }
     assert!(agree(asked[0]) >= 2.0 * agree(asked[1]), "{asked:?}");
+    let answers: usize = asked.iter().flatten().sum();
+    println!("S3 nothing spoke for {unmoved} of {answers} answers");
+    assert!(unmoved * 10 <= answers, "{unmoved} of {answers}");
 }
 
 // ---- S2 --------------------------------------------------------------------

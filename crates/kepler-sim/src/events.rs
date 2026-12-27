@@ -614,9 +614,29 @@ pub enum Find {
 /// is among the causes of the `Answered`, where there is one event to point at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
-    /// Nothing about them or between the two tipped it: the odds of asking anybody
-    /// for this, and luck.
+    /// Nothing about them or between the two spoke for it: the odds of asking anybody
+    /// for this, and luck. Rare.
     Unmoved,
+    /// The two have nothing to do with each other.
+    Stranger,
+    /// Their house has under two months of food, its silver counted.
+    LarderLow,
+    /// Their house and the village have plenty.
+    LarderFull,
+    /// It helps their trade, or a need that they lived through.
+    Gain,
+    /// It would take work from their house, which has too little.
+    TakesWork,
+    /// Somebody of their house died within the year.
+    Grief,
+    /// There is a child under one in their house.
+    Newborn,
+    /// The house of who asks fed theirs.
+    Helped,
+    /// The house of who asks turned theirs away.
+    TurnedThemAway,
+    Old,
+    Young,
     /// Their houses are at feud.
     Feud,
     Likes,

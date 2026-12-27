@@ -314,7 +314,7 @@ fn circle_of(timeline: &Timeline, who: PersonId) -> Option<Circle> {
     let home = world.household(person.household).plot;
     let home = home.and_then(|p| valley.homes.get(p as usize));
     let middle = stage::open_ground(valley, home.copied().unwrap_or(valley.square));
-    let others: Vec<PersonId> = evening.beside.iter().map(|m| m.id).collect();
+    let others: Vec<PersonId> = words::those_shown(&evening).iter().map(|m| m.id).collect();
     let ahead = ahead(world, valley.square, middle);
     Some(Circle {
         middle,

@@ -547,6 +547,14 @@ fn taught_by(event: &Event, drinks: Drinks) -> Option<Lived> {
     }
 }
 
+/// The latest of what was lived through that speaks for this work, if anything was.
+pub(super) fn lived_for(world: &World, kind: WorkKind) -> Option<EventId> {
+    let back = look_back(world);
+    let speaks = |l: &&(Lived, Tick, EventId)| reasons(kind).iter().any(|r| r.0 == l.0);
+    let latest = back.lived.iter().filter(speaks).max_by_key(|l| (l.1, l.2));
+    latest.map(|l| l.2)
+}
+
 /// The works people would listen to somebody about: a good part of what they need has
 /// been lived through. With the event that says most for each.
 pub(super) fn talked_of(world: &World) -> Vec<(WorkKind, EventId)> {

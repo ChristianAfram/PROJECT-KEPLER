@@ -58,6 +58,22 @@ pub struct Met {
     /// Whether their house goes short. Only of who is seen: one's own, and those one
     /// stands beside.
     pub in_need: bool,
+    /// What is known of how their house is placed, the thing that says most. Only of
+    /// those of another house that one stands beside.
+    pub lately: Option<Lately>,
+}
+
+/// Something a villager knows of a neighbour's house before asking them for anything.
+/// Of a larder only that it is low, never what is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lately {
+    /// One's own house fed theirs, then.
+    Fed(Tick),
+    /// One's own house turned theirs away, then.
+    TurnedAway(Tick),
+    Mourning,
+    Newborn,
+    LarderLow,
 }
 
 /// What somebody is to who sees them. Nothing of what they feel themselves.
@@ -371,7 +387,28 @@ fn met(world: &World, me: &Person, other: &Person, seen: bool) -> Met {
         is: relation(world, me, other),
         feud,
         in_need: seen && world.household(other.household).short.is_some(),
+        lately: lately(world, me, other).filter(|_| seen),
     }
+}
+
+fn lately(world: &World, me: &Person, other: &Person) -> Option<Lately> {
+    let home = other.household;
+    if home == me.household {
+        return None;
+    }
+    let owed = acts::owed(world, me.id, other.id).map(|(fed, _, at)| {
+        if fed {
+            Lately::Fed(at)
+        } else {
+            Lately::TurnedAway(at)
+        }
+    });
+    owed.or_else(|| acts::mourns(world, home).map(|_| Lately::Mourning))
+        .or_else(|| acts::newborn(world, home).map(|_| Lately::Newborn))
+        .or_else(|| {
+            let low = acts::days_of_food(world, home) < acts::LOW_DAYS;
+            low.then_some(Lately::LarderLow)
+        })
 }
 
 fn relation(world: &World, me: &Person, other: &Person) -> Relation {

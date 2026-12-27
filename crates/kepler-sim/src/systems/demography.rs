@@ -320,7 +320,7 @@ pub(super) fn crowded(world: &World, trade: Occupation) -> bool {
 }
 
 /// The living besides the fields that lacks hands most, with its last season.
-fn short_handed(world: &World) -> Option<(Occupation, EventId)> {
+pub(super) fn short_handed(world: &World) -> Option<(Occupation, EventId)> {
     let livings = world.homeland.profile().livings.iter();
     let mut found: Option<(f64, Occupation, EventId)> = None;
     for (living, stock) in livings.zip(&world.livings.stocks) {
