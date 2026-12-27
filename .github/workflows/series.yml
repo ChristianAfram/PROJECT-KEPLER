@@ -1,5 +1,6 @@
 # Many planets for many centuries, side by side. Starts when its list changes and at no
-# other time. The list holds the options of `kepler-cli cities` and the seeds.
+# other time. The list holds the seeds, and one or more lines with options of
+# `kepler-cli cities`: each seed lives by each of them.
 name: series
 on:
   push:
@@ -25,10 +26,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - id: list
         run: |
-          options=$(sed -n 's/^options //p' scripts/series.txt)
+          mapfile -t options < <(sed -n 's/^options //p' scripts/series.txt)
           seeds=$(sed -n 's/^seeds //p' scripts/series.txt)
-          [[ $options =~ ^[a-z0-9\ -]+$ && $seeds =~ ^[0-9\ ]+$ ]]
-          echo "options=$options" >> "$GITHUB_OUTPUT"
+          [[ $seeds =~ ^[0-9\ ]+$ && ${#options[@]} -gt 0 ]]
+          for one in "${options[@]}"; do [[ $one =~ ^[a-z0-9\ -]+$ ]]; done
+          echo "options=$(jq -cn '$ARGS.positional' --args -- "${options[@]}")" >> "$GITHUB_OUTPUT"
           echo "seeds=$(jq -cn '$ARGS.positional' --args $seeds)" >> "$GITHUB_OUTPUT"
       - run: cargo build --release -p kepler-cli
       - uses: actions/upload-artifact@v4
@@ -46,12 +48,13 @@ jobs:
       max-parallel: 5
       matrix:
         seed: ${{ fromJSON(needs.build.outputs.seeds) }}
+        options: ${{ fromJSON(needs.build.outputs.options) }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: kepler-cli
       - env:
-          OPTIONS: ${{ needs.build.outputs.options }}
+          OPTIONS: ${{ matrix.options }}
           SEED: ${{ matrix.seed }}
         run: |
           chmod +x kepler-cli
