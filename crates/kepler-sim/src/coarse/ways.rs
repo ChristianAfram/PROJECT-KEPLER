@@ -147,7 +147,18 @@ impl Counts {
     }
 
     fn drawn_to(&self, kind: CustomKind, held: &Custom) -> Option<(Form, c::Reasons)> {
-        let lived = || self.customs.memories.iter().filter(|m| m.tick > held.since);
+        let all = &self.customs.memories;
+        // Thanks for the gift that filled the store are the same good year, not another.
+        let year = |m: &Memory| m.tick.div_euclid(YEAR);
+        let refilled = |of: &Memory| {
+            let mut filled = all.iter().filter(|m| m.lesson == Lesson::Refilled);
+            filled.any(|m| year(m) == year(of))
+        };
+        let counts = |m: &&Memory| m.lesson != Lesson::Blessed || !refilled(m);
+        let lived = || {
+            let since = all.iter().filter(|m| m.tick > held.since);
+            since.filter(counts)
+        };
         let weight = |lesson: Lesson, reasons: c::Reasons| {
             let row = reasons.iter().find(|(l, _)| *l == lesson);
             row.map_or(0, |(_, weight)| *weight)

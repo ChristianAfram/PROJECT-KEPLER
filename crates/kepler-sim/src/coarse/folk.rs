@@ -573,6 +573,8 @@ impl Counts {
     fn leaving(&mut self, dice: &mut Dice, now: i32) -> bool {
         let mouths = self.need;
         let (mut hungry, mut workless) = (0, 0);
+        let dread = self.dread();
+        let mut fled = [false; 2];
         for h in 0..self.homes.len() {
             let home = &self.homes[h];
             if !home.short && !home.workless {
@@ -581,11 +583,17 @@ impl Counts {
             let fit: Vec<usize> = (0..home.souls.len())
                 .filter(|n| !home.souls[*n].weak)
                 .collect();
+            let dreads = dread.is_some_and(|(share, _)| dice.chance(share));
+            let sooner = |chance: f64| match dreads {
+                true => (chance * m::FLEES).min(1.0),
+                false => chance,
+            };
             if home.short
                 && home.short_days >= m::HUNGER_AFTER_DAYS
                 && home.may_travel(&fit, now)
-                && dice.chance(self.hunger_chance(home, mouths))
+                && dice.chance(sooner(self.hunger_chance(home, mouths)))
             {
+                fled[0] |= dreads;
                 hungry += self.depart(h, &fit, now);
                 continue;
             }
@@ -599,10 +607,12 @@ impl Counts {
                 .copied()
                 .filter(|n| home.may_go_alone(*n, now))
                 .collect();
-            if !lone.is_empty() && dice.chance(m::LONE_LEAVE) {
+            if !lone.is_empty() && dice.chance(sooner(m::LONE_LEAVE)) {
+                fled[1] |= dreads;
                 let goer = *dice.pick(&lone);
                 workless += self.depart(h, &[goer], now);
-            } else if home.may_travel(&fit, now) && dice.chance(m::IDLE_HOUSEHOLD_LEAVE) {
+            } else if home.may_travel(&fit, now) && dice.chance(sooner(m::IDLE_HOUSEHOLD_LEAVE)) {
+                fled[1] |= dreads;
                 workless += self.depart(h, &fit, now);
             }
         }
@@ -615,6 +625,9 @@ impl Counts {
                 let mut because = vec![self.market.band_event, self.market.haul];
                 if reason == LeaveReason::NoWork {
                     because.splice(0..0, self.market.dear);
+                }
+                if fled[usize::from(reason == LeaveReason::NoWork)] {
+                    because.extend(dread.map(|(_, deed)| deed));
                 }
                 let event = self.tell(Told::Left { heads, reason }, &because);
                 self.learn(lesson, event);
@@ -689,7 +702,9 @@ impl Counts {
         let draws = self.market.days_of_food > to_harvest && self.market.price <= BASE_PRICE;
         let plenty = if draws { m::ARRIVE_FOR_PLENTY } else { 0.0 };
         let pull = plenty + m::ARRIVE_FOR_WORK * self.idle_land();
-        if !dice.chance(pull * self.customs.welcome_percent() as f64 / 100.0) {
+        // Who hears that they live in dread of a god stays away.
+        let at_peace = 1.0 - self.dread().map_or(0.0, |(share, _)| share);
+        if !dice.chance(pull * self.customs.welcome_percent() as f64 / 100.0 * at_peace) {
             return false;
         }
         let reason = if dice.chance(plenty / pull) {
