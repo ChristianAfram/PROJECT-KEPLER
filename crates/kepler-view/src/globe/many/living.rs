@@ -93,6 +93,8 @@ pub struct Page {
     pub village: u32,
     pub why: Option<Why>,
     pub founders: u32,
+    /// The family first among them.
+    pub leaders: Option<String>,
     /// Grams and pence they took along.
     pub food_g: i64,
     pub money: i64,
@@ -103,6 +105,8 @@ pub struct Page {
     pub end: Vec<(Tick, String)>,
     /// People since it began, evenly spaced over the years.
     pub history: Vec<u32>,
+    /// When there were the most, and how many.
+    pub most: Option<(Tick, u32)>,
     /// What it was called before, and until when.
     pub once: Vec<(String, Tick)>,
     /// The great events of its past.
@@ -542,6 +546,9 @@ impl Living {
             village: id,
             why: founding.map(|f| f.why),
             founders: founding.map_or(0, |f| f.people().count() as u32),
+            leaders: founding
+                .and_then(|f| f.homes.first()?.people.first())
+                .map(|p| p.surname.to_string()),
             food_g: founding.map_or(0, |f| f.food()),
             money: founding.map_or(0, |f| f.money()),
             daughters: self
@@ -554,6 +561,7 @@ impl Living {
             causes: told,
             end: self.told(id, &end),
             history: news::curve(annals),
+            most: news::most(annals),
             once: once.collect(),
             great: news::remembered(&self.continent, SettlementId(id)),
             left: news::left(annals),

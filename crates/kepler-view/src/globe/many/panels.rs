@@ -552,8 +552,11 @@ pub fn heads_words(village: &Village) -> String {
 pub fn founding_words(page: &Page) -> Option<String> {
     let why = page.why?;
     Some(format!(
-        "{} left {}, with {:.1} t of food and {} pounds. From:",
+        "{}{} left {}, with {:.1} t of food and {} pounds. From:",
         many_of(page.founders.into(), "person", "people"),
+        page.leaders.as_ref().map_or(String::new(), |name| format!(
+            ", among them the family {name},"
+        )),
         why.because(),
         page.food_g as f64 / 1e6,
         thousands(page.money.max(0) as u64 / 100),
@@ -561,13 +564,19 @@ pub fn founding_words(page: &Page) -> Option<String> {
 }
 
 fn span_words(page: &Page, village: &Village, now: Tick) -> String {
-    let most = page.history.iter().max().copied().unwrap_or(0);
-    format!(
-        "Year {} to {}, at most {}",
+    let span = format!(
+        "Year {} to {}",
         year(village.founded),
-        year(village.over.unwrap_or(now)),
-        thousands(most.into())
-    )
+        year(village.over.unwrap_or(now))
+    );
+    match page.most {
+        Some((tick, most)) => format!(
+            "{span}, most of them in year {}: {}",
+            year(tick),
+            thousands(most.into())
+        ),
+        None => span,
+    }
 }
 
 fn heading(words: &str) -> impl Bundle {

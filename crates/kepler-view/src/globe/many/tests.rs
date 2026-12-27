@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use bevy::math::{DVec3, Vec2};
 use bevy::prelude::*;
 use kepler_sim::Command;
+use kepler_sim::annals::What;
 use kepler_sim::clock::{DAY, MONTH, YEAR};
 use kepler_sim::continent::Continent;
 use kepler_sim::homeland::Homeland;
@@ -382,10 +383,30 @@ fn names_people_and_news_are_those_of_the_annals() {
             page.history.iter().max() <= most.as_ref(),
             "nobody is made up"
         );
-        for (tick, _) in &page.great {
+        assert!(page.great.is_sorted_by_key(|g| g.0) && page.great.len() <= 6);
+        let fires = page.great.iter().filter(|g| g.1 == "A house burned down");
+        assert!(fires.count() <= 1, "{:?}", page.great);
+        let (worst, told): (Vec<_>, Vec<_>) = page
+            .great
+            .iter()
+            .partition(|g| g.1.starts_with("The worst "));
+        assert!(worst.len() <= 1);
+        for (tick, _) in told {
             let mut great = village.annals().great().iter();
             assert!(great.any(|g| g.tick == *tick));
         }
+        // What is kept of one kind only is not left out for more of another.
+        let kinds = village.annals().great().iter().map(|g| match g.what {
+            What::Hunger { .. } => " hunger",
+            What::Fever { .. } => " a fever",
+            _ => "",
+        });
+        for kind in kinds {
+            assert!(page.great.iter().any(|g| g.1.contains(kind)) || page.great.len() == 6);
+        }
+        let (tick, heads) = page.most.expect("they were counted");
+        assert_eq!(Some(heads), most);
+        assert!(tick <= snapshot.tick);
         let gone = !village.annals().left().is_empty();
         assert_eq!(page.left.is_some(), gone, "{:?}", page.left);
     }
@@ -560,4 +581,29 @@ fn many_file(worlds: &Worlds) -> std::path::PathBuf {
         assert!(since.elapsed() < Duration::from_secs(120), "no file");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_page_tells_of_the_years_that_cost_the_most() {
+    let (living, _) = grown();
+    let mut told = 0;
+    for village in living.continent.villages() {
+        let page = living.page(village.id.0).expect("a page");
+        let Some((tick, words)) = page.great.iter().find(|g| g.1.starts_with("The worst ")) else {
+            continue;
+        };
+        told += 1;
+        let number = |w: &str| w.trim_matches(',').parse::<u32>().ok();
+        let numbers: Vec<u32> = words.split(' ').filter_map(number).collect();
+        let (lost, before) = (numbers[numbers.len() - 2], numbers[numbers.len() - 1]);
+        let counts: Vec<(i64, u32)> = village.annals().people().collect();
+        let at = counts.iter().position(|c| c.0 * YEAR - 1 == *tick);
+        let at = at.expect("a year that was counted");
+        assert_eq!(counts[at - 1].1, before, "{words}");
+        assert!(
+            before - counts[at].1 >= lost && lost * 10 >= before,
+            "{words}"
+        );
+    }
+    assert!(told > 0, "nobody had a bad year in 150");
 }
