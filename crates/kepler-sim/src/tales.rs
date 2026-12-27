@@ -137,6 +137,17 @@ pub enum Named {
     House(HouseholdId),
 }
 
+/// Who or what a story says was behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Doer {
+    God(God),
+    /// A house whom people bear a grudge, or somebody great who is dead.
+    Somebody(Hero),
+    Luck,
+    /// Those it happened to, by what they did or left undone.
+    Ourselves,
+}
+
 /// How many it happened to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Crowd {
@@ -158,7 +169,18 @@ impl Crowd {
         }
     }
 
-    /// The next larger one. No story ever makes it fewer.
+    /// The next smaller one.
+    pub fn fewer(self) -> Option<Self> {
+        match self {
+            Self::One => None,
+            Self::Few => Some(Self::One),
+            Self::Many => Some(Self::Few),
+            Self::Most => Some(Self::Many),
+            Self::All => Some(Self::Most),
+        }
+    }
+
+    /// The next larger one.
     pub fn more(self) -> Option<Self> {
         match self {
             Self::One => Some(Self::Few),
@@ -209,8 +231,8 @@ pub enum Moral {
 /// A story as it is told: six slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Telling {
-    /// The god who is said to be behind it, or nobody.
-    pub doer: Option<God>,
+    /// Who is said to be behind it, or nobody.
+    pub doer: Option<Doer>,
     pub hero: Option<Hero>,
     pub number: Crowd,
     pub when: When,
@@ -219,6 +241,23 @@ pub struct Telling {
 }
 
 impl Telling {
+    /// The god who is said to be behind it, if it was one.
+    pub fn god(&self) -> Option<God> {
+        match self.doer {
+            Some(Doer::God(god)) => Some(god),
+            _ => None,
+        }
+    }
+
+    /// Everybody who has a name in it.
+    pub fn names(&self) -> impl Iterator<Item = Hero> {
+        let blamed = match self.doer {
+            Some(Doer::Somebody(who)) => Some(who),
+            _ => None,
+        };
+        [self.hero, blamed].into_iter().flatten()
+    }
+
     /// This one with one slot as `other` has it.
     pub fn with(self, slot: Slot, other: &Self) -> Self {
         let mut new = self;
@@ -336,6 +375,8 @@ pub struct Held {
     /// The `TaleTaught`, `TeachingSplit` or `TeachingRenewed` that keeps it a
     /// teaching.
     pub taught: Option<EventId>,
+    /// How many the like of it befell when it last happened here, and that event.
+    pub like: Option<(Crowd, EventId)>,
 }
 
 /// What each person knows, a bit for each seat, from the first who knows anything to
@@ -483,7 +524,7 @@ impl Tales {
         let event = |e: EventId| e.index() < world.events.len();
         let person = |p: PersonId| p.index() < world.people.len();
         let named = |t: &Telling| {
-            t.hero.is_none_or(|h| match h.who {
+            t.names().all(|h| match h.who {
                 _ if h.land != here => self.names.contains_key(&h),
                 Named::Person(p) => person(p),
                 Named::House(h) => h.index() < world.households.len(),
@@ -514,6 +555,7 @@ impl Tales {
                     .iter()
                     .all(|t| (0..=world.tick).contains(t))
                 && h.taught.is_none_or(event)
+                && h.like.is_none_or(|l| event(l.1))
         });
         let facts = self.facts.values();
         made && held
@@ -595,7 +637,7 @@ mod tests {
         };
         let mut other = told;
         assert_eq!(told.differs(&other).count(), 0);
-        other.doer = Some(God::Rival);
+        other.doer = Some(Doer::God(God::Rival));
         other.when = When::LongAgo;
         assert!(told.differs(&other).eq([Slot::Doer, Slot::When]));
         let halfway = told.with(Slot::Doer, &other);
@@ -627,13 +669,13 @@ mod tests {
     }
 
     #[test]
-    fn a_number_only_grows() {
+    fn numbers_go_up_and_down_a_step_at_a_time() {
         assert_eq!(Crowd::of(1, 200), Crowd::One);
         assert_eq!(Crowd::of(20, 200), Crowd::Few);
         assert_eq!(Crowd::of(200, 200), Crowd::All);
         let mut number = Crowd::One;
         while let Some(more) = number.more() {
-            assert!(more > number);
+            assert!(more > number && more.fewer() == Some(number));
             number = more;
         }
         assert_eq!(number, Crowd::All);

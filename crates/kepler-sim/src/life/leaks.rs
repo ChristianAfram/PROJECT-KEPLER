@@ -13,7 +13,7 @@ use crate::ledger::{Food, Money};
 use crate::narrate::tests::every_kind;
 use crate::sim::Sim;
 use crate::systems::demography::kinship;
-use crate::tales::{Crowd, Root, WithMyths};
+use crate::tales::{Crowd, Doer, Root, WithMyths};
 use crate::ties::{Bonds, Nature};
 
 /// Somebody's evening after some years, in a village with feuds, faith and hunger.
@@ -166,7 +166,7 @@ const HIDDEN: [Hidden; 15] = [
             facts.root = Root::MadeUp;
             facts.at = here;
             facts.truly = facts.truly.map_or(Some(God::Rival), |_| None);
-            facts.first.doer = facts.truly;
+            facts.first.doer = facts.truly.map(Doer::God);
             facts.first.number = Crowd::One;
         }
         !tales.facts.is_empty()

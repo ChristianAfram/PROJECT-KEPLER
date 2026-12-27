@@ -516,7 +516,7 @@ fn fame(world: &World, gods: &Gods, wants: &mut Vec<Want>) {
         let Some(facts) = tales.facts(tale) else {
             continue;
         };
-        let wanted = tale.telling.doer != Some(God::Rival) && facts.truly.is_some();
+        let wanted = tale.telling.god() != Some(God::Rival) && facts.truly.is_some();
         let good = leaves(facts.about) == Feeling::Trust;
         let known = tales.knowing(held.seat);
         if !wanted || !good || known * WELL_KNOWN < world.residents.len() {

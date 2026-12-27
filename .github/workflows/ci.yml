@@ -73,6 +73,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p kepler-sim --test life s3_a_life_is_a_game -- --nocapture
 
+  # The stories of ten realms with their numbers. Goes when they are as they shall be.
+  stories:
+    if: github.ref == 'refs/heads/m9/one'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [seeds_1_to_5, seeds_6_to_10, y3_]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p kepler-sim --test myth -- --nocapture ${{ matrix.which }}
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 90

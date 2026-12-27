@@ -3,18 +3,20 @@
 
 use std::collections::BTreeMap;
 
-use super::before_all;
+use super::{before_all, leaves};
 use crate::clock::{Date, Tick, YEAR};
-use crate::customs::{CustomKind, Lesson};
+use crate::customs::{CustomKind, Form, Lesson};
 use crate::events::EventKind;
-use crate::gods::God;
-use crate::ids::{EventId, PersonId};
+use crate::gods::{BELIEVES, Feeling, God};
+use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::{HouseholdStatus, Status};
 use crate::systems::customs::{leaning, speaks_for};
 use crate::tales::{
-    About, Held, Hero, Moral, Named, Scene, Slot, Spot, Tale, Tales, Telling, When,
+    About, Crowd, Doer, Facts, Held, Hero, Moral, Named, Scene, Slot, Spot, Tale, Tales, Telling,
+    When,
 };
-use crate::works::Stage;
+use crate::ties::TieKind;
+use crate::works::{Stage, Work, WorkKind};
 use crate::world::World;
 
 /// From this age on somebody remembers whom they knew as a child.
@@ -55,10 +57,10 @@ pub fn possible(world: &World, tales: &Tales, held: &Held) -> Vec<Way> {
             because,
         });
     };
-    if let Some((god, why)) = power_here(world)
-        && now.doer != Some(god)
+    if let Some((doer, why)) = behind_it(world, facts.about, &now)
+        && now.doer != Some(doer)
     {
-        let doer = Some(god);
+        let doer = Some(doer);
         way(Slot::Doer, Telling { doer, ..now }, vec![why]);
     }
     if let Some(last) = unknown_since(world, now.hero, facts.tick)
@@ -69,15 +71,13 @@ pub fn possible(world: &World, tales: &Tales, held: &Held) -> Vec<Way> {
         let because = [why].into_iter().chain(last).collect();
         way(Slot::Hero, Telling { hero, ..now }, because);
     }
-    if let Some(number) = now.number.more()
-        && let Some(teller) = teller(world, tales, held, facts.tick)
-    {
-        way(Slot::Number, Telling { number, ..now }, vec![teller]);
+    if let Some((number, why)) = as_many(world, tales, held, facts) {
+        way(Slot::Number, Telling { number, ..now }, vec![why]);
     }
     if let Some((when, last)) = longer_ago(world, now.when, facts.tick) {
         way(Slot::When, Telling { when, ..now }, vec![last]);
     }
-    if let Some((spot, why)) = told_there(world, tale) {
+    if let Some((spot, why)) = told_there(world, facts.about, tale) {
         let place = Scene {
             land: world.homeland,
             spot,
@@ -108,9 +108,9 @@ pub(super) fn by_one(world: &World, tales: &Tales, held: &Held, who: PersonId) -
         });
     };
     if let Some((god, why)) = own_god(world, who)
-        && now.doer != Some(god)
+        && now.god() != Some(god)
     {
-        let doer = Some(god);
+        let doer = Some(Doer::God(god));
         way(
             Slot::Doer,
             Telling { doer, ..now },
@@ -132,7 +132,7 @@ pub(super) fn by_one(world: &World, tales: &Tales, held: &Held, who: PersonId) -
     if let Some((when, last)) = longer_ago(world, now.when, facts.tick) {
         way(Slot::When, Telling { when, ..now }, vec![last]);
     }
-    if let Some((spot, why)) = told_there(world, tale) {
+    if let Some((spot, why)) = told_there(world, facts.about, tale) {
         let place = Scene {
             land: world.homeland,
             spot,
@@ -165,16 +165,28 @@ fn own_god(world: &World, who: PersonId) -> Option<(God, Option<EventId>)> {
 fn dead_parent(world: &World, who: PersonId, when: When) -> Option<(PersonId, EventId)> {
     let who = world.person(who);
     let parents = [who.mother, who.father].into_iter().flatten();
-    let there = parents.filter(|p| {
-        let person = world.person(*p);
-        let born = Date::at(person.born).year as i32;
-        person.is_dead() && !matches!(when, When::Year(year) if born > year)
-    });
+    let there = parents.filter(|p| world.person(*p).is_dead() && !was_born_later(world, *p, when));
     let elder = there.min_by_key(|p| (world.person(*p).born, *p))?;
     Some((elder, *world.events.history(elder).last()?))
 }
 
+fn was_born_later(world: &World, who: PersonId, when: When) -> bool {
+    let born = Date::at(world.person(who).born).year as i32;
+    matches!(when, When::Year(year) if born > year)
+}
+
 // ---- doer ------------------------------------------------------------------
+
+/// Share of the village, percent, from which on it holds something of its own.
+const HOLDS: usize = 33;
+/// What a grudge counts for, against one who believes: people speak of it more.
+const GRUDGES: usize = 3;
+/// What each work is worth to the name of who thought of it.
+const A_WORK: usize = 20;
+/// How sure those are of themselves who live by what the story teaches, and how much
+/// of a bad conscience the others have.
+const EARNED: usize = 45;
+const AT_FAULT: usize = 45;
 
 /// The god the village holds most to, if a third of it does and clearly more than
 /// to the other, and the event that last told of it.
@@ -184,9 +196,115 @@ pub fn power_here(world: &World) -> Option<(God, EventId)> {
     let [you, rival] = God::ALL.map(|g| gods.believers(g));
     let god = if you > rival { God::You } else { God::Rival };
     let (most, other) = (you.max(rival), you.min(rival));
-    let clear = most * 3 >= heads && most > other + heads / 10;
+    let clear = most * 100 >= heads * HOLDS && most > other + heads / 10;
     let standing = gods.of(god);
     (clear && standing.lost.is_none()).then_some((god, standing.told.2))
+}
+
+/// Who or what people here would say was behind it, and what makes them say so: of a
+/// good thing whom they trust, of a bad one whom they fear or bear a grudge, and
+/// besides somebody great who is dead, luck or themselves. What weighs most, in
+/// percent of the village; the first of equals.
+pub fn behind_it(world: &World, about: About, told: &Telling) -> Option<(Doer, EventId)> {
+    let feeling = leaves(about);
+    let all = gods_behind(world, feeling)
+        .into_iter()
+        .chain(grudge(world, feeling))
+        .chain(great_dead(world, feeling, told))
+        .chain(themselves(world, feeling, told.lesson));
+    let most = all.reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    Some((most.1, most.2))
+}
+
+type Weighed = (usize, Doer, EventId);
+
+/// The god whom most here trust or fear, or luck if most hold to none.
+fn gods_behind(world: &World, feeling: Feeling) -> Option<Weighed> {
+    let gods = world.gods.as_ref()?;
+    let heads = world.residents.len().max(1);
+    let share = |god: God| {
+        let faith = world.residents.iter().filter_map(|p| gods.faith(*p, god));
+        faith.filter(|f| f.of(feeling) >= BELIEVES).count() * 100 / heads
+    };
+    let known = God::ALL.into_iter().filter(|g| gods.of(*g).lost.is_none());
+    let shares = known.map(|g| (share(g), g));
+    let most = shares.reduce(|a, b| if b.0 > a.0 { b } else { a });
+    if let Some((share, god)) = most.filter(|m| m.0 >= HOLDS) {
+        return Some((share, Doer::God(god), gods.of(god).told.2));
+    }
+    // What last moved the village in its faith.
+    let last = God::ALL.map(|g| gods.of(g).told.2).into_iter().max()?;
+    let doubt = 100 - most.map_or(0, |m| m.0);
+    Some((doubt / 2, Doer::Luck, last))
+}
+
+/// The house in the village that most bear a grudge, with the worst of them.
+fn grudge(world: &World, feeling: Feeling) -> Option<Weighed> {
+    if feeling == Feeling::Trust {
+        return None;
+    }
+    let ties = world.ties.as_ref()?;
+    let here = |p: PersonId| world.person(p).is_resident();
+    let mut against: BTreeMap<HouseholdId, (usize, i32, EventId)> = BTreeMap::new();
+    let grudges = ties.all().iter().filter(|t| t.kind == TieKind::Grudge);
+    for tie in grudges.filter(|t| here(t.from) && here(t.to)) {
+        let home = world.person(tie.to).household;
+        let all = against.entry(home).or_insert((0, tie.warmth, tie.why));
+        all.0 += 1;
+        if tie.warmth < all.1 {
+            (all.1, all.2) = (tie.warmth, tie.why);
+        }
+    }
+    let all = against.into_iter();
+    let (home, (grudges, _, why)) = all.reduce(|a, b| if b.1.0 > a.1.0 { b } else { a })?;
+    let who = Doer::Somebody(Hero {
+        land: world.homeland,
+        who: Named::House(home),
+    });
+    let share = grudges * GRUDGES * 100 / world.residents.len().max(1);
+    Some((share, who, why))
+}
+
+/// Somebody dead who thought of most of what stands here, or of most of what fell, if
+/// they could have been there by what the story says, and it does not name them already.
+fn great_dead(world: &World, feeling: Feeling, told: &Telling) -> Option<Weighed> {
+    let mut works: BTreeMap<PersonId, (usize, EventId)> = BTreeMap::new();
+    for work in &world.works.built {
+        let counts = match feeling {
+            Feeling::Trust => work.stage == Stage::Standing,
+            Feeling::Fear => work.stage == Stage::Ruined,
+        };
+        if let Some(who) = work.champion.filter(|_| counts) {
+            works.entry(who).or_insert((0, work.event)).0 += 1;
+        }
+    }
+    let land = world.homeland;
+    let who = |p: PersonId| Hero {
+        land,
+        who: Named::Person(p),
+    };
+    let could = works.into_iter().filter(|(p, _)| {
+        world.person(*p).is_dead()
+            && told.hero != Some(who(*p))
+            && !was_born_later(world, *p, told.when)
+    });
+    let (dead, (works, event)) = could.reduce(|a, b| if b.1.0 > a.1.0 { b } else { a })?;
+    Some((works * A_WORK, Doer::Somebody(who(dead)), event))
+}
+
+/// The people themselves, if they do as the story teaches and it was good, or have
+/// left off doing so and it was bad.
+fn themselves(world: &World, feeling: Feeling, lesson: Moral) -> Option<Weighed> {
+    let Moral::Keep(form) = lesson else {
+        return None;
+    };
+    let custom = world.customs.get(form.kind());
+    let weight = match feeling {
+        Feeling::Trust if custom.form == form => EARNED,
+        Feeling::Fear if custom.form != form && custom.since > 0 => AT_FAULT,
+        _ => return None,
+    };
+    Some((weight, Doer::Ourselves, custom.event))
 }
 
 // ---- hero ------------------------------------------------------------------
@@ -269,6 +387,37 @@ pub(super) fn great_name(
 
 // ---- number and when -------------------------------------------------------
 
+/// How many it befell, as those tell it who were not there. If the like of it has
+/// happened since, as many as then, for that is what they have seen. Else fewer if it
+/// has a name in it, for then it is the story of that one, and more if it has none.
+fn as_many(world: &World, tales: &Tales, held: &Held, facts: &Facts) -> Option<(Crowd, EventId)> {
+    let now = tales.get(held.tale)?.telling;
+    let everybody_saw = matches!(
+        facts.about,
+        About::Founding
+            | About::Raised(_)
+            | About::Lost(_)
+            | About::ShrineRaised(_)
+            | About::ShrineLost(_)
+            | About::Way(_)
+    );
+    let lately = |e: &EventId| {
+        let event = world.events.get(*e);
+        event.is_some_and(|e| world.tick - e.tick < HEARD_OF)
+    };
+    let like = held.like.filter(|l| !everybody_saw && lately(&l.1));
+    if let Some((number, event)) = like {
+        return (number != now.number).then_some((number, event));
+    }
+    let number = match now.hero {
+        Some(_) => now.number.fewer(),
+        None => now.number.more(),
+    };
+    // A day that everybody saw was never that of one alone.
+    let number = number.filter(|n| *n != Crowd::One || !everybody_saw)?;
+    Some((number, teller(world, tales, held, facts.tick)?))
+}
+
 /// The oldest of those who know the story and were not there, by what brought them
 /// into the world or into the village.
 fn teller(world: &World, tales: &Tales, held: &Held, tick: Tick) -> Option<EventId> {
@@ -301,44 +450,68 @@ fn longer_ago(world: &World, now: When, tick: Tick) -> Option<(When, EventId)> {
 
 // ---- place -----------------------------------------------------------------
 
-/// Where people here point to when they tell it: a story from elsewhere to the like
-/// of its place in their own village; their own of a work to its ruin, and one with a
-/// god in it, if it was not about a work, to the shrine of that god.
-fn told_there(world: &World, tale: &Tale) -> Option<(Spot, Vec<EventId>)> {
+/// Where people here point to when they tell it. Of a work to its ruin, and else, the
+/// first there is: a ruin that such a trouble could have left, the shrine of the god who
+/// was behind it, the work that has to do with it, and where people come together.
+/// A story from elsewhere first moves to the like of its place in their own village.
+fn told_there(world: &World, about: About, tale: &Tale) -> Option<(Spot, Vec<EventId>)> {
     let place = tale.telling.place;
-    let works = world.works.built.iter();
+    let works = || world.works.built.iter();
+    let standing = |kind| works().find(|w| w.kind == kind && w.stands());
+    let fallen = |kind| works().find(|w| w.kind == kind && w.stage == Stage::Ruined);
     let shrines = world.gods.iter().flat_map(|g| &g.shrines);
     let mut shrines = shrines.filter(|s| s.stands());
     if place.land != world.homeland {
-        let mut there = |spot| match spot {
+        let of = |work: Option<&Work>| work.map(|w| (place.spot, vec![w.event]));
+        return match place.spot {
             Spot::Village | Spot::Houses | Spot::Store | Spot::Fields | Spot::River => {
-                Some((spot, Vec::new()))
+                Some((place.spot, Vec::new()))
             }
-            Spot::Work(kind) => works
-                .clone()
-                .find(|w| w.kind == kind && w.stands())
-                .map(|w| (spot, vec![w.event])),
-            Spot::Ruin(kind) => works
-                .clone()
-                .find(|w| w.kind == kind && w.stage == Stage::Ruined)
-                .map(|w| (spot, vec![w.event])),
-            Spot::Shrine => shrines.next().map(|s| (spot, vec![s.event])),
+            Spot::Work(kind) => of(standing(kind)),
+            Spot::Ruin(kind) => of(fallen(kind)),
+            Spot::Shrine => shrines.next().map(|s| (place.spot, vec![s.event])),
         };
-        return there(place.spot);
     }
-    match place.spot {
-        Spot::Ruin(_) | Spot::Shrine => None,
-        Spot::Work(kind) => {
-            let mut lost = works.filter(|w| w.stage == Stage::Ruined);
-            let ruin = lost.find(|w| w.kind == kind)?;
-            Some((Spot::Ruin(kind), vec![ruin.event]))
+    let (left, concerned): (&[WorkKind], &[WorkKind]) = match about {
+        About::Raised(kind) | About::Lost(kind) => {
+            let ruin = fallen(kind).filter(|_| standing(kind).is_none())?;
+            let spot = Spot::Ruin(kind);
+            return (spot != place.spot).then(|| (spot, vec![ruin.event]));
         }
-        Spot::Village | Spot::Houses | Spot::Store | Spot::Fields | Spot::River => {
-            let doer = tale.telling.doer?;
-            let shrine = shrines.find(|s| s.god == doer)?;
-            Some((Spot::Shrine, vec![shrine.event]))
-        }
-    }
+        About::ShrineRaised(_) | About::ShrineLost(_) => return None,
+        About::Hunger => (
+            &[WorkKind::Storehouse, WorkKind::Mill, WorkKind::Channel],
+            &[WorkKind::Storehouse, WorkKind::Barn],
+        ),
+        About::Fever => (&[WorkKind::Healer], &[WorkKind::Healer]),
+        About::Fire => (&WorkKind::ALL, &[]),
+        About::Leaving => (&[WorkKind::Hall, WorkKind::Smithy], &[WorkKind::Hall]),
+        About::Gift => (&[], &[WorkKind::Storehouse]),
+        About::Founding | About::Newcomers | About::Way(_) => (&[], &[WorkKind::Hall]),
+    };
+    let ruin = left.iter().find_map(|kind| fallen(*kind));
+    let ruin = ruin.map(|w| (Spot::Ruin(w.kind), w.event));
+    let shrine = || {
+        let god = tale.telling.god()?;
+        let shrine = shrines.find(|s| s.god == god)?;
+        Some((Spot::Shrine, shrine.event))
+    };
+    let work = || {
+        let work = concerned.iter().find_map(|kind| standing(*kind))?;
+        Some((Spot::Work(work.kind), work.event))
+    };
+    let meeting = || {
+        let rest = world.customs.get(CustomKind::Rest);
+        let spot = match rest.form {
+            Form::Feast => Spot::Store,
+            Form::Fireside => Spot::Houses,
+            Form::MiddayRest => Spot::River,
+            _ => Spot::Village,
+        };
+        (spot, rest.event)
+    };
+    let (spot, why) = ruin.or_else(shrine).or_else(work).unwrap_or_else(meeting);
+    (spot != place.spot).then(|| (spot, vec![why]))
 }
 
 // ---- lesson ----------------------------------------------------------------

@@ -7,7 +7,10 @@
 //!   few forget. A story is told less once it is [`FRESH`] old, unless it is taught or
 //!   the like of it has happened since. Which of the stories somebody knows is a bit
 //!   each. A story that the last who knew it took with them is gone.
-//! - Changing, in `change`. What the village is today says what a story can become;
+//! - Changing, in `change`. What the village is today says what a story can become:
+//!   whom it fears, thanks and bears a grudge says who was behind it, where it meets
+//!   and what lies in ruins says where it was, and the last time the like of it
+//!   happened how many it befell. Of several the one that weighs most;
 //!   dice say only whether it does, one slot at a time and at most once in 10 years.
 //!   A teaching changes a tenth as often.
 //! - Two stories of one kind may run together.
@@ -41,7 +44,7 @@
 mod change;
 mod news;
 
-pub use change::{lesson_here, possible, power_here};
+pub use change::{behind_it, lesson_here, possible, power_here};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -55,7 +58,7 @@ use crate::ids::{EventId, HouseholdId, PersonId};
 use crate::people::Status;
 use crate::systems::System;
 use crate::tales::{
-    About, Crowd, Facts, Held, Hero, Known, MOST_HELD, Moral, Root, Scene, Slot, Spot, Tale,
+    About, Crowd, Doer, Facts, Held, Hero, Known, MOST_HELD, Moral, Root, Scene, Slot, Spot, Tale,
     TaleId, Tales, Telling, When,
 };
 use crate::ties;
@@ -195,7 +198,7 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) {
     let mut chances = [[0_u32; 3]; MOST_HELD];
     for held in &tales.held {
         let seat = usize::from(held.seat);
-        let holy = held.taught.is_some() || doer(tales, held).is_some();
+        let holy = held.taught.is_some() || god_in(tales, held).is_some();
         let forgets = match heads[seat] as usize {
             0..=LAST_FEW => 0,
             _ if holy => HOLY_FORGOTTEN,
@@ -234,8 +237,8 @@ fn tell_at_home(world: &mut World, tales: &mut Tales) {
     }
 }
 
-fn doer(tales: &Tales, held: &Held) -> Option<God> {
-    tales.get(held.tale)?.telling.doer
+fn god_in(tales: &Tales, held: &Held) -> Option<God> {
+    tales.get(held.tale)?.telling.god()
 }
 
 /// Nobody tells the story in this seat any more, because of what is named, and of
@@ -403,6 +406,7 @@ fn begin(world: &mut World, tales: &mut Tales, seat: u8, tale: Tale, knowing: &[
         changed: world.tick,
         fresh: world.tick,
         taught: None,
+        like: None,
     });
     for p in knowing {
         tales.known.learn(*p, seat);
@@ -425,8 +429,12 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
         let about = tale.and_then(|t| Some(tales.facts(t)?.about));
         // Whoever does as they were shown is told why.
         let lived_by = is_lived_by(world, tales, &tales.held[at]);
-        if lived_by || news.iter().any(|new| Some(new.about) == about) {
+        let like = news.iter().find(|new| Some(new.about) == about);
+        if lived_by || like.is_some() {
             tales.held[at].fresh = now;
+        }
+        if let Some(like) = like {
+            tales.held[at].like = Some((like.number, like.at));
         }
     }
     news.retain(|new| {
@@ -446,7 +454,7 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
     let (lesson, taught_by) = change::first_lesson(world, new.about, new.at);
     let year = crate::clock::Date::at(new.tick).year;
     let telling = Telling {
-        doer: new.credited.map(|c| c.0),
+        doer: new.credited.map(|c| Doer::God(c.0)),
         hero: new.hero.map(|(who, _)| Hero { land, who }),
         number: new.number,
         when: When::Year(year as i32),
@@ -468,7 +476,7 @@ fn tell_of(world: &mut World, tales: &mut Tales, mut news: Vec<news::Happening>)
         about: new.about,
         at: world.here(new.at),
         tick: new.tick,
-        truly: who_did(world, new.at, telling.doer),
+        truly: who_did(world, new.at, telling.god()),
         first: telling,
     };
     let event = world.emit(EventKind::TaleBorn { tale }, &causes);
@@ -570,7 +578,7 @@ fn find(world: &mut World, tales: &mut Tales) {
         about: read_as,
         at: world.here(work.event),
         tick: work.since,
-        truly: who_did(world, work.event, telling.doer),
+        truly: who_did(world, work.event, telling.god()),
         first: telling,
     };
     let tale = next_id(world, tales);
@@ -613,7 +621,7 @@ fn explain(world: &mut World, tales: &mut Tales) {
     let power = change::power_here(world);
     let name = change::great_name(world, tales, None);
     let telling = Telling {
-        doer: power.map(|p| p.0),
+        doer: power.map(|p| Doer::God(p.0)),
         hero: name.map(|n| n.0),
         number: Crowd::Many,
         when: When::LongAgo,
@@ -670,7 +678,7 @@ fn teach(world: &mut World, tales: &mut Tales) {
             continue;
         };
         // At the shrine of the god in it, if that one stands.
-        let of_doer = shrines.iter().find(|s| Some(s.0) == tale.telling.doer);
+        let of_doer = shrines.iter().find(|s| Some(s.0) == tale.telling.god());
         let shrine = of_doer.or(shrines.first()).map(|s| s.1);
         // Why people live as they do is taught by living so.
         let lived_by = is_lived_by(world, tales, &held);
@@ -755,7 +763,7 @@ impl<'a> Keepers<'a> {
             .flat_map(|t| t.held.iter().map(move |h| (t, h)))
         {
             let tale = tales.get(held.tale);
-            let of_god = tale.and_then(|t| Some((t.telling.doer?, leaves(tales.facts(t)?.about))));
+            let of_god = tale.and_then(|t| Some((t.telling.god()?, leaves(tales.facts(t)?.about))));
             if let Some(of) = of_god {
                 *seats.entry(of).or_default() |= 1 << held.seat;
             }
@@ -824,7 +832,7 @@ pub(crate) fn carried(world: &World, by: &[PersonId], set_out: Tick) -> Option<C
         tale = tales.get(nth)?;
     }
     let facts = *tales.facts(tale)?;
-    let heroes = [tale.telling.hero, facts.first.hero].into_iter().flatten();
+    let heroes = tale.telling.names().chain(facts.first.names());
     let named = |h: Hero| (h, crate::narrate::hero_name(world, tales, h));
     Some(Carried {
         from: world.homeland,
@@ -964,7 +972,7 @@ pub(super) fn retell_as(
 fn dreamt(facts: &Facts, now: &Telling, god: God, slot: Slot) -> Telling {
     match slot {
         Slot::Doer => Telling {
-            doer: facts.truly.map(|_| god),
+            doer: facts.truly.map(|_| Doer::God(god)),
             ..*now
         },
         _ => now.with(slot, &facts.first),
@@ -1038,11 +1046,12 @@ mod tests {
 
     use super::*;
     use crate::customs::{Custom, Form, Lesson, Memory, Tradition};
-    use crate::gods::WithGods;
+    use crate::events::Far;
+    use crate::gods::{Faith, WithGods};
     use crate::life::Choice;
     use crate::sim::Sim;
     use crate::tales::{Named, WithMyths};
-    use crate::ties::Bonds;
+    use crate::ties::{Bonds, TieKind};
     use crate::works::{Idea, WHOLE, Work};
 
     fn world(years: i64) -> World {
@@ -1315,6 +1324,59 @@ mod tests {
             place(&there),
             Some((Spot::Ruin(WorkKind::Mill), vec![event]))
         );
+    }
+
+    /// The same hunger in villages that differ in one thing each.
+    #[test]
+    fn whom_people_blame_depends_on_the_village() {
+        let mut plain = world(0);
+        told(&mut plain, About::Hunger, Moral::Keep(Form::PoorHelped));
+        let everybody = plain.residents.clone();
+        let blamed = |world: &World, about| {
+            let tales = world.tales.as_ref().unwrap();
+            let told = tales.get(tales.held[0].tale).unwrap().telling;
+            behind_it(world, about, &told).map(|b| b.0)
+        };
+        let gods = plain.gods.as_mut().unwrap();
+        let why = Far {
+            land: Homeland::Valley,
+            event: EventId(0),
+        };
+        let nothing = Faith::new(0, 0, why);
+        let afraid = Faith::new(0, 900, why);
+        gods.faith
+            .extend(everybody.iter().map(|p| (*p, [nothing; 2])));
+        assert_eq!(blamed(&plain, About::Hunger), Some(Doer::Luck));
+
+        let mut godly = plain.clone();
+        let gods = godly.gods.as_mut().unwrap();
+        gods.faith
+            .extend(everybody.iter().map(|p| (*p, [nothing, afraid])));
+        let rival = Some(Doer::God(God::Rival));
+        assert_eq!(blamed(&godly, About::Hunger), rival);
+        assert_ne!(blamed(&godly, About::Gift), rival, "nobody trusts it");
+
+        // They fed their poor once.
+        let mut ashamed = plain.clone();
+        ashamed.customs.held[CustomKind::Sharing as usize].since = 1;
+        let gods = ashamed.gods.as_mut().unwrap();
+        let some = everybody.iter().take(everybody.len() / 4);
+        gods.faith.extend(some.map(|p| (*p, [nothing, afraid])));
+        assert_eq!(blamed(&ashamed, About::Hunger), Some(Doer::Ourselves));
+
+        let mut angry = plain.clone();
+        let hated = everybody[0];
+        let home = angry.person(hated).household;
+        let ties = angry.ties.as_mut().unwrap();
+        for p in &everybody[everybody.len() / 2..] {
+            ties.add(*p, hated, -1000, EventId(0), 0);
+            ties.name(*p, hated, TieKind::Grudge, EventId(0), 0);
+        }
+        let who = Hero {
+            land: Homeland::Valley,
+            who: Named::House(home),
+        };
+        assert_eq!(blamed(&angry, About::Hunger), Some(Doer::Somebody(who)));
     }
 
     /// The least of many tries, so that a busy machine does not count.

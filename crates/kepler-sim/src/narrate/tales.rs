@@ -3,10 +3,12 @@
 
 use super::{capitalise, one_work, place, title};
 use crate::events::{Event, EventKind, Find};
-use crate::gods::God;
+use crate::gods::{Feeling, God};
+use crate::homeland::Homeland;
+use crate::systems::tales::leaves;
 use crate::tales::{
-    About, Crowd, Facts, Hero, Moral, Named, Root, Scene, Slot, Spot, Tale, TaleId, Tales, Telling,
-    When,
+    About, Crowd, Doer, Facts, Hero, Moral, Named, Root, Scene, Slot, Spot, Tale, TaleId, Tales,
+    Telling, When,
 };
 use crate::world::World;
 
@@ -31,8 +33,8 @@ pub fn telling(world: &World, about: About, told: &Telling) -> String {
     if let Some(hero) = told.hero {
         words += &format!("; {}", deed(about, &called(world, hero)));
     }
-    if let Some(god) = told.doer {
-        words += &format!("; it was {}", behind(god));
+    if let Some(doer) = told.doer {
+        words += &format!("; {}", behind(world, about, told.place.land, doer));
     }
     match told.lesson {
         Moral::Nothing => {}
@@ -41,11 +43,21 @@ pub fn telling(world: &World, about: About, told: &Telling) -> String {
     words
 }
 
-/// What a god did, as those who tell it say. The reader is the player.
-fn behind(god: God) -> &'static str {
-    match god {
-        God::You => "your doing",
-        God::Rival => "the doing of the rival god",
+/// Whose doing it was, as those who tell it say. The reader is the player.
+fn behind(world: &World, about: About, land: Homeland, doer: Doer) -> String {
+    let good = leaves(about) == Feeling::Trust;
+    let (we, our) = match land == world.homeland {
+        true => ("we", "our"),
+        false => ("they", "their"),
+    };
+    match doer {
+        Doer::God(God::You) => "it was your doing".into(),
+        Doer::God(God::Rival) => "it was the doing of the rival god".into(),
+        Doer::Somebody(who) => format!("it was the doing of {}", called(world, who)),
+        Doer::Luck if good => "it was nothing but luck".into(),
+        Doer::Luck => "it was nothing but bad luck".into(),
+        Doer::Ourselves if good => format!("{we} had earned it"),
+        Doer::Ourselves => format!("it was {our} own fault"),
     }
 }
 
@@ -98,7 +110,13 @@ fn what(about: About, heads: Crowd) -> String {
         About::Fire => format!("{who} lost a home to fire"),
         About::Gift => format!("{who} were given what no neighbour had"),
         About::Newcomers => {
-            let who = who.trim_end_matches(" of us");
+            let who = match heads {
+                Crowd::One => "somebody",
+                Crowd::Few => "a few",
+                Crowd::Many => "many",
+                Crowd::Most => "half as many as we were",
+                Crowd::All => "as many as we were",
+            };
             format!("{who} came from far away to live with us")
         }
         About::Leaving => format!("{who} left and did not turn round"),
@@ -172,7 +190,13 @@ fn subject(about: About) -> String {
 /// What one slot says, to follow "is now".
 fn value(world: &World, about: About, told: &Telling, slot: Slot) -> String {
     match slot {
-        Slot::Doer => told.doer.map_or("nobody", title).into(),
+        Slot::Doer => match told.doer {
+            None => "nobody".into(),
+            Some(Doer::God(god)) => title(god).into(),
+            Some(Doer::Somebody(who)) => called(world, who),
+            Some(Doer::Luck) => "nothing but luck".into(),
+            Some(Doer::Ourselves) => "the village itself".into(),
+        },
         Slot::Hero => told.hero.map_or("nobody".into(), |h| called(world, h)),
         Slot::Number => number(told.number).trim_end_matches(" of us").into(),
         Slot::When => when(told.when),

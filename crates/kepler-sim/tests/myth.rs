@@ -13,17 +13,18 @@ use std::ops::RangeInclusive;
 use kepler_sim::clock::{Date, YEAR};
 use kepler_sim::customs::{CustomKind, Form};
 use kepler_sim::events::Refusal;
-use kepler_sim::gods::God;
+use kepler_sim::gods::{Feeling, God};
 use kepler_sim::life::Choice;
 use kepler_sim::save::{Archive, RealmArchive, TRUNK};
 use kepler_sim::systems::customs::speaks_for;
-use kepler_sim::systems::tales::{BETWEEN_CHANGES, lesson_here, power_here};
+use kepler_sim::systems::tales::{BETWEEN_CHANGES, behind_it, leaves, lesson_here};
 use kepler_sim::tales::{
-    About, Facts, Held, Moral, Named, Root, Slot, Spot, Tale, TaleId, When, descent,
+    About, Doer, Facts, Held, Moral, Named, Root, Slot, Spot, Tale, TaleId, When, descent,
 };
+use kepler_sim::ties::TieKind;
 use kepler_sim::{
-    Bonds, Command, EventId, EventKind, Homeland, PersonId, Realm, Roads, Sim, Tradition, WithGods,
-    WithMyths, World,
+    Bonds, Command, Event, EventId, EventKind, Homeland, HouseholdId, PersonId, Realm, Roads, Sim,
+    Tradition, WithGods, WithMyths, World,
 };
 use players::Player;
 
@@ -220,6 +221,8 @@ fn a_dream_puts_a_story_right_where_people_listen_to_the_dreamer() {
 // ---- Y1 and Y2, over four lands and their road ------------------------------
 
 const YEARS: i64 = 600;
+/// From this age on stories may not all end alike.
+const OLD: i64 = 200 * YEAR;
 const PLAYERS: [Player; 3] = [Player::Kind, Player::Cruel, Player::Absent];
 
 /// What was counted in one world, or in all of them.
@@ -248,6 +251,10 @@ struct Counted {
     /// Finds, and those read wrongly.
     finds: usize,
     misread: usize,
+    /// Tellings held at year ends of what was more than 200 years ago, and what they
+    /// have in the slots of which most could end alike.
+    old: usize,
+    ends: BTreeMap<(Slot, String), usize>,
     wrong: Vec<String>,
 }
 
@@ -266,12 +273,16 @@ impl Counted {
         self.taught += other.taught;
         self.finds += other.finds;
         self.misread += other.misread;
+        self.old += other.old;
         self.wrong.extend(other.wrong);
         for (about, n) in other.about {
             *self.about.entry(about).or_default() += n;
         }
         for (slot, n) in other.changes {
             *self.changes.entry(slot).or_default() += n;
+        }
+        for (end, n) in other.ends {
+            *self.ends.entry(end).or_default() += n;
         }
         for (slot, n) in other.by_slot {
             *self.by_slot.entry(slot).or_default() += n;
@@ -353,6 +364,37 @@ fn unrooted(lands: &[World], id: TaleId, facts: &Facts) -> Option<String> {
     })
 }
 
+/// Whether a story of this kind can go back to this event.
+fn is_of(about: About, event: &Event) -> bool {
+    match about {
+        About::Founding => event.kind == EventKind::Founding,
+        About::Hunger => matches!(event.kind, EventKind::GranaryEmpty | EventKind::WentHungry),
+        About::Fever => event.kind == EventKind::FellIll,
+        About::Fire => event.kind == EventKind::HouseBurned,
+        About::Gift => matches!(event.kind, EventKind::Command(_) | EventKind::RivalDeed(_)),
+        About::Newcomers => {
+            matches!(
+                event.kind,
+                EventKind::Arrived { .. } | EventKind::Settled { .. }
+            )
+        }
+        About::Leaving => matches!(event.kind, EventKind::Left { .. }),
+        About::Raised(k) => {
+            matches!(event.kind, EventKind::WorkFinished { work, .. } if work == k)
+        }
+        About::Lost(k) => matches!(event.kind, EventKind::WorkRuined { work, .. } if work == k),
+        About::ShrineRaised(g) => {
+            matches!(event.kind, EventKind::ShrineFinished { god, .. } if god == g)
+        }
+        About::ShrineLost(g) => {
+            matches!(event.kind, EventKind::ShrineRuined { god, .. } if god == g)
+        }
+        About::Way(form) => {
+            matches!(event.kind, EventKind::CustomChanged { to, .. } if to == form)
+        }
+    }
+}
+
 /// What a first telling says that its root does not. By the log, without the rules.
 fn not_as_it_was(world: &World, facts: &Facts, causes: &[EventId]) -> Option<String> {
     let told = &facts.first;
@@ -367,40 +409,13 @@ fn not_as_it_was(world: &World, facts: &Facts, causes: &[EventId]) -> Option<Str
     if facts.root != Root::Lived {
         return None;
     }
-    let fits = match facts.about {
-        About::Founding => root.kind == EventKind::Founding,
-        About::Hunger => matches!(root.kind, EventKind::GranaryEmpty | EventKind::WentHungry),
-        About::Fever => root.kind == EventKind::FellIll,
-        About::Fire => root.kind == EventKind::HouseBurned,
-        About::Gift => matches!(root.kind, EventKind::Command(_) | EventKind::RivalDeed(_)),
-        About::Newcomers => {
-            matches!(
-                root.kind,
-                EventKind::Arrived { .. } | EventKind::Settled { .. }
-            )
-        }
-        About::Leaving => matches!(root.kind, EventKind::Left { .. }),
-        About::Raised(k) => {
-            matches!(root.kind, EventKind::WorkFinished { work, .. } if work == k)
-        }
-        About::Lost(k) => matches!(root.kind, EventKind::WorkRuined { work, .. } if work == k),
-        About::ShrineRaised(g) => {
-            matches!(root.kind, EventKind::ShrineFinished { god, .. } if god == g)
-        }
-        About::ShrineLost(g) => {
-            matches!(root.kind, EventKind::ShrineRuined { god, .. } if god == g)
-        }
-        About::Way(form) => {
-            matches!(root.kind, EventKind::CustomChanged { to, .. } if to == form)
-        }
-    };
-    if !fits {
+    if !is_of(facts.about, root) {
         return Some(format!("{:?} is not {:?}", root.kind, facts.about));
     }
     if told.when != When::Year(Date::at(root.tick).year as i32) || facts.tick != root.tick {
         return Some("the year is another".into());
     }
-    if told.doer.is_some_and(|god| !credited(god)) {
+    if told.doer != told.god().map(Doer::God) || told.god().is_some_and(|god| !credited(god)) {
         return Some("nobody held that god to it".into());
     }
     let named = told.hero.is_none_or(|hero| {
@@ -418,7 +433,10 @@ fn not_as_it_was(world: &World, facts: &Facts, causes: &[EventId]) -> Option<Str
 /// what the village holds, not by asking the rules for a list.
 fn could_be(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: Slot) -> bool {
     match slot {
-        Slot::Doer => power_here(world).map(|p| p.0) == now.telling.doer,
+        Slot::Doer => {
+            let here = behind_it(world, facts.about, &before.telling);
+            here.map(|b| b.0) == now.telling.doer
+        }
         Slot::Lesson => {
             let here = lesson_here(world, facts.about, before.telling.lesson);
             here.map(|l| l.0) == Some(now.telling.lesson)
@@ -434,8 +452,26 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
     match slot {
         Slot::Doer => {
             let gods = world.gods.as_ref().expect("gods");
-            let heads = |g| gods.believers(g);
-            told.doer.is_some_and(|g| heads(g) > heads(g.other()))
+            let good = leaves(facts.about) == Feeling::Trust;
+            let bears_a_grudge = |home: HouseholdId| {
+                let mut ties = world.ties.iter().flat_map(|t| t.all());
+                ties.any(|t| t.kind == TieKind::Grudge && world.person(t.to).household == home)
+            };
+            told.doer.is_some_and(|doer| match doer {
+                Doer::God(god) => gods.believers(god) > 0,
+                Doer::Somebody(who) if who.land != world.homeland => false,
+                Doer::Somebody(who) => match who.who {
+                    Named::Person(p) => world.person(p).is_dead(),
+                    Named::House(home) => !good && bears_a_grudge(home),
+                },
+                Doer::Luck => God::ALL.iter().all(|g| {
+                    gods.of(*g).lost.is_some() || gods.believers(*g) < world.residents.len()
+                }),
+                Doer::Ourselves => match told.lesson {
+                    Moral::Keep(form) => (world.customs.form(form.kind()) == form) == good,
+                    Moral::Nothing | Moral::Shun(_) => false,
+                },
+            })
         }
         Slot::Hero => {
             let old = before.telling.hero;
@@ -446,7 +482,14 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
             });
             gone && told.hero.is_some()
         }
-        Slot::Number => Some(told.number) == before.telling.number.more(),
+        Slot::Number => {
+            let was = before.telling.number;
+            let step = [was.more(), was.fewer()].contains(&Some(told.number));
+            let made = world.events.get(now.event).expect("logged");
+            let causes = made.causes.iter().filter_map(|c| world.events.get(*c));
+            let mut like = causes.filter(|e| e.tick > facts.tick);
+            step || like.any(|e| is_of(facts.about, e))
+        }
         Slot::When => nobody_born_by(facts.tick) && told.when > before.telling.when,
         Slot::Place => {
             let gods = world.gods.as_ref().expect("gods");
@@ -472,8 +515,29 @@ fn was_possible(world: &World, facts: &Facts, before: &Tale, now: &Tale, slot: S
 fn look(realm: &Realm, heard: &mut [usize; 4], counted: &mut Counted) {
     let (lands, now) = (realm.lands(), realm.tick());
     for (n, world) in lands.iter().enumerate() {
-        for (held, id, _, facts) in held(world) {
+        for (held, id, tale, facts) in held(world) {
             counted.held += 1;
+            if now - facts.tick > OLD {
+                counted.old += 1;
+                let told = &tale.telling;
+                for (slot, end) in [
+                    (
+                        Slot::Doer,
+                        match told.doer {
+                            // Everybody named is somebody else, but not every kind of blame.
+                            Some(Doer::Somebody(who)) => match who.who {
+                                Named::Person(_) => "a dead one".into(),
+                                Named::House(_) => "a house".into(),
+                            },
+                            other => format!("{other:?}"),
+                        },
+                    ),
+                    (Slot::Number, format!("{:?}", told.number)),
+                    (Slot::Place, format!("{:?}", told.place.spot)),
+                ] {
+                    *counted.ends.entry((slot, end)).or_default() += 1;
+                }
+            }
             let tales = world.tales.as_ref().expect("stories");
             // Families are seen off after the stories of the year were told.
             let left_before = |p: &PersonId| {
@@ -625,6 +689,10 @@ fn show(name: &str, all: &Counted) {
         all.differ as f64 / all.pairs.max(1) as f64,
         all.by_slot
     );
+    println!("  of {} older than 200 years:", all.old);
+    for ((slot, end), n) in &all.ends {
+        println!("    {slot:?} {end}: {:.1} %", percent(*n, all.old));
+    }
     println!("  wrong: {}", all.wrong.len());
 }
 
