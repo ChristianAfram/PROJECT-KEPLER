@@ -52,9 +52,61 @@ pub(super) struct Work {
     frames: u32,
     /// Milliseconds since its beginning after each part of the frame.
     parts: Vec<(&'static str, u32)>,
+    threads: Vec<Thread>,
+}
+
+/// What a thread of this program has done and waited for a processor so far, ms.
+#[derive(Clone, Debug, PartialEq)]
+struct Thread {
+    id: String,
+    name: String,
+    ran: u64,
+    waited: u64,
+}
+
+/// All of them, where the system tells.
+fn threads() -> Vec<Thread> {
+    let all = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten();
+    all.filter_map(|task| {
+        let read = |what: &str| std::fs::read_to_string(task.path().join(what)).ok();
+        let times = read("schedstat")?;
+        let mut times = times.split_whitespace().map(|v| v.parse::<u64>());
+        Some(Thread {
+            id: task.file_name().into_string().ok()?,
+            name: read("comm")?.trim().to_string(),
+            ran: times.next()?.ok()? / 1_000_000,
+            waited: times.next()?.ok()? / 1_000_000,
+        })
+    })
+    .collect()
+}
+
+/// The busiest since `before`: name, ms at work, ms in want of a processor.
+fn busiest(before: &[Thread], now: Vec<Thread>) -> Vec<(String, u64, u64)> {
+    let since = now.into_iter().map(|t| {
+        let was = before.iter().find(|b| b.id == t.id);
+        let (ran, waited) = was.map_or((0, 0), |b| (b.ran, b.waited));
+        (
+            t.name,
+            t.ran.saturating_sub(ran),
+            t.waited.saturating_sub(waited),
+        )
+    });
+    let mut since: Vec<_> = since.collect();
+    since.sort_by_key(|(_, ran, _)| std::cmp::Reverse(*ran));
+    since.truncate(9);
+    since
+}
+
+pub(super) fn flies(trip: Res<Trip>) -> bool {
+    !trip.heights.is_empty()
 }
 
 pub(super) fn begin(mut work: ResMut<Work>) {
+    work.threads = threads();
     work.begun = Some(Instant::now());
     work.parts.clear();
 }
@@ -75,7 +127,8 @@ pub(super) fn end(mut work: ResMut<Work>) {
         work.longest = work.longest.max(took);
         if took > 100.0 {
             let parts = std::mem::take(&mut work.parts);
-            info!("a frame with {took:.0} ms of work: {parts:?}");
+            let busy = busiest(&work.threads, threads());
+            info!("a frame with {took:.0} ms of work: {parts:?}; {busy:?}");
         }
         work.frames += 1;
     }

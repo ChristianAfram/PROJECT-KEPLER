@@ -134,7 +134,7 @@ const LAND: Vec3 = Vec3::new(0.13, 0.12, 0.07);
 /// What the rest of the way to the screen does to the ground, small shades and the air's
 /// own blue among it: the share of the light, and of the haze. Measured in two pictures
 /// of one land, `approximate`.
-const SHADED: Vec3 = Vec3::new(0.82, 0.87, 0.89);
+const SHADED: Vec3 = Vec3::new(0.83, 0.79, 0.84);
 const AERIAL: f32 = 2.1;
 
 fn tell(
