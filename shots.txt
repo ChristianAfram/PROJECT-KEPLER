@@ -1,0 +1,8 @@
+r5_day_known --seed 3 --years 5 --month 3 --hour 10 --live auto --open known --width 1600 --height 900 --quality high
+r5_day_a --years 8 --month 6 --hour 10 --live auto --open known --width 1600 --height 900 --quality high
+r5_eve_known --seed 11 --years 12 --month 12 --hour 10 --live auto --open known --width 1600 --height 900 --quality high
+r5_eve_c --seed 3 --years 8 --month 9 --hour 10 --live auto --open known --width 1600 --height 900 --quality high
+r5_stories --years 8 --month 6 --hour 10 --live auto --open auto --group tales --width 1600 --height 900 --quality high
+r5_said --seed 11 --years 12 --month 12 --hour 10 --live auto --open auto --group works --choose --width 1600 --height 900 --quality high
+r5_said_b --years 5 --month 6 --hour 10 --live auto --open known --group works --choose --width 1600 --height 900 --quality high
+r5_young --seed 2 --years 12 --month 6 --hour 10 --live auto --open auto --width 1600 --height 900 --quality high
